@@ -20,7 +20,14 @@ public class PlatformEmbedSessionService {
 
     private final PlatformEmbedSessionMapper mapper;
     private final ObjectMapper objectMapper;
+    private PersonalConversationIndex conversations;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    void setConversations(PersonalConversationIndex conversations) {
+        this.conversations = conversations;
+    }
+
+    @org.springframework.transaction.annotation.Transactional
     public PlatformEmbedSessionEntity create(PlatformEmbedTokenClaims claims,
                                              String pageKey,
                                              String pageInstanceId,
@@ -67,6 +74,7 @@ public class PlatformEmbedSessionService {
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
         mapper.insert(entity);
+        if (conversations != null) conversations.capture(entity, claims);
         return entity;
     }
 
@@ -166,6 +174,7 @@ public class PlatformEmbedSessionService {
                 || !Objects.equals(entity.getExternalUserId(), claims.getExternalUserId())) {
             throw new PlatformEmbedTokenException("embed chat session does not match embed token");
         }
+        if (conversations != null) conversations.verifyOwner(entity, claims);
     }
 
     private void refreshExpiry(PlatformEmbedSessionEntity entity, PlatformEmbedTokenClaims claims) {

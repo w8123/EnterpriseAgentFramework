@@ -22,11 +22,6 @@ final class RuntimeTrustedExecutionContexts {
         if (raw instanceof WorkflowExecutionIdentity identity) {
             return identity;
         }
-        // Runtime-owned snapshots may rehydrate identity as a Map. Trust flags are recomputed from
-        // source and never accepted from client-provided projectTrusted/userTrusted values.
-        if (raw instanceof Map<?, ?> map) {
-            return WorkflowExecutionIdentity.restoreFromContextMap(map);
-        }
         return WorkflowExecutionIdentity.untrustedDebug();
     }
 

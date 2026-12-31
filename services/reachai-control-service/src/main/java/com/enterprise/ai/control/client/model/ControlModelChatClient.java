@@ -35,9 +35,6 @@ public interface ControlModelChatClient {
     ApiResult<JsonNode> mediaForProject(@RequestBody Map<String,Object> request);
 
     record ProjectGeneration(String projectCode, String modelInstanceId, String prompt, String format, String modelAlias) {
-        public ProjectGeneration(String projectCode,String modelInstanceId,String prompt,String format) {
-            this(projectCode,modelInstanceId,prompt,format,null);
-        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -50,17 +47,6 @@ public interface ControlModelChatClient {
             Integer maxTokens,
             Map<String, Object> options,
             List<String> fallbackModelInstanceIds, String modelAlias, String requestId) {
-        public ProjectChatRequest(
-            String projectCode,
-            String modelInstanceId,
-            List<ProjectChatMessage> messages,
-            JsonNode tools,
-            JsonNode toolChoice,
-            Integer maxTokens,
-            Map<String, Object> options,
-            List<String> fallbackModelInstanceIds) {
-            this(projectCode, modelInstanceId, messages, tools, toolChoice, maxTokens, options, fallbackModelInstanceIds,null,null);
-        }
         public ProjectChatRequest(String projectCode,
                                   String modelInstanceId,
                                   List<ProjectChatMessage> messages,
@@ -68,7 +54,7 @@ public interface ControlModelChatClient {
                                   JsonNode toolChoice,
                                   Integer maxTokens,
                                   Map<String, Object> options) {
-            this(projectCode, modelInstanceId, messages, tools, toolChoice, maxTokens, options, null);
+            this(projectCode, modelInstanceId, messages, tools, toolChoice, maxTokens, options, null, null, null);
         }
     }
 
@@ -108,16 +94,10 @@ public interface ControlModelChatClient {
             String projectCode,
             String modelInstanceId,
             List<String> texts,
-            List<String> fallbackModelInstanceIds, String modelAlias, String requestId) {
-        public ProjectEmbeddingRequest(
-            String projectCode,
-            String modelInstanceId,
-            List<String> texts,
-            List<String> fallbackModelInstanceIds) {
-            this(projectCode, modelInstanceId, texts, fallbackModelInstanceIds,null,null);
-        }
-        public ProjectEmbeddingRequest(String projectCode, String modelInstanceId, List<String> texts) {
-            this(projectCode, modelInstanceId, texts, null);
+            List<String> fallbackModelInstanceIds, String modelAlias, String requestId, String callSource) {
+        public ProjectEmbeddingRequest(String projectCode, String modelInstanceId, List<String> texts,
+                                       List<String> fallbackModelInstanceIds, String modelAlias, String requestId) {
+            this(projectCode, modelInstanceId, texts, fallbackModelInstanceIds, modelAlias, requestId, null);
         }
     }
 
@@ -132,22 +112,10 @@ public interface ControlModelChatClient {
             String query,
             List<String> documents,
             Integer topN,
-            List<String> fallbackModelInstanceIds, String modelAlias, String requestId) {
-        public ProjectRerankRequest(
-            String projectCode,
-            String modelInstanceId,
-            String query,
-            List<String> documents,
-            Integer topN,
-            List<String> fallbackModelInstanceIds) {
-            this(projectCode, modelInstanceId, query, documents, topN, fallbackModelInstanceIds,null,null);
-        }
-        public ProjectRerankRequest(String projectCode,
-                                    String modelInstanceId,
-                                    String query,
-                                    List<String> documents,
-                                    Integer topN) {
-            this(projectCode, modelInstanceId, query, documents, topN, null);
+            List<String> fallbackModelInstanceIds, String modelAlias, String requestId, String callSource) {
+        public ProjectRerankRequest(String projectCode, String modelInstanceId, String query, List<String> documents,
+                                    Integer topN, List<String> fallbackModelInstanceIds, String modelAlias, String requestId) {
+            this(projectCode, modelInstanceId, query, documents, topN, fallbackModelInstanceIds, modelAlias, requestId, null);
         }
     }
 

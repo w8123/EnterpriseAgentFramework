@@ -7,6 +7,7 @@ import {
   normalizeRuns,
   resolveAnchorRange,
   sliceRuns,
+  textEditBounds,
 } from './richText'
 
 let blockIdCounter = 0
@@ -45,22 +46,7 @@ export function shiftAnchorsForTextEdit<T extends Anchor>(
 ): T[] {
   if (oldText === newText || items.length === 0) return items
 
-  let prefixLen = 0
-  const maxPrefix = Math.min(oldText.length, newText.length)
-  while (prefixLen < maxPrefix && oldText[prefixLen] === newText[prefixLen]) {
-    prefixLen += 1
-  }
-
-  let suffixLen = 0
-  const maxSuffix = Math.min(oldText.length - prefixLen, newText.length - prefixLen)
-  while (
-    suffixLen < maxSuffix &&
-    oldText[oldText.length - 1 - suffixLen] === newText[newText.length - 1 - suffixLen]
-  ) {
-    suffixLen += 1
-  }
-
-  const oldEditEnd = oldText.length - suffixLen
+  const { prefixLen, oldEditEnd } = textEditBounds(oldText, newText)
   const delta = newText.length - oldText.length
 
   let changed = false
@@ -645,81 +631,6 @@ export function removeTableColumn(content: DocContent, blockId: string, col: num
   const nextBlocks = content.blocks.slice()
   nextBlocks[idx] = { ...target, cells, text: serializeTableText(cells) }
   return { ...content, blocks: nextBlocks }
-}
-
-export function acceptSuggestion(content: DocContent, suggestionId: string): DocContent {
-  const sugIdx = content.suggestions.findIndex((s) => s.id === suggestionId)
-  if (sugIdx === -1) return content
-  const suggestion = content.suggestions[sugIdx]!
-  if (suggestion.status !== 'pending') return content
-
-  const blkIdx = content.blocks.findIndex((b) => b.id === suggestion.blockId)
-  if (blkIdx === -1) return content
-  const block = content.blocks[blkIdx]!
-
-  const resolved = resolveAnchorRange(block.text, suggestion)
-  const replacement = suggestion.replacement ?? ''
-  const nextText =
-    block.text.slice(0, resolved.start) + replacement + block.text.slice(resolved.end)
-
-  const nextRuns = applyTextEditToRuns(block.text, block.runs, nextText)
-  const nextBlock: Block = { ...block, text: nextText }
-  if (nextRuns) nextBlock.runs = nextRuns
-  else delete nextBlock.runs
-
-  const nextBlocks = content.blocks.slice()
-  nextBlocks[blkIdx] = nextBlock
-
-  const shiftedComments = shiftAnchorsForTextEdit(
-    content.comments,
-    block.id,
-    block.text,
-    nextText,
-  )
-
-  const otherSuggestions = content.suggestions.map((s) =>
-    s.id === suggestionId
-      ? {
-          ...s,
-          status: 'accepted' as const,
-          start: resolved.start,
-          end: resolved.start + replacement.length,
-        }
-      : s,
-  )
-  const shiftedSuggestions = shiftAnchorsForTextEdit(
-    otherSuggestions,
-    block.id,
-    block.text,
-    nextText,
-  ).map((s) =>
-    s.id === suggestionId
-      ? {
-          ...s,
-          status: 'accepted' as const,
-          start: resolved.start,
-          end: resolved.start + replacement.length,
-        }
-      : s,
-  )
-
-  return {
-    ...content,
-    blocks: nextBlocks,
-    comments: shiftedComments,
-    suggestions: shiftedSuggestions,
-  }
-}
-
-export function rejectSuggestion(content: DocContent, suggestionId: string): DocContent {
-  const sugIdx = content.suggestions.findIndex((s) => s.id === suggestionId)
-  if (sugIdx === -1) return content
-  const target = content.suggestions[sugIdx]!
-  if (target.status === 'rejected') return content
-
-  const nextSuggestions = content.suggestions.slice()
-  nextSuggestions[sugIdx] = { ...target, status: 'rejected' }
-  return { ...content, suggestions: nextSuggestions }
 }
 
 export interface SearchMatch {

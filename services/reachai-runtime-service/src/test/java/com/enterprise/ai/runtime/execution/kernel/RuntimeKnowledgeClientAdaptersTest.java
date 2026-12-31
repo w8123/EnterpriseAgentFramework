@@ -18,11 +18,19 @@ class RuntimeKnowledgeClientAdaptersTest {
         assertNull(RuntimeKnowledgeClientAdapters.toBinaryDocumentParser(null));
 
         RuntimeKnowledgeDocumentParseClient okClient = req -> new RuntimeKnowledgeDocumentParseClient.EphemeralParseResult(
-                0, "ok", new RuntimeKnowledgeDocumentParseClient.EphemeralParseData("norm", "md", "pdf", "docling", 1));
+                200, "ok", new RuntimeKnowledgeDocumentParseClient.EphemeralParseData("norm", "md", "pdf", "docling", 1));
         RuntimeDocumentExtractSupport.ParsedBinary parsed =
                 RuntimeKnowledgeClientAdapters.toBinaryDocumentParser(okClient).parse("a.pdf", "application/pdf", "ZGF0YQ==");
         assertEquals("norm", parsed.text());
         assertEquals("md", parsed.markdown());
+        for (int unsupported : java.util.List.of(0, 400)) {
+            RuntimeKnowledgeDocumentParseClient invalid = req -> new RuntimeKnowledgeDocumentParseClient.EphemeralParseResult(
+                    unsupported, "DOCLING_TIMEOUT", new RuntimeKnowledgeDocumentParseClient.EphemeralParseData(
+                            "never", "never", "pdf", "docling", 1));
+            var error = assertThrows(RuntimeDocumentExtractSupport.DocumentExtractException.class,
+                    () -> RuntimeKnowledgeClientAdapters.toBinaryDocumentParser(invalid).parse("a.pdf", "application/pdf", "ZGF0YQ=="));
+            assertEquals("RUNTIME_GRAPH_DOCUMENT_EXTRACT_INVALID", error.code());
+        }
 
         RuntimeKnowledgeDocumentParseClient disabledClient = req ->
                 new RuntimeKnowledgeDocumentParseClient.EphemeralParseResult(5031, "DOCLING_DISABLED", null);

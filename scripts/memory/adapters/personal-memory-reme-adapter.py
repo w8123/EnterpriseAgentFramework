@@ -196,11 +196,11 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     setup_started = time.perf_counter()
     query_results: list[dict[str, Any]] = []
     deletion_checks: list[bool] = []
-    for owner_key, owner_queries in queries_by_owner.items():
+    for owner_key in dict.fromkeys([*queries_by_owner, *memories_by_owner]):
         results, deleted_absent = await run_owner(
             owner_key,
             memories_by_owner.get(owner_key, []),
-            owner_queries,
+            queries_by_owner.get(owner_key, []),
             root,
             args,
         )

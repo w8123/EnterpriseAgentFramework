@@ -22,8 +22,8 @@
     },
     "steps": {
       "type": "array",
-      "minItems": 6,
-      "maxItems": 6,
+      "minItems": 5,
+      "maxItems": 5,
       "items": {
         "$ref": "#/$defs/step"
       }
@@ -70,7 +70,6 @@
             "PROJECT",
             "STARTER",
             "GATEWAY",
-            "BUSINESS_API",
             "EMBED_TOKEN",
             "FINAL_CHECK"
           ]

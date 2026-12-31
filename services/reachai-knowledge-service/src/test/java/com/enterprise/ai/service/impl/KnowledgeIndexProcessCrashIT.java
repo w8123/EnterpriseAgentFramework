@@ -36,7 +36,8 @@ class KnowledgeIndexProcessCrashIT {
     void newJvmRecoversAfterForcedTerminationAtRealPersistenceBoundaries(String stage) throws Exception {
         String nonce = UUID.randomUUID().toString().replace("-", "");
         String collection = "reachai_it_crash_" + nonce;
-        Path artifacts = Path.of("../../output/tasks/architecture-audit-20260905/knowledge-process-crash", stage + "_" + nonce).toAbsolutePath().normalize();
+        Path artifacts = KnowledgeIndexProcessProbe.ARTIFACT_ROOT.resolve(stage + "_" + nonce).normalize();
+        if (!artifacts.getParent().equals(KnowledgeIndexProcessProbe.ARTIFACT_ROOT)) throw new IllegalArgumentException("Invalid crash stage");
         Files.createDirectories(artifacts);
         var client = new MilvusServiceClient(KnowledgeIndexProcessProbe.connection().build());
         var vectors = new MilvusVectorService(client);

@@ -123,7 +123,7 @@ final class PageWorkbenchTaskProvider implements AiCodingTaskKindProvider {
                 task.projectId());
         ObjectNode root = objectMapper.createObjectNode();
         root.put("schema", "reachai.ai-coding.page-task-context.v1");
-        root.set("project", safeProject(source, task));
+        root.set("project", PageTaskProject.project(objectMapper, source, task));
         root.set("page", objectMapper.valueToTree(page));
         root.set(
                 "registeredCapabilities",
@@ -573,7 +573,7 @@ final class PageWorkbenchTaskProvider implements AiCodingTaskKindProvider {
                 PageWorkbenchContract.ActionView action = selectedByKey.get(
                         actionKey);
                 structuredRead = action != null
-                        && "READ".equalsIgnoreCase(action.riskLevel())
+                        && ("READ".equalsIgnoreCase(action.riskLevel()) || "READ_ONLY".equalsIgnoreCase(action.riskLevel()))
                         && !action.confirmRequired();
             }
             if (structuredRead && validPresentations.stream().noneMatch(
@@ -660,10 +660,6 @@ final class PageWorkbenchTaskProvider implements AiCodingTaskKindProvider {
     private String configText(JsonNode node, String field) {
         JsonNode config = node.path("config");
         JsonNode value = config.path(field);
-        if ((!value.isValueNode() || value.isNull())
-                && config.path("interactionConfig").isObject()) {
-            value = config.path("interactionConfig").path(field);
-        }
         return value.isValueNode() && !value.isNull()
                 ? value.asText(null)
                 : null;
@@ -675,9 +671,6 @@ final class PageWorkbenchTaskProvider implements AiCodingTaskKindProvider {
             String field) {
         JsonNode config = node.path("config");
         JsonNode nested = config.path(objectField);
-        if (!nested.isObject() && config.path("interactionConfig").isObject()) {
-            nested = config.path("interactionConfig").path(objectField);
-        }
         JsonNode value = nested.path(field);
         return value.isValueNode() && !value.isNull()
                 ? value.asText(null)
@@ -690,9 +683,6 @@ final class PageWorkbenchTaskProvider implements AiCodingTaskKindProvider {
             String field) {
         JsonNode config = node.path("config");
         JsonNode nested = config.path(objectField);
-        if (!nested.isObject() && config.path("interactionConfig").isObject()) {
-            nested = config.path("interactionConfig").path(objectField);
-        }
         return nested.path(field).asBoolean(false);
     }
 
@@ -984,33 +974,6 @@ final class PageWorkbenchTaskProvider implements AiCodingTaskKindProvider {
         return task.startedAt() == null
                 ? task.createdAt()
                 : task.startedAt();
-    }
-
-    private ObjectNode safeProject(
-            Map<String, Object> source,
-            TaskDescriptor task) {
-        Map<String, Object> project = source == null ? Map.of() : source;
-        ObjectNode safe = objectMapper.createObjectNode();
-        safe.put("id", task.projectId());
-        safe.put("projectCode", task.projectCode());
-        copyText(project, safe, "name");
-        copyText(project, safe, "projectKind");
-        copyText(project, safe, "environment");
-        copyText(project, safe, "baseUrl");
-        copyText(project, safe, "contextPath");
-        copyText(project, safe, "repositoryUrl");
-        copyText(project, safe, "repositoryRoot");
-        return safe;
-    }
-
-    private static void copyText(
-            Map<String, Object> source,
-            ObjectNode target,
-            String field) {
-        Object value = source.get(field);
-        if (value != null && StringUtils.hasText(String.valueOf(value))) {
-            target.put(field, String.valueOf(value));
-        }
     }
 
     private static String requireText(String value, String field) {

@@ -3,16 +3,12 @@ import type {
   DocumentExtractNodeConfig,
   InteractionNodeConfig,
   IntentClassifierNodeConfig,
-  KnowledgeWriteNodeConfig,
   StudioFieldSchema,
   VariableAggregateNodeConfig,
 } from '@/types/studio'
 
 export function isSdkDefinition(def: WorkflowCanvasSource) {
-  if (def.definitionAuthority) return def.definitionAuthority === 'SDK'
-  const sdkGraph = def.extra?.sdkGraph
-  return !!sdkGraph && typeof sdkGraph === 'object'
-    && (sdkGraph as Record<string, unknown>).source === 'SDK'
+  return def.definitionAuthority === 'SDK'
 }
 
 export function stringValue(value: unknown) {
@@ -33,11 +29,10 @@ export function objectRecordValue(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-export function firstRecordValue(...values: unknown[]): Record<string, unknown> {
-  for (const value of values) {
-    if (value !== null && value !== undefined) return objectRecordValue(value)
-  }
-  return {}
+// Same precedence as GraphSpec.Node.actionInputs(). The two sources are never merged.
+export function actionInputs(config: Record<string, unknown>) {
+  const mapping = objectRecordValue(config.inputMapping)
+  return Object.keys(mapping).length ? mapping : objectRecordValue(config.args)
 }
 
 export function firstNonEmptyText(...values: unknown[]) {
@@ -46,19 +41,6 @@ export function firstNonEmptyText(...values: unknown[]) {
     if (text) return text
   }
   return ''
-}
-
-export function configuredReferenceValue(value: unknown): string {
-  const reference = objectRecordValue(value)
-  if (Object.keys(reference).length) {
-    return firstNonEmptyText(
-      reference.qualifiedName,
-      reference.name,
-      configuredReferenceValue(reference.ref),
-      reference.toolName,
-    )
-  }
-  return stringValue(value).trim()
 }
 
 export function stringRecord(value: unknown): Record<string, string> {
@@ -100,7 +82,7 @@ export function schemaValue(value: unknown, depth = 0): StudioFieldSchema[] {
         type,
         required: item.required === true,
         description: stringValue(item.description || item.label),
-        defaultValue: stringValue(item.defaultValue),
+        defaultValue: item.defaultValue,
         source: stringValue(item.source),
         targetPath: stringValue(item.targetPath),
         component: stringValue(item.component),
@@ -116,13 +98,14 @@ export function schemaValue(value: unknown, depth = 0): StudioFieldSchema[] {
 function slotFillingValue(value: unknown): StudioFieldSchema['slotFilling'] {
   const raw = objectRecordValue(value)
   if (!Object.keys(raw).length) return undefined
-  const strategies = arrayValue(raw.strategies)
-    .map((item) => item.toUpperCase())
-    .filter((item) => ['USER_INPUT', 'RULE', 'LLM', 'DICTIONARY'].includes(item)) as NonNullable<StudioFieldSchema['slotFilling']>['strategies']
+  const strategies = raw.strategies ?? []
+  if (!Array.isArray(strategies) || strategies.some(strategy => !['RULE', 'LLM', 'DICTIONARY'].includes(strategy))) {
+    throw new Error('slotFilling.strategies 仅支持 RULE、LLM 和 DICTIONARY')
+  }
   const policy = stringValue(raw.confirmPolicy).toUpperCase()
   return {
     enabled: raw.enabled === true,
-    strategies: normalizeSlotStrategies(strategies, raw.enabled === true),
+    strategies: [...strategies],
     confirmPolicy: ['NEVER', 'ALWAYS'].includes(policy) ? policy as 'NEVER' | 'ALWAYS' : 'LOW_CONFIDENCE',
     confidenceThreshold: numberValue(raw.confidenceThreshold, 0.85),
     llmPrompt: stringValue(raw.llmPrompt),
@@ -130,17 +113,6 @@ function slotFillingValue(value: unknown): StudioFieldSchema['slotFilling'] {
     patterns: arrayValue(raw.patterns),
     dictionaryValues: arrayValue(raw.dictionaryValues),
   }
-}
-
-function normalizeSlotStrategies(
-  strategies: NonNullable<StudioFieldSchema['slotFilling']>['strategies'],
-  enabled: boolean,
-): NonNullable<StudioFieldSchema['slotFilling']>['strategies'] {
-  const extractionStrategies = strategies.filter((item) => item !== 'USER_INPUT')
-  if (enabled && extractionStrategies.length === 0) {
-    return ['LLM']
-  }
-  return extractionStrategies.length ? extractionStrategies : ['LLM']
 }
 
 export function fieldTypeValue(value: unknown): StudioFieldSchema['type'] {
@@ -199,14 +171,11 @@ export function interactionBindingValue(value: unknown): InteractionNodeConfig['
     qualifiedName: stringValue(raw.qualifiedName) || null,
     projectCode: stringValue(raw.projectCode) || null,
     projectId: raw.projectId == null ? null : numberValue(raw.projectId, 0),
-    apiNodeId: raw.apiNodeId == null ? null : numberValue(raw.apiNodeId, 0),
     apiMethod: stringValue(raw.apiMethod) || null,
     apiPath: stringValue(raw.apiPath) || null,
     generatedFrom: stringValue(raw.generatedFrom),
     autoCreateCallNode: raw.autoCreateCallNode === true,
-    autoCreateDisplayNode: raw.autoCreateDisplayNode === true || (raw.autoCreateDisplayNode == null && raw.autoCreateCallNode === true),
     callNodeId: stringValue(raw.callNodeId),
-    displayNodeId: stringValue(raw.displayNodeId),
   }
 }
 
@@ -247,10 +216,6 @@ export function documentFormatValue(value: unknown): DocumentExtractNodeConfig['
   const format = stringValue(value)
   if (format === 'markdown' || format === 'json') return format
   return 'text'
-}
-
-export function knowledgeWriteModeValue(value: unknown): KnowledgeWriteNodeConfig['mode'] {
-  return stringValue(value) === 'publish' ? 'publish' : 'draft'
 }
 
 export function normalizeParams(value?: Record<string, unknown>) {

@@ -77,7 +77,7 @@ class AiCodingTaskCommandPersistenceTest {
                 mock(com.enterprise.ai.control.aicoding.security.AiCodingSecretDigester.class),
                 mock(com.enterprise.ai.control.aicoding.security.AiCodingActivationAttemptService.class)));
         var projects = mock(CapabilityProjectOnboardingClient.class);
-        when(projects.getProjectById(7L)).thenReturn(Map.of("id", 7L, "projectCode", "orders"));
+        when(projects.getProjectById(7L)).thenReturn(Map.of("projectId", 7L, "projectCode", "orders"));
         provider = mock(AiCodingTaskKindProvider.class);
         when(provider.kind()).thenReturn("CREATE_TEST");
         when(provider.contract()).thenReturn(new TaskContract("CREATE_TEST", "CREATE_TEST", "READ_WRITE",
@@ -161,7 +161,7 @@ class AiCodingTaskCommandPersistenceTest {
     @Test
     void paddedIdentityReadsTheSameArtifacts() {
         String id = seedQueryEvidence();
-        assertEquals(application.artifacts(id), application.artifacts(" " + id + " "));
+        assertEquals(context.getBean(AiCodingTaskQueryService.class).artifacts(id), context.getBean(AiCodingTaskQueryService.class).artifacts(" " + id + " "));
     }
 
     @Test
@@ -175,10 +175,31 @@ class AiCodingTaskCommandPersistenceTest {
     }
 
     @Test
-    void contextEndpointsUseTheResolvedTaskIdentity() {
+    void workbenchSelectsTimelineWithoutEventPayloadAndPreservesReadinessAndResults() {
+        String id = seedQueryEvidence();
+        jdbc.update("UPDATE control_ai_coding_task_event SET payload_json = ? WHERE task_id = ?",
+                "{\"inventory\":\"source operations\"}", id);
+        var full = application.detail(id);
+        assertEquals("source operations", full.events().get(0).payload().path("inventory").asText());
+        clearInvocations(events);
+        var workbench = application.workbenchDetail(id);
+        verify(events).selectList(argThat(query -> query.getSqlSelect() != null
+                && !query.getSqlSelect().contains("payload_json")));
+        assertEquals(full.readiness(), workbench.readiness());
+        assertEquals(full.questions(), workbench.questions());
+        assertEquals(full.artifacts(), workbench.artifacts());
+        assertEquals(full.events().stream().map(e -> new TaskEventView(e.id(), e.clientEventId(), e.eventType(),
+                e.executionStatusAfter(), e.message(), null, e.actorType(), e.actorName(), e.createdAt())).toList(),
+                workbench.events());
+    }
+
+    @Test
+    void contextUsesResolvedTaskIdentityAndOmitsRetiredRoutes() {
         String id = seedQueryEvidence();
         var view = application.context(" " + id + " ", "https://example.invalid/reachai/");
-        assertEquals("https://example.invalid/reachai/api/ai-coding/tasks/" + id + "/context", view.endpoints().contextUrl());
+        assertEquals(id, view.task().taskId());
+        assertTrue(java.util.Arrays.stream(TaskContextView.class.getRecordComponents())
+                .noneMatch(field -> field.getName().equals("endpoints")));
     }
 
     @Test
@@ -201,9 +222,9 @@ class AiCodingTaskCommandPersistenceTest {
     void taskQueryEvidenceDoesNotIncludeAnotherTask() {
         String id = seedQueryEvidence();
         String other = application.create(command()).taskId();
-        assertFalse(application.artifacts(id).isEmpty());
+        assertFalse(context.getBean(AiCodingTaskQueryService.class).artifacts(id).isEmpty());
         assertFalse(application.questions(id, null).isEmpty());
-        assertTrue(application.artifacts(other).isEmpty());
+        assertTrue(context.getBean(AiCodingTaskQueryService.class).artifacts(other).isEmpty());
         assertTrue(application.questions(other, null).isEmpty());
         assertEquals(1, application.events(other, null).size());
     }
@@ -221,7 +242,7 @@ class AiCodingTaskCommandPersistenceTest {
 
     private CreateTaskCommand command() {
         return new CreateTaskCommand(7L, "orders", "CREATE_TEST", "CODEX", "创建测试", "创建任务并校验回滚", "tester",
-                List.of(new TaskTargetCommand("PROJECT", "orders", "PRIMARY", "READ_WRITE", json.createObjectNode())));
+                List.of(new TaskTargetCommand("PROJECT", "orders", "PRIMARY", "READ_WRITE", json.createObjectNode())), "EXTERNAL_CLIENT", null);
     }
 
     @Test
@@ -279,7 +300,7 @@ class AiCodingTaskCommandPersistenceTest {
     }
 
     private EventCommand event(String clientId, String type, com.fasterxml.jackson.databind.JsonNode payload) {
-        return new EventCommand("reachai.ai-coding.event.v1", clientId, type, type, payload, "CODEX");
+        return new EventCommand("reachai.ai-coding.event.v1", clientId, type, type, payload);
     }
 
     @Test
@@ -335,7 +356,7 @@ class AiCodingTaskCommandPersistenceTest {
     }
 
     private AskQuestionCommand question() {
-        return new AskQuestionCommand("reachai.ai-coding.question.v1", "ask", "question-1", "确认", "是否继续？", List.of("继续"), "CODEX");
+        return new AskQuestionCommand("reachai.ai-coding.question.v1", "ask", "question-1", "确认", "是否继续？", List.of("继续"));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -447,16 +468,12 @@ class AiCodingTaskCommandPersistenceTest {
     }
 
     @Test
-    void completeProjectOnboardingByWorkbenchClosesActiveOnboardingTasks() {
+    void activeProjectTaskCannotCompleteWithoutPlatformAcceptance() {
         String id = startTask();
         jdbc.update("UPDATE control_ai_coding_task SET task_kind='PROJECT_ONBOARDING' WHERE task_id=?", id);
-        int closed = application.completeProjectOnboardingByWorkbench("orders", "admin", "工作台已确认开放", null);
-        assertEquals(1, closed);
-        assertEquals("COMPLETED", jdbc.queryForObject(
+        assertThrows(IllegalStateException.class, () -> application.finishAcceptance(id, true, "工作台已确认开放", "admin"));
+        assertEquals("RUNNING", jdbc.queryForObject(
                 "SELECT execution_status FROM control_ai_coding_task WHERE task_id=?", String.class, id));
-        assertNotNull(jdbc.queryForObject(
-                "SELECT completed_at FROM control_ai_coding_task WHERE task_id=?", java.sql.Timestamp.class, id));
-        verify(handoffs).closeTaskHandoffs(id, "PROJECT_ONBOARDING_OPENED");
     }
 
     private String startTask() {

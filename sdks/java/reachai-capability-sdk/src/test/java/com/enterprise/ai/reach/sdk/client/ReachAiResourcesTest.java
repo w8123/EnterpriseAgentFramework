@@ -85,13 +85,11 @@ class ReachAiResourcesTest {
     void supportsChatToolCallsStructuredSchemaStreamEmbedAndRerank() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         ReachAiClientConfig config = config("http://example.invalid");
-        java.util.List<String> capturedPayloads = new java.util.ArrayList<String>();
 
         ReachAiResources resources = new ReachAiResources(
                 () -> config,
                 (url, headers, body) -> {
                     String payload = new String(body, StandardCharsets.UTF_8);
-                    capturedPayloads.add(url + " -> " + payload);
                     if (url.endsWith("/model/chat")) {
                         com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(payload);
                         if ("json_schema".equals(root.path("responseFormat").asText())) {
@@ -135,6 +133,7 @@ class ReachAiResourcesTest {
                         ReachAiResources.ChatMessage.user("查 ORD-8")),
                 ReachAiResources.ChatOptions.defaults().bindTools(orderTool).temperature(0.2));
         assertTrue(toolTurn.hasToolCalls());
+        assertThrows(IllegalStateException.class, () -> toolTurn.structuredAs(Summary.class));
         assertEquals("lookup_order", toolTurn.getToolCalls().get(0).getName());
         assertEquals("ORD-8", toolTurn.getToolCalls().get(0).parseArguments().get("orderId"));
 

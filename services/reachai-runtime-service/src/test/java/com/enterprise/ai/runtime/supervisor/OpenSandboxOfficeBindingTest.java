@@ -56,7 +56,7 @@ import static org.mockito.Mockito.when;
 
 class OpenSandboxOfficeBindingTest {
     private static final SupervisorSandboxConfig REVIEWED_SCRIPTS =
-            new SupervisorSandboxConfig(true, "", false, false, true, true, true);
+            new SupervisorSandboxConfig(true, "", false, false, false, true, true, true);
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -70,21 +70,21 @@ class OpenSandboxOfficeBindingTest {
         assertEquals("OPENSANDBOX", actualBackend);
         assertTrue(realOpenSandbox.available());
 
-        OfficeWorkspaceStore store = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office").toString());
+        OfficeWorkspaceStore store = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office").toString(), "local", java.util.Optional.empty());
         OfficeWorkspaceStore.Scope scope = new OfficeWorkspaceStore.Scope(
-                "tenant-a", "emp-1", "qmssmp", "team-assistant", "s-osb-1", 2L);
+                "tenant-a", "emp-1", "demoqa", "team-assistant", "s-osb-1", 2L);
         String uploadedId = store.upload(scope, "orders.csv", encodeUtf8("order_no,amount\nSO-1,100")).id();
 
         PreparedSkills withReviewed = preparedReviewedSkills(tempDir);
         WorkflowExecutionIdentity trustedEmbed = WorkflowExecutionIdentity.fromEmbedSession(
-                "tenant-a", 7L, "qmssmp", "emp-1");
+                "tenant-a", 7L, "demoqa", "emp-1");
         Map<String, Object> officeInput = Map.of(
                 "sessionId", "s-osb-1",
                 "officeEpoch", 2L,
                 "officeFileIds", List.of(uploadedId));
 
         // 1. Direct binding against real OpenSandboxSkillSandboxExecutor (no external HTTP calls)
-        SupervisorSkillScriptToolbox realToolbox = new SupervisorSkillScriptToolbox(realOpenSandbox, props, objectMapper);
+        SupervisorSkillScriptToolbox realToolbox = SandboxTestConsumer.toolbox(realOpenSandbox, objectMapper, 10);
         realToolbox.setWorkspaceStore(store);
         SupervisorSkillScriptToolbox.Session realSession = realToolbox.open(
                 withReviewed, REVIEWED_SCRIPTS, "agent/test", false, trustedEmbed, noopHost());
@@ -92,7 +92,7 @@ class OpenSandboxOfficeBindingTest {
         assertEquals(actualBackend, realSession.backendName());
 
         realToolbox.bindOffice(realSession, officeInput, trustedEmbed, "team-assistant", "run-osb-real");
-        String sysPrompt = SupervisorSkillScriptToolbox.systemPrompt(realSession);
+        String sysPrompt = SupervisorSkillScriptToolbox.systemPrompt(realSession, name -> true);
         assertTrue(sysPrompt.contains("backend=" + actualBackend));
         assertTrue(sysPrompt.contains("orders.csv"));
 
@@ -121,8 +121,7 @@ class OpenSandboxOfficeBindingTest {
             }
         };
 
-        SupervisorSkillScriptToolbox stubToolbox = new SupervisorSkillScriptToolbox(openSandboxStub, props, objectMapper);
-        SandboxTestConsumer.enable(stubToolbox, 10);
+        SupervisorSkillScriptToolbox stubToolbox = SandboxTestConsumer.toolbox(openSandboxStub, objectMapper, 10);
         stubToolbox.setWorkspaceStore(store);
         SupervisorSkillScriptToolbox.Session scriptSession = stubToolbox.open(
                 withReviewed, REVIEWED_SCRIPTS, "agent/test", false, trustedEmbed, noopHost());
@@ -178,7 +177,8 @@ class OpenSandboxOfficeBindingTest {
                 null,
                 RuntimeAgentExecutionEventSink.NOOP,
                 RuntimeAgentExecutionCancellation.NOOP,
-                trustedEmbed));
+                trustedEmbed,
+                List.of(), null, List.of(), List.of(), null, null, null, null));
 
         assertTrue(turnResult.success(), turnResult.code() + ": " + turnResult.answer());
         assertEquals(actualBackend, turnResult.metadata().get("skillSandboxBackend"));
@@ -195,12 +195,12 @@ class OpenSandboxOfficeBindingTest {
             throws Exception {
         SkillSandboxProperties props = openSandboxProps();
         OpenSandboxSkillSandboxExecutor realOpenSandbox = new OpenSandboxSkillSandboxExecutor(props, objectMapper);
-        SupervisorSkillScriptToolbox toolbox = new SupervisorSkillScriptToolbox(realOpenSandbox, props, objectMapper);
-        OfficeWorkspaceStore store = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office").toString());
+        SupervisorSkillScriptToolbox toolbox = SandboxTestConsumer.toolbox(realOpenSandbox, objectMapper, 10);
+        OfficeWorkspaceStore store = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office").toString(), "local", java.util.Optional.empty());
         toolbox.setWorkspaceStore(store);
 
         OfficeWorkspaceStore.Scope ownerScope = new OfficeWorkspaceStore.Scope(
-                "tenant-a", "emp-owner", "qmssmp", "team-assistant", "s-owner", 2L);
+                "tenant-a", "emp-owner", "demoqa", "team-assistant", "s-owner", 2L);
         String ownerFileId = store.upload(ownerScope, "salary.csv", encodeUtf8("emp,pay\n1,5000")).id();
         Map<String, Object> ownerInput = Map.of(
                 "sessionId", "s-owner",
@@ -209,14 +209,14 @@ class OpenSandboxOfficeBindingTest {
 
         PreparedSkills withReviewed = preparedReviewedSkills(tempDir);
         WorkflowExecutionIdentity ownerEmbed = WorkflowExecutionIdentity.fromEmbedSession(
-                "tenant-a", 7L, "qmssmp", "emp-owner");
+                "tenant-a", 7L, "demoqa", "emp-owner");
 
         // 1. Non-EMBED_SESSION or untrusted identities must be rejected
         SupervisorSkillScriptToolbox.Session agentCallerSession = toolbox.open(
-                withReviewed, REVIEWED_SCRIPTS, "agent/test", false, WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "qmssmp", "emp-owner"), noopHost());
+                withReviewed, REVIEWED_SCRIPTS, "agent/test", false, WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "demoqa", "emp-owner"), noopHost());
         assertThrows(IllegalStateException.class, () -> toolbox.bindOffice(
                 agentCallerSession, ownerInput,
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "qmssmp", "emp-owner"),
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "demoqa", "emp-owner"),
                 "team-assistant", "run-agent-id"));
         assertThrows(IllegalStateException.class, () -> toolbox.bindOffice(
                 agentCallerSession, ownerInput,
@@ -225,15 +225,15 @@ class OpenSandboxOfficeBindingTest {
 
         // 2. Cross-user, cross-tenant, and cross-session officeFileIds reads must fail closed
         WorkflowExecutionIdentity otherUser = WorkflowExecutionIdentity.fromEmbedSession(
-                "tenant-a", 7L, "qmssmp", "emp-attacker");
+                "tenant-a", 7L, "demoqa", "emp-attacker");
         SupervisorSkillScriptToolbox.Session attackerSession = toolbox.open(
                 withReviewed, REVIEWED_SCRIPTS, "agent/test", false, otherUser, noopHost());
         assertThrows(IllegalArgumentException.class, () -> toolbox.bindOffice(
                 attackerSession, ownerInput, otherUser, "team-assistant", "run-cross-user"));
-        assertFalse(SupervisorSkillScriptToolbox.systemPrompt(attackerSession).contains("salary.csv"));
+        assertFalse(SupervisorSkillScriptToolbox.systemPrompt(attackerSession, name -> true).contains("salary.csv"));
 
         WorkflowExecutionIdentity otherTenant = WorkflowExecutionIdentity.fromEmbedSession(
-                "tenant-other", 7L, "qmssmp", "emp-owner");
+                "tenant-other", 7L, "demoqa", "emp-owner");
         SupervisorSkillScriptToolbox.Session crossTenantSession = toolbox.open(
                 withReviewed, REVIEWED_SCRIPTS, "agent/test", false, otherTenant, noopHost());
         assertThrows(IllegalArgumentException.class, () -> toolbox.bindOffice(
@@ -274,9 +274,9 @@ class OpenSandboxOfficeBindingTest {
 
     @Test
     void rejectsDisabledAndUnsupportedSandboxBackends(@TempDir Path tempDir) throws Exception {
-        OfficeWorkspaceStore store = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office").toString());
+        OfficeWorkspaceStore store = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office").toString(), "local", java.util.Optional.empty());
         OfficeWorkspaceStore.Scope scope = new OfficeWorkspaceStore.Scope(
-                "tenant-a", "emp-1", "qmssmp", "team-assistant", "s-unsupported", 1L);
+                "tenant-a", "emp-1", "demoqa", "team-assistant", "s-unsupported", 1L);
         String fileId = store.upload(scope, "orders.csv", encodeUtf8("id\n1")).id();
         Map<String, Object> input = Map.of(
                 "sessionId", "s-unsupported",
@@ -285,12 +285,11 @@ class OpenSandboxOfficeBindingTest {
 
         PreparedSkills withReviewed = preparedReviewedSkills(tempDir);
         WorkflowExecutionIdentity trustedEmbed = WorkflowExecutionIdentity.fromEmbedSession(
-                "tenant-a", 7L, "qmssmp", "emp-1");
+                "tenant-a", 7L, "demoqa", "emp-1");
         SkillSandboxProperties props = openSandboxProps();
 
         // 1. Disabled backend
-        SupervisorSkillScriptToolbox disabledToolbox = new SupervisorSkillScriptToolbox(
-                new DisabledSkillSandboxExecutor(), props, objectMapper);
+        SupervisorSkillScriptToolbox disabledToolbox = SandboxTestConsumer.toolbox(new DisabledSkillSandboxExecutor(), objectMapper, 10);
         disabledToolbox.setWorkspaceStore(store);
         SupervisorSkillScriptToolbox.Session disabledSession = disabledToolbox.open(
                 withReviewed, REVIEWED_SCRIPTS, "agent/test", false, trustedEmbed, noopHost());
@@ -307,8 +306,7 @@ class OpenSandboxOfficeBindingTest {
                         0, false, 1L, "{}", "", false, false, null, null);
             }
         };
-        SupervisorSkillScriptToolbox unsupportedToolbox = new SupervisorSkillScriptToolbox(
-                unsupportedBackend, props, objectMapper);
+        SupervisorSkillScriptToolbox unsupportedToolbox = SandboxTestConsumer.toolbox(unsupportedBackend, objectMapper, 10);
         unsupportedToolbox.setWorkspaceStore(store);
         SupervisorSkillScriptToolbox.Session unsupportedSession = unsupportedToolbox.open(
                 withReviewed, REVIEWED_SCRIPTS, "agent/test", false, trustedEmbed, noopHost());
@@ -348,10 +346,9 @@ class OpenSandboxOfficeBindingTest {
             RuntimeAgentSkillRepositoryFactory skillRepositoryFactory) {
         SupervisorExecutionTraceService traceService = mock(SupervisorExecutionTraceService.class);
         SupervisorExecutionTraceService.TraceHandle handle =
-                new SupervisorExecutionTraceService.TraceHandle("trace-osb-1", "span-osb-1", 1L, LocalDateTime.now());
-        when(traceService.begin(any(), any(), any(), any())).thenReturn(handle);
+                new SupervisorExecutionTraceService.TraceHandle("trace-osb-1", "span-osb-1", 1L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("demoqa", "tenant-a", "demoqa", "AGENTSCOPE"));
         when(traceService.begin(any(), any(), any(), any(), any())).thenReturn(handle);
-        when(traceService.beginOrResume(any(), any(), any(), any())).thenReturn(handle);
         when(traceService.beginOrResume(any(), any(), any(), any(), any())).thenReturn(handle);
         when(traceService.resume(any())).thenReturn(handle);
 
@@ -371,7 +368,9 @@ class OpenSandboxOfficeBindingTest {
                 traceService,
                 objectMapper,
                 null,
-                skillRepositoryFactory);
+                skillRepositoryFactory,
+            new SupervisorMiddlewarePipeline(objectMapper, null),
+            new SupervisorWorkspaceToolbox(objectMapper));
         adapter.setBusinessMethodRiskGuard(mock(SupervisorBusinessMethodRiskGuard.class));
         return adapter;
     }
@@ -435,7 +434,7 @@ class OpenSandboxOfficeBindingTest {
 
     private static RuntimeAgentView agent() {
         return new RuntimeAgentView(
-                "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", null,
+                "agent-1", 7L, "demoqa", "team-assistant", "班组助手", null,
                 "PROJECT", null, true,
                 7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
     }

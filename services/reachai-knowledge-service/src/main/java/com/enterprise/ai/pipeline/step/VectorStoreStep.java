@@ -50,9 +50,8 @@ public class VectorStoreStep implements PipelineStep {
         // 生成向量 ID
         String identity = DocumentIndexExecutionStore.executionId(context);
         var manifest = DocumentIndexVectorManifest.forExecution(fileId, identity, vectors.size());
-        String vectorPrefix = manifest.prefix();
         List<String> vectorIds = IntStream.range(0, vectors.size())
-                .mapToObj(i -> vectorPrefix + "_chunk_" + i)
+                .mapToObj(manifest::vectorId)
                 .collect(Collectors.toList());
 
         if (!executions.register(context, manifest)) {

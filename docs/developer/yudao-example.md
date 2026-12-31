@@ -70,7 +70,7 @@ public CommonResult<PageResult<ErpStockRespVO>> getStockPage(@Valid ErpStockPage
 
 `YudaoReachAiEmbedPrincipalResolver` 从已验证的芋道登录态构造跨租户唯一的外部用户标识 `租户号:用户号`，例如 `1:42`。审批单记录这个标识。芋道执行时仍使用本地用户号 `42`，并按租户 `1` 校验其权限。角色编码用于 ReachAI 的「调用权限」。
 
-平台的 `attributes.tenantId` 只接受 `default`，本例省略这个字段。把芋道租户号填进去会导致换令牌返回 403。更新旧示例时应同步更新身份解析器和身份桥，重新登录并生成个人连接。旧版仅包含用户号的身份不能映射到新格式。
+平台的 `attributes.tenantId` 只接受 `default`，本例省略这个字段。把芋道租户号填进去会导致换令牌返回 403。身份解析器和身份桥必须使用相同的外部标识格式。只有用户号而没有租户信息时，身份桥拒绝还原账号。
 
 ## 前端
 
@@ -88,8 +88,8 @@ public CommonResult<PageResult<ErpStockRespVO>> getStockPage(@Valid ErpStockPage
 
 ## 应用补丁
 
-1. 在芋道根 POM 和 `yudao-server/pom.xml` 中启用 ERP 模块。
-2. 在芋道代码目录执行 `git apply --check <补丁路径>`，确认没有冲突再 `git apply`。补丁基于特定的上游版本，你的芋道版本不同时可能要手工合并。
+1. 确认芋道版本及根 POM 和 `yudao-server/pom.xml` 中 ERP 模块的状态。完整补丁已包含启用 ERP 的修改。
+2. 在芋道代码目录执行 `git apply --check <补丁路径>`，确认没有冲突再 `git apply`。补丁基于特定的上游版本，若已启用 ERP 或芋道版本不同，请对照差异手工合并，避免重复加入模块。
 3. Starter 和 Capability SDK 用 ReachAI 项目接入工作台给出的版本。
 4. 打包：`mvn -pl yudao-server -am '-Dmaven.jar.forceCreation=true' package`，确认新包里的 Starter 是新版本。
 
@@ -101,7 +101,7 @@ public CommonResult<PageResult<ErpStockRespVO>> getStockPage(@Valid ErpStockPage
 
 ## 业务验证清单
 
-先在项目接入工作台确认 SDK 已接通、业务服务在线，并按需核对登录后对话。再用实际业务测试账号核对四项结果。
+先在芋道 ERP 的[项目详情](connect-project.md#检查运行状态)确认 SDK 已接通、业务服务在线，并按需核对登录后对话。再用实际业务测试账号核对四项结果。
 
 1. 用员工入口查库存，在芋道回读同一产品、仓库的数量并核对。
 2. 用员工 AI 工具提交新建客户申请，审批通过后，在芋道核对客户只创建一条，实际创建人是该员工。

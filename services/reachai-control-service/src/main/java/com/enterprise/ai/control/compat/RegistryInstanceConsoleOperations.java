@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.compat;
 
+import com.enterprise.ai.control.client.capability.CapabilityProxyClient;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,7 +19,7 @@ import java.util.Map;
 @Component
 @RequiredArgsConstructor
 public class RegistryInstanceConsoleOperations {
-    private final RegistryCompatibilityController registry;
+    private final CapabilityProxyClient registry;
     private final CapabilityCompatibilityProxyController proxy;
     private final ObjectMapper json;
 

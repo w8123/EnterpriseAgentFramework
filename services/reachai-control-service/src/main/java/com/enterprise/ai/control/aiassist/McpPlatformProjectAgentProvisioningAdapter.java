@@ -18,6 +18,6 @@ class McpPlatformProjectAgentProvisioningAdapter implements McpPlatformProjectAg
 
     @Override
     public ResponseEntity<?> provision(PlatformAuthenticatedSession actor, long projectId) {
-        return scope.run(actor, request -> controller.provision(projectId, Map.of(), request));
+        return scope.run(actor, request -> controller.provision(projectId, Map.of("embeddedChatOnly", true), request));
     }
 }

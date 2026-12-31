@@ -68,12 +68,11 @@ Content-Type: application/json
     "maxReplans": 2,
     "policyProfile": "STANDARD"
   },
-  "activate": true,
-  "requestedBy": "Codex"
+  "activate": true
 }
 ```
 
-`modelInstanceId` 必须是 ACTIVE LLM；省略时平台选择第一个可用 ACTIVE LLM。默认 `activate=true`，创建后立即得到 ACTIVE AgentScope Supervisor 配置。不要为占位而创建空 Workflow。`requestedBy` 仅为兼容字段，不能指定实际审计身份；发布者由已验证的项目凭证派生。
+`modelInstanceId` 必须是 ACTIVE LLM；省略时平台优先选用非测试模型中已定价且价格最低的 ACTIVE LLM。候选均无可用报价时按目录顺序选择。默认 `activate=true`，创建后立即得到 ACTIVE AgentScope Supervisor 配置。不要为占位而创建空 Workflow。发布者由已验证的项目凭证派生。
 
 ### 更新 Agent 身份字段
 
@@ -118,8 +117,7 @@ POST /api/ai-coding/projects/{projectId}/agents/{agentId}/config/publish
 ```json
 {
   "configVersionId": 102,
-  "baseRevision": "从上下文或上一步保存结果复制的 64 位修订值",
-  "requestedBy": "Codex"
+  "baseRevision": "从上下文或上一步保存结果复制的 64 位修订值"
 }
 ```
 
@@ -148,8 +146,7 @@ POST /api/ai-coding/projects/{projectId}/agents/{agentId}/skills/attach
   "activationMode": "MODEL_SELECTED",
   "required": false,
   "enabled": true,
-  "publish": true,
-  "requestedBy": "Codex"
+  "publish": true
 }
 ```
 
@@ -166,8 +163,7 @@ POST /api/ai-coding/projects/{projectId}/agents/{agentId}/skills/detach
   "skillId": 11,
   "baseConfigVersionId": 102,
   "baseRevision": "从 Agent context 返回值原样复制的 64 位修订值",
-  "publish": true,
-  "requestedBy": "Codex"
+  "publish": true
 }
 ```
 

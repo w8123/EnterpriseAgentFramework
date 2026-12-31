@@ -64,12 +64,13 @@ public class McpPublicationApplicationService {
 
     public DetailView detail(long publicationId) {
         McpPublication publication = require(publicationId);
+        var revisions = publicationRepository.findRevisions(publicationId);
         return new DetailView(
-                view(publication),
-                publicationRepository.findItems(publicationId).stream().map(this::itemView).toList(),
-                publicationRepository.findRevisions(publicationId).stream().map(this::revisionView).toList(),
+                PublicationView.from(publication),
+                publicationRepository.findItems(publicationId).stream().map(ItemView::from).toList(),
+                revisions.stream().map(this::revisionView).toList(),
                 clientRepository.findByPublication(publicationId).stream().map(this::clientView).toList(),
-                currentToolNames(publication));
+                currentToolNames(publication, revisions));
     }
 
     public McpPublication create(String name, String description) {
@@ -97,6 +98,52 @@ public class McpPublicationApplicationService {
                 null, publicationId, sourceKind, sourceRef, alias, descriptionOverride, riskLevelOverride,
                 true, null, null);
         return publicationRepository.saveItem(item);
+    }
+
+    @Transactional
+    public BatchAddItemsResult addItemsBatch(long publicationId,
+                                             List<BatchItemInput> items,
+                                             boolean skipExisting) {
+        if (items == null || items.isEmpty() || items.size() > 500) {
+            throw new McpDomainException("MCP_BATCH_SIZE_INVALID",
+                    "batch item count must be between 1 and 500");
+        }
+        McpPublication publication = require(publicationId);
+        requireDraftLike(publication);
+        Set<String> existingKeys = new java.util.HashSet<>();
+        for (McpPublicationItem existing : publicationRepository.findItems(publicationId)) {
+            existingKeys.add(existing.sourceKind().name() + "|" + existing.sourceRef());
+        }
+        List<ItemView> added = new ArrayList<>();
+        int skipped = 0;
+        for (BatchItemInput input : items) {
+            if (input == null) {
+                throw new McpDomainException("MCP_REQUIRED_FIELD", "batch item cannot be null");
+            }
+            McpPublicationItem candidate = new McpPublicationItem(
+                    null, publicationId, input.sourceKind(), input.sourceRef(),
+                    input.alias(), input.descriptionOverride(), input.riskLevelOverride(),
+                    true, null, null);
+            String dedupKey = candidate.sourceKind().name() + "|" + candidate.sourceRef();
+            if (!existingKeys.add(dedupKey)) {
+                if (skipExisting) {
+                    skipped++;
+                    continue;
+                }
+                throw new McpDomainException("MCP_PUBLICATION_ITEM_CONFLICT",
+                        "the publication already contains this source: " + candidate.sourceRef());
+            }
+            McpPublicationItem saved = publicationRepository.saveItem(candidate);
+            added.add(ItemView.from(saved));
+        }
+        return new BatchAddItemsResult(items.size(), added.size(), skipped, List.copyOf(added));
+    }
+
+    public record BatchItemInput(McpPublicationItemKind sourceKind, String sourceRef, String alias,
+                                 String descriptionOverride, String riskLevelOverride) {
+    }
+
+    public record BatchAddItemsResult(int requested, int added, int skippedExisting, List<ItemView> items) {
     }
 
     public void removeItem(long publicationId, long itemId) {
@@ -138,8 +185,8 @@ public class McpPublicationApplicationService {
     }
 
     /** Refuse to include pending edits in an unrelated module expansion. */
-    public boolean matchesPublishedRevision(McpPublication publication) {
-        var draft = precheckService.resolveEnabledItems(publication);
+    public boolean matchesPublishedRevision(McpPublication publication, McpPrecheckService.PreparedSources prepared) {
+        var draft = precheckService.resolveEnabledItems(publication, java.util.Objects.requireNonNull(prepared));
         if (publication.currentRevisionId() == null) return draft.isEmpty();
         return publicationRepository.findRevision(publication.id(), publication.currentRevisionId())
                 .map(revision -> revision.tools().equals(draft)).orElse(false);
@@ -163,8 +210,14 @@ public class McpPublicationApplicationService {
     /** Freezes the next revision from the current items and repoints the publication. */
     @Transactional
     public DetailView publish(long publicationId, boolean irreversibleAcknowledged) {
+        return publish(publicationId, irreversibleAcknowledged, null);
+    }
+
+    @Transactional
+    public DetailView publish(long publicationId, boolean irreversibleAcknowledged, McpPrecheckService.PreparedSources prepared) {
         McpPublication publication = require(publicationId);
-        List<McpToolProjection> tools = precheckService.resolveEnabledItems(publication);
+        List<McpToolProjection> tools = prepared == null ? precheckService.resolveEnabledItems(publication)
+                : precheckService.resolveEnabledItems(publication, prepared);
         if (tools.isEmpty()) {
             throw new McpDomainException("MCP_PUBLICATION_EMPTY",
                     "a publication needs at least one enabled item before publishing");
@@ -229,9 +282,9 @@ public class McpPublicationApplicationService {
                 .map(McpToolProjection::name).toList());
     }
 
-    private List<String> currentToolNames(McpPublication publication) {
+    private List<String> currentToolNames(McpPublication publication, List<McpPublicationRevision> revisions) {
         if (publication.currentRevisionId() == null) return List.of();
-        return publicationRepository.findRevision(publication.id(), publication.currentRevisionId())
+        return revisions.stream().filter(r -> publication.currentRevisionId().equals(r.id())).findFirst()
                 .map(revision -> revision.tools().stream().map(McpToolProjection::name).sorted().toList())
                 .orElseThrow(() -> new McpDomainException("MCP_PUBLICATION_REVISION_INVALID",
                         "the current publication revision is missing"));
@@ -272,24 +325,10 @@ public class McpPublicationApplicationService {
         }
     }
 
-    private PublicationView view(McpPublication publication) {
-        return new PublicationView(
-                publication.id(), publication.name(), publication.description(),
-                publication.state().name(), publication.currentRevisionId(),
-                publication.createdAt(), publication.updatedAt());
-    }
-
-    private ItemView itemView(McpPublicationItem item) {
-        return new ItemView(
-                item.id(), item.publicationId(), item.sourceKind().name(), item.sourceRef(),
-                item.alias(), item.descriptionOverride(), item.riskLevelOverride(), item.enabled(),
-                item.createdAt(), item.updatedAt());
-    }
-
     private RevisionView revisionView(McpPublicationRevision revision) {
         return new RevisionView(
                 revision.id(), revision.publicationId(), revision.revisionNo(),
-                revision.tools().size(), revision.riskSummaryJson(), revision.publishedAt());
+                revision.tools().size(), riskSummaryJson(revision.tools()), revision.publishedAt());
     }
 
     private ClientSummaryView clientView(McpClient client) {
@@ -348,12 +387,24 @@ public class McpPublicationApplicationService {
     public record PublicationView(
             Long id, String name, String description, String state, Long currentRevisionId,
             LocalDateTime createdAt, LocalDateTime updatedAt) {
+        public static PublicationView from(McpPublication publication) {
+            return new PublicationView(
+                    publication.id(), publication.name(), publication.description(),
+                    publication.state().name(), publication.currentRevisionId(),
+                    publication.createdAt(), publication.updatedAt());
+        }
     }
 
     public record ItemView(
             Long id, long publicationId, String sourceKind, String sourceRef, String alias,
             String descriptionOverride, String riskLevelOverride, boolean enabled,
             LocalDateTime createdAt, LocalDateTime updatedAt) {
+        public static ItemView from(McpPublicationItem item) {
+            return new ItemView(
+                    item.id(), item.publicationId(), item.sourceKind().name(), item.sourceRef(),
+                    item.alias(), item.descriptionOverride(), item.riskLevelOverride(), item.enabled(),
+                    item.createdAt(), item.updatedAt());
+        }
     }
 
     public record RevisionView(

@@ -46,12 +46,13 @@ class ControlWorkflowReadOnlyTrialControllerTest {
     private ControlWorkflowReadOnlyTrialController controller;
     private Map<String, Object> summary;
     private Map<String, Object> contract;
+    private static final String API_REF = "http-api:orders:dev:" + "a".repeat(64);
     private static final String GRAPH = """
-            {"nodes":[{"id":"api","type":"TOOL","ref":{"kind":"TOOL","qualifiedName":"http-api:orders:dev:api"},
+            {"schemaVersion":2,"nodes":[{"id":"api","type":"TOOL","ref":{"kind":"TOOL","qualifiedName":"%s"},
               "config":{"httpApiAssetId":1,"inputMapping":{"pathParams.id":"params.id"}}},
               {"id":"variable","type":"VARIABLE_ASSIGN","config":{"assignments":{"state":"nodeOutput.api.state"}}}],
               "edges":[{"from":"api","to":"variable"}],"entryNodeId":"api","exitNodeIds":["variable"]}
-            """;
+            """.formatted(API_REF);
 
     @BeforeEach void prepare() {
         when(user.getId()).thenReturn(42L);
@@ -60,7 +61,7 @@ class ControlWorkflowReadOnlyTrialControllerTest {
                 "workflowId", "wf-api", "projectId", 41L, "projectCode", "orders", "revision", "saved-r1",
                 "status", "DRAFT", "graphSpecJson", GRAPH)));
         summary = new LinkedHashMap<>(Map.of("id", 1L, "projectId", 41L, "projectCode", "orders",
-                "qualifiedName", "http-api:orders:dev:api", "environment", "dev", "httpMethod", "GET",
+                "qualifiedName", API_REF, "environment", "dev", "httpMethod", "GET",
                 "sourceConfirmed", true, "sourceStatus", "ACCEPTED", "acceptedContractHash", "a".repeat(64)));
         summary.put("candidateContractHash", "a".repeat(64)); summary.put("sourceSetRevision", "b".repeat(64));
         contract = new LinkedHashMap<>(Map.of("identity", Map.of("method", "GET", "routeTemplate", "/orders/{id}"),
@@ -73,7 +74,7 @@ class ControlWorkflowReadOnlyTrialControllerTest {
                 .header(CatalogReadAuthorization.SCOPE, "PROJECT").header(CatalogReadAuthorization.PROJECT_ID, "41")
                 .header(CatalogReadAuthorization.PROJECT_CODE, "orders").body(Map.of("summary", summary,
                 "acceptedContract", contract)));
-        when(acl.decide(session.roles(), 41L, "orders", "TOOL", "http-api:orders:dev:api")).thenReturn("ALLOW");
+        when(acl.decide(session.roles(), 41L, "orders", "TOOL", API_REF)).thenReturn("ALLOW");
         when(gateway.run(any())).thenReturn(ResponseEntity.ok(Map.of("success", true)));
         controller = new ControlWorkflowReadOnlyTrialController(runtime, owner, access, acl, gateway, json);
     }
@@ -136,7 +137,7 @@ class ControlWorkflowReadOnlyTrialControllerTest {
         assertEquals(HttpApiDraftTrialPolicy.graphSha256(GRAPH), command.graphSha256());
         assertEquals(Map.of("id", "O-321"), command.inputParams());
         assertEquals(List.of(WorkflowReadOnlyTrialPolicy.AllowedTarget.httpApi(new WorkflowReadOnlyTrialPolicy.Target(
-                "api", null, 1L, "http-api:orders:dev:api", "HTTP_API"), "dev", "a".repeat(64), "b".repeat(64))),
+                "api", null, 1L, API_REF, "HTTP_API"), "dev", "a".repeat(64), "b".repeat(64))),
                 command.allowedTargets());
         assertEquals(WorkflowReadOnlyTrialPolicy.VERSION, command.contractVersion());
         assertNull(command.message());
@@ -154,13 +155,14 @@ class ControlWorkflowReadOnlyTrialControllerTest {
     }
 
     private static final String MULTI_STEP = """
-            {"nodes":[{"id":"input","type":"USER_INPUT","config":{}},
+            {"schemaVersion":2,"nodes":[{"id":"input","type":"USER_INPUT","config":{}},
               {"id":"method","name":"查询产品","type":"TOOL","ref":{"kind":"TOOL","qualifiedName":"orders:normalize"},"config":{}},
-              {"id":"extract","type":"PARAMETER_EXTRACT","config":{}},
-              {"id":"api","name":"查询库存","type":"TOOL","ref":{"kind":"TOOL","qualifiedName":"http-api:orders:dev:api"},
+              {"id":"extract","type":"PARAMETER_EXTRACT","config":{"extractMode":"expression",
+               "fields":[{"name":"productId","expression":"nodeOutput.method.productId","type":"string"}]}},
+              {"id":"api","name":"查询库存","type":"TOOL","ref":{"kind":"TOOL","qualifiedName":"%s"},
                "config":{"httpApiAssetId":1,"inputMapping":{"pathParams.id":"var.productId"}}},
               {"id":"answer","type":"ANSWER","config":{}}],"edges":[],"entryNodeId":"input","exitNodeIds":["answer"]}
-            """;
+            """.formatted(API_REF);
 
     @Test void wholeDraftPinsEveryReadOnlyTargetAndForwardsTheMessage() {
         prepareMethod();
@@ -177,7 +179,7 @@ class ControlWorkflowReadOnlyTrialControllerTest {
         assertEquals("查一下螺丝的库存", command.message());
         assertEquals(HttpApiDraftTrialPolicy.graphSha256(MULTI_STEP), command.graphSha256());
         verify(acl).decide(session.roles(), 41L, "orders", "TOOL", "orders:normalize");
-        verify(acl).decide(session.roles(), 41L, "orders", "TOOL", "http-api:orders:dev:api");
+        verify(acl).decide(session.roles(), 41L, "orders", "TOOL", API_REF);
     }
 
     @Test void anyWriteTargetOrSideEffectNodeRefusesTheWholeDraftNamingTheNode() {
@@ -212,7 +214,7 @@ class ControlWorkflowReadOnlyTrialControllerTest {
 
     private Map<String, Object> prepareMethod() {
         String graph = """
-                {"nodes":[{"id":"method","type":"TOOL","ref":{"kind":"TOOL","qualifiedName":"orders:normalize"},
+                {"schemaVersion":2,"nodes":[{"id":"method","type":"TOOL","ref":{"kind":"TOOL","qualifiedName":"orders:normalize"},
                 "config":{"inputMapping":{"orderNo":"params.orderNo"}}},
                 {"id":"variable","type":"VARIABLE_ASSIGN","config":{"assignments":{"normalized":"nodeOutput.method"}}}],
                 "edges":[{"from":"method","to":"variable"}],"entryNodeId":"method","exitNodeIds":["variable"]}

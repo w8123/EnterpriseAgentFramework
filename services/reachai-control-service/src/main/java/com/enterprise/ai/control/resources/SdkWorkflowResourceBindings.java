@@ -29,7 +29,7 @@ public class SdkWorkflowResourceBindings {
         try {
             JsonNode batch = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(signedBody);
             if (batch == null || !batch.isObject() || !batch.path("graphs").isArray()) throw invalid();
-            Map<String, SdkResourceBinding> models = new HashMap<>();
+            Map<ModelReference, SdkResourceBinding> models = new HashMap<>();
             Map<String, ProjectKnowledgeBinding> knowledge = new HashMap<>();
             for (JsonNode graph : batch.path("graphs")) {
                 if (!(graph instanceof ObjectNode definition)) throw invalid();
@@ -43,25 +43,21 @@ public class SdkWorkflowResourceBindings {
                     if (!(item instanceof ObjectNode node)) throw invalid();
                     String type = node.path("type").asText();
                     JsonNode raw = node.path("config");
-                    if (raw.has(SdkWorkflowResourceAccess.FIELD) || raw.has("sdkKnowledgeBindings")
-                            || raw.path("knowledgeConfig").has("sdkKnowledgeBindings")) throw invalid();
+                    if (raw.has(SdkWorkflowResourceAccess.FIELD) || raw.has("sdkKnowledgeBindings")) throw invalid();
                     if ("KNOWLEDGE_WRITE".equals(type)) {
                         throw new ResponseStatusException(HttpStatus.FORBIDDEN, "SDK project grants permit knowledge retrieval only");
                     }
                     if (!List.of("LLM", "PARAMETER_EXTRACT", "INTENT_CLASSIFIER", "KNOWLEDGE_RETRIEVAL").contains(type)) continue;
                     if (raw.isMissingNode() || raw.isNull()) raw = node.putObject("config");
                     if (!(raw instanceof ObjectNode config)) throw invalid();
+                    if (config.has("knowledgeConfig") || config.has("classifierConfig")
+                            || config.has("parameterConfig") || config.has("llmConfig")) throw invalid();
                     List<SdkResourceBinding> bindings;
                     if ("KNOWLEDGE_RETRIEVAL".equals(type)) {
-                        List<SdkResourceBinding> nested = config.path("knowledgeConfig") instanceof ObjectNode child
-                                ? knowledge(project, child, knowledge) : List.of();
-                        bindings = config.has("knowledgeBaseCodes") ? knowledge(project, config, knowledge) : nested;
-                        if (bindings.isEmpty()) throw invalid();
+                        bindings = knowledge(project, config, knowledge);
+                        bindRewriteModel(project, config, models, defaultModel, bindings);
                     } else {
-                        String nestedKey = "INTENT_CLASSIFIER".equals(type) ? "classifierConfig" : "PARAMETER_EXTRACT".equals(type) ? "parameterConfig" : null;
-                        SdkResourceBinding selected = nestedKey != null && config.path(nestedKey) instanceof ObjectNode child
-                                ? model(project, child, models) : null;
-                        if (config.hasNonNull("modelInstanceId")) selected = model(project, config, models);
+                        SdkResourceBinding selected = model(project, config, models);
                         if (selected == null) selected = defaultModel;
                         if (!SdkWorkflowResourceAccess.requiresModel(type, config)) continue;
                         if (selected == null) throw invalid();
@@ -76,19 +72,36 @@ public class SdkWorkflowResourceBindings {
         } catch (java.io.IOException invalidJson) { throw invalid(); }
     }
 
-    private SdkResourceBinding model(VerifiedProject project, ObjectNode config, Map<String, SdkResourceBinding> resolved) {
+    private record ModelReference(String operation, String alias) {}
+
+    private SdkResourceBinding model(VerifiedProject project, ObjectNode config, Map<ModelReference, SdkResourceBinding> resolved) {
         JsonNode value = config.get("modelInstanceId");
         if (value == null || value.isNull()) return null;
-        String operation=config.path("modelOperation").asText("");
-        String ref=reference(value);
-        var binding = operation.isBlank() ? resolved.computeIfAbsent(ref,key -> resolver.modelBinding(project,key))
-                : resolved.computeIfAbsent(operation+":"+ref,key -> resolver.modelBinding(project,ref,operation));
+        var binding = resolveModel(project, resolved, config.path("modelOperation").asText(""), value);
         config.put("modelInstanceId", binding.target());
         return binding;
     }
 
+    private SdkResourceBinding resolveModel(VerifiedProject project, Map<ModelReference, SdkResourceBinding> resolved,
+                                            String operation, JsonNode value) {
+        var ref = new ModelReference(operation, reference(value));
+        return resolved.computeIfAbsent(ref, key -> key.operation().isBlank()
+                ? resolver.modelBinding(project, key.alias())
+                : resolver.modelBinding(project, key.alias(), key.operation()));
+    }
+
+    private void bindRewriteModel(VerifiedProject project, ObjectNode config, Map<ModelReference, SdkResourceBinding> models,
+                                  SdkResourceBinding defaultModel, List<SdkResourceBinding> bindings) {
+        String field = "queryRewriteModelInstanceId";
+        boolean enabled = config.path("queryRewriteEnabled").asBoolean(false);
+        if (!enabled && !config.hasNonNull(field)) return;
+        var rewrite = config.hasNonNull(field) ? resolveModel(project, models, "", config.get(field)) : defaultModel;
+        if (rewrite == null || !"MODEL".equals(rewrite.kind())) throw invalid();
+        config.put(field, rewrite.target());
+        if (enabled) bindings.add(rewrite);
+    }
+
     private List<SdkResourceBinding> knowledge(VerifiedProject project, ObjectNode config, Map<String, ProjectKnowledgeBinding> resolved) {
-        if (!config.has("knowledgeBaseCodes")) return List.of();
         if (!(config.path("knowledgeBaseCodes") instanceof ArrayNode references) || references.isEmpty() || references.size() > 20) throw invalid();
         var codes = json.createArrayNode();
         var pins = json.createArrayNode();

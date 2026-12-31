@@ -1,6 +1,7 @@
 package com.enterprise.ai.runtime.workflow.node;
 
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
+import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType;
 import org.springframework.stereotype.Component;
@@ -87,9 +88,10 @@ public class RuntimeWorkflowNodeCapabilityRegistry {
 
     /**
      * Variant-aware authoring gate. An empty enabledVariants list means the node type has no
-     * variant restriction; INTERACTION currently exposes only display-only PRESENT_OUTPUT.
+     * variant restriction. INTERACTION defaults to COLLECT_INPUT.
      */
     public boolean isAiAuthoringEnabled(String rawType, Map<String, Object> config) {
+        if (GraphSpec.Node.unsupportedConfigField(AgentGraphNodeType.find(rawType).orElse(null), config) != null) return false;
         if ("CODE".equalsIgnoreCase(rawType)
                 && com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.requiresCodeAdmin(config)) return false;
         if ("SKILL".equalsIgnoreCase(rawType)) {
@@ -109,6 +111,7 @@ public class RuntimeWorkflowNodeCapabilityRegistry {
 
     /** Type-level openness plus an explicitly enabled variant such as INTERACTION/PRESENT_OUTPUT. */
     public boolean isPublishable(String rawType, Map<String, Object> config) {
+        if (GraphSpec.Node.unsupportedConfigField(AgentGraphNodeType.find(rawType).orElse(null), config) != null) return false;
         return find(rawType)
                 .map(item -> item.publishable() || isExplicitlyEnabledVariant(item, config))
                 .orElse(false);
@@ -269,21 +272,7 @@ public class RuntimeWorkflowNodeCapabilityRegistry {
         if (!"INTERACTION".equals(descriptor.type())) {
             return null;
         }
-        Map<String, Object> config = rawConfig == null
-                ? Map.of()
-                : new LinkedHashMap<>(rawConfig);
-        Object nested = config.get("interactionConfig");
-        if (nested instanceof Map<?, ?> nestedMap) {
-            nestedMap.forEach((key, value) -> {
-                if (key != null) {
-                    config.putIfAbsent(String.valueOf(key), value);
-                }
-            });
-        }
-        Object rawVariant = config.get("interactionType");
-        if (rawVariant == null) rawVariant = config.get("mode");
-        if (rawVariant == null) rawVariant = config.get("type");
-        return rawVariant == null ? null : lookupKey(String.valueOf(rawVariant));
+        return WorkflowInteractionType.resolve(rawConfig).name();
     }
 
     private record Policy(
@@ -305,19 +294,6 @@ public class RuntimeWorkflowNodeCapabilityRegistry {
                     .distinct()
                     .toList();
             return new Policy(WorkflowNodeMaturity.STABLE, false, true, true, normalized, reason);
-        }
-
-        static Policy betaOpen() {
-            return new Policy(WorkflowNodeMaturity.BETA, true, true, true, List.of(), null);
-        }
-
-        static Policy betaVariantOpen(List<String> variants, String reason) {
-            List<String> normalized = variants == null ? List.of() : variants.stream()
-                    .filter(StringUtils::hasText)
-                    .map(RuntimeWorkflowNodeCapabilityRegistry::lookupKey)
-                    .distinct()
-                    .toList();
-            return new Policy(WorkflowNodeMaturity.BETA, false, true, true, normalized, reason);
         }
 
         static Policy planned(String reason) {

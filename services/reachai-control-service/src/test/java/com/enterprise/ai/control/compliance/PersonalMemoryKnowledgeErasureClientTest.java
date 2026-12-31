@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.compliance;
 
+import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
@@ -34,7 +35,7 @@ class PersonalMemoryKnowledgeErasureClientTest {
         try {
             PersonalMemoryKnowledgeErasureClient client = client(secret, server);
 
-            var result = client.status("tenant-a", "runtime-user-secret");
+            var result = client.status(new PersonalMemoryPrincipal("tenant-a", "runtime-user-secret", null, null, null));
 
             assertTrue(result.projectionErased());
             assertEquals(2, result.deletedCount());
@@ -43,6 +44,7 @@ class PersonalMemoryKnowledgeErasureClientTest {
             assertTrue(request.path().endsWith("/personal-memories/owner-status"));
             Map<?, ?> body = new ObjectMapper().readValue(request.body(), Map.class);
             assertEquals("runtime-user-secret", body.get("runtimeUserId"));
+            assertEquals("PLATFORM", body.get("ownerDomain"));
             assertEquals(InternalServiceHmac.bodySha256Hex(request.body()),
                     request.header(InternalServiceAuthHeaders.BODY_SHA256));
         } finally {
@@ -62,7 +64,7 @@ class PersonalMemoryKnowledgeErasureClientTest {
                     "control-knowledge-owner-status-secret-32bytes", server);
 
             assertThrows(IllegalStateException.class,
-                    () -> client.status("tenant-a", "runtime-user-secret"));
+                    () -> client.status(new PersonalMemoryPrincipal("tenant-a", "runtime-user-secret", null, null, null)));
         } finally {
             server.stop(0);
         }

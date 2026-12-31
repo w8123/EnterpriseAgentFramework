@@ -8,7 +8,6 @@ import {
   parsePromptReferenceExpr,
   resolvePromptProductionVersion,
   sortPromptVersionsDesc,
-  unwrapPromptApiRows,
 } from './promptReference'
 
 describe('promptReference utilities', () => {
@@ -160,9 +159,5 @@ describe('promptReference utilities', () => {
       text: '原有内容{{prompt:refund_rules@production}}',
       caret: '原有内容{{prompt:refund_rules@production}}'.length,
     })
-
-    expect(unwrapPromptApiRows([{ id: 1 }])).toEqual([{ id: 1 }])
-    expect(unwrapPromptApiRows({ data: [{ id: 2 }] })).toEqual([{ id: 2 }])
-    expect(unwrapPromptApiRows(null)).toEqual([])
   })
 })

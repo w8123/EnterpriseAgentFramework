@@ -86,8 +86,14 @@ public record GraphSpecParallelPlan(
                                              List<GraphSpec.Edge> edges) {
         List<Problem> problems = new ArrayList<>();
         String nodeId = node == null ? null : text(node.getId());
-        Map<String, Object> config = effectiveConfig(node == null ? null : node.getConfig());
-        boolean dynamicMap = isDynamicMapConfig(config);
+        Map<String, Object> config = node == null ? Map.of() : node.configOrEmpty();
+        String mode = text(config.get("mode"));
+        boolean dynamicMap = MODE_DYNAMIC_MAP.equalsIgnoreCase(mode);
+        if (!dynamicMap && (mode != null && !MODE_STATIC.equalsIgnoreCase(mode)
+                || config.containsKey("itemsExpression"))) {
+            problems.add(new Problem("GRAPH_PARALLEL_MODE_INVALID",
+                    "Only DYNAMIC_MAP may specify itemsExpression. Supported modes are STATIC and DYNAMIC_MAP"));
+        }
         int concurrencyCeiling = dynamicMap ? DYNAMIC_HARD_MAX_CONCURRENCY : HARD_MAX_CONCURRENCY;
         Integer concurrency = parseConcurrency(config.get("maxConcurrency"), concurrencyCeiling);
         if (concurrency == null) {
@@ -186,15 +192,6 @@ public record GraphSpecParallelPlan(
             }
         }
         return new GraphSpecParallelPlan(nodeId, entries, join, branches, concurrency, failureMode, problems);
-    }
-
-    private static boolean isDynamicMapConfig(Map<String, Object> config) {
-        if (config == null || config.isEmpty()) return false;
-        String mode = text(config.get("mode"));
-        if (MODE_DYNAMIC_MAP.equalsIgnoreCase(mode) || "SEND".equalsIgnoreCase(mode)) {
-            return true;
-        }
-        return text(config.get("itemsExpression")) != null;
     }
 
     private static GraphSpecParallelPlan buildDynamicMapPlan(String nodeId,
@@ -329,17 +326,6 @@ public record GraphSpecParallelPlan(
             }
         }
         return seen;
-    }
-
-    private static Map<String, Object> effectiveConfig(Map<String, Object> config) {
-        if (config == null) return Map.of();
-        if (!(config.get("parallelConfig") instanceof Map<?, ?> nested) || nested.isEmpty()) return config;
-        Map<String, Object> merged = new LinkedHashMap<>();
-        nested.forEach((key, value) -> merged.put(String.valueOf(key), value));
-        config.forEach((key, value) -> {
-            if (!"parallelConfig".equals(key)) merged.putIfAbsent(key, value);
-        });
-        return merged;
     }
 
     private static String text(Object value) {

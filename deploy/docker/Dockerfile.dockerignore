@@ -6,6 +6,7 @@ reachai.env
 sdks/dotnet/**/bin
 sdks/dotnet/**/obj
 .git
+.codex
 docs
 sql/**
 !sql/initV2.sql

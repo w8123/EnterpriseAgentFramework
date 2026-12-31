@@ -2,7 +2,6 @@ package com.enterprise.ai.control.runops;
 
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ArtifactContractRef;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ArtifactEnvelope;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ArtifactReporter;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskDescriptor;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskTargetView;
 import com.enterprise.ai.control.aicoding.provider.AiCodingContractResourceLoader;
@@ -47,12 +46,14 @@ class TraceWorkflowCandidateTaskProviderTest {
 
     @BeforeEach
     void eligibleTrace() {
-        when(eligibility.evaluate("trace-1")).thenReturn(
+        var eligible =
                 new TraceWorkflowCandidateEligibility.EligibilityView(
                         TraceWorkflowCandidateEligibility.ELIGIBILITY_SCHEMA,
                         "trace-1", "orders", true, List.of(), List.of(),
                         "wf-source", 22L, "v1.0.1",
-                        objectMapper.createObjectNode()));
+                        objectMapper.createObjectNode());
+        when(eligibility.evaluate("trace-1")).thenReturn(eligible);
+        when(eligibility.evaluate(any(), eq("trace-1"))).thenReturn(eligible);
         when(runtimeClient.runOpsDetail("trace-1")).thenReturn(
                 ResponseEntity.ok(Map.of(
                         "executionPath", List.of(Map.of(
@@ -71,24 +72,22 @@ class TraceWorkflowCandidateTaskProviderTest {
 
     @Test
     void rejectsToolNotPresentInExecutedSourcePath() throws Exception {
-        JsonNode context = context("orders.read");
         JsonNode content = candidate("orders.write", "TOOL");
 
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class,
                 () -> provider.applyArtifact(
-                        task(context), artifact(content)));
+                        task(), artifact(content)));
 
         assertFalse(error.getMessage().isBlank());
     }
 
     @Test
     void rejectsUnsafeNodeTypeBeforeRuntimeWrite() throws Exception {
-        JsonNode context = context("orders.read");
         JsonNode content = candidate("orders.read", "HTTP_REQUEST");
 
         assertThrows(IllegalArgumentException.class,
-                () -> provider.applyArtifact(task(context), artifact(content)));
+                () -> provider.applyArtifact(task(), artifact(content)));
     }
 
     @Test
@@ -97,14 +96,16 @@ class TraceWorkflowCandidateTaskProviderTest {
 
         assertThrows(IllegalArgumentException.class,
                 () -> provider.applyArtifact(
-                        task(objectMapper.createObjectNode()),
+                        task(),
                         artifact(content)));
     }
 
     @Test
     void createsDraftThroughRuntimeOwnedIdempotentEndpoint() throws Exception {
-        JsonNode context = objectMapper.createObjectNode();
-        JsonNode content = candidate("orders.read", "TOOL");
+        var content = (com.fasterxml.jackson.databind.node.ObjectNode) candidate("orders.read", "TOOL");
+        content.put("caller", "untrusted").put("tenantId", "untrusted").put("userId", "untrusted")
+                .put("source", "untrusted").put("projectId", 99L).put("projectCode", "untrusted");
+        content.withObject("/workflow").put("userId", "untrusted").put("sourceWorkflowVersionId", 99L);
         when(runtimeClient.validateWorkflowRuntime(any())).thenReturn(
                 ResponseEntity.ok(Map.of(
                         "valid", true,
@@ -129,7 +130,7 @@ class TraceWorkflowCandidateTaskProviderTest {
                         "graphSpecJson", content.path("workflow")
                                 .path("graphSpec").toString())));
 
-        var result = provider.applyArtifact(task(context), artifact(content));
+        var result = provider.applyArtifact(task(), artifact(content));
 
         assertEquals("wf-draft",
                 result.domainResult().path("workflowCandidate")
@@ -137,7 +138,31 @@ class TraceWorkflowCandidateTaskProviderTest {
         assertEquals("2026-08-13T12:00:00",
                 result.domainResult().path("workflowCandidate")
                         .path("workflowUpdatedAt").asText());
-        verify(runtimeClient).createTraceWorkflowCandidateDraft(any());
+        verify(runtimeClient).runOpsDetail("trace-1");
+        verify(runtimeClient).createTraceWorkflowCandidateDraft(org.mockito.ArgumentMatchers.argThat(body ->
+                "ait_123".equals(body.get("taskId")) && Long.valueOf(7).equals(body.get("projectId"))
+                        && "orders".equals(body.get("projectCode")) && "trace-1".equals(body.get("sourceTraceId"))
+                        && "wf-source".equals(body.get("sourceWorkflowId"))
+                        && Long.valueOf(22).equals(body.get("sourceWorkflowVersionId"))
+                        && "v1.0.1".equals(body.get("sourceWorkflowVersion"))
+                        && java.util.Collections.disjoint(body.keySet(), List.of("source", "caller", "tenantId", "userId"))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"schema", "traceId", "projectCode", "sourceWorkflowId",
+            "sourceWorkflowVersionId", "sourceWorkflowVersion"})
+    void changedSourceCannotSendAServiceDraftCommand(String field) throws Exception {
+        var selected = task();
+        var pinned = (com.fasterxml.jackson.databind.node.ObjectNode) selected.targets().get(0).snapshot();
+        if (field.equals("sourceWorkflowVersionId")) {
+            pinned.put(field, 23L);
+        } else {
+            pinned.put(field, "changed");
+        }
+        var content = candidate("orders.read", "TOOL");
+        assertThrows(IllegalArgumentException.class, () -> provider.applyArtifact(selected, artifact(content)));
+        verify(runtimeClient, org.mockito.Mockito.never()).listWorkflowVersions(any());
+        verify(runtimeClient, org.mockito.Mockito.never()).createTraceWorkflowCandidateDraft(any());
     }
 
     @ParameterizedTest
@@ -158,7 +183,7 @@ class TraceWorkflowCandidateTaskProviderTest {
         if (!fault.equals("MISSING_REVISION")) saved.put("updatedAt", "2026-09-09T10:00:00");
         when(runtimeClient.getWorkflow("wf-draft")).thenReturn(ResponseEntity.ok(fault.equals("EMPTY_READBACK") ? null : saved));
         assertThrows(AiCodingArtifactApplicationUnconfirmedException.class,
-                () -> provider.applyArtifact(task(objectMapper.createObjectNode()), artifact(content)));
+                () -> provider.applyArtifact(task(), artifact(content)));
     }
 
     @ParameterizedTest
@@ -172,9 +197,9 @@ class TraceWorkflowCandidateTaskProviderTest {
                 .thenReturn(ResponseEntity.ok(Map.of("valid", false)));
         if (afterCreation) {
             assertThrows(IllegalStateException.class,
-                    () -> provider.applyArtifact(task(objectMapper.createObjectNode()), artifact(content)));
+                    () -> provider.applyArtifact(task(), artifact(content)));
         } else {
-            assertFalse(provider.applyArtifact(task(objectMapper.createObjectNode()), artifact(content)).applied());
+            assertFalse(provider.applyArtifact(task(), artifact(content)).applied());
             org.mockito.Mockito.verify(runtimeClient, org.mockito.Mockito.never()).createTraceWorkflowCandidateDraft(any());
         }
     }
@@ -192,8 +217,23 @@ class TraceWorkflowCandidateTaskProviderTest {
         }
         JsonNode content = candidate("orders.read", "TOOL");
         assertThrows(AiCodingArtifactApplicationUnconfirmedException.class,
-                () -> provider.applyArtifact(task(objectMapper.createObjectNode()), artifact(content)));
+                () -> provider.applyArtifact(task(), artifact(content)));
         org.mockito.Mockito.verify(runtimeClient, org.mockito.Mockito.never()).createTraceWorkflowCandidateDraft(any());
+    }
+
+    @Test
+    void missingNodeEvidenceOrNestedSnapshotCannotAuthorizeTheFullGraph() throws Exception {
+        var content = candidate("orders.read", "TOOL");
+        for (var path : List.of(List.of(), List.of(Map.of("spanType", "WORKFLOW_NODE", "status", "SUCCESS")))) {
+            when(runtimeClient.runOpsDetail("trace-1")).thenReturn(ResponseEntity.ok(Map.of("executionPath", path)));
+            assertThrows(IllegalArgumentException.class, () -> provider.applyArtifact(task(), artifact(content)));
+        }
+        when(runtimeClient.runOpsDetail("trace-1")).thenReturn(ResponseEntity.ok(Map.of("executionPath",
+                List.of(Map.of("spanType", "WORKFLOW_NODE", "status", "SUCCESS", "nodeId", "read")))));
+        when(runtimeClient.listWorkflowVersions("wf-source")).thenReturn(ResponseEntity.ok(List.of(
+                Map.of("id", 22L, "snapshotJson", "{\"graphSpec\":" + content.path("workflow").path("graphSpec") + "}"))));
+        assertThrows(IllegalArgumentException.class, () -> provider.applyArtifact(task(), artifact(content)));
+        verify(runtimeClient, org.mockito.Mockito.never()).createTraceWorkflowCandidateDraft(any());
     }
 
     @Test
@@ -201,7 +241,7 @@ class TraceWorkflowCandidateTaskProviderTest {
         when(runtimeClient.listWorkflowVersions("wf-source")).thenReturn(ResponseEntity.ok(List.of()));
         JsonNode content = candidate("orders.read", "TOOL");
         assertThrows(IllegalArgumentException.class,
-                () -> provider.applyArtifact(task(objectMapper.createObjectNode()), artifact(content)));
+                () -> provider.applyArtifact(task(), artifact(content)));
         org.mockito.Mockito.verify(runtimeClient, org.mockito.Mockito.never()).createTraceWorkflowCandidateDraft(any());
     }
 
@@ -247,7 +287,7 @@ class TraceWorkflowCandidateTaskProviderTest {
                                                 "old-digest"))))));
 
         var readiness = provider.readiness(
-                task(objectMapper.createObjectNode()), applicationResult);
+                task(), applicationResult);
 
         assertEquals("PENDING", readiness.stream()
                 .filter(item -> "CANDIDATE_REPLAY".equals(item.key()))
@@ -284,7 +324,7 @@ class TraceWorkflowCandidateTaskProviderTest {
                         "runs", List.of())));
 
         var readiness = provider.readiness(
-                task(objectMapper.createObjectNode()), applicationResult);
+                task(), applicationResult);
 
         assertEquals("BLOCKED", readiness.stream()
                 .filter(item -> "DRAFT_CREATED".equals(item.key()))
@@ -293,14 +333,20 @@ class TraceWorkflowCandidateTaskProviderTest {
                 .status());
     }
 
-    private TaskDescriptor task(JsonNode context) {
+    private TaskDescriptor task() {
+        var snapshot = objectMapper.createObjectNode()
+                .put("schema", TraceWorkflowCandidateEligibility.ELIGIBILITY_SCHEMA)
+                .put("traceId", "trace-1").put("projectCode", "orders")
+                .put("sourceWorkflowId", "wf-source").put("sourceWorkflowVersionId", 22L)
+                .put("sourceWorkflowVersion", "v1.0.1");
+        snapshot.putObject("eligibilityFacts");
         return new TaskDescriptor(
                 "ait_123", 7L, "orders", "RUNOPS_TRACE_TO_WORKFLOW",
                 TraceWorkflowCandidateTaskProvider.TASK_KIND, "v1", "CODEX",
-                "候选", "候选", "READ_WRITE", "RUNNING", context,
+                "候选", "候选", "READ_WRITE", "RUNNING", objectMapper.createObjectNode(),
                 List.of(new TaskTargetView(
                         null, "RUNTIME_RUN", "trace-1", "PRIMARY",
-                        "READ_WRITE", objectMapper.createObjectNode())),
+                        "READ_WRITE", snapshot)),
                 null, null);
     }
 
@@ -312,28 +358,7 @@ class TraceWorkflowCandidateTaskProviderTest {
                 new ArtifactContractRef(
                         TraceWorkflowCandidateTaskProvider.CONTRACT_KEY,
                         TraceWorkflowCandidateTaskProvider.CONTRACT_VERSION),
-                content,
-                new ArtifactReporter("CODEX", "session-1"));
-    }
-
-    private JsonNode context(String qualifiedName) throws Exception {
-        String graphJson = """
-                {"nodes":[{"id":"read","type":"TOOL","ref":{"qualifiedName":"%s"}}],
-                 "edges":[],"entryNodeId":"read","exitNodeIds":["read"]}
-                """.formatted(qualifiedName).replaceAll("\\s+", "");
-        return objectMapper.readTree("""
-                {
-                  "source": {
-                    "executionPath": [
-                      {"spanType":"WORKFLOW_NODE","status":"SUCCESS","nodeId":"read"}
-                    ],
-                    "sourceWorkflowVersion": {
-                      "id":22,
-                      "graphSpecSnapshotJson": %s
-                    }
-                  }
-                }
-                """.formatted(objectMapper.writeValueAsString(graphJson)));
+                content);
     }
 
     private JsonNode candidate(String qualifiedName, String type) throws Exception {

@@ -49,6 +49,17 @@ describe('skillPackageHelpers', () => {
     expect(isMarkdownFile('scripts/run.sh')).toBe(false)
   })
 
+  it('takes side effects only from the accepted declaration', () => {
+    const snippet = (sideEffect?: string) => formatCapabilityMarkdownSnippet({
+      id: 'method:1', name: 'query', title: '查询', kind: 'METHOD', params: [], sideEffect,
+    })
+    expect(snippet('READ_ONLY')).not.toContain('写操作')
+    expect(snippet('NONE')).not.toContain('写操作')
+    expect(snippet()).toContain('不得执行')
+    expect(snippet('REVIEW')).toContain('不得执行')
+    expect(snippet('IDEMPOTENT_WRITE')).toContain('写操作')
+  })
+
   it('computes next patch version, capability snippets, and starter templates', () => {
     expect(nextPatchVersion(['1.0.0', '1.2.3', '1.1.9'])).toBe('1.2.4')
     const writeSnippet = formatCapabilityMarkdownSnippet({

@@ -22,6 +22,82 @@ class ReachGraphDslTest {
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Test
+    void rejectsRetiredCodeLanguagesAndIgnoredAnswerInputs() {
+        for (String field : Arrays.asList("knowledgeBaseCode", "minScore")) {
+            assertThrows(IllegalArgumentException.class, () ->
+                    ReachGraph.workflow("bad").retrieve("kb", "faq", "input").config(field, "old"));
+        }
+        for (String language : Arrays.asList("js", "py", "python3")) {
+            assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("test").code("c", "x").language(language));
+            assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("test").code("c", "x").config("language", language));
+        }
+        assertThrows(IllegalStateException.class, () -> ReachGraph.workflow("test").answer("done").from("var.answer"));
+    }
+
+    @Test
+    void rejectsUnimplementedWriteAndApprovalFieldsEvenWhenEmpty() {
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad")
+                .knowledgeWrite("w", "kb", "t", "input").config("mode", "draft"));
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad")
+                .knowledgeWrite("w", "kb", "t", "input").config("tags", Collections.emptyList()));
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad")
+                .humanApproval("h", "t", "p").approverUsers("alice").config("approvers", Collections.emptyList()));
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad")
+                .humanApproval("h", "t", "p").approverRoles("OWNER").config("approverRoleCodes", Collections.emptyList()));
+    }
+
+    @Test
+    void emitsExplicitExtractModeAndRejectsConflictingNodeOptions() {
+        ReachGraphSpec spec = ReachGraph.workflow("extract").parameterExtract("e", null, "input")
+                .config("instruction", "not a mode").config("modelInstanceId", "model").build().getGraphSpec();
+        assertEquals("expression", findNode(spec, "e").getConfig().get("extractMode"));
+        for (String field : Arrays.asList("mode", "parameters", "input")) {
+            assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad")
+                    .parameterExtract("e", "expression", "input").config(field, "old"));
+        }
+        ReachGraphSpec classifier = ReachGraph.workflow("route").intentClassifier("i", "KEYWORD", "params.question")
+                .build().getGraphSpec();
+        assertEquals("params.question", findNode(classifier, "i").getConfig().get("inputExpression"));
+        for (String field : Arrays.asList("categories", "input")) {
+            assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad")
+                    .intentClassifier("i", "KEYWORD", "params.question").config(field, "old"));
+        }
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad").parameterExtract("e", "auto", "input"));
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad").template("t", "x").config("content", "y"));
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad").variableAggregator("v", "text").config("mode", "object"));
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad").documentExtract("d", "input", "text").config("source", "x"));
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad").retrieve("k", "faq", "q").config("knowledgeBaseCodes", "faq"));
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad").retrieve("k", "faq", "q").similarityThreshold(Double.NaN).build());
+    }
+
+    @Test
+    void variableAssignmentsKeepSnapshotsOrPromoteRepeatedAndMixedCallsInOrder() {
+        ReachGraphSpec spec = ReachGraph.workflow("ordered-writes")
+                .variableAssign("plain").assign("n", 10).assign("previous", "var.n")
+                .variableAssign("ordered").assign("n", 10).assign("var.n", 7)
+                .assignOp("n", "increment", 2).assign("after", "var.n")
+                .answer("done", "ok").edge("plain", "ordered").edge("ordered", "done").build().getGraphSpec();
+        Map<String, Object> plain = findNode(spec, "plain").getConfig();
+        assertFalse(plain.containsKey("operations"));
+        assertEquals(2, ((Map<?, ?>) plain.get("assignments")).size());
+        Map<String, Object> ordered = findNode(spec, "ordered").getConfig();
+        assertFalse(ordered.containsKey("assignments"));
+        List<?> ops = (List<?>) ordered.get("operations");
+        assertEquals(4, ops.size());
+        assertEquals(10, ((Map<?, ?>) ops.get(0)).get("value"));
+        assertEquals(7, ((Map<?, ?>) ops.get(1)).get("value"));
+        assertEquals("increment", ((Map<?, ?>) ops.get(2)).get("operator"));
+        assertEquals("set", ((Map<?, ?>) ops.get(3)).get("operator"));
+        assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad")
+                .variableAssign("bad").assign("n", 10)
+                .config("operations", Collections.singletonList(Collections.singletonMap("target", "other"))).build());
+        for (String alias : Arrays.asList("overwrite", "add", "subtract")) {
+            assertThrows(IllegalArgumentException.class, () -> ReachGraph.workflow("bad")
+                    .variableAssign("bad").assignOp("n", alias, 2).build());
+        }
+    }
+
+    @Test
     void buildsFullFeaturedWorkflowWithStructuredLlmBranchingApprovalAndPolicies() throws Exception {
         Map<String, Object> defaultHttp = new LinkedHashMap<String, Object>();
         defaultHttp.put("statusCode", Integer.valueOf(200));
@@ -60,7 +136,7 @@ class ReachGraphDslTest {
                 .answer("progress_reply", "正在为您提交高风险退款人工审核...")
                 .continueAfterAnswer(true)
                 .humanApproval("manager_confirm", "高风险退款确认", "确认退款订单 {{ params.orderId }}？")
-                .approverRoleCodes("FINANCE_LEAD")
+                .approverRoles("FINANCE_LEAD")
                 .timeoutSeconds(7200L)
                 .httpRequest("notify_erp", "GET", "https://erp.internal/orders/{{ params.orderId }}")
                 .header("Accept", "application/json")
@@ -101,7 +177,12 @@ class ReachGraphDslTest {
         assertEquals(Long.valueOf(15000L), assess.getErrorPolicy().getTimeoutMs());
 
         ReachGraphSpec.Node track = findNode(spec, "track");
-        assertEquals(2, ((List<?>) track.getConfig().get("operations")).size());
+        assertFalse(track.getConfig().containsKey("assignments"));
+        List<?> operations = (List<?>) track.getConfig().get("operations");
+        assertEquals(3, operations.size());
+        assertEquals("set", ((Map<?, ?>) operations.get(0)).get("operator"));
+        assertEquals("summary", ((Map<?, ?>) operations.get(0)).get("target"));
+        assertEquals(ReachVars.nodeOutputPath("assess", "riskLevel"), ((Map<?, ?>) operations.get(0)).get("value"));
 
         ReachGraphSpec.Node progress = findNode(spec, "progress_reply");
         assertEquals(Boolean.TRUE, progress.getConfig().get("continueAfterAnswer"));
@@ -184,7 +265,8 @@ class ReachGraphDslTest {
         assertEquals("params.topic", ((Map<?, ?>) sub.getConfig().get("inputs")).get("query"));
 
         ReachGraphSpec.Node agg = findNode(spec, "merge_all");
-        assertEquals("object", agg.getConfig().get("mode"));
+        assertEquals("object", agg.getConfig().get("aggregateMode"));
+        assertFalse(agg.getConfig().containsKey("mode"));
         assertEquals(2, ((List<?>) agg.getConfig().get("items")).size());
     }
 
@@ -286,8 +368,6 @@ class ReachGraphDslTest {
                 .metadataFilterLogic("OR")
                 // 4. KNOWLEDGE_WRITE
                 .knowledgeWrite("n_kb_write", "kb_audit", "审计标题", "lastOutput")
-                .tags("audit", "v2")
-                .mode("publish")
                 // 5. TOOL
                 .tool("n_tool")
                 .qualifiedName("erp:order.getDetail")
@@ -389,12 +469,17 @@ class ReachGraphDslTest {
         assertEquals(1, ((List<?>) retrieve.getConfig().get("metadataFilters")).size());
 
         ReachGraphSpec.Node kbWrite = findNode(spec, "n_kb_write");
-        assertEquals(Arrays.asList("audit", "v2"), kbWrite.getConfig().get("tags"));
-        assertEquals("publish", kbWrite.getConfig().get("mode"));
+        assertEquals(3, kbWrite.getConfig().size());
+        assertEquals("kb_audit", kbWrite.getConfig().get("knowledgeBaseCode"));
+        assertEquals("审计标题", kbWrite.getConfig().get("titleExpression"));
+        assertEquals("lastOutput", kbWrite.getConfig().get("contentExpression"));
+        assertFalse(kbWrite.getConfig().containsKey("tags"));
+        assertFalse(kbWrite.getConfig().containsKey("mode"));
 
         ReachGraphSpec.Node http = findNode(spec, "n_http");
         assertEquals(Boolean.TRUE, http.getConfig().get("retryAllowNonIdempotent"));
 
+        assertEquals("erp:order.getDetail", findNode(spec, "n_tool").getRef().getName());
         ReachGraphSpec.Node mcp = findNode(spec, "n_mcp");
         assertEquals("https://mcp.example.com/rpc", mcp.getConfig().get("serverUrl"));
         assertEquals("inventory.lookup", mcp.getConfig().get("toolName"));

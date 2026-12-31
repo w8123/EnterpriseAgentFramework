@@ -20,7 +20,6 @@ public class A2aMessageEntity {
     private Long taskRefId;
     private String role;
     private String payloadCiphertext;
-    private String payloadObjectRef;
     private String encryptionKeyId;
     private String encryptionNonce;
     private String payloadSha256;

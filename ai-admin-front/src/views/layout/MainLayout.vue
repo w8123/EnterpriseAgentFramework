@@ -1,12 +1,13 @@
-﻿<template>
+<template>
   <el-container
     class="main-layout"
     :class="[`layout-${layoutMode}`, { 'is-dark': theme === 'dark', 'is-mobile-shell': isMobileShell }]"
   >
     <template v-if="isPlatformWorkspaceReady">
+      <PersonalWorkHost />
       <AppPageBackground v-if="!isStudioPage || isMobileShell" />
 
-      <el-aside v-if="!isStudioPage && !isMobileShell" :width="sidebarWidth" class="sidebar-aside">
+      <el-aside v-if="!isStudioPage && !isMobileShell" v-show="!workspaceFocused" :width="sidebarWidth" class="sidebar-aside">
         <AppSidebar
           :collapsed="isSidebarCollapsed"
           @toggle-collapse="toggleSidebar"
@@ -14,8 +15,8 @@
       </el-aside>
 
       <el-container class="layout-workspace">
-        <MobileTopBar v-if="isMobileShell" :display-name="mobileDisplayName" :im-client="imClient" />
-        <div v-else-if="!isStudioPage && !hideBreadcrumb" class="breadcrumb-rail">
+        <MobileTopBar v-if="isMobileShell && !workspaceFocused" :display-name="mobileDisplayName" :im-client="imClient" />
+        <div v-else-if="!workspaceFocused && !isStudioPage && !hideBreadcrumb" class="breadcrumb-rail">
           <AppBreadcrumb />
           <div v-if="route.meta.breadcrumbActions" id="breadcrumb-actions" />
         </div>
@@ -27,11 +28,11 @@
           </router-view>
         </el-main>
 
-        <MobileTabBar v-if="isMobileShell" :items="mobileNavItems" />
+        <MobileTabBar v-if="isMobileShell && !workspaceFocused" :items="mobileNavItems" />
       </el-container>
     </template>
 
-    <ExplorationStageDialog v-if="isPlatformAuthenticated && !isMobileShell" />
+    <ExplorationStageDialog v-if="isPlatformAuthenticated" />
   </el-container>
 </template>
 
@@ -51,6 +52,7 @@ import AppPageBackground from '@/components/common/AppPageBackground.vue'
 import AppSidebar from '@/components/common/AppSidebar.vue'
 import MobileDesktopOnlyGate from '@/components/mobile/MobileDesktopOnlyGate.vue'
 import MobileTabBar from '@/components/mobile/MobileTabBar.vue'
+import PersonalWorkHost from '@/components/personal-work/PersonalWorkHost.vue'
 import MobileTopBar from '@/components/mobile/MobileTopBar.vue'
 import { providePageProjectScope } from '@/composables/usePageProjectScope'
 import {
@@ -60,18 +62,17 @@ import {
   provideMobileShell,
   resolveMobileNavItems,
 } from '@/utils/mobileShell'
+import { provideWorkspaceFocus } from '@/composables/useWorkspaceFocus'
 import { useResponsiveSidebar } from './useResponsiveSidebar'
 
 const { theme } = useTheme()
 const appStore = useAppStore()
+const workspaceFocused = provideWorkspaceFocus()
 providePageProjectScope()
 
 const route = useRoute()
 const mainContent = ref<{ $el: HTMLElement } | null>(null)
-// Detail identities remount only the content; nested workbenches keep their shell.
-const contentViewKey = computed(() => (
-  typeof route.meta.rootViewKey === 'string' ? route.meta.rootViewKey : route.path
-))
+const contentViewKey = computed(() => route.path)
 
 watch(contentViewKey, () => {
   const element = mainContent.value?.$el
@@ -88,9 +89,7 @@ const layoutMode = computed<LayoutMode>(
 )
 const isStudioPage = computed(() => layoutMode.value === 'studio')
 const { isSidebarCollapsed, isNarrowViewport, toggleSidebar } = useResponsiveSidebar({
-  // 窄屏（≤768px）默认收起侧栏；个别页面可用 compactSidebarOnNarrow: false 退出。
   compactByDefault: () => route.meta.compactSidebar === true,
-  compactOnNarrow: () => route.meta.compactSidebarOnNarrow !== false,
   collapsedPreference: () => appStore.sidebarCollapsed,
   togglePreference: () => appStore.toggleSidebar(),
 })

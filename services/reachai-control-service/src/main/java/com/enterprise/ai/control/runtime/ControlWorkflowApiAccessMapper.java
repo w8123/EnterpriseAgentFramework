@@ -1,22 +1,27 @@
 package com.enterprise.ai.control.runtime;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
-import org.apache.ibatis.annotations.Update;
 
-import java.time.LocalDateTime;
 import java.util.List;
 
 @Mapper
 public interface ControlWorkflowApiAccessMapper extends BaseMapper<ControlWorkflowApiAccessEntity> {
 
-    @Update("UPDATE control_workflow_api_access SET last_used_at = #{now} "
-            + "WHERE workflow_id = #{workflowId} AND enabled = 1 AND secret_hash = #{secretHash}")
-    int touchLastUsed(@Param("workflowId") String workflowId,
-                      @Param("secretHash") String secretHash,
-                      @Param("now") LocalDateTime now);
+    // InnoDB must take an exclusive lock even on a duplicate. A plain INSERT followed by
+    // SELECT FOR UPDATE can deadlock when several first writers upgrade shared duplicate locks.
+    @Insert(databaseId = "mysql", value = """
+            INSERT INTO control_workflow_api_access (workflow_id, enabled) VALUES (#{workflowId}, 0)
+            ON DUPLICATE KEY UPDATE workflow_id = workflow_id
+            """)
+    @Insert("INSERT INTO control_workflow_api_access (workflow_id, enabled) VALUES (#{workflowId}, 0)")
+    void reserve(@Param("workflowId") String workflowId);
+
+    @Select("SELECT * FROM control_workflow_api_access WHERE workflow_id = #{workflowId} FOR UPDATE")
+    ControlWorkflowApiAccessEntity lockById(@Param("workflowId") String workflowId);
 
     @Select("<script>"
             + "SELECT * FROM control_workflow_api_access "

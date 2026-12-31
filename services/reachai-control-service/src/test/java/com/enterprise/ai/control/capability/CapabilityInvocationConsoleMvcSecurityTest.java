@@ -63,7 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 class CapabilityInvocationConsoleMvcSecurityTest {
 
-    private static final String PATH = "/api/business-methods/orders.lookup/invocations";
+    private static final String PATH = "/api/business-methods/lookup/invocations";
     private static final String HASH = "a".repeat(64);
     private AnnotationConfigWebApplicationContext context;
     private MockMvc mvc;
@@ -115,7 +115,7 @@ class CapabilityInvocationConsoleMvcSecurityTest {
         configureAllowedActor("cookie-other-project", 12L, "other");
         mvc.perform(authorizedPost("cookie-other-project", validBody()))
                 .andExpect(status().isForbidden());
-        verify(capability).getBusinessMethodInvocationContext("orders.lookup", "12");
+        verify(capability).getBusinessMethodInvocationContext("lookup", "12");
         verifyNoInteractions(runtime);
     }
 
@@ -124,7 +124,7 @@ class CapabilityInvocationConsoleMvcSecurityTest {
         when(aclMapper.selectList(any())).thenReturn(List.of());
         mvc.perform(authorizedPost("cookie-allowed", validBody()))
                 .andExpect(status().isForbidden());
-        verify(capability).getBusinessMethodInvocationContext("orders.lookup", "7");
+        verify(capability).getBusinessMethodInvocationContext("lookup", "7");
         verifyNoInteractions(runtime);
 
         reset(capability, runtime, aclMapper);
@@ -134,7 +134,7 @@ class CapabilityInvocationConsoleMvcSecurityTest {
         verifyNoInteractions(capability, runtime);
 
         configureAllowedActor("cookie-other-actor", 8L, "orders");
-        when(capability.getBusinessMethodInvocationContext("orders.lookup", "8"))
+        when(capability.getBusinessMethodInvocationContext("lookup", "8"))
                 .thenReturn(ResponseEntity.notFound().build());
         mvc.perform(authorizedPost("cookie-other-actor", validBody()))
                 .andExpect(status().isNotFound());
@@ -167,7 +167,7 @@ class CapabilityInvocationConsoleMvcSecurityTest {
         verify(runtime).invoke(command.capture(), eq("7"));
         assertEquals(7L, command.getValue().projectId());
         assertEquals("orders", command.getValue().projectCode());
-        assertEquals("orders.lookup", command.getValue().qualifiedName());
+        assertEquals("orders:lookup", command.getValue().qualifiedName());
         assertEquals("c".repeat(64), command.getValue().expectedExecutionRevision());
         assertFalse(command.getValue().input().containsKey("platformActorId"));
     }
@@ -175,14 +175,14 @@ class CapabilityInvocationConsoleMvcSecurityTest {
     private void configureAllowedActor(String token, long actorId, String grantedProject) {
         when(auth.resolveSessionToken(token)).thenReturn(Optional.of(session(actorId, "session-" + actorId,
                 List.of(PlatformPermissions.PLATFORM_READ, PlatformPermissions.CAPABILITY_INVOKE), grantedProject)));
-        when(capability.getBusinessMethodInvocationContext("orders.lookup", String.valueOf(actorId)))
+        when(capability.getBusinessMethodInvocationContext("lookup", String.valueOf(actorId)))
                 .thenReturn(ResponseEntity.ok(context()));
         ControlToolAclEntity rule = new ControlToolAclEntity();
         rule.setRoleCode("OPERATOR");
         rule.setProjectId(7L);
         rule.setProjectCode("orders");
         rule.setTargetKind("TOOL");
-        rule.setTargetName("orders.lookup");
+        rule.setTargetName("orders:lookup");
         rule.setPermission("ALLOW");
         rule.setEnabled(true);
         when(aclMapper.selectList(any())).thenReturn(List.of(rule));
@@ -233,8 +233,8 @@ class CapabilityInvocationConsoleMvcSecurityTest {
 
     private static Map<String, Object> context() {
         return Map.ofEntries(
-                Map.entry("contractVersion", 1), Map.entry("name", "orders.lookup"),
-                Map.entry("qualifiedName", "orders.lookup"), Map.entry("sourceQualifiedName", "orders.lookup"),
+                Map.entry("contractVersion", 1), Map.entry("name", "lookup"),
+                Map.entry("qualifiedName", "orders:lookup"), Map.entry("sourceQualifiedName", "orders:lookup"),
                 Map.entry("assetType", "BUSINESS_METHOD"), Map.entry("projectId", 7L),
                 Map.entry("projectCode", "orders"), Map.entry("currentContractHash", HASH),
                 Map.entry("acceptedContractHash", HASH), Map.entry("sourceContractHash", HASH),

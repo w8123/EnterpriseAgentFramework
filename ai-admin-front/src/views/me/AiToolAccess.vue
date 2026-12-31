@@ -5,7 +5,7 @@
       presentation="plain"
       action-presentation="inline"
       domain="agent"
-      title="AI 工具接入"
+      title="平台 AI 接入"
       :description="workspaceDescription"
     />
 
@@ -31,22 +31,7 @@
       <el-tab-pane label="访问凭据" name="credentials">
         <template #label><el-icon aria-hidden="true"><Key /></el-icon>访问凭据</template>
         <LiquidGlassCard source="wallpaper">
-          <AiCredentialTable
-            :rows="access.credentialRows.value"
-            :loading="access.loading.value"
-            :error="access.error.value"
-            :busy-id="access.revokingId.value"
-            :busy-action="access.busyAction.value"
-            allow-enable
-            allow-edit
-            allow-delete
-            allow-sync-permissions
-            @revoke="access.disconnect"
-            @sync-permissions="access.syncPermissions"
-            @enable="access.enable"
-            @edit="access.openEdit"
-            @delete="access.remove"
-          />
+          <PlatformAiCredentialTable :access="access" :active="tab === 'credentials'" />
         </LiquidGlassCard>
       </el-tab-pane>
 
@@ -68,7 +53,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { Clock, Connection, Grid, Key } from '@element-plus/icons-vue'
 import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -76,7 +62,7 @@ import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import { LiquidGlassCard, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import AiAccessStatusBar from '@/components/ai-access/AiAccessStatusBar.vue'
 import AiCapabilityList from '@/components/ai-access/AiCapabilityList.vue'
-import AiCredentialTable from '@/components/ai-access/AiCredentialTable.vue'
+import PlatformAiCredentialTable from '@/components/ai-access/PlatformAiCredentialTable.vue'
 import AiCallRecords from '@/components/ai-access/AiCallRecords.vue'
 import PlatformAiCredentialEditDialog from '@/components/ai-access/PlatformAiCredentialEditDialog.vue'
 import PlatformAiSetupPanel from '@/components/ai-access/PlatformAiSetupPanel.vue'
@@ -94,6 +80,10 @@ const workspaceDescription = computed(() => ({
 })[currentWorkspace.value.key])
 
 const tab = ref<'setup' | 'capabilities' | 'credentials' | 'records'>('setup')
+const route = inject(routeLocationKey, null)
+watch(() => route?.query.tab, value => {
+  tab.value = value === 'credentials' ? 'credentials' : 'setup'
+}, { immediate: true })
 const access = usePlatformAiAccess({
   includeTelemetry: true,
   autoLoad: true,

@@ -12,7 +12,7 @@
           type="primary"
           :loading="catalogLoading"
           data-testid="skill-catalog-reload"
-          @click="loadCatalog(true)"
+          @click="loadCatalog()"
         >
           刷新目录
         </el-button>
@@ -56,6 +56,7 @@
             :key="`fallback-skill-${fallbackSkillOption.id}`"
             :value="fallbackSkillOption.id"
             :label="fallbackSkillOption.label"
+            disabled
           />
         </el-select>
       </el-form-item>
@@ -65,7 +66,7 @@
           :model-value="selectedVersionId"
           placeholder="选择已发布版本"
           :disabled="!selectedSkillId"
-          :loading="detailLoading"
+          :loading="catalogLoading"
           data-testid="skill-version-select"
           style="width: 100%"
           @update:model-value="handleVersionChange"
@@ -88,6 +89,7 @@
             :key="`fallback-ver-${fallbackVersionOption.id}`"
             :value="fallbackVersionOption.id"
             :label="fallbackVersionOption.label"
+            disabled
           />
         </el-select>
         <div class="hint">工作流保存后将绑定所选版本的受控快照，不会随 Skill 新版本自动漂移。</div>
@@ -188,7 +190,7 @@
       <template v-else>
         <el-form-item label="驱动模型">
           <el-select
-            :model-value="selectedModelSelectValue"
+            :model-value="config.modelInstanceId"
             filterable
             clearable
             placeholder="使用 Workflow 默认模型"
@@ -200,9 +202,9 @@
           >
             <el-option
               v-for="item in normalizedModelOptions"
-              :key="item.rawId"
+              :key="item.id"
               :label="`${item.name} / ${item.modelName}`"
-              :value="item.numericId"
+              :value="item.id"
             />
             <el-option
               v-if="fallbackModelOption"
@@ -333,14 +335,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableSelect from './StudioVariableSelect.vue'
 import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
 import SandboxEnvironmentSelect from '@/components/sandbox/SandboxEnvironmentSelect.vue'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
-import { getAgentSkill, getAgentSkillFilePreview, listBindableAgentSkillVersions } from '@/api/skill'
+import { getAgentSkillFilePreview, listBindableAgentSkillVersions } from '@/api/skill'
 import { useSandboxOptions } from '@/composables/useSandboxOptions'
 import {
   formatSandboxRuntimeLabel,
@@ -349,7 +351,7 @@ import {
   type SandboxSelectionEvaluation,
 } from '@/utils/sandboxConsumer'
 import type { ModelInstance } from '@/types/model'
-import type { AgentSkillDetail, AgentSkillSummary, AgentSkillVersion } from '@/types/skill'
+import type { AgentSkillSummary, AgentSkillVersion } from '@/types/skill'
 import type {
   CanvasNodeData,
   SkillExecutionMode,
@@ -366,6 +368,8 @@ const props = defineProps<{
   modelOptionsLoadError?: boolean
   variableOptions?: Array<string | StudioVariableOption>
   projectCode?: string | null
+  workflowId?: string
+  requestScopeKey?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -392,7 +396,7 @@ function write(patch: Partial<SkillNodeConfig>, metaPatch?: SkillNodeMeta | null
     ...config.value,
     ...patch,
   }
-  if (merged.modelInstanceId === undefined || merged.modelInstanceId === null || merged.modelInstanceId === 0) {
+  if (!merged.modelInstanceId) {
     delete merged.modelInstanceId
   }
   props.data.skillConfig = merged
@@ -407,10 +411,8 @@ const sandboxEvaluation = ref<SandboxSelectionEvaluation | null>(null)
 const catalogLoading = ref(false)
 const catalogError = ref('')
 const bindableRows = ref<Array<{ skill: AgentSkillSummary; version: AgentSkillVersion }>>([])
-const detailCache = ref<Record<number, AgentSkillDetail>>({})
-const detailLoading = ref(false)
 let catalogRequestSeq = 0
-let detailRequestSeq = 0
+let docRequestSeq = 0
 
 const skillDocVisible = ref(false)
 const skillDocLoading = ref(false)
@@ -434,20 +436,6 @@ const skillCatalogGroups = computed<SkillCatalogGroup[]>(() => {
     }
     if (!group.versions.some((item) => item.id === row.version.id)) {
       group.versions.push(row.version)
-    }
-  }
-  for (const detail of Object.values(detailCache.value)) {
-    if (!detail?.skill?.id) continue
-    let group = map.get(detail.skill.id)
-    if (!group) {
-      group = { skill: detail.skill, versions: [] }
-      map.set(detail.skill.id, group)
-    }
-    for (const ver of detail.versions || []) {
-      const isPinned = ver.id === config.value.skillVersionId
-      if ((ver.status === 'PUBLISHED' || isPinned) && !group.versions.some((item) => item.id === ver.id)) {
-        group.versions.push(ver)
-      }
     }
   }
   return [...map.values()]
@@ -557,30 +545,13 @@ const hasMissingContractInputs = computed(() => {
 
 const normalizedModelOptions = computed(() =>
   (props.modelOptions || [])
-    .map((item) => {
-      const rawId = String(item.id ?? '').trim()
-      const numericId = /^[1-9]\d{0,15}$/.test(rawId) ? Number(rawId) : NaN
-      return {
-        rawId,
-        numericId,
-        name: item.name,
-        modelName: item.modelName,
-      }
-    })
-    .filter((item) => Number.isSafeInteger(item.numericId) && item.numericId > 0),
+    .map(({ id, name, modelName }) => ({ id: typeof id === 'string' ? id.trim() : '', name, modelName }))
+    .filter((item) => item.id),
 )
 
-const selectedModelSelectValue = computed<number | undefined>(() => {
-  const raw = config.value.modelInstanceId
-  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) return raw
-  return undefined
-})
-
-const fallbackModelOption = computed<number | null>(() => {
-  const val = selectedModelSelectValue.value
-  if (!val) return null
-  if (normalizedModelOptions.value.some((item) => item.numericId === val)) return null
-  return val
+const fallbackModelOption = computed(() => {
+  const id = config.value.modelInstanceId
+  return id && !normalizedModelOptions.value.some((item) => item.id === id) ? id : undefined
 })
 
 const maxIterationsValue = computed(() => {
@@ -632,20 +603,16 @@ function buildSkillMeta(skill: AgentSkillSummary, version: AgentSkillVersion): S
   }
 }
 
-async function loadCatalog(force = false) {
-  if (catalogLoading.value && !force) return
+async function loadCatalog() {
   const seq = ++catalogRequestSeq
   catalogLoading.value = true
   catalogError.value = ''
   try {
     const res = await listBindableAgentSkillVersions({
-      ...(props.projectCode ? { agentProjectCode: props.projectCode } : {}),
+      ...(props.projectCode ? { agentProjectCode: props.projectCode } : props.workflowId ? { workflowId: props.workflowId } : {}),
     })
     if (seq !== catalogRequestSeq) return
     bindableRows.value = Array.isArray(res.data) ? res.data : []
-    if (selectedSkillId.value) {
-      void ensureSkillDetailLoaded(selectedSkillId.value)
-    }
   } catch (err: unknown) {
     if (seq !== catalogRequestSeq) return
     const message = (err as { message?: string })?.message || '加载已发布 Skill 目录失败'
@@ -653,27 +620,6 @@ async function loadCatalog(force = false) {
   } finally {
     if (seq === catalogRequestSeq) {
       catalogLoading.value = false
-    }
-  }
-}
-
-async function ensureSkillDetailLoaded(skillId: number) {
-  if (!skillId || skillId <= 0 || detailCache.value[skillId]) return
-  const seq = ++detailRequestSeq
-  detailLoading.value = true
-  try {
-    const res = await getAgentSkill(skillId)
-    if (res.data?.skill?.id) {
-      detailCache.value = {
-        ...detailCache.value,
-        [skillId]: res.data,
-      }
-    }
-  } catch {
-    // Bindable catalog already serves primary selection; detail enrichment is best-effort.
-  } finally {
-    if (seq === detailRequestSeq) {
-      detailLoading.value = false
     }
   }
 }
@@ -726,10 +672,6 @@ function applySelectedSkillVersion(skill: AgentSkillSummary, version: AgentSkill
     props.data.label = skill.displayName || skill.name
   }
 
-  skillDocVisible.value = false
-  skillDocContent.value = ''
-  skillDocLoadedKey = ''
-  void ensureSkillDetailLoaded(skill.id)
   syncValidationState()
 }
 
@@ -737,19 +679,9 @@ function handleSkillChange(nextSkillIdRaw: number | string | null | undefined) {
   const nextSkillId = Number(nextSkillIdRaw)
   if (!Number.isSafeInteger(nextSkillId) || nextSkillId <= 0) return
   const group = skillCatalogGroups.value.find((item) => item.skill.id === nextSkillId)
-  if (!group) {
-    write({ skillId: nextSkillId, skillVersionId: 0, scriptPath: '' }, null)
-    void ensureSkillDetailLoaded(nextSkillId)
-    syncValidationState()
-    return
-  }
+  if (!group) return
   const preferred = pickPreferredVersion(group.skill, group.versions)
-  if (!preferred) {
-    write({ skillId: nextSkillId, skillVersionId: 0, scriptPath: '' }, null)
-    void ensureSkillDetailLoaded(nextSkillId)
-    syncValidationState()
-    return
-  }
+  if (!preferred) return
   applySelectedSkillVersion(group.skill, preferred)
 }
 
@@ -760,10 +692,7 @@ function handleVersionChange(nextVersionIdRaw: number | string | null | undefine
   const version = group?.versions.find((item) => item.id === nextVersionId)
   if (group && version) {
     applySelectedSkillVersion(group.skill, version)
-    return
   }
-  write({ skillVersionId: nextVersionId })
-  syncValidationState()
 }
 
 function handleModeChange(nextRaw: string | number) {
@@ -805,15 +734,8 @@ function handleModelSelectVisible(visible: boolean) {
   }
 }
 
-function handleModelChange(val: number | string | null | undefined) {
-  if (val === null || val === undefined || val === '') {
-    write({ modelInstanceId: undefined })
-    return
-  }
-  const num = Number(val)
-  if (Number.isSafeInteger(num) && num > 0) {
-    write({ modelInstanceId: num })
-  }
+function handleModelChange(val: string | null | undefined) {
+  write({ modelInstanceId: val?.trim() || undefined })
 }
 
 function handleMaxIterationsChange(val: number | null | undefined) {
@@ -833,16 +755,19 @@ async function toggleSkillDocPreview() {
   if (!sId || !vId) return
   const cacheKey = `${sId}:${vId}`
   if (skillDocLoadedKey === cacheKey && skillDocContent.value) return
+  const seq = ++docRequestSeq
   skillDocLoading.value = true
   skillDocError.value = ''
   try {
     const res = await getAgentSkillFilePreview(sId, vId, 'SKILL.md')
+    if (seq !== docRequestSeq) return
     skillDocContent.value = res.data?.content || ''
     skillDocLoadedKey = cacheKey
   } catch (err: unknown) {
+    if (seq !== docRequestSeq) return
     skillDocError.value = (err as { message?: string })?.message || '读取 SKILL.md 失败'
   } finally {
-    skillDocLoading.value = false
+    if (seq === docRequestSeq) skillDocLoading.value = false
   }
 }
 
@@ -949,18 +874,28 @@ watch(
   { immediate: true },
 )
 
+function resetSkillDoc() {
+  docRequestSeq++
+  skillDocVisible.value = false
+  skillDocLoading.value = false
+  skillDocLoadedKey = ''
+  skillDocContent.value = ''
+  skillDocError.value = ''
+}
+
+watch([() => props.nodeId, () => props.data, selectedSkillId, selectedVersionId], resetSkillDoc, { flush: 'sync' })
 watch(
-  () => props.projectCode,
+  [() => props.projectCode, () => props.workflowId, () => props.requestScopeKey],
   () => {
+    resetSkillDoc()
+    bindableRows.value = []
     void loadCatalog()
   },
+  { immediate: true, flush: 'sync' },
 )
-
-onMounted(() => {
-  void loadCatalog()
-  if (sandboxExecutionNeeded.value && !sandboxOpts.options.value && !sandboxOpts.loading.value) {
-    void sandboxOpts.reload()
-  }
+onBeforeUnmount(() => {
+  catalogRequestSeq++
+  docRequestSeq++
 })
 </script>
 

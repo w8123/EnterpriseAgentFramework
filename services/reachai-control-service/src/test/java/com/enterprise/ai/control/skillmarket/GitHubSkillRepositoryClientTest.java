@@ -2,7 +2,6 @@ package com.enterprise.ai.control.skillmarket;
 
 import com.enterprise.ai.control.agentskill.AgentSkillException;
 import com.enterprise.ai.control.agentskill.AgentSkillPackageInspector;
-import com.enterprise.ai.control.skillmarket.GitHubSkillRepositoryClient.ProbeArtifact;
 import com.enterprise.ai.control.skillmarket.SkillMarketContracts.ProbeRequest;
 import com.enterprise.ai.control.skillmarket.SkillMarketHttpTransport.HttpPayload;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -63,15 +62,15 @@ class GitHubSkillRepositoryClientTest {
                     bundle);
         });
 
-        ProbeArtifact probe = client.probe(new ProbeRequest(
+        var probe = client.probe(new ProbeRequest(
                 "https://github.com/vercel-labs/agent-skills", "SKILLS_SH",
                 "vercel-labs/agent-skills/demo", "demo"));
 
-        assertEquals(COMMIT, probe.result().repository().commitSha());
-        assertEquals("MIT", probe.result().repository().license());
-        assertEquals(1, probe.result().candidateCount());
-        assertTrue(probe.result().suggestedSourceRoot().endsWith("/skills/demo"));
-        assertEquals("demo", probe.result().candidates().get(0).name());
+        assertEquals(COMMIT, probe.repository().commitSha());
+        assertEquals("MIT", probe.repository().license());
+        assertEquals(1, probe.candidateCount());
+        assertTrue(probe.suggestedSourceRoot().endsWith("/skills/demo"));
+        assertEquals("demo", probe.candidates().get(0).name());
     }
 
     @Test

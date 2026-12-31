@@ -53,7 +53,7 @@ final class SupervisorExecutionPhases {
         synchronized (monitor) {
             for (Map<String, Object> step : new ArrayList<>(phases.values())) {
                 Object state = step.get("state");
-                if (!"started".equals(state) && !"waiting".equals(state) && !"active".equals(state)) continue;
+                if (!"started".equals(state) && !"waiting".equals(state)) continue;
                 String stepId = String.valueOf(step.get("stepId"));
                 String name = String.valueOf(step.getOrDefault("name", "supervisor"));
                 String source = String.valueOf(step.getOrDefault("source", "runtime_lifecycle"));

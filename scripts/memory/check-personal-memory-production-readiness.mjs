@@ -1,14 +1,10 @@
 #!/usr/bin/env node
 
-import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { MYSQL_BASELINE, repositoryMigrationChecksums } from '../database/migration-evidence.mjs'
 import { issueCollector, nonEmpty, recent, requireEvidence, timestamp } from '../evaluation/evidence.mjs'
-
-export const REQUIRED_MIGRATIONS = [
-  'sql/upgrade-20261019-consolidated.sql',
-]
 
 export const REQUIRED_ERASURE_DOMAINS = [
   'CONTROL_PERSONAL_MEMORY',
@@ -64,21 +60,22 @@ export function evaluateProductionEvidence(evidence, {
   }
 
   const migrations = Array.isArray(evidence?.migrations) ? evidence.migrations : []
-  for (const script of REQUIRED_MIGRATIONS) {
-    const migration = migrations.find(item => item?.script === script)
+  // This gate verifies MySQL transport and encryption evidence below.
+  const current = migrations.filter(item => item?.script === MYSQL_BASELINE
+    && Object.hasOwn(expectedMigrationChecksums, MYSQL_BASELINE))
+  if (migrations.length !== 1 || current.length !== 1) {
+    collector.add('MIGRATION_EVIDENCE_MISSING', 'migrations', 'expected only the current MySQL initialization file')
+  }
+  for (const migration of current) {
+    const script = migration.script
     const migrationPath = `migrations[${script}]`
-    if (!migration) {
-      collector.add('MIGRATION_EVIDENCE_MISSING', migrationPath, 'required migration evidence is missing')
-      continue
-    }
     if (migration.status !== 'PASSED') {
       collector.add('MIGRATION_NOT_PASSED', `${migrationPath}.status`, 'migration status must be PASSED')
     }
-    if (!/^[a-f0-9]{64}$/i.test(String(migration.checksumSha256 || ''))) {
+    if (typeof migration.checksumSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(migration.checksumSha256)) {
       collector.add('MIGRATION_CHECKSUM_INVALID', `${migrationPath}.checksumSha256`,
         'migration checksum must be a SHA-256 hex digest')
-    } else if (expectedMigrationChecksums[script]
-        && migration.checksumSha256.toLowerCase() !== expectedMigrationChecksums[script].toLowerCase()) {
+    } else if (migration.checksumSha256.toLowerCase() !== expectedMigrationChecksums[script].toLowerCase()) {
       collector.add('MIGRATION_CHECKSUM_MISMATCH', `${migrationPath}.checksumSha256`,
         'executed migration does not match the current repository file')
     }
@@ -424,14 +421,6 @@ export function evaluateProductionEvidence(evidence, {
     issueCount: collector.issues.length,
     issues: collector.issues,
   }
-}
-
-export async function repositoryMigrationChecksums(repoRoot = process.cwd()) {
-  const entries = await Promise.all(REQUIRED_MIGRATIONS.map(async script => {
-    const bytes = await readFile(path.resolve(repoRoot, script))
-    return [script, createHash('sha256').update(bytes).digest('hex')]
-  }))
-  return Object.fromEntries(entries)
 }
 
 function argument(name) {

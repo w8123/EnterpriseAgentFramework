@@ -1,0 +1,9 @@
+[
+  {"name":"one empty list","results":[[]],"expected":"MISS"},
+  {"name":"one empty envelope","results":[{"hits":[],"empty":true}],"expected":"MISS"},
+  {"name":"both empty lists","results":[[],[]],"expected":"MISS"},
+  {"name":"both empty envelopes","results":[{"hits":[],"empty":true},{"hits":[]}],"expected":"MISS"},
+  {"name":"empty mixed shapes","results":[[],{"empty":true}],"expected":"MISS"},
+  {"name":"only second has hits","results":[{"hits":[]},{"hits":[{"text":"evidence"}]}],"expected":"HIT"},
+  {"name":"only first has hits","results":[[{"text":"evidence"}],{"empty":true}],"expected":"HIT"}
+]

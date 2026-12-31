@@ -1,8 +1,11 @@
 package com.enterprise.ai.runtime.automation;
 
+import com.enterprise.ai.agent.graph.AgentGraphNodeType;
+import com.enterprise.ai.agent.graph.BusinessReadBinding;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.agent.graph.GraphSpecUserInputContract;
 import com.enterprise.ai.runtime.agent.RuntimeAgentPublishedConfigQuery;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionQuery;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -54,6 +57,10 @@ final class RuntimeAutomationTargetValidator {
             };
         }
         verifyProject(target.projectId(), target.projectCode(), requestedProjectId, requestedProjectCode);
+        if (target.publishedAt() == null) {
+            throw RuntimeAutomationException.badRequest(
+                    "AUTOMATION_AGENT_VERSION_INVALID", "Agent version is missing its publication time");
+        }
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("type", "AGENT");
         snapshot.put("id", target.agentId());
@@ -63,14 +70,32 @@ final class RuntimeAutomationTargetValidator {
         snapshot.put("versionNo", target.versionNo());
         snapshot.put("runtimeType", target.runtimeType());
         snapshot.put("publishedAt", target.publishedAt());
+        snapshot.put("employeeOnly", target.employeeOnly());
+        snapshot.put("hasInteraction", target.interactive());
+        snapshot.put("configDigest", target.configDigest());
+        var dependencies = new java.util.ArrayList<String>();
+        var budget = new int[]{64};
+        for (var ref : target.workflows()) {
+            var child = validateWorkflow(ref.id(), ref.versionId(), requestedProjectId, requestedProjectCode, 1, budget);
+            inherit(snapshot, child, dependencies);
+        }
+        snapshot.put("dependencies", dependencies);
         return new TargetSnapshot("AGENT", target.agentId(), target.versionId(),
-                target.projectId(), target.projectCode(), immutableSnapshot(snapshot), json.fingerprint(snapshot));
+                target.projectId(), target.projectCode(), Collections.unmodifiableMap(snapshot), fingerprint(snapshot));
     }
 
     private TargetSnapshot validateWorkflow(String id,
                                             Long versionId,
                                             Long requestedProjectId,
                                             String requestedProjectCode) {
+        return validateWorkflow(id, versionId, requestedProjectId, requestedProjectCode, 0, new int[]{64});
+    }
+
+    private TargetSnapshot validateWorkflow(String id, Long versionId, Long projectId, String projectCode,
+                                              int depth, int[] budget) {
+        if (depth > 12 || --budget[0] < 0 || !StringUtils.hasText(id) || versionId == null) {
+            throw RuntimeAutomationException.badRequest("AUTOMATION_DEPENDENCY_INVALID", "无法核实全部固定子流程，请检查引用深度和版本");
+        }
         RuntimeWorkflowExecutionQuery.Target target;
         try {
             target = workflowTargets.resolveOne(id, versionId);
@@ -84,7 +109,11 @@ final class RuntimeAutomationTargetValidator {
         }
         var workflow = target.workflow();
         var version = target.version();
-        verifyProject(workflow.getProjectId(), workflow.getProjectCode(), requestedProjectId, requestedProjectCode);
+        verifyProject(workflow.getProjectId(), workflow.getProjectCode(), projectId, projectCode);
+        if (version.getPublishedAt() == null) {
+            throw RuntimeAutomationException.badRequest(
+                    "AUTOMATION_WORKFLOW_VERSION_INVALID", "Workflow version is missing its publication time");
+        }
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("type", "WORKFLOW");
         snapshot.put("id", workflow.getId());
@@ -94,7 +123,11 @@ final class RuntimeAutomationTargetValidator {
         snapshot.put("version", version.getVersion());
         snapshot.put("executionEngine", workflow.getExecutionEngine());
         snapshot.put("publishedAt", version.getPublishedAt());
-        if (StringUtils.hasText(version.getGraphSpecSnapshotJson())) {
+        snapshot.put("configDigest", json.fingerprint(java.util.Arrays.asList(
+                version.getGraphSpecSnapshotJson(), version.getSnapshotJson())));
+        if (!StringUtils.hasText(version.getGraphSpecSnapshotJson())) {
+            throw RuntimeAutomationException.badRequest("AUTOMATION_WORKFLOW_SNAPSHOT_INVALID", "发布版缺少工作流快照");
+        } else {
             try {
                 GraphSpec graph = json.mapper().readValue(version.getGraphSpecSnapshotJson(), GraphSpec.class);
                 var nodes = graph.getNodes() == null ? java.util.List.<GraphSpec.Node>of() : graph.getNodes();
@@ -118,31 +151,85 @@ final class RuntimeAutomationTargetValidator {
                     snapshot.put("requiredFields", required.stream().filter(properties::containsKey)
                             .filter(key -> !defaulted.contains(key)).toList());
                 }
-                snapshot.put("fileOutput", nodes.stream().anyMatch(n -> n != null && "FILE_OUTPUT".equals(n.getType())));
-                snapshot.put("hasInteraction", nodes.stream().anyMatch(n -> n != null && "INTERACTION".equals(n.getType())));
+                snapshot.put("fileOutput", nodes.stream().anyMatch(n -> n != null && "FILE_OUTPUT".equals(AgentGraphNodeType.normalize(n.getType()))));
+                snapshot.put("hasInteraction", nodes.stream().anyMatch(this::needsPerson));
+                var dependencies = new java.util.ArrayList<String>();
+                for (var node : nodes) {
+                    if (node == null || !"SUB_WORKFLOW".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+                    var config = node.getConfig() == null ? Map.<String, Object>of() : node.getConfig();
+
+                    String childId = Objects.toString(config.get("workflowId"), null);
+                    Long childVersion;
+                    try {
+                        childVersion = Long.valueOf(String.valueOf(config.get("versionId")));
+                    } catch (NumberFormatException invalid) {
+                        throw RuntimeAutomationException.badRequest("AUTOMATION_DEPENDENCY_INVALID", "子流程未固定发布版");
+                    }
+                    inherit(snapshot, validateWorkflow(childId, childVersion, workflow.getProjectId(),
+                            workflow.getProjectCode(), depth + 1, budget), dependencies);
+                }
+                snapshot.put("dependencies", dependencies);
             } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
                 throw RuntimeAutomationException.badRequest("AUTOMATION_WORKFLOW_SNAPSHOT_INVALID", "无法解析发布版输入契约");
             }
         }
         return new TargetSnapshot("WORKFLOW", workflow.getId(), version.getId(),
-                workflow.getProjectId(), workflow.getProjectCode(), immutableSnapshot(snapshot), json.fingerprint(snapshot));
+                workflow.getProjectId(), workflow.getProjectCode(), Collections.unmodifiableMap(snapshot), fingerprint(snapshot));
     }
 
-    private Map<String, Object> immutableSnapshot(Map<String, Object> snapshot) {
-        // Published timestamps may be null in legacy development data; keep the evidence key without Map.copyOf's NPE.
-        return Collections.unmodifiableMap(new LinkedHashMap<>(snapshot));
+    private boolean needsPerson(GraphSpec.Node node) {
+        if (node == null || BusinessReadBinding.present(node)) return true;
+        String type = AgentGraphNodeType.normalize(node.getType());
+        return "HUMAN_APPROVAL".equals(type) || "PAGE_ACTION".equals(type)
+                || ("INTERACTION".equals(type) &&
+                WorkflowInteractionType.resolve(node.configOrEmpty()).blocking());
+    }
+
+    static void requireStored(RuntimeAutomationEntity plan, RuntimeAutomationVersionEntity version,
+                              TargetSnapshot target, RuntimeAutomationJsonSupport json) {
+        if (target == null || !Objects.equals(plan.getId(), version.getAutomationId())
+                || !Objects.equals(plan.getProjectId(), target.projectId())
+                || !Objects.equals(plan.getProjectCode(), target.projectCode())
+                || !Objects.equals(target.fingerprint(), json.readMap(version.getTargetSnapshotJson()).get("fingerprintSha256"))) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_TARGET_CHANGED", "原固定版本或依赖已变化，请重新核对并启用");
+        }
+        requireUnattended(target.metadata(), Boolean.TRUE.equals(version.getRequireEmployee()));
+    }
+
+    static void requireUnattended(Map<String, Object> metadata, boolean employee) {
+        if (Boolean.TRUE.equals(metadata.get("hasInteraction"))) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_INTERACTION_REQUIRED",
+                    "目标或依赖需要交互、审批、页面或个人入口，无法无人值守运行");
+        }
+        if (!employee && (Boolean.TRUE.equals(metadata.get("fileOutput")) || Boolean.TRUE.equals(metadata.get("employeeOnly")))) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_EMPLOYEE_REQUIRED", "此目标需要明确选择员工委托");
+        }
+    }
+
+    private void inherit(Map<String, Object> parent, TargetSnapshot child, java.util.List<String> dependencies) {
+        for (var flag : java.util.List.of("hasInteraction", "employeeOnly", "fileOutput")) {
+            if (Boolean.TRUE.equals(child.metadata().get(flag))) parent.put(flag, true);
+        }
+        dependencies.add(child.fingerprint());
+    }
+
+    private String fingerprint(Map<String, Object> metadata) {
+        var stable = new LinkedHashMap<>(metadata);
+        stable.remove("name");
+        stable.remove("keySlug");
+        return json.fingerprint(stable);
     }
 
     private void verifyProject(Long actualId,
                                String actualCode,
                                Long requestedId,
                                String requestedCode) {
-        if (requestedId != null && actualId != null && !Objects.equals(requestedId, actualId)) {
+        if (actualId == null || !StringUtils.hasText(actualCode) || (requestedId != null && !Objects.equals(requestedId, actualId))) {
             throw RuntimeAutomationException.badRequest(
                     "AUTOMATION_PROJECT_MISMATCH", "target does not belong to the requested project");
         }
         if (StringUtils.hasText(requestedCode) && StringUtils.hasText(actualCode)
-                && !requestedCode.trim().equalsIgnoreCase(actualCode.trim())) {
+                && !requestedCode.trim().equals(actualCode.trim())) {
             throw RuntimeAutomationException.badRequest(
                     "AUTOMATION_PROJECT_MISMATCH", "target does not belong to the requested project");
         }

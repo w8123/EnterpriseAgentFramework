@@ -40,10 +40,15 @@ public class RuntimeEvalExperimentService {
     private final RuntimeAgentIdentityQuery agentIdentities;
     private final RuntimeEvalJsonSupport json;
 
-    public List<RuntimeEvalExperimentSummaryView> list(String tenantId, String targetId) {
-        String canonicalTargetId = canonicalAgentId(targetId);
+    public List<RuntimeEvalExperimentSummaryView> list(String tenantId, String targetId, String targetType) {
+        String type = StringUtils.hasText(targetType) ? targetType.trim().toUpperCase(java.util.Locale.ROOT) : null;
+        if (type != null && !"AGENT".equals(type) && !"WORKFLOW".equals(type)) {
+            throw new IllegalArgumentException("Unsupported evaluation target type");
+        }
+        String canonicalTargetId = "WORKFLOW".equals(type) ? targetId : canonicalAgentId(targetId);
         return experimentMapper.selectList(Wrappers.<RuntimeEvalExperimentEntity>lambdaQuery()
                         .eq(RuntimeEvalExperimentEntity::getTenantId, normalizedTenant(tenantId))
+                        .eq(type != null, RuntimeEvalExperimentEntity::getTargetType, type)
                         .eq(StringUtils.hasText(canonicalTargetId), RuntimeEvalExperimentEntity::getTargetId, canonicalTargetId)
                         .orderByDesc(RuntimeEvalExperimentEntity::getCreatedAt)
                         .orderByDesc(RuntimeEvalExperimentEntity::getId)
@@ -53,6 +58,7 @@ public class RuntimeEvalExperimentService {
 
     @Transactional
     public RuntimeEvalExperimentDetailView create(Map<String, Object> request) {
+        validateTargetFields(request);
         String tenantId = normalizedTenant(text(request, "tenantId"));
         String idempotencyKey = text(request, "idempotencyKey");
         if (StringUtils.hasText(idempotencyKey)) {
@@ -61,14 +67,14 @@ public class RuntimeEvalExperimentService {
                             .eq(RuntimeEvalExperimentEntity::getTenantId, tenantId)
                             .eq(RuntimeEvalExperimentEntity::getIdempotencyKey, idempotencyKey)
                             .last("LIMIT 1"));
-            if (existing != null) return get(existing.getId());
+            if (existing != null) return replay(existing, request);
         }
 
         String targetType = upper(defaultText(request, "targetType", "AGENT"));
         if (!"AGENT".equals(targetType) && !"WORKFLOW".equals(targetType)) {
             throw new IllegalArgumentException("Eval experiment targetType supports AGENT or WORKFLOW only");
         }
-        String requestedTargetId = requiredText(request, "targetId", "agentId", "workflowId");
+        String requestedTargetId = requiredText(request, "targetId");
         RuntimeEvalDatasetVersionEntity datasetVersion = resolveDatasetVersion(request);
         RuntimeEvalDatasetEntity dataset = datasetMapper.selectById(datasetVersion.getDatasetId());
         if (dataset == null
@@ -123,7 +129,20 @@ public class RuntimeEvalExperimentService {
         experiment.setCompletedTaskCount(0);
         experiment.setFailedTaskCount(0);
         experiment.setGateStatus("PENDING");
-        experiment.setGateConfigJson(json.canonicalJson(gateConfig(request)));
+        Map<String,Object> gate = gateConfig(request);
+        if (request.containsKey("workflowDraftRevision")) {
+            if (!"WORKFLOW".equals(targetType) || !Objects.equals(request.get("projectCode"), resolvedProjectCode)
+                    || !(request.get("workflowDraftRevision") instanceof String revision) || revision.isBlank()) {
+                throw new IllegalArgumentException("流程改进评测必须指定项目、工作流和草稿修订");
+            }
+            bindDraftReview(gate, revision, variants, datasetItems, suite);
+            if (gate.get("rehearsalScenarios") instanceof List<?> scenarios && taskCount * scenarios.size() > MAX_TASKS) {
+                throw new IllegalArgumentException("审批演练场景过多，请减少样本或重复次数");
+            }
+        } else {
+            RuntimeEvalRehearsalPlan.requireOrdinary(json, datasetItems);
+        }
+        experiment.setGateConfigJson(json.canonicalJson(gate));
         experiment.setSummaryJson(json.canonicalJson(Map.of()));
         experiment.setCreatedBy(actor);
         LocalDateTime now = LocalDateTime.now();
@@ -139,7 +158,7 @@ public class RuntimeEvalExperimentService {
                             .eq(RuntimeEvalExperimentEntity::getIdempotencyKey, idempotencyKey)
                             .last("LIMIT 1"));
             if (winner == null) throw duplicate;
-            return get(winner.getId());
+            return replay(winner, request);
         }
 
         for (PreparedVariant prepared : variants) {
@@ -186,6 +205,23 @@ public class RuntimeEvalExperimentService {
             }
         }
         return get(experiment.getId());
+    }
+
+    private RuntimeEvalExperimentDetailView replay(RuntimeEvalExperimentEntity existing, Map<String,Object> request) {
+        String type = upper(defaultText(request, "targetType", "AGENT"));
+        String id = requiredText(request, "targetId");
+        String project = text(request, "projectCode");
+        var gate = json.readMap(existing.getGateConfigJson());
+        if (!type.equals(existing.getTargetType()) || !id.equals(existing.getTargetId())
+                || StringUtils.hasText(project) && !project.equals(existing.getProjectCode())
+                || !Objects.equals(request.get("workflowDraftRevision"), gate.get("workflowDraftRevision"))
+                || gate.containsKey("workflowDraftRevision") && (!"WORKFLOW".equals(type)
+                    || !Objects.equals(existing.getDatasetVersionId(), optionalLong(request.get("datasetVersionId")))
+                    || !Objects.equals(optionalLong(gate.get("reviewBaseline")),
+                        optionalLong(request.get("baselineWorkflowVersionId"))))) {
+            throw new IllegalArgumentException("评测请求已变化，请刷新后重新核对");
+        }
+        return get(existing.getId());
     }
 
     public RuntimeEvalExperimentDetailView get(Long experimentId) {
@@ -298,7 +334,16 @@ public class RuntimeEvalExperimentService {
             variantMapper.updateById(variant);
         }
 
-        Map<String, Object> gate = evaluateGate(variants, metrics, json.readMap(experiment.getGateConfigJson()));
+        var config = json.readMap(experiment.getGateConfigJson());
+        Map<String, Object> gate = evaluateGate(variants, metrics, config);
+        if (config.containsKey("rehearsalVersion")) {
+            boolean covered = RuntimeEvalRehearsalPlan.covered(json, config, experiment.getTaskCount(), variants, items);
+            gate.put("rehearsalCovered", covered);
+            if (!covered) {
+                gate.put("status", "FAILED");
+                gate.put("reason", "审批演练未完整覆盖，或草稿的入参、回执、拒绝或故障处理不符合预期");
+            }
+        }
         boolean cancellation = "CANCEL_REQUESTED".equals(experiment.getStatus()) || cancelled > 0;
         if (dead > 0) {
             gate.put("status", "NOT_EVALUATED");
@@ -355,17 +400,19 @@ public class RuntimeEvalExperimentService {
         List<Map<String, Object>> requested = json.mapList(request == null ? null : request.get("variants"));
         // A scheduled or standalone check of one target's current config/version: one baseline, nothing to compare against.
         boolean single = booleanValue(request == null ? null : request.get("singleVariant"), false);
-        Long defaultBaselineVersion = optionalLong(firstValue(request, "baselineWorkflowVersionId", "baselineConfigVersionId"));
-        Long defaultCandidateVersion = optionalLong(firstValue(request, "candidateWorkflowVersionId", "candidateConfigVersionId", "workflowVersionId", "configVersionId"));
+        boolean workflowTarget = "WORKFLOW".equals(targetType);
+        String versionField = workflowTarget ? "workflowVersionId" : "configVersionId";
+        Long defaultBaselineVersion = optionalLong(request.get(workflowTarget ? "baselineWorkflowVersionId" : "baselineConfigVersionId"));
+        Long defaultCandidateVersion = optionalLong(request.get(workflowTarget ? "candidateWorkflowVersionId" : "candidateConfigVersionId"));
         if (single) {
             requested = List.of(json.ordered("key", "current", "displayName", "当前版本", "role", "BASELINE",
-                    "configVersionId", defaultBaselineVersion));
+                    versionField, defaultBaselineVersion));
         } else if (requested.isEmpty()) {
             requested = List.of(
                     json.ordered("key", "baseline", "displayName", "Baseline", "role", "BASELINE",
-                            "configVersionId", defaultBaselineVersion),
+                            versionField, defaultBaselineVersion),
                     json.ordered("key", "candidate", "displayName", "Candidate", "role", "CANDIDATE",
-                            "configVersionId", defaultCandidateVersion));
+                            versionField, defaultCandidateVersion));
         }
         if ((!single && requested.size() < 2) || requested.size() > MAX_VARIANTS) {
             throw new IllegalArgumentException("Eval experiment requires 2 to " + MAX_VARIANTS + " variants");
@@ -375,7 +422,10 @@ public class RuntimeEvalExperimentService {
         List<PreparedVariant> result = new ArrayList<>();
         String resolvedTargetId = null;
         for (Map<String, Object> value : requested) {
-            String key = requiredText(value, "key", "variantKey");
+            if (value.containsKey("variantKey") || value.containsKey(workflowTarget ? "configVersionId" : "workflowVersionId")) {
+                throw new IllegalArgumentException("Eval variant must use key and " + versionField);
+            }
+            String key = requiredText(value, "key");
             if (!key.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,47}")) {
                 throw new IllegalArgumentException("Eval variant key is invalid: " + key);
             }
@@ -387,13 +437,15 @@ public class RuntimeEvalExperimentService {
                 throw new IllegalArgumentException("Eval variant role is invalid: " + role);
             }
             if ("BASELINE".equals(role)) baselineCount++;
-            Long versionId = optionalLong(firstValue(value, "workflowVersionId", "configVersionId"));
+            Long versionId = optionalLong(value.get(versionField));
             RuntimeEvalTargetSnapshotEntity snapshot;
             String currentTargetId;
             String currentProjectCode;
             if ("WORKFLOW".equals(targetType)) {
                 RuntimeEvalTargetSnapshotService.CapturedWorkflowTarget target =
-                        targetSnapshotService.captureWorkflow(targetId, versionId, tenantId, actor);
+                        request.get("workflowDraftRevision") instanceof String revision
+                                ? targetSnapshotService.captureWorkflow(targetId, versionId, tenantId, actor, revision)
+                                : targetSnapshotService.captureWorkflow(targetId, versionId, tenantId, actor);
                 snapshot = target.snapshot();
                 currentTargetId = target.workflowId();
                 currentProjectCode = target.projectCode();
@@ -428,6 +480,43 @@ public class RuntimeEvalExperimentService {
         return List.copyOf(result);
     }
 
+    private void bindDraftReview(Map<String,Object> gate, String revision, List<PreparedVariant> variants,
+                                 List<RuntimeEvalDatasetItemEntity> items, RuntimeEvalEvaluatorSuiteVersionEntity suite) {
+        var draft = variants.stream().filter(v -> "workflow-draft".equals(v.snapshot().getTargetVersionRef())).toList();
+        if (draft.size() != 1 || variants.size() > 2 || variants.size() == 2 && !"CANDIDATE".equals(draft.get(0).role())) {
+            throw new IllegalArgumentException("改进评测需选定当前草稿和对应的已发布基线，新流程仅测草稿");
+        }
+        var stored = json.readMap(draft.get(0).snapshot().getSnapshotJson());
+        if (!revision.equals(json.map(stored.get("version")).get("draftRevision"))) {
+            throw new IllegalArgumentException("待评测草稿已修改，请重新核对当前修订");
+        }
+        RuntimeEvalWorkflowReview.requireBusinessAssertions(
+                items.stream().map(item -> json.readMap(item.getExpectedJson())).toList(),
+                json.mapList(json.readMap(suite.getConfigJson()).get("evaluators")));
+        long baseline = variants.size() == 1 ? 0 : variants.stream().filter(v -> "BASELINE".equals(v.role()))
+                .findFirst().orElseThrow().snapshot().getAgentConfigVersionId();
+        gate.put("workflowDraftRevision", revision);
+        gate.put("reviewBaseline", baseline);
+        gate.put("reviewVariantKey", draft.get(0).key());
+        gate.put("reviewGraphDigest", RuntimeEvalRehearsalPlan.digest(json, stored.get("graphSpec"),
+                json.map(stored.get("reviewContracts"))));
+        var rehearsal = RuntimeEvalRehearsalPlan.fromSnapshot(json, stored);
+        for (var variant : variants) {
+            if (variant == draft.get(0)) continue;
+            var source = RuntimeEvalRehearsalPlan.fromSnapshot(json, json.readMap(variant.snapshot().getSnapshotJson()));
+            if (rehearsal != null) rehearsal.requireCompatible(source);
+            else if (source != null) throw new IllegalArgumentException("改进草稿不能跳过原有的人工审批");
+        }
+        if (rehearsal == null) {
+            RuntimeEvalRehearsalPlan.requireOrdinary(json, items);
+        } else {
+            RuntimeEvalRehearsalPlan.requireLocalSuite(json, json.readMap(suite.getConfigJson()));
+            items.forEach(item -> rehearsal.example(json, item));
+            gate.put("rehearsalVersion", RuntimeEvalRehearsalPlan.VERSION);
+            gate.put("rehearsalScenarios", rehearsal.scenarioKeys());
+        }
+    }
+
     private Map<String, Object> gateConfig(Map<String, Object> request) {
         Map<String, Object> supplied = json.map(request == null ? null : request.get("gateConfig"));
         return json.ordered(
@@ -456,7 +545,9 @@ public class RuntimeEvalExperimentService {
             double latencyRatio = base.p95LatencyMs() <= 0 ? 0
                     : (double) candidate.p95LatencyMs() / base.p95LatencyMs() - 1;
             boolean scorePass = candidate.averageScore() >= minimum && scoreDelta >= -maxRegression;
-            boolean latencyPass = latencyRatio <= maxLatencyRatio;
+            // In-memory scenarios do not measure business latency.
+            boolean simulated = RuntimeEvalRehearsalPlan.VERSION.equals(config.get("rehearsalVersion"));
+            boolean latencyPass = simulated || latencyRatio <= maxLatencyRatio;
             boolean failurePass = !noNewFailures || candidate.failedExecutions() <= base.failedExecutions();
             boolean candidatePass = scorePass && latencyPass && failurePass;
             passed &= candidatePass;
@@ -465,12 +556,19 @@ public class RuntimeEvalExperimentService {
                     "variantKey", variant.getVariantKey(),
                     "passed", candidatePass,
                     "scoreDelta", scoreDelta,
-                    "p95LatencyRegressionRatio", latencyRatio,
+                    "p95LatencyRegressionRatio", simulated ? null : latencyRatio,
                     "failedExecutionDelta", candidate.failedExecutions() - base.failedExecutions(),
-                    "checks", json.ordered("score", scorePass, "latency", latencyPass, "failures", failurePass)));
+                    "checks", json.ordered("score", scorePass, "latency", simulated ? null : latencyPass, "failures", failurePass)));
         }
         if (comparisons.isEmpty()) {
             passed = base.averageScore() >= minimum;
+        }
+        if (config.containsKey("workflowDraftRevision")) {
+            // An average cannot conceal one incorrect answer in the proposed draft.
+            var draft = variants.stream().filter(v -> Objects.equals(v.getVariantKey(), config.get("reviewVariantKey")))
+                    .findFirst().orElseThrow();
+            var actual = metrics.get(draft.getId());
+            passed &= actual.failedExecutions() == 0 && actual.passRate() == 1.0;
         }
         return json.ordered("status", passed ? "PASSED" : "FAILED", "config", config,
                 "baselineVariantId", baseline.getId(), "comparisons", comparisons);
@@ -554,18 +652,22 @@ public class RuntimeEvalExperimentService {
         return null;
     }
 
-    private String requiredText(Map<String, Object> values, String... fields) {
-        for (String field : fields) {
-            String value = text(values, field);
-            if (StringUtils.hasText(value)) return value;
+    private void validateTargetFields(Map<String, Object> request) {
+        if (request == null || request.containsKey("agentId") || request.containsKey("workflowId")
+                || request.containsKey("configVersionId") || request.containsKey("workflowVersionId")) {
+            throw new IllegalArgumentException("Eval experiment requires targetId and target-specific variant versions");
         }
-        throw new IllegalArgumentException("Eval experiment " + String.join("/", fields) + " is required");
+        boolean workflow = "WORKFLOW".equals(upper(defaultText(request, "targetType", "AGENT")));
+        if (request.containsKey(workflow ? "baselineConfigVersionId" : "baselineWorkflowVersionId")
+                || request.containsKey(workflow ? "candidateConfigVersionId" : "candidateWorkflowVersionId")) {
+            throw new IllegalArgumentException("Eval experiment version fields do not match the target type");
+        }
     }
 
-    private Object firstValue(Map<String, Object> values, String... fields) {
-        if (values == null) return null;
-        for (String field : fields) if (values.containsKey(field) && values.get(field) != null) return values.get(field);
-        return null;
+    private String requiredText(Map<String, Object> values, String field) {
+        String value = text(values, field);
+        if (!StringUtils.hasText(value)) throw new IllegalArgumentException("Eval experiment " + field + " is required");
+        return value;
     }
 
     private String text(Map<String, Object> values, String field) {

@@ -22,7 +22,7 @@ function fixture() {
     nodes: ref([]), graphLintErrors: computed(() => []), graphLintWarnings: computed(() => []),
     publishing: ref(false), releaseChecking: ref(false), releaseValidationReady: ref(true), publishDialogOpen: ref(true),
     releaseErrors: ref<WorkflowReleaseValidationItem[]>([]), releaseWarnings: ref<WorkflowReleaseValidationItem[]>([]),
-    publishForm: { version: 'v1', rolloutPercent: 100, note: '' },
+    publishForm: { version: 'v1', note: '' },
     validateWorkingCopy: vi.fn(async () => ({ valid: true, errors: [] })),
     saveStudio: vi.fn(async () => original), loadStudio,
   })

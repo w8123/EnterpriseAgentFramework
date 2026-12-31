@@ -8,9 +8,6 @@ import com.enterprise.ai.agent.registry.*;
 import com.enterprise.ai.agent.registry.RegistryContracts.*;
 import com.enterprise.ai.capability.config.CapabilityMybatisPlusConfiguration;
 import com.enterprise.ai.capability.registry.*;
-import com.enterprise.ai.capability.catalog.enrichment.*;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanModuleMapper;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,18 +45,13 @@ class BusinessMethodCatalogPersistenceTest {
         String baseline = Files.readString(Path.of("../../sql/initV2.sql"));
         for (String table : List.of("capability_scan_project", "capability_snapshot", "capability_diff_item",
                 "capability_source_state", "capability_business_method_asset", "capability_business_method_revision",
-                "capability_tool_definition", "capability_http_api_asset", "capability_http_api_source_binding",
-                "capability_scan_module", "capability_scan_project_tool", "capability_catalog_group_member")) {
+                "capability_tool_definition", "capability_http_api_asset", "capability_http_api_source_binding")) {
             var match = Pattern.compile("(?is)CREATE TABLE(?: IF NOT EXISTS)? `?" + table + "`?\\s*\\(.*?;").matcher(baseline);
             assertTrue(match.find(), "baseline missing " + table);
             jdbc.execute(match.group().replaceAll("(?is)\\) ENGINE=.*?;", ");")
                     .replaceAll("(?i)CHARACTER SET \\w+|COLLATE \\w+", "")
                     .replaceAll("(?i)(KEY\\s+)`([^`]+)`", "$1`" + table + "_$2`")
                     .replaceAll("(?i)\\bJSON\\b", "LONGTEXT"));
-            var additions = Pattern.compile("CALL add_col_if_absent\\('" + table + "',\\s*'([^']+)',\\s*'((?:''|[^'])*)'\\);", Pattern.DOTALL).matcher(baseline);
-            while (additions.find()) jdbc.execute("ALTER TABLE `" + table + "` ADD COLUMN IF NOT EXISTS `"
-                    + additions.group(1) + "` " + additions.group(2).replace("''", "'")
-                    .replaceAll("(?i)\\s+AFTER\\s+`[^`]+`", "").replaceAll("(?i)\\bJSON\\b", "LONGTEXT"));
         }
         var configuration = new MybatisConfiguration(); configuration.setMapUnderscoreToCamelCase(true);
         configuration.addInterceptor(new CapabilityMybatisPlusConfiguration().capabilityMybatisPlusInterceptor());
@@ -68,8 +60,7 @@ class BusinessMethodCatalogPersistenceTest {
                 CapabilitySyncReceiptMapper.class,
                 com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper.class,
                 com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetMapper.class,
-                com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper.class,
-                ScanModuleMapper.class, ScanProjectToolMapper.class, CatalogGroupMemberMapper.class)) configuration.addMapper(type);
+                com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper.class)) configuration.addMapper(type);
         var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(datasource); factory.setConfiguration(configuration);
         session = new SqlSessionTemplate(factory.getObject()); policy = new CapabilityChangePolicy(json);
         store = new BusinessMethodAssetStore(session.getMapper(BusinessMethodAssetMapper.class), session.getMapper(BusinessMethodRevisionMapper.class),
@@ -79,48 +70,6 @@ class BusinessMethodCatalogPersistenceTest {
         catalog = new BusinessMethodCatalogService(session.getMapper(BusinessMethodAssetMapper.class), store,
                 session.getMapper(ScanProjectMapper.class), lifecycle);
         project(7L, "orders"); project(8L, "other");
-    }
-
-    @Test void completeClassificationSelectsUnclassifiedOwnersBeforeH2CountsPagesAndOtherFilters() throws Exception {
-        seed(7L, "grouped", "A Query classified", true); seed(7L, "first", "B Query first", true);
-        seed(7L, "second", "C Query second", true); seed(7L, "disabled", "D Query disabled", false);
-        seed(8L, "foreign", "E Query foreign", true); seed(7L, "pending", "F Query pending", true);
-        jdbc.update("UPDATE capability_business_method_asset SET status='UNACCEPTED' WHERE method_code='pending'");
-        long grouped = catalog.find("orders:grouped").orElseThrow().asset().getId();
-        jdbc.update("INSERT INTO capability_scan_module(id,project_id,name,display_name) VALUES (4,7,'common','Orders')");
-        jdbc.update("INSERT INTO capability_scan_module(id,project_id,name,display_name) VALUES (5,7,'secondary','Reporting')");
-        jdbc.update("INSERT INTO capability_scan_project_tool(id,project_id,module_id,name,title,description,asset_type,source_qualified_name,parameters_json)"
-                + " VALUES (91,7,4,'grouped','Source','', 'BUSINESS_METHOD','orders:grouped','[]')");
-        jdbc.update("INSERT INTO capability_scan_project_tool(id,project_id,module_id,name,title,description,asset_type,source_qualified_name,parameters_json)"
-                + " VALUES (92,7,4,'dangling','Not a formal owner','', 'BUSINESS_METHOD','orders:missing','invalid json')");
-        jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES (7,4,'HTTP_API',?)", grouped);
-        jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES (7,4,'BUSINESS_METHOD',?)", grouped);
-        jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES (7,5,'BUSINESS_METHOD',?)", grouped);
-        var grouping = new CapabilityCatalogGroupingService(session.getMapper(ScanModuleMapper.class), session.getMapper(ScanProjectMapper.class),
-                session.getMapper(ScanProjectToolMapper.class), session.getMapper(CatalogGroupMemberMapper.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class), json);
-        var subjects = new CatalogSubjectResolver(session.getMapper(ScanProjectMapper.class), session.getMapper(ScanProjectToolMapper.class),
-                session.getMapper(BusinessMethodAssetMapper.class), store, session.getMapper(com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetMapper.class),
-                session.getMapper(com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper.class),
-                mock(com.enterprise.ai.capability.catalog.httpapi.HttpApiCatalogService.class), grouping, json);
-        var classification = new CatalogClassificationService(subjects, grouping, session.getMapper(CatalogGroupMemberMapper.class));
-        var selection = new CatalogGroupSelection(grouping, classification);
-        assertEquals(4, classification.index(7L, "BUSINESS_METHOD").memberships().size());
-        assertEquals(3, classification.index(7L, "BUSINESS_METHOD").ungroupedCount());
-        var controller = new BusinessMethodCatalogInternalController(catalog, selection);
-        var page = controller.list(2, 1, "Query", true, 7L, null, true).getBody();
-        assertNotNull(page); assertEquals(2, page.total()); assertEquals(1, page.records().size());
-        assertEquals("orders:second", page.records().get(0).qualifiedName());
-        assertEquals(3, controller.list(1, 20, "Query", null, 7L, null, true).getBody().total());
-        assertEquals(0, controller.list(1, 20, "classified", null, 7L, null, true).getBody().total());
-        assertEquals(1, controller.list(1, 20, "Query", null, 7L, 4L, false).getBody().total());
-        var classified = controller.list(1, 20, "classified", null, 7L, 4L, false).getBody();
-        assertNotNull(classified);
-        assertEquals(List.of("Orders", "Reporting"), classified.records().get(0).classifications().stream()
-                .map(CatalogClassificationService.Label::displayName).toList());
-        assertEquals(List.of(), page.records().get(0).classifications());
-        assertEquals(List.of(4L, 5L), controller.get("orders:grouped").getBody().classifications().stream()
-                .map(CatalogClassificationService.Label::id).toList());
     }
 
     @Test void ownerPagesCountFilterAndIsolateProjectsEvenWithFakeProjectionRows() throws Exception {
@@ -135,23 +84,18 @@ class BusinessMethodCatalogPersistenceTest {
         assertEquals(2L, catalog.page(1, 20, "取消订单", null, null).getTotal());
         assertEquals(1L, catalog.page(1, 20, "漂移", null, 7L).getTotal());
         assertTrue(catalog.find("orders:fake").isEmpty());
-        assertEquals(HttpStatus.NOT_FOUND, new BusinessMethodCatalogInternalController(catalog, mock(com.enterprise.ai.capability.catalog.enrichment.CatalogGroupSelection.class)).get("orders_fake").getStatusCode());
+        var batch = catalog.findByQualifiedNames(7L, "orders", List.of("orders:fake","orders:read","other:cancel"));
+        assertEquals(List.of("orders:read"), batch.stream().map(row -> row.asset().getQualifiedName()).toList());
+        assertEquals("READY", batch.get(0).sourceAvailability());
+        assertTrue(catalog.findByQualifiedNames(7L, "other", List.of("other:cancel")).isEmpty());
+        assertEquals(HttpStatus.NOT_FOUND, new BusinessMethodCatalogInternalController(catalog).get("orders_fake").getStatusCode());
         assertNotEquals(catalog.find("orders:cancel").orElseThrow().asset().getId(), catalog.find("other:cancel").orElseThrow().asset().getId());
-        var selectedIds = List.of(catalog.find("orders:read").orElseThrow().asset().getId(),
-                catalog.find("orders:drift").orElseThrow().asset().getId(),
-                catalog.find("other:cancel").orElseThrow().asset().getId());
-        var selectedPage = catalog.page(2, 1, null, true, 7L, selectedIds);
-        assertEquals(2L, selectedPage.getTotal(), "group identity selection must precede count and pagination");
-        assertEquals(List.of("drift"), selectedPage.getRecords().stream().map(v -> v.asset().getMethodCode()).toList());
-        assertEquals(0L, catalog.page(1, 20, null, null, 7L, List.of()).getTotal(), "empty membership must not return all assets");
     }
 
     @Test void removingAllProjectionsKeepsMethodFactsAndSourceDriftVisible() throws Exception {
         seed(7L, "read", "查询订单", true);
         jdbc.update("DELETE FROM capability_tool_definition");
-        var groups = mock(com.enterprise.ai.capability.catalog.enrichment.CatalogGroupSelection.class);
-        when(groups.labels(anyLong(), eq("BUSINESS_METHOD"), anyList())).thenReturn(Map.of());
-        var detail = new BusinessMethodCatalogInternalController(catalog, groups).get("orders_read").getBody();
+        var detail = new BusinessMethodCatalogInternalController(catalog).get("orders_read").getBody();
         assertNotNull(detail); assertEquals("查询订单", detail.title()); assertEquals("orders:read", detail.qualifiedName());
         assertEquals("/sdk/read", detail.endpointPath()); assertEquals("READY", detail.sourceAvailability());
         jdbc.update("UPDATE capability_source_state SET source_contract_hash=?", "b".repeat(64));
@@ -188,7 +132,7 @@ class BusinessMethodCatalogPersistenceTest {
         assertTrue(page.getRecords().stream().allMatch(method -> "READY".equals(method.sourceAvailability())));
         verify(revisionMapper, times(1)).selectBatchIds(any());
         verify(snapshotMapper, times(1)).selectBatchIds(any());
-        verify(decisionMapper, times(1)).selectBatchIds(any());
+        verify(decisionMapper, times(1)).selectList(any());
         verify(projectMapper, times(1)).selectBatchIds(any());
         verify(sourceMapper, times(1)).selectList(any());
         verify(revisionMapper, never()).selectById(any());
@@ -198,7 +142,7 @@ class BusinessMethodCatalogPersistenceTest {
 
         clearInvocations(revisionMapper, snapshotMapper, decisionMapper);
         assertEquals("READY", batchCatalog.find("orders:read_0").orElseThrow().sourceAvailability());
-        verify(revisionMapper).selectBatchIds(any()); verify(snapshotMapper).selectBatchIds(any()); verify(decisionMapper).selectBatchIds(any());
+        verify(revisionMapper).selectBatchIds(any()); verify(snapshotMapper).selectBatchIds(any()); verify(decisionMapper).selectList(any());
         verify(revisionMapper, never()).selectById(any());
 
         jdbc.update("UPDATE capability_diff_item SET project_code='other' WHERE id=(SELECT MIN(id) FROM capability_diff_item)");
@@ -209,7 +153,6 @@ class BusinessMethodCatalogPersistenceTest {
 
     @Test void projectDeletionReadsOwnersWithoutProjectionsAndDoesNotBlockSourceRescans() throws Exception {
         seed(7L, "read", "查询订单", true);
-        jdbc.update("UPDATE capability_business_method_asset SET status='REMOVED',enabled=FALSE WHERE project_id=7");
         jdbc.update("DELETE FROM capability_tool_definition");
         jdbc.update("INSERT INTO capability_http_api_asset(project_id,project_code,environment,identity_hash,qualified_name,http_method,route_template,mapping_conditions_json,status)"
                 + " VALUES(7,'orders','dev',?,'orders:http:get','GET','/orders','{}','DISCOVERED')", "c".repeat(64));
@@ -223,6 +166,8 @@ class BusinessMethodCatalogPersistenceTest {
         assertTrue(deletion.blocked());
         assertEquals(List.of("BUSINESS_METHOD", "HTTP_API"), deletion.assets().stream().map(a -> a.assetType()).toList());
         assertEquals(List.of("orders:read", "orders:http:get"), deletion.assets().stream().map(a -> a.qualifiedName()).toList());
+        jdbc.update("UPDATE capability_business_method_asset SET status='REMOVED',enabled=FALSE WHERE project_id=7");
+        assertEquals(List.of("orders:http:get"), blockers.analyzeDeletion(7L).assets().stream().map(a -> a.qualifiedName()).toList());
         assertFalse(blockers.analyze(7L).blocked(), "owned assets must not prevent normal source rescanning");
         assertFalse(blockers.analyzeDeletion(8L).blocked(), "other projects must not inherit an asset blocker");
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM capability_business_method_asset WHERE project_id=7", Integer.class));
@@ -242,7 +187,7 @@ class BusinessMethodCatalogPersistenceTest {
                 "http://orders.local", null, "/sdk/" + code, null, null, "READ_ONLY", enabled, List.of(), Map.of("assetType", "BUSINESS_METHOD")))).get(0);
         var snapshot = new CapabilitySnapshotEntity(); snapshot.setProjectId(projectId); snapshot.setProjectCode(project.getProjectCode());
         snapshot.setSyncId(UUID.randomUUID().toString()); snapshot.setIntakeMode("SOURCE");
-        snapshot.setPayloadJson(json.writeValueAsString(new CapabilitySyncRequest(snapshot.getSyncId(), "sdk", false, List.of(declaration))));
+        snapshot.setPayloadJson(json.writeValueAsString(new CapabilitySyncRequest(snapshot.getSyncId(), "sdk", null, List.of(declaration), null)));
         session.getMapper(CapabilitySnapshotMapper.class).insert(snapshot);
         var diff = new CapabilityDiffItemEntity(); diff.setSnapshotId(snapshot.getId()); diff.setSyncId(snapshot.getSyncId());
         diff.setProjectId(projectId); diff.setProjectCode(project.getProjectCode()); diff.setQualifiedName(project.getProjectCode() + ":" + code);

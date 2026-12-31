@@ -17,27 +17,6 @@ export interface RegistryEnrollmentRequest {
   projectBackground?: string | null
 }
 
-export interface RegistryProjectRegisterRequest {
-  projectCode: string
-  name: string
-  environment?: string
-  owner?: string
-  visibility?: ProjectVisibility
-  baseUrl: string
-  contextPath?: string
-  appKey?: string
-  appSecret?: string
-  metadata?: Record<string, unknown>
-}
-
-export interface RegistryProjectResponse {
-  projectId: number
-  projectCode: string
-  name: string
-  environment: string
-  visibility: ProjectVisibility
-}
-
 export interface ProjectInstance {
   id: number
   projectId: number
@@ -61,10 +40,6 @@ export interface RegistryEnrollmentToken {
   ttlHours: number
 }
 
-export interface InstanceHeartbeatResponse {
-  instance: ProjectInstance
-}
-
 export interface CapabilityDiffReviewItem {
   id: number
   snapshotId: number
@@ -82,11 +57,22 @@ export interface CapabilityDiffReviewItem {
   rollbackAvailable?: boolean
 }
 
+export interface PendingMethodChange {
+  id: number
+  qualifiedName: string
+  name: string
+  title?: string | null
+  changeType: 'ADDED' | 'CHANGED' | 'DELETED'
+  fields: string[]
+  riskLevel: 'READ' | 'WRITE' | 'UNKNOWN'
+}
+
 export interface CapabilityChangePage {
   records: CapabilityDiffReviewItem[]
   total: number
   current: number
   size: number
   pending: number
+  pendingMethods?: PendingMethodChange[]
   automated: number
 }

@@ -38,10 +38,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 class BusinessMethodCatalogConsoleControllerTest {
 
     @Test
-    void groupSelectionRequiresAnExplicitProjectAndIsForwardedAfterOwnerAuthorization() {
+    void retiredGroupSelectionAlwaysFailsBeforeOwnerLookup() {
         var gateway = mock(CapabilityReviewGateway.class);
         var controller = controller(gateway);
-        for (String raw : List.of("0", "-1", "abc", "1.5", "9223372036854775808")) {
+        for (String raw : List.of("", "71", "0", "-1", "abc", "1.5", "9223372036854775808")) {
             var invalid = request(globalSession());
             invalid.addParameter("groupId", raw);
             assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
@@ -53,15 +53,6 @@ class BusinessMethodCatalogConsoleControllerTest {
                 () -> controller.listBusinessMethods(noProject, 1, 20, null, null, null)).getStatusCode());
         verifyNoInteractions(gateway);
 
-        var selected = request(projectSession("orders"));
-        selected.addParameter("groupId", "71");
-        when(gateway.getProjectById(7L, "7")).thenReturn(ResponseEntity.ok(
-                Map.of("projectId", 7L, "projectCode", "orders")));
-        when(gateway.listBusinessMethods(2, 10, "order", true, 7L, "7", 71L, false, CatalogReadAuthorization.body(projectSession("orders"), 7L)))
-                .thenReturn(ownerPage(Map.of("records", List.of(), "total", 0)));
-        assertEquals(HttpStatus.OK, controller.listBusinessMethods(selected, 2, 10, "order", true, 7L).getStatusCode());
-        verify(gateway).listBusinessMethods(2, 10, "order", true, 7L, "7", 71L, false, CatalogReadAuthorization.body(projectSession("orders"), 7L));
-        verify(gateway, never()).getProjectById(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -81,9 +72,7 @@ class BusinessMethodCatalogConsoleControllerTest {
         CapabilityReviewGateway gateway = mock(CapabilityReviewGateway.class);
         CapabilityCatalogConsoleController controller = controller(gateway);
         ResponseEntity<Object> ownerPage = ownerPage(Map.of("records", List.of(), "total", 0));
-        when(gateway.getProjectById(7L, "7")).thenReturn(ResponseEntity.ok(
-                Map.of("projectId", 7L, "projectCode", "orders")));
-        when(gateway.listBusinessMethods(1, 20, "order", true, 7L, "7", null, false, CatalogReadAuthorization.body(projectSession("orders"), 7L))).thenReturn(ownerPage);
+        when(gateway.listBusinessMethods(1, 20, "order", true, 7L, "7", CatalogReadAuthorization.body(projectSession("orders"), 7L))).thenReturn(ownerPage);
 
         ResponseEntity<Object> response = controller.listBusinessMethods(
                 request(projectSession("orders")), 1, 20, "order", true, 7L);
@@ -91,7 +80,7 @@ class BusinessMethodCatalogConsoleControllerTest {
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(ownerPage.getBody(), response.getBody());
         verify(gateway, never()).getProjectById(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
-        verify(gateway).listBusinessMethods(1, 20, "order", true, 7L, "7", null, false, CatalogReadAuthorization.body(projectSession("orders"), 7L));
+        verify(gateway).listBusinessMethods(1, 20, "order", true, 7L, "7", CatalogReadAuthorization.body(projectSession("orders"), 7L));
     }
 
     @Test
@@ -104,8 +93,6 @@ class BusinessMethodCatalogConsoleControllerTest {
                 "projectId", 7L,
                 "projectCode", "orders"));
         when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("orders_create"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(method);
-        when(gateway.getProjectById(7L, "7")).thenReturn(ResponseEntity.ok(
-                Map.of("projectId", 7L, "projectCode", "orders")));
 
         ResponseEntity<Object> response = controller.getBusinessMethod(
                 request(projectSession("orders")), "orders_create");
@@ -127,8 +114,6 @@ class BusinessMethodCatalogConsoleControllerTest {
                 "projectId", 7L,
                 "projectCode", "orders"));
         when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("orders:orders_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(method);
-        when(gateway.getProjectById(7L, "7")).thenReturn(ResponseEntity.ok(
-                Map.of("projectId", 7L, "projectCode", "orders")));
 
         ResponseEntity<Object> response = controller.getBusinessMethod(
                 request(projectSession("orders")), "orders:orders_read");

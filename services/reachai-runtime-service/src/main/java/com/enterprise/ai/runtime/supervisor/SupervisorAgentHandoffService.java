@@ -11,6 +11,7 @@ import com.enterprise.ai.runtime.supervisor.SupervisorRuntimeAdapter.SupervisorR
 import com.enterprise.ai.runtime.supervisor.SupervisorRuntimeAdapter.SupervisorResult;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.enterprise.ai.runtime.execution.TrustedPersonalMemoryContext;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.tool.AgentTool;
 import io.agentscope.core.tool.ToolCallParam;
@@ -233,10 +234,6 @@ public class SupervisorAgentHandoffService {
         if (!StringUtils.hasText(task)) {
             task = state.userMessage();
         }
-        String contextSummary = args.get("contextSummary") == null ? "" : String.valueOf(args.get("contextSummary")).trim();
-        String specialistPrompt = StringUtils.hasText(contextSummary)
-                ? task + "\n\n[Handoff Context from " + callerAgent.name() + "]\n" + contextSummary
-                : task;
 
         RuntimeAgentExecutionContext specialistCtx = contextResolver.resolve(target.agentId()).orElse(null);
         if (specialistCtx == null || specialistCtx.agent() == null || specialistCtx.config() == null) {
@@ -278,10 +275,18 @@ public class SupervisorAgentHandoffService {
 
         List<String> nextChain = new ArrayList<>(chain);
         nextChain.add(specialistView.id());
-        Map<String, Object> childInput = new LinkedHashMap<>(callerReq.input() == null ? Map.of() : callerReq.input());
+        // A specialist never gains memory permissions. A generated summary or task can paraphrase
+        // an injected preference. At a read boundary forward only the original, current user text.
+        var grant = callerReq.memoryGrant().forChild(specialistCtx.config(), callerReq.identity());
+        String specialistPrompt = task;
+        if (!grant.read() && callerReq.memoryGrant().read()) {
+            specialistPrompt = callerReq.memoryGrant().original();
+        } else if (grant.read() && args.get("contextSummary") instanceof String summary && !summary.isBlank()) {
+            specialistPrompt = task + "\n\n[Handoff Context from " + callerAgent.name() + "]\n" + summary.trim();
+        }
+        Map<String, Object> childInput = new LinkedHashMap<>();
         childInput.put("message", specialistPrompt);
         childInput.put("userInput", specialistPrompt);
-        childInput.remove("input");
         childInput.put("agentId", specialistView.id());
         // Preserve caller's public sessionId so suspended approvals/workflow interactions bind to the real user session,
         // while disabling persistent session memory on the transient specialist sub-turn to avoid turn-lease contention.
@@ -297,6 +302,8 @@ public class SupervisorAgentHandoffService {
         RuntimeAgentConfigSnapshot childConfig = specialistCtx.config().toBuilder()
                 .totalTimeoutMs((int) Math.min(remainingMs, childBudget == null ? Integer.MAX_VALUE : childBudget))
                 .sessionMemoryEnabled(false)
+                .personalMemoryRead(grant.read())
+                .personalMemoryWrite("OFF")
                 .build();
 
         // Relay non-delta events (tool progress, nested handoffs) while keeping final synthesis owned by caller
@@ -306,13 +313,7 @@ public class SupervisorAgentHandoffService {
             }
         };
 
-        List<SupervisorRuntimeAdapter.RemoteAgentBinding> specialistRemote = specialistCtx.remoteAgents().stream()
-                .map(b -> new SupervisorRuntimeAdapter.RemoteAgentBinding(
-                        b.getId(), b.getPrincipalId(), b.getRemoteAgentId(), b.getRemoteAgentRevisionId(),
-                        b.getRemoteAgentKeySnapshot(), b.getToolName(), b.getDescriptionSnapshot(),
-                        b.getAllowedSkillIdsJson(), b.getOutputModesJson(), b.getRiskLevel(),
-                        b.getPermissionKey(), b.getEnabled()))
-                .toList();
+        var specialistRemote = SupervisorRuntimeAdapter.remoteAgentSnapshots(specialistCtx);
 
         SupervisorRequest childRequest = new SupervisorRequest(
                 specialistView,
@@ -324,12 +325,13 @@ public class SupervisorAgentHandoffService {
                 callerReq.cancellation(),
                 callerReq.identity(),
                 specialistCtx.resolvedTargets(),
-                callerReq.personalMemory(),
+                grant.read() ? callerReq.personalMemory() : TrustedPersonalMemoryContext.empty(),
                 specialistCtx.skills(),
                 specialistRemote,
-                callerReq.evalContext());
+                callerReq.evalContext(), null, null, grant);
 
         SupervisorResult childResult = state.adapter.execute(childRequest);
+        if (grant.defaults()) state.collectAppliedDefaults(childResult.metadata());
 
         boolean supervisorApprovalWaiting = "SUPERVISOR_CONFIRMATION_REQUIRED".equals(childResult.code());
         boolean workflowInteractionWaiting = WorkflowInteractionCodes.WAITING.equals(childResult.code());
@@ -448,11 +450,10 @@ public class SupervisorAgentHandoffService {
                 if (item instanceof String s && StringUtils.hasText(s)) {
                     list.add(new RawHandoffDecl(s.trim(), null));
                 } else if (item instanceof Map<?, ?> m) {
-                    Object code = m.get("agentCode") != null ? m.get("agentCode")
-                            : (m.get("agentId") != null ? m.get("agentId") : m.get("keySlug"));
-                    if (code != null && StringUtils.hasText(String.valueOf(code))) {
+                    if (m.containsKey("agentId") || m.containsKey("keySlug")) continue;
+                    if (m.get("agentCode") instanceof String code && StringUtils.hasText(code)) {
                         String desc = m.get("description") == null ? null : String.valueOf(m.get("description")).trim();
-                        list.add(new RawHandoffDecl(String.valueOf(code).trim(), desc));
+                        list.add(new RawHandoffDecl(code.trim(), desc));
                     }
                 }
             }

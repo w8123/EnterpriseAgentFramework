@@ -11,16 +11,14 @@ class MavenEntry(ZipInfo):
 
 
 def distribution(artifact, version, data):
-    prefix = f"META-INF/maven/com.enterprise.ai/{artifact}/"
+    properties = f"META-INF/maven/com.enterprise.ai/{artifact}/pom.properties"
     result = BytesIO()
     with ZipFile(BytesIO(data)) as source, ZipFile(result, "w") as target:
+        if properties not in source.namelist() or f"version={version}".encode() not in source.read(properties).splitlines():
+            raise ValueError(f"Expected Maven coordinates com.enterprise.ai:{artifact}:{version} in SDK JAR")
         for entry in source.infolist():
             content = source.read(entry)
-            if version == "1.0.0" and entry.filename == prefix + "pom.xml":
-                # The original parent was the default ../pom.xml. This hint is
-                # local to this checkout and absent from the published descriptor.
-                content = content.replace(b"        <relativePath>../../../pom.xml</relativePath>\n", b"")
-            elif entry.filename == prefix + "pom.properties":
+            if entry.filename == properties:
                 # Maven writes host line endings. The published SDKs use CRLF for this entry.
                 content = content.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
             item = MavenEntry(entry.filename, entry.date_time)

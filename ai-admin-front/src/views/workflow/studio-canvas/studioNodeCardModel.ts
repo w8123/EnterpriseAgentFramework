@@ -10,8 +10,6 @@ export interface StudioNodeRouteRow {
   handleId: string
   label: string
   meta: string
-  badge?: string
-  tone?: 'default' | 'warn' | 'info' | 'danger' | 'success'
   isDefault?: boolean
 }
 
@@ -84,13 +82,12 @@ export function conditionRouteRows(data: NodeData): StudioNodeRouteRow[] {
   }
   if (!rows.length) {
     for (const port of data.outputs || []) {
-      const extended = port as { id?: string; name?: string; key?: string; label?: string }
-      const id = String(extended.id || extended.name || extended.key || '').trim()
+      const id = String(port.id || port.name || '').trim()
       if (!id) continue
       rows.push({
         id,
         handleId: id,
-        label: String(extended.label || extended.name || id),
+        label: port.name || id,
         meta: '条件分支',
         isDefault: id === 'else',
       })
@@ -116,8 +113,6 @@ export function approvalRouteRows(onTimeout?: string): StudioNodeRouteRow[] {
       handleId: 'timeout',
       label: '超时',
       meta: '超时自动路由',
-      badge: 'TIMEOUT',
-      tone: 'warn',
     })
   }
   return rows
@@ -363,12 +358,12 @@ function buildStudioNodeCardModel(
         state: data.toolConfig?.projectCode || context.projectCode || '全局',
         // The author's node name is the title; the called method stays visible underneath.
         label: data.label || data.toolConfig?.ref || id,
-        description: isApi ? 'API 调用' : data.toolConfig?.ref || '未选择业务方法',
+        description: data.toolConfig?.businessBinding ? '只读 · ' + data.toolConfig.businessBinding.key : isApi ? 'API 调用' : data.toolConfig?.ref || '未选择业务方法',
         needsConfig: !!data.needsConfiguration,
       }
     }
     case 'knowledge': {
-      const required = data.knowledgeConfig?.evidencePolicy === 'REQUIRED'
+      const required = data.knowledgeConfig?.evidencePolicy !== 'OPTIONAL'
       return {
         ...base('knowledge-node', 'Coin', data, id),
         kind: '知识',
@@ -418,7 +413,7 @@ function buildStudioNodeCardModel(
         ...base('http-node', 'Link', data, id),
         kind: '接口',
         state: data.httpConfig?.method || 'GET',
-        description: data.httpConfig?.url || '未配置 URL',
+        description: data.httpConfig?.marketBinding ? '市场连接 #' + data.httpConfig.marketBinding.connectionId : data.httpConfig?.url || '未配置 URL',
       }
     case 'answer': {
       const isIntermediate = data.answerConfig?.continueAfterAnswer === true
@@ -427,7 +422,7 @@ function buildStudioNodeCardModel(
         ...base('answer-node', 'Finished', data, id),
         kind: '回复',
         state: isIntermediate ? '中间回复' : isDirect ? '直出' : '输出',
-        description: data.answerConfig?.template || data.template || '未配置回复模板',
+        description: data.answerConfig?.template || '未配置回复模板',
         ports: `${portSummary(data.inputs, '入')} · ${isIntermediate ? '输出后继续' : '写入 answer'}`,
         showAlias: false,
       }

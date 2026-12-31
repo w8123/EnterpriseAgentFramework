@@ -234,6 +234,8 @@ function handleConfirm() {
 </script>
 
 <style scoped lang="scss">
+@use './reasonPresets' as reason;
+
 .confirm-body {
   display: flex;
   flex-direction: column;
@@ -272,36 +274,5 @@ function handleConfirm() {
   font-size: 12px;
 }
 
-.reason-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.preset-chip {
-  padding: 2px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-  background: var(--surface-glass-inset);
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-
-  &:hover {
-    border-color: var(--border-focus);
-    color: var(--text-primary);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--border-focus);
-    outline-offset: 1px;
-  }
-}
-
-.validation-error {
-  margin: 4px 0 0;
-  color: var(--status-danger);
-  font-size: 12px;
-}
+@include reason.presets();
 </style>

@@ -59,7 +59,6 @@ import java.util.regex.Pattern;
 public final class OpenSandboxSkillSandboxExecutor implements SkillSandboxExecutor {
 
     public static final String HEADER_API_KEY = "OPEN-SANDBOX-API-KEY";
-    public static final String HEADER_EXECD_TOKEN = "X-EXECD-ACCESS-TOKEN";
     public static final int EXECD_PORT = 44772;
 
     private static final String WORKSPACE_ROOT = "/workspace";
@@ -442,8 +441,8 @@ public final class OpenSandboxSkillSandboxExecutor implements SkillSandboxExecut
         }
 
         try {
-            JsonNode readySandbox = waitForRunningState(lifecycleBase, id, created);
-            ExecdTarget target = resolveExecdTarget(lifecycleBase, id, readySandbox);
+            waitForRunningState(lifecycleBase, id, created);
+            ExecdTarget target = resolveExecdTarget(lifecycleBase, id);
             return new ProvisionedSandbox(id, target.baseUrl(), target.headers());
         } catch (Exception postCreateFailure) {
             deleteSandboxQuietly(id);
@@ -451,11 +450,11 @@ public final class OpenSandboxSkillSandboxExecutor implements SkillSandboxExecut
         }
     }
 
-    private JsonNode waitForRunningState(String lifecycleBase, String sandboxId, JsonNode initial)
+    private void waitForRunningState(String lifecycleBase, String sandboxId, JsonNode initial)
             throws IOException, InterruptedException {
         String state = initial.path("status").path("state").asText("");
-        if (state.isEmpty() || "Running".equalsIgnoreCase(state)) {
-            return initial;
+        if ("Running".equalsIgnoreCase(state)) {
+            return;
         }
         if (isTerminalFailureState(state)) {
             String msg = initial.path("status").path("message").asText(state);
@@ -476,7 +475,7 @@ public final class OpenSandboxSkillSandboxExecutor implements SkillSandboxExecut
             latest = objectMapper.readTree(res.body());
             String current = latest.path("status").path("state").asText("");
             if ("Running".equalsIgnoreCase(current)) {
-                return latest;
+                return;
             }
             if (isTerminalFailureState(current)) {
                 String msg = latest.path("status").path("message").asText(current);
@@ -492,7 +491,7 @@ public final class OpenSandboxSkillSandboxExecutor implements SkillSandboxExecut
                 || "Stopping".equalsIgnoreCase(state);
     }
 
-    private ExecdTarget resolveExecdTarget(String lifecycleBase, String sandboxId, JsonNode sandboxJson)
+    private ExecdTarget resolveExecdTarget(String lifecycleBase, String sandboxId)
             throws IOException, InterruptedException {
         String encodedId = URLEncoder.encode(sandboxId, StandardCharsets.UTF_8);
         URI endpointUri = URI.create(lifecycleBase + "/sandboxes/" + encodedId + "/endpoints/" + EXECD_PORT);
@@ -516,22 +515,7 @@ public final class OpenSandboxSkillSandboxExecutor implements SkillSandboxExecut
             }
         }
 
-        if (sandboxJson.hasNonNull("execdUrl") && StringUtils.hasText(sandboxJson.get("execdUrl").asText())) {
-            return new ExecdTarget(
-                    normalizeEndpointUrl(sandboxJson.get("execdUrl").asText(), properties.openSandboxUrl()),
-                    Map.of());
-        }
-        JsonNode endpoints = sandboxJson.path("endpoints");
-        if (endpoints.isObject() && endpoints.hasNonNull("execd")) {
-            String raw = endpoints.get("execd").asText();
-            if (StringUtils.hasText(raw)) {
-                return new ExecdTarget(normalizeEndpointUrl(raw, properties.openSandboxUrl()), Map.of());
-            }
-        }
-        if (res.statusCode() != 404) {
-            throw new IOException("OpenSandbox execd endpoint lookup returned HTTP " + res.statusCode());
-        }
-        return new ExecdTarget(lifecycleBase + "/sandboxes/" + encodedId + "/execd", Map.of());
+        throw new IOException("OpenSandbox execd endpoint unavailable (HTTP " + res.statusCode() + ")");
     }
 
     private void initializeDirectories(ProvisionedSandbox sandbox,
@@ -1153,10 +1137,6 @@ public final class OpenSandboxSkillSandboxExecutor implements SkillSandboxExecut
             cleaned = cleaned.substring(0, cleaned.length() - 1);
         }
         return cleaned;
-    }
-
-    static String buildSafePosixCommand(String runtime, String scriptPath, List<String> args) {
-        return buildSafePosixCommand(runtime, scriptPath, args, null, false);
     }
 
     static String buildSafePosixCommand(String runtime,

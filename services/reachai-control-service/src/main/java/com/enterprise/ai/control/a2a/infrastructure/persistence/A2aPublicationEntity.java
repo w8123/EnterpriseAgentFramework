@@ -26,6 +26,7 @@ public class A2aPublicationEntity {
     @Version
     private Integer version;
     private LocalDateTime publishedAt;
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private LocalDateTime suspendedAt;
     private String createdBy;
     private String updatedBy;

@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 步骤四：文本切分 — 根据策略将清洗后的文本切分为多个 chunk。
@@ -38,6 +39,7 @@ import java.util.Set;
 public class ChunkStep implements PipelineStep {
 
     private static final Set<String> NON_MERGEABLE_TYPES = Set.of("TABLE", "PICTURE", "CSV");
+    private static final Pattern MARKDOWN_TABLE_SEPARATOR = Pattern.compile("^\\s*\\|?[\\s:-]+\\|[\\s|:-]*$");
 
     private final ChunkStrategyFactory strategyFactory;
 
@@ -131,11 +133,14 @@ public class ChunkStep implements PipelineStep {
     private static void appendElementChunks(ChunkStrategy strategy, PipelineContext context,
                                             List<String> chunks, List<DocumentChunkSource> sources,
                                             ParsedDocumentElement element) {
+        String normalizedType = element.getType() == null ? null : element.getType().toUpperCase(Locale.ROOT);
         // Preserve significant table whitespace and the original parser locator.
-        String text = element.getType() != null && NON_MERGEABLE_TYPES.contains(element.getType())
+        String text = normalizedType != null && NON_MERGEABLE_TYPES.contains(normalizedType)
                 ? element.getText() : TextCleanStep.clean(element.getText());
-        if (text.isBlank()) return;
-        List<String> elementChunks = strategy.split(text, context.getChunkSize(), context.getChunkOverlap());
+        if (text == null || text.isBlank()) return;
+        List<String> elementChunks = ("TABLE".equals(normalizedType) || "CSV".equals(normalizedType))
+                ? splitStructuredTable(text, normalizedType, strategy, context.getChunkSize(), context.getChunkOverlap())
+                : strategy.split(text, context.getChunkSize(), context.getChunkOverlap());
         for (String elementChunk : elementChunks) {
             if (elementChunk == null || elementChunk.isBlank()) {
                 continue;
@@ -147,5 +152,75 @@ public class ChunkStep implements PipelineStep {
                     .sourceLocator(element.getSourceLocator())
                     .build());
         }
+    }
+
+    /**
+     * Splits oversized Markdown tables or CSV blocks on row boundaries and repeats the table header
+     * on every continuation chunk so retrieved rows retain their column semantics.
+     */
+    public static List<String> splitStructuredTable(String text, String normalizedType,
+                                                    ChunkStrategy fallbackStrategy,
+                                                    int chunkSize, int chunkOverlap) {
+        int effectiveSize = Math.max(chunkSize, 1);
+        if (text.length() <= effectiveSize) {
+            return List.of(text);
+        }
+        String[] lines = text.split("\\r?\\n");
+        if (lines.length < 3) {
+            return fallbackStrategy.split(text, chunkSize, chunkOverlap);
+        }
+        String header = null;
+        int dataStartIndex = 0;
+        if ("TABLE".equals(normalizedType)
+                && lines[0].contains("|")
+                && MARKDOWN_TABLE_SEPARATOR.matcher(lines[1]).matches()) {
+            header = lines[0] + "\n" + lines[1];
+            dataStartIndex = 2;
+        } else if ("CSV".equals(normalizedType) && !lines[0].isBlank()) {
+            header = lines[0];
+            dataStartIndex = 1;
+        }
+        if (header == null || dataStartIndex >= lines.length || header.length() + 16 >= effectiveSize) {
+            return fallbackStrategy.split(text, chunkSize, chunkOverlap);
+        }
+
+        List<String> result = new ArrayList<>();
+        StringBuilder current = new StringBuilder(header);
+        int rowsInCurrent = 0;
+        int rowBudget = Math.max(1, effectiveSize - header.length() - 1);
+
+        for (int i = dataStartIndex; i < lines.length; i++) {
+            String row = lines[i];
+            if (row == null || row.isBlank()) {
+                continue;
+            }
+            if (row.length() > rowBudget) {
+                if (rowsInCurrent > 0) {
+                    result.add(current.toString());
+                    current.setLength(0);
+                    current.append(header);
+                    rowsInCurrent = 0;
+                }
+                int rowOverlap = Math.min(Math.max(0, chunkOverlap), Math.max(0, rowBudget - 1));
+                for (String piece : fallbackStrategy.split(row, rowBudget, rowOverlap)) {
+                    if (piece != null && !piece.isBlank()) {
+                        result.add(header + "\n" + piece);
+                    }
+                }
+                continue;
+            }
+            if (current.length() + 1 + row.length() > effectiveSize && rowsInCurrent > 0) {
+                result.add(current.toString());
+                current.setLength(0);
+                current.append(header);
+                rowsInCurrent = 0;
+            }
+            current.append('\n').append(row);
+            rowsInCurrent++;
+        }
+        if (rowsInCurrent > 0) {
+            result.add(current.toString());
+        }
+        return result.isEmpty() ? fallbackStrategy.split(text, chunkSize, chunkOverlap) : result;
     }
 }

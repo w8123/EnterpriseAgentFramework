@@ -1,112 +1,90 @@
 <template>
-  <div class="registry-detail-page project-workbench-page workbench-page--list" :class="{ 'is-dark-detail': theme === 'dark' }">
+  <div class="registry-detail-page project-workbench-page workbench-page--list">
     <PageHeader
       variant="entity"
       domain="project"
       presentation="plain"
       action-presentation="inline"
+      tag-placement="title"
       :title="project?.name || projectCode"
     >
       <template #leading>
-        <div class="app-page-header__entity-mark" aria-hidden="true">
-          <el-icon><Box /></el-icon>
-        </div>
+        <span class="project-mark" aria-hidden="true"><img :src="projectCube" alt="" /></span>
       </template>
       <template #tags>
-        <el-tag effect="plain">{{ project?.projectCode || projectCode }}</el-tag>
-        <el-tag v-if="project?.environment" type="info" effect="plain">
-          {{ project.environment }}
-        </el-tag>
+        <el-tag v-if="project?.environment" type="info" effect="plain">{{ project.environment }}</el-tag>
       </template>
       <template #meta>
-        <HeaderMetaList :items="headerMetaItems" />
+        <div v-if="project && isCurrentRouteProject" class="project-meta">
+          <button type="button" title="复制项目编码" :aria-label="'复制项目编码 ' + canonicalCode" @click="copyText(canonicalCode, '项目编码')">
+            {{ canonicalCode }} <el-icon><DocumentCopy /></el-icon>
+          </button>
+          <span title="接入方式"><el-icon><Box /></el-icon>{{ kindLabel }}<template v-if="sdkLabel"> · {{ sdkLabel }}</template></span>
+          <span title="可见性">
+            <el-icon><Lock v-if="project.visibility === 'PRIVATE'" /><View v-else /></el-icon>
+            {{ project.visibility ? formatVisibilityLabel(project.visibility) : '未标注' }}
+          </span>
+          <span title="负责人"><el-icon><User /></el-icon>{{ project.owner || '未指定负责人' }}</span>
+        </div>
+        <HeaderMetaList v-else :items="headerMetaItems" />
       </template>
       <template #actions>
         <div class="project-header-actions">
           <LiquidGlassButton
-            v-if="project && businessPageUrl"
+            v-if="isCurrentRouteProject && businessPageUrl"
             class="business-system-entry"
             source="wallpaper"
             tag="a"
             :href="businessPageUrl"
             target="_blank"
             rel="noopener noreferrer"
-            type="primary"
             :icon="TopRight"
-          >
-            打开业务系统
-          </LiquidGlassButton>
+          >打开业务系统</LiquidGlassButton>
           <el-tooltip
-            v-else-if="project"
-            :content="canWriteProject ? '先填写业务系统的前端页面地址，保存后即可跳转。' : '请联系项目管理员填写业务系统页面地址。'"
+            v-else-if="isCurrentRouteProject"
+            :content="canWriteProject ? '填写业务系统的前端页面地址，保存后即可跳转。' : '请联系项目管理员填写业务系统页面地址。'"
             placement="top"
           >
             <span class="business-system-entry-wrap">
-              <LiquidGlassButton
-                class="business-system-entry"
-                source="wallpaper"
-                :icon="Link"
-                :disabled="!canWriteProject"
-                @click="openEditDialog"
-              >
+              <LiquidGlassButton source="wallpaper" :icon="Link" :disabled="!canWriteProject" @click="openEditDialog('connect')">
                 {{ canWriteProject ? '配置系统地址' : '系统地址未配置' }}
               </LiquidGlassButton>
             </span>
           </el-tooltip>
-          <AiHandoffButton v-if="project?.projectCode" scenario="doctor-project" :context="{ projectCode: project.projectCode }" />
-          <div class="project-header-actions__tools">
-            <el-tooltip v-if="canWriteProject" content="AI Coding 接入" placement="top">
-              <LiquidGlassButton
-                source="wallpaper"
-                circle
-                :icon="Key"
-                :disabled="!project?.id"
-                aria-label="AI Coding 接入"
-                @click="openAiCodingDialog"
-              />
-            </el-tooltip>
-            <el-tooltip content="刷新" placement="top">
-              <LiquidGlassButton
-                source="wallpaper"
-                circle
-                :icon="Refresh"
-                :loading="loading"
-                aria-label="刷新"
-                @click="refresh"
-              />
-            </el-tooltip>
-            <el-tooltip v-if="canWriteProject" content="编辑项目" placement="top">
-              <LiquidGlassButton
-                source="wallpaper"
-                circle
-                :icon="EditPen"
-                :disabled="!project?.id"
-                aria-label="编辑项目"
-                @click="openEditDialog"
-              />
-            </el-tooltip>
-            <el-tooltip v-if="canWriteProject" content="删除项目" placement="top">
-              <LiquidGlassButton
-                source="wallpaper"
-                circle
-                type="danger"
-                :icon="Delete"
-                :disabled="!project?.id"
-                :loading="deleteLoading"
-                aria-label="删除项目"
-                @click="handleDeleteProject"
-              />
-            </el-tooltip>
-          </div>
+          <AiHandoffButton
+            v-if="isCurrentRouteProject && project?.projectCode"
+            scenario="doctor-project"
+            type="primary"
+            :context="{ projectCode: project.projectCode }"
+          />
+          <el-tooltip content="刷新" placement="top">
+            <LiquidGlassButton source="wallpaper" circle :icon="Refresh" :loading="loading" aria-label="刷新" @click="refresh" />
+          </el-tooltip>
+          <LiquidGlassDropdown
+            v-if="isCurrentRouteProject"
+            source="wallpaper"
+            trigger="click"
+            placement="bottom-end"
+            @command="handleProjectCommand"
+          >
+            <LiquidGlassButton source="wallpaper" circle :icon="MoreFilled" :loading="deleteLoading" aria-label="更多操作" />
+            <template #dropdown>
+              <el-dropdown-menu>
+                <template v-if="canWriteProject">
+                  <el-dropdown-item command="edit" :icon="EditPen">编辑项目</el-dropdown-item>
+                  <el-dropdown-item command="connect" :icon="Link">配置系统地址</el-dropdown-item>
+                  <el-dropdown-item command="coding" :icon="Key">AI Coding 接入</el-dropdown-item>
+                  <el-dropdown-item command="delete" :icon="Delete" divided class="project-delete">删除项目</el-dropdown-item>
+                </template>
+                <el-dropdown-item v-else command="view" :icon="Document">查看项目资料</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </LiquidGlassDropdown>
         </div>
       </template>
     </PageHeader>
 
-    <ProjectRouteMissingState
-      v-if="projectMissing"
-      :project-code="projectCode"
-    />
-
+    <ProjectRouteMissingState v-if="projectMissing" :project-code="projectCode" />
     <ProjectWorkbenchLoadErrorState
       v-else-if="loadError"
       title="项目详情加载失败"
@@ -114,175 +92,67 @@
       :loading="loading"
       @retry="refresh"
     />
-
-    <template v-else>
-      <LiquidGlassNotice
-        v-if="projectSection === 'overview' && projectDetailLoadError"
-        type="warning"
-        :title="projectDetailLoadError"
-      />
-
-      <LiquidGlassNotice
-        v-if="projectSection === 'overview' && pageCatalogLoadError"
-        type="error"
-        :title="pageCatalogLoadError"
-      >
-        <template #actions>
-          <LiquidGlassButton size="small" :loading="loadingPageCatalog" @click="loadPageCatalog">
-            重新加载页面目录
-          </LiquidGlassButton>
-        </template>
-      </LiquidGlassNotice>
-
+    <template v-else-if="project && isCurrentRouteProject">
+      <LiquidGlassNotice v-if="projectDetailLoadError" type="warning" :title="projectDetailLoadError" />
       <ProjectCodeAgentNotice
-        v-if="projectSection === 'overview' && isSdkBackedProject && project && project.projectCode === projectCode && projectCode"
+        v-if="canReadSdkProject"
         :project-id="project.id"
-        :project-code="projectCode"
+        :project-code="canonicalCode"
         :refresh-trigger="sdkReadinessRefresh"
+        compact
+        @availability-change="canViewCodeAgents = $event"
+        @agent-count="noticeAgentCount = $event"
         @open-detail="codeAgentDrawerVisible = true"
         @open-resource-grants="openResourceGrants"
       />
-      <ProjectBackgroundCard
-        v-if="projectSection === 'overview' && isCurrentRouteProject && project"
-        :project-background="project.projectBackground"
-        :can-write="canWriteProject"
-        :detail-unavailable="isProjectBackgroundDetailUnavailable"
-        :reset-key="`${project.id}:${project.projectCode || projectCode}`"
-        @edit="openEditDialog"
+      <ProjectWorkbenchGrid
+        :groups="workbenchGroups"
+        :instances="instances"
+        :loading-instances="loadingInstances"
+        :instances-load-error="instancesLoadError"
+        :module-count="moduleCount"
+        :capability-count="capabilityCount"
+        :agent-count="agentCount"
+        :workflow-count="workflowCount"
+        :pending-changes="pendingChanges"
+        @instances="activityRef?.showInstances()"
+        @changes="pendingChanges && goBusinessResources('changes')"
       />
-      <section v-if="projectSection === 'overview'" class="workbench-grid" aria-label="项目工作入口">
-        <LiquidGlassCard
-          v-for="group in workbenchGroups"
-          :key="group.title"
-          as="section"
-          source="wallpaper"
-          class="workbench-card"
-        >
-          <h2 class="section-title">{{ group.title }}</h2>
-
-          <div class="task-list">
-            <button
-              v-for="item in group.items"
-              :key="item.title"
-              class="task-entry"
-              type="button"
-              :disabled="item.disabled"
-              @click="item.action"
-            >
-              <span class="task-icon" :class="item.tone">
-                <el-icon><component :is="item.icon" /></el-icon>
-              </span>
-              <span class="task-content">
-                <span class="task-topline">
-                  <strong>{{ item.title }}</strong>
-                </span>
-                <small>{{ item.desc }}</small>
-              </span>
-              <el-icon class="task-arrow"><ArrowRight /></el-icon>
-            </button>
-          </div>
-        </LiquidGlassCard>
-      </section>
-
-      <section v-if="projectSection === 'overview'" class="instance-section" aria-label="实例心跳">
-        <div class="section-head">
-          <h2 class="section-title">
-            实例心跳
-            <span class="section-count">{{ instances.length }}</span>
-          </h2>
-          <div class="header-actions">
-            <el-tooltip v-if="canWriteProject" :content="`清理离线（${offlineInstanceCount}）`" placement="top">
-              <LiquidGlassButton
-                source="wallpaper"
-                circle
-                :icon="Delete"
-                :disabled="offlineInstanceCount === 0"
-                :loading="purgingOffline"
-                aria-label="清理离线实例"
-                @click="purgeOfflineInstances"
-              />
-            </el-tooltip>
-            <el-tooltip content="刷新实例" placement="top">
-              <LiquidGlassButton source="wallpaper" circle :icon="Refresh" aria-label="刷新实例" @click="loadInstances" />
-            </el-tooltip>
-          </div>
-        </div>
-
-        <LiquidGlassNotice v-if="instancesLoadError" type="error" :title="instancesLoadError">
-          <template #actions>
-            <LiquidGlassButton size="small" :loading="loadingInstances" @click="loadInstances">
-              重新加载实例
-            </LiquidGlassButton>
-          </template>
-        </LiquidGlassNotice>
-
-        <LiquidGlassTable
-          v-model:current-page="instancePage"
-          v-model:page-size="instancePageSize"
-          :total="instances.length"
-          :show-pagination="instances.length >= 6"
-          :page-sizes="[5, 10, 20, 50]"
-          :loading="loadingInstances"
-          pagination-label="实例分页"
-          class="instance-table-shell"
-        >
-          <el-table :data="pagedInstances" row-key="id" class="instance-table" empty-text="还没有实例上报心跳">
-            <el-table-column prop="instanceId" label="实例 ID" min-width="220" show-overflow-tooltip>
-              <template #default="{ row }">
-                <span class="instance-id">{{ row.instanceId }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="status" label="状态" width="120">
-              <template #default="{ row }">
-                <span class="status-pill" :class="{ offline: row.status !== 'ONLINE', disabled: row.status === 'DISABLED' }">
-                  <i />
-                  {{ formatInstanceStatusLabel(row.status) }}
-                </span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="host" label="主机" min-width="160">
-              <template #default="{ row }">{{ row.host || '-' }}</template>
-            </el-table-column>
-            <el-table-column prop="port" label="端口" width="90">
-              <template #default="{ row }">{{ row.port || '-' }}</template>
-            </el-table-column>
-            <el-table-column prop="appVersion" label="应用版本" width="110">
-              <template #default="{ row }">{{ row.appVersion || '-' }}</template>
-            </el-table-column>
-            <el-table-column prop="sdkVersion" label="SDK 版本" width="110">
-              <template #default="{ row }">{{ row.sdkVersion || '-' }}</template>
-            </el-table-column>
-            <el-table-column prop="lastHeartbeatAt" label="最近心跳" min-width="140">
-              <template #default="{ row }">{{ formatRelativeTime(row.lastHeartbeatAt) }}</template>
-            </el-table-column>
-            <el-table-column v-if="canWriteProject" label="治理" width="110">
-              <template #default="{ row }">
-                <LiquidGlassButton
-                  v-if="row.status === 'DISABLED'"
-                  size="small"
-                  @click="setInstanceStatus(row, 'OFFLINE')"
-                >
-                  解除禁用
-                </LiquidGlassButton>
-                <LiquidGlassButton
-                  v-else
-                  size="small"
-                  type="danger"
-                  plain
-                  @click="setInstanceStatus(row, 'DISABLED')"
-                >
-                  禁用
-                </LiquidGlassButton>
-              </template>
-            </el-table-column>
-          </el-table>
-        </LiquidGlassTable>
-      </section>
-
-      <ProjectBizIndexCard v-if="projectSection === 'overview'" :project-code="project?.projectCode || projectCode" />
+      <ProjectDetailActivity
+        :key="project.id"
+        ref="activityRef"
+        :project-id="project.id"
+        :project-code="canonicalCode"
+        :instances="instances"
+        :instances-observed-at="instancesObservedAt"
+        :loading-instances="loadingInstances"
+        :instances-load-error="instancesLoadError"
+        :offline-instance-count="offlineInstanceCount"
+        :purging-offline="purgingOffline"
+        :changing-instances="changingInstances"
+        :can-write-project="canWriteProject"
+        :refresh-trigger="sdkReadinessRefresh"
+        :can-read-indexes="canReadIndexes"
+        :can-open-access="canReadSdkProject"
+        @open-access="goSdkAccessWizard"
+        @manage-indexes="goBizIndexes"
+        @refresh-instances="loadInstances"
+        @purge-offline="purgeOfflineInstances"
+        @set-instance-status="setInstanceStatus"
+      />
+      <AppDrawer v-if="!canWriteProject" v-model="profileVisible" title="项目资料" :description="project.name" size="560px" destroy-on-close>
+        <ProjectBackgroundCard
+          :project-background="project.projectBackground"
+          :can-write="false"
+          :detail-unavailable="isProjectBackgroundDetailUnavailable"
+          :reset-key="canonicalCode"
+        />
+      </AppDrawer>
     </template>
+    <el-skeleton v-else-if="loading" animated :rows="5" />
 
     <GlassDialog
+      v-if="canWriteProject && isCurrentRouteProject"
       v-model="aiCodingDialogVisible"
       title="AI Coding 接入信息"
       description="让 Codex、Cursor、Trae、Claude Code 安全接入当前项目。"
@@ -569,7 +439,7 @@
         <LiquidGlassButton
           type="primary"
           :icon="DocumentCopy"
-          :disabled="Boolean(aiCodingAccessLoadError)"
+          :disabled="credentialPolicyLoading || Boolean(aiCodingAccessLoadError)"
           @click="copyAiCodingBundle"
         >
           复制全部接入信息
@@ -577,158 +447,22 @@
       </template>
     </GlassDialog>
 
-    <GlassDialog
+    <ProjectEditDrawer
+      v-if="project && isCurrentRouteProject && canWriteProject"
       v-model="editDialogVisible"
-      title="编辑项目"
-      eyebrow="项目配置"
-      description="维护项目基础属性、接入方式与访问凭据。"
-      class="edit-project-dialog"
-      width="820px"
-      destroy-on-close
-    >
-      <template #icon>
-        <el-icon><EditPen /></el-icon>
-      </template>
-      <template #aside>
-        <span class="edit-project-dialog__badge">
-          {{ formatProjectKindLabel(editForm.projectKind || 'REGISTERED') }}
-        </span>
-      </template>
-
-      <el-form class="edit-project-form" label-position="top">
-        <section class="edit-project-section glass-surface-control">
-          <GlassSectionHeader title="基础信息" description="用于识别项目与负责人。">
-            <template #icon><el-icon><Postcard /></el-icon></template>
-          </GlassSectionHeader>
-          <el-form-item label="项目名称" required>
-            <el-input v-model="editForm.name" placeholder="项目名称" />
-          </el-form-item>
-          <el-row class="edit-project-row" :gutter="14">
-            <el-col :span="12">
-              <el-form-item label="项目编码" :required="isEditingSdkProject">
-                <el-input v-model="editForm.projectCode" :placeholder="isEditingSdkProject ? '如：customer-service' : '如 order-service'" />
-              </el-form-item>
-            </el-col>
-            <el-col :span="12">
-              <el-form-item label="负责人">
-                <el-input v-model="editForm.owner" placeholder="负责人" />
-              </el-form-item>
-            </el-col>
-          </el-row>
-        </section>
-
-        <section class="edit-project-section glass-surface-control">
-          <GlassSectionHeader title="项目背景" description="介绍系统用途、常用术语和核心业务规则。">
-            <template #icon><el-icon><Document /></el-icon></template>
-          </GlassSectionHeader>
-          <ProjectBackgroundField
-            v-model="editForm.projectBackground"
-            :disabled="editSaving || isProjectBackgroundDetailUnavailable"
-            :show-label="false"
-            :min-rows="5"
-            :max-rows="12"
-            :unloaded-hint="isProjectBackgroundDetailUnavailable ? '项目详情加载失败。已保留原背景，请重新加载后编辑。' : ''"
-          />
-          <ProjectBackgroundDraft
-            v-if="editDialogVisible && project && canWriteProject && !isProjectBackgroundDetailUnavailable"
-            :key="project.id"
-            :project-id="project.id"
-            :code="project.projectCode || ''"
-            :name="project.name"
-            :current="editForm.projectBackground"
-            :pages="pageRegistry"
-            :actions="pageActions"
-            :disabled="editSaving"
-            @apply="editForm.projectBackground = $event"
-          />
-        </section>
-
-        <section class="edit-project-section glass-surface-control">
-          <GlassSectionHeader title="接入配置" description="维护 SDK / 扫描接入地址与访问凭据。">
-            <template #icon><el-icon><Connection /></el-icon></template>
-          </GlassSectionHeader>
-          <el-row class="edit-project-row" :gutter="14">
-            <el-col :span="12">
-              <el-form-item required>
-                <template #label>
-                  <span>业务系统后端地址</span>
-                  <el-tooltip content="填写 ReachAI 服务端能够访问的后端地址。如果业务系统采用微服务架构，通常填写可访问的网关地址；单体应用填写后端服务地址。" placement="top">
-                    <button type="button" class="address-help" aria-label="业务系统后端地址填写说明"><el-icon><QuestionFilled /></el-icon></button>
-                  </el-tooltip>
-                </template>
-                <el-input v-model="editForm.baseUrl" placeholder="http://localhost:8080" />
-              </el-form-item>
-            </el-col>
-            <el-col :span="12">
-              <el-form-item label="可见性">
-                <el-select v-model="editForm.visibility" style="width: 100%">
-                  <el-option v-for="opt in visibilityOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-          </el-row>
-          <el-form-item>
-            <template #label>
-              <span>业务系统页面地址</span>
-              <el-tooltip content="填写用户在浏览器中打开业务系统的前端页面地址，例如系统首页。保存后可从项目详情直接跳转；不填写也不影响接入。" placement="top">
-                <button type="button" class="address-help" aria-label="业务系统页面地址填写说明"><el-icon><QuestionFilled /></el-icon></button>
-              </el-tooltip>
-            </template>
-            <el-input v-model="editForm.businessPageUrl" placeholder="例如 https://erp.example.com" maxlength="2048" />
-          </el-form-item>
-          <template v-if="isEditingSdkProject">
-            <p v-if="project?.sdkRegistrationStatus === 'PENDING'">首次注册完成后可管理对接凭据。</p>
-            <el-row v-else class="edit-project-row" :gutter="14">
-              <el-col :span="12">
-                <el-form-item label="App Key" :required="!project?.registryCredentialConfigured">
-                  <el-input
-                    v-model="editCredentialForm.appKey"
-                    :placeholder="project?.registryCredentialConfigured ? '留空保持当前凭据；更换时须同时填写 Secret' : '请输入 App Key'"
-                  />
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
-                <el-form-item label="App Secret" :required="!project?.registryCredentialConfigured">
-                  <el-input
-                    v-model="editCredentialForm.appSecret"
-                    show-password
-                    :placeholder="project?.registryCredentialConfigured ? '留空保持当前凭据；填写后更新凭据' : '请输入 App Secret'"
-                  />
-                </el-form-item>
-              </el-col>
-            </el-row>
-          </template>
-          <template v-else>
-            <el-form-item label="Context Path">
-              <el-input v-model="editForm.contextPath" placeholder="/api" />
-            </el-form-item>
-            <el-form-item label="OpenAPI 文档" :required="editForm.projectKind !== 'REGISTERED' && !project?.openapiDocumentUploaded">
-              <div class="openapi-document-picker">
-                <input
-                  ref="editOpenapiFileInput"
-                  type="file"
-                  class="openapi-document-input"
-                  :accept="OPENAPI_DOCUMENT_ACCEPT"
-                  aria-label="选择 OpenAPI 文档"
-                  @change="handleEditOpenApiFile"
-                />
-                <LiquidGlassButton @click="editOpenapiFileInput?.click()">
-                  {{ project?.openapiDocumentUploaded ? '更换文件' : '选择文件' }}
-                </LiquidGlassButton>
-                <span class="form-hint">
-                  {{ editForm.specContent ? `待保存：${editForm.specFile}` : (project?.openapiDocumentUploaded ? `已上传：${project?.specFile || 'openapi.yaml'}` : '未上传，支持 .json / .yaml / .yml，最大 5MB') }}
-                </span>
-              </div>
-              <div class="form-hint">更换文档并保存后，到「业务能力目录」点击「重新扫描文档」即可更新接口。</div>
-            </el-form-item>
-          </template>
-        </section>
-      </el-form>
-      <template #footer>
-        <LiquidGlassButton @click="editDialogVisible = false">取消</LiquidGlassButton>
-        <LiquidGlassButton type="primary" :loading="editSaving" @click="saveEditProject">保存</LiquidGlassButton>
-      </template>
-    </GlassDialog>
+      :initial-section="editInitialSection"
+      :project="project"
+      :form="editForm"
+      :credentials="editCredentialForm"
+      :sdk="isEditingSdkProject"
+      :saving="editSaving"
+      :background-unavailable="isProjectBackgroundDetailUnavailable"
+      :pages="pageRegistry"
+      :actions="pageActions"
+      :upload="handleEditOpenApiFile"
+      :save="saveEditProject"
+      @copy-code="copyText($event, '项目编码')"
+    />
 
     <AppDrawer
       v-model="codeAgentDrawerVisible"
@@ -738,23 +472,24 @@
       destroy-on-close
     >
       <SdkAgentReadinessPanel
-        v-if="codeAgentDrawerVisible && isSdkBackedProject && project && project.projectCode === projectCode && projectCode"
+        v-if="codeAgentDrawerVisible && canReadSdkProject && project"
         presentation="plain"
         :project-id="project.id"
-        :project-code="projectCode"
-        :show-resource-grants-action="true"
+        :project-code="canonicalCode"
+        :show-resource-grants-action="canWriteProject"
         :refresh-trigger="sdkReadinessRefresh"
         @open-resource-grants="openResourceGrants"
       />
     </AppDrawer>
 
     <ProjectResourceGrantsDrawer
+      v-if="canReadSdkProject && project"
       v-model="resourceGrantsDrawerVisible"
-      :project-id="project?.id || null"
-      :project-code="project?.projectCode || projectCode"
+      :project-id="project.id"
+      :project-code="canonicalCode"
       :can-write="canWriteProject"
+      initial-usage="definitions"
       :initial-model-alias="resourceGrantsInitialModelAlias"
-      :initial-executor-alias="resourceGrantsInitialExecutorAlias"
       @saved="sdkReadinessRefresh++"
     />
 
@@ -769,11 +504,13 @@ import GlassInfoItem from '@/components/common/GlassInfoItem.vue'
 import GlassSectionHeader from '@/components/common/GlassSectionHeader.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  ArrowRight,
+  MoreFilled,
+  User,
+  View,
+  Document,
   Box,
   Connection,
   Delete,
-  Document,
   DocumentCopy,
   EditPen,
   Grid,
@@ -782,7 +519,6 @@ import {
   Lock,
   Monitor,
   Postcard,
-  QuestionFilled,
   Refresh,
   Tickets,
   Timer,
@@ -791,24 +527,22 @@ import {
 } from '@element-plus/icons-vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import HeaderMetaList, { type HeaderMetaItem } from '@/components/common/HeaderMetaList.vue'
-import { formatInstanceStatusLabel } from '@/utils/registryLabels'
-import { formatRelativeTime } from '@/utils/relativeTime'
-import { OPENAPI_DOCUMENT_ACCEPT } from '@/utils/openapiDocument'
+import projectCube from '@/assets/project/cube.svg'
+import ProjectWorkbenchGrid from './components/ProjectWorkbenchGrid.vue'
+import ProjectDetailActivity from './components/ProjectDetailActivity.vue'
+import { useProjectDetailSummary } from './composables/useProjectDetailSummary'
 import {
   LiquidGlassButton,
-  LiquidGlassCard,
+  LiquidGlassDropdown,
   LiquidGlassNotice,
-  LiquidGlassTable,
   LiquidGlassTabs,
 } from '@/components/common/liquid-glass'
 import {
   formatProjectKindLabel,
   formatVisibilityLabel,
-  VISIBILITY_SELECT_OPTIONS,
 } from '@/utils/projectLabels'
-import { useTheme } from '@/composables/useTheme'
 import { useRegistryProjectAiCodingAccess } from '@/views/registry/composables/useRegistryProjectAiCodingAccess'
-import { useRegistryProjectDetailActions } from '@/views/registry/composables/useRegistryProjectDetailActions'
+import { useRegistryProjectDetailActions, type ProjectEditSection } from '@/views/registry/composables/useRegistryProjectDetailActions'
 import { useRegistryProjectDetailData } from '@/views/registry/composables/useRegistryProjectDetailData'
 import { useRegistryProjectDetailNavigation } from '@/views/registry/composables/useRegistryProjectDetailNavigation'
 import { useRegistryProjectDetailUiState } from '@/views/registry/composables/useRegistryProjectDetailUiState'
@@ -818,71 +552,100 @@ import ProjectCodeAgentNotice from '@/views/registry/components/ProjectCodeAgent
 import SdkAgentReadinessPanel from '@/views/registry/components/SdkAgentReadinessPanel.vue'
 import ProjectResourceGrantsDrawer from '@/views/registry/components/ProjectResourceGrantsDrawer.vue'
 import ProjectWorkbenchLoadErrorState from '@/views/registry/components/ProjectWorkbenchLoadErrorState.vue'
-import ProjectBizIndexCard from '@/views/registry/components/ProjectBizIndexCard.vue'
-import ProjectBackgroundDraft from '@/views/registry/components/ProjectBackgroundDraft.vue'
+import ProjectEditDrawer from '@/views/registry/components/ProjectEditDrawer.vue'
 import ProjectBackgroundCard from '@/views/registry/components/ProjectBackgroundCard.vue'
-import ProjectBackgroundField from '@/views/registry/components/ProjectBackgroundField.vue'
-import { platformSessionUser } from '@/auth/platformSession'
+import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import { normalizeBusinessPageUrl } from '@/utils/businessPageUrl'
-import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
+import {
+  hasPlatformResourcePermission,
+  PLATFORM_PERMISSION_KNOWLEDGE_READ,
+  PLATFORM_PERMISSION_READ,
+  PLATFORM_PERMISSION_WRITE,
+} from '@/auth/platformAccess'
 
-const { theme } = useTheme()
 // 管理人员等只读角色能查看项目，但看不到编辑、删除和 AI Coding 秘钥。
-const canWriteProject = computed(() => hasPlatformResourcePermission(
+const canWriteProject = computed(() => !!platformSessionId.value && isCurrentRouteProject.value && hasPlatformResourcePermission(
   platformSessionUser.value?.permissionGrants,
   PLATFORM_PERMISSION_WRITE,
   'PROJECT',
   null,
   project.value?.projectCode || projectCode.value,
 ))
+const canManageProjectMembers = computed(() => !!platformSessionId.value && isCurrentRouteProject.value
+  && hasPlatformResourcePermission(
+    platformSessionUser.value?.permissionGrants,
+    'project:member:manage', 'PROJECT', null, project.value?.projectCode,
+  ))
+const canReadIndexes = computed(() => isCurrentRouteProject.value && !!project.value?.projectCode && hasPlatformResourcePermission(
+  platformSessionUser.value?.permissionGrants,
+  PLATFORM_PERMISSION_KNOWLEDGE_READ,
+  'PROJECT',
+  null,
+  project.value.projectCode,
+))
 
-const visibilityOptions = VISIBILITY_SELECT_OPTIONS
+const editInitialSection = ref<ProjectEditSection>('basic')
 const aiCodingDialogTab = ref<'overview' | 'endpoints' | 'credentials'>('overview')
-const editOpenapiFileInput = ref<HTMLInputElement | null>(null)
-const instancePage = ref(1)
-const instancePageSize = ref(10)
+const activityRef = ref<InstanceType<typeof ProjectDetailActivity>>()
+const canViewCodeAgents = ref(false)
+const noticeAgentCount = ref<number>()
+const profileVisible = ref(false)
 const codeAgentDrawerVisible = ref(false)
 const resourceGrantsDrawerVisible = ref(false)
 const resourceGrantsInitialModelAlias = ref('')
-const resourceGrantsInitialExecutorAlias = ref('')
 const sdkReadinessRefresh = ref(0)
 
-function openResourceGrants(payload?: { modelAlias?: string; executorAlias?: string }) {
+function openResourceGrants(payload: { modelAlias?: string }) {
+  if (!canReadSdkProject.value || !canWriteProject.value) return
   resourceGrantsInitialModelAlias.value = payload?.modelAlias || ''
-  resourceGrantsInitialExecutorAlias.value = payload?.executorAlias || ''
   resourceGrantsDrawerVisible.value = true
 }
-
-let loadAiCodingAccessFn: (projectId: number) => Promise<void> = async () => {}
 
 const {
   projectCode,
   project,
   instances,
+  instancesObservedAt,
   pageRegistry,
   pageActions,
   loading,
   loadingInstances,
-  loadingPageCatalog,
   projectMissing,
   loadError,
   projectDetailLoadError,
   instancesLoadError,
-  pageCatalogLoadError,
   offlineInstanceCount,
   isSdkBackedProject,
-  refresh,
+  resetProject,
+  refresh: refreshProject,
   loadInstances,
   loadPageCatalog,
-} = useRegistryProjectDetailData({
-  loadAiCodingAccess: (projectId) => loadAiCodingAccessFn(projectId),
-})
+} = useRegistryProjectDetailData()
 const businessPageUrl = computed(() => normalizeBusinessPageUrl(project.value?.businessPageUrl))
 const isCurrentRouteProject = computed(() => {
   const current = project.value
   if (!current?.id || !projectCode.value) return false
-  return current.projectCode === projectCode.value || String(current.id) === projectCode.value
+  return current.projectCode === projectCode.value
 })
+const canonicalCode = computed(() => project.value?.projectCode || projectCode.value)
+const canReadSdkProject = computed(() => isCurrentRouteProject.value && isSdkBackedProject.value && !!project.value?.projectCode
+  && !!platformSessionId.value && hasPlatformResourcePermission(
+    platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_READ, 'PROJECT', null, project.value.projectCode,
+  ))
+const { moduleCount, capabilityCount, pendingChanges, agentCount, workflowCount, canReadAgents, canReadWorkflows } = useProjectDetailSummary(
+  computed(() => isCurrentRouteProject.value ? project.value : null),
+  sdkReadinessRefresh,
+  computed(() => canReadSdkProject.value ? noticeAgentCount.value : null),
+)
+const kindLabel = computed(() => project.value?.projectKind ? formatProjectKindLabel(project.value.projectKind) : '未标注')
+const sdkLabel = computed(() => project.value?.sdkVersion || '')
+
+async function refresh() {
+  const previous = project.value?.id
+  await refreshProject()
+  if (previous && previous === project.value?.id) sdkReadinessRefresh.value++
+}
+
 const isProjectBackgroundDetailUnavailable = computed(() =>
   Boolean(projectDetailLoadError.value) && project.value?.projectBackground === undefined,
 )
@@ -914,65 +677,71 @@ const {
   saveAiCodingAccess,
   clearAiCodingAccess,
   saveCredentialPolicy,
-  openAiCodingDialog,
+  openAiCodingDialog: showAiCodingDialog,
   copyText,
   copyAiCodingBundle,
+  resetAiCodingAccess,
   loadAiCodingAccess,
 } = useRegistryProjectAiCodingAccess({
   project,
   projectCode,
 })
 
-loadAiCodingAccessFn = loadAiCodingAccess
+function openAiCodingDialog() {
+  if (!canWriteProject.value || !isCurrentRouteProject.value) return
+  reloadAiCodingSettings()
+  showAiCodingDialog()
+}
 
 function reloadAiCodingSettings() {
-  if (project.value?.id) {
+  if (canWriteProject.value && isCurrentRouteProject.value && project.value?.id) {
     void loadAiCodingAccess(project.value.id)
   }
 }
 
-const pagedInstances = computed(() => {
-  const start = (instancePage.value - 1) * instancePageSize.value
-  return instances.value.slice(start, start + instancePageSize.value)
-})
+function handleProjectCommand(command: string) {
+  if (!isCurrentRouteProject.value) return
+  if (command === 'view') profileVisible.value = true
+  if (!canWriteProject.value) return
+  if (command === 'edit') openEditDialog()
+  if (command === 'connect') openEditDialog('connect')
+  if (command === 'coding') openAiCodingDialog()
+  if (command === 'delete') void handleDeleteProject()
+}
 
-// 清理离线实例后当前页可能已不存在，回到最后一页。
-watch(() => instances.value.length, (total) => {
-  const lastPage = Math.max(1, Math.ceil(total / instancePageSize.value))
-  if (instancePage.value > lastPage) instancePage.value = lastPage
-})
-
-const aiCodingProjectInfoRows = computed(() => aiCodingInfoRows.value.slice(0, 5))
-const aiCodingEndpointRows = computed(() => aiCodingInfoRows.value.slice(6))
+const aiCodingProjectInfoRows = computed(() =>
+  aiCodingInfoRows.value.filter((row) => row.category === 'identity'),
+)
+const aiCodingEndpointRows = computed(() =>
+  aiCodingInfoRows.value.filter((row) => row.category === 'endpoint'),
+)
 
 function aiCodingInfoIcon(label: string) {
   if (label === 'ReachAI 平台地址') return Monitor
   if (label === '项目 ID') return Tickets
   if (label === '项目编码') return Grid
   if (label === '项目名称') return Postcard
-  if (label === 'App Key') return Key
   return Link
 }
 
 const {
-  projectSection,
-  goCapabilitySync,
   goCapability,
-  goCapabilitySources,
   goWorkflowList,
-  goPageActionGovernance,
-  goPageAssistantWizard,
+  goBusinessResources,
+  goBizIndexes,
   goSdkAccessWizard,
   goCapabilityRetrofit,
+  goProjectMembers,
 } = useRegistryProjectDetailNavigation({
   project,
   projectCode,
 })
 
 const {
+  changingInstances,
   purgeOfflineInstances,
   setInstanceStatus,
-  openEditDialog,
+  openEditDialog: prepareProjectEdit,
   saveEditProject,
   handleEditOpenApiFile,
   handleDeleteProject,
@@ -994,18 +763,34 @@ const {
 })
 
 const { workbenchGroups } = useRegistryProjectWorkbench({
-  project,
-  projectCode,
   isSdkBackedProject,
-  goCapabilitySync,
+  canManageProjectMembers,
+  canWriteProject,
+  canViewCodeAgents,
+  canReadAgents,
+  canReadWorkflows,
+  openAiCodingDialog,
+  openCodeAgents: () => { codeAgentDrawerVisible.value = true },
+  canReadIndexes,
   goCapability,
-  goCapabilitySources,
   goWorkflowList,
-  goPageActionGovernance,
-  goPageAssistantWizard,
+  goBusinessResources,
+  goBizIndexes,
   goSdkAccessWizard,
   goCapabilityRetrofit,
-  openResourceGrants: () => openResourceGrants(),
+  goProjectMembers,
+})
+
+function openEditDialog(section: ProjectEditSection = 'basic') {
+  if (!isCurrentRouteProject.value || !canWriteProject.value || editSaving.value || editDialogVisible.value) return
+  editInitialSection.value = section
+  prepareProjectEdit()
+}
+
+watch(editDialogVisible, (visible) => {
+  if (visible && canWriteProject.value && !isProjectBackgroundDetailUnavailable.value) {
+    void loadPageCatalog()
+  }
 })
 
 const headerMetaItems = computed<HeaderMetaItem[]>(() => {
@@ -1033,37 +818,31 @@ const headerMetaItems = computed<HeaderMetaItem[]>(() => {
       tone: 'info',
     }]
   }
-  return [
-    {
-      key: 'status',
-      label: '状态',
-      value: project.value.projectKind
-        ? formatProjectKindLabel(project.value.projectKind)
-        : '未标注',
-      tone: project.value.projectKind ? 'success' : 'info',
-    },
-    {
-      key: 'sdk',
-      label: 'SDK',
-      value: project.value.sdkVersion
-        || (['REGISTERED', 'HYBRID'].includes(project.value.projectKind || '')
-          ? 'Starter'
-          : '-'),
-    },
-    {
-      key: 'visibility',
-      label: '可见性',
-      value: project.value.visibility
-        ? formatVisibilityLabel(project.value.visibility)
-        : '未标注',
-    },
-    { key: 'owner', label: '负责人', value: project.value.owner || '-' },
-  ]
+  return []
 })
 
-watch(projectCode, () => {
+watch([projectCode, platformSessionId], () => {
+  resetProject()
+  profileVisible.value = false
+  resetAiCodingAccess()
   codeAgentDrawerVisible.value = false
   resourceGrantsDrawerVisible.value = false
+  if (platformSessionId.value) void refreshProject()
+}, { flush: 'sync' })
+watch(canWriteProject, () => {
+  resourceGrantsDrawerVisible.value = false
+  resetAiCodingAccess()
+  profileVisible.value = false
+})
+watch(aiCodingDialogVisible, visible => {
+  if (!visible) resetAiCodingAccess()
+})
+watch(canReadSdkProject, visible => {
+  if (visible) return
+  resourceGrantsDrawerVisible.value = false
+  canViewCodeAgents.value = false
+  noticeAgentCount.value = undefined
+  codeAgentDrawerVisible.value = false
 })
 
 onMounted(refresh)
@@ -1071,29 +850,6 @@ onMounted(refresh)
 
 <style scoped lang="scss">
 @use './styles/RegistryProjectDetail.scss';
-
-.openapi-document-picker {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.openapi-document-input {
-  display: none;
-}
-
-.address-help {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 5px;
-  padding: 2px;
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: help;
-}
-.address-help:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 </style>
 
 <style lang="scss">

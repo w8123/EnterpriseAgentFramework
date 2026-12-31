@@ -103,7 +103,7 @@ class RuntimeTraceMetadataPersistenceTest {
     void completionRetainsPinnedConfigurationAndSkillEvidence() throws Exception {
         supervisor.skillBindings(handle("trace-1", "root-1"), List.of(binding()));
 
-        supervisor.finish(handle("trace-1", "root-1"), true, "OK", "private-answer", Map.of("tokenCost", 9));
+        supervisor.finish(handle("trace-1", "root-1"), true, "OK", "private-answer", Map.of("tokenCost", 9), null);
 
         var stored = spans.selectById(1L);
         assertEquals("SUCCESS", stored.getStatus());
@@ -178,7 +178,8 @@ class RuntimeTraceMetadataPersistenceTest {
     }
 
     private SupervisorExecutionTraceService.TraceHandle handle(String traceId, String spanId) {
-        return new SupervisorExecutionTraceService.TraceHandle(traceId, spanId, 1L, START);
+        return new SupervisorExecutionTraceService.TraceHandle(traceId, spanId, 1L, START,
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope(null, null, null, "AGENTSCOPE"));
     }
 
     private RuntimeAgentSkillBindingSnapshot binding() {

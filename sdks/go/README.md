@@ -1,8 +1,8 @@
 # Go 业务系统接入
 
-Go SDK 使用标准库 `net/http`，可接入原生 HTTP 服务，也可由支持 `http.Handler` 的框架挂载。SDK 遵循平台文档中心的“业务系统 SDK 接入协议”，提供显式业务方法、项目注册/心跳、签名回调、调用身份、Embed Token 和业务索引；业务 HTTP API 使用平台 OpenAPI 导入，不伪报 Spring MVC 来源。
+Go SDK 2.0.0 使用标准库 `net/http`，可接入原生 HTTP 服务，也可由支持 `http.Handler` 的框架挂载。SDK 遵循平台文档中心的“业务系统 SDK 接入协议”，提供显式业务方法、项目注册/心跳、签名回调、调用身份、Embed Token 和业务数据索引；业务 HTTP API 使用平台 OpenAPI 导入，不伪报 Spring MVC 来源。
 
-源码包由平台提供，未要求模块已发布到公共仓库：下载 ZIP 并核验平台给出的 SHA-256，解压到业务仓库的 `third_party/reachai-go`，在业务模块执行 `go mod edit -require=github.com/w8123/EnterpriseAgentFramework/reachai-go@v1.0.0` 和 `go mod edit -replace=github.com/w8123/EnterpriseAgentFramework/reachai-go=./third_party/reachai-go`。执行 Go 命令的工作目录应使 replace 路径指向实际解压目录。SDK 使用标准库，无其他 Go 模块依赖；需要 Go 1.22 或以上。
+源码包由平台提供，未要求模块已发布到公共仓库：下载 ZIP 并核验平台给出的 SHA-256，解压到业务仓库的 `third_party/reachai-go`，在业务模块执行 `go mod edit -require=github.com/w8123/EnterpriseAgentFramework/reachai-go/v2@v2.0.0` 和 `go mod edit -replace=github.com/w8123/EnterpriseAgentFramework/reachai-go/v2=./third_party/reachai-go`。执行 Go 命令的工作目录应使 replace 路径指向实际解压目录。SDK 使用标准库，无其他 Go 模块依赖；需要 Go 1.22 或以上。
 
 ```go
 package main
@@ -18,7 +18,7 @@ import (
     "os/signal"
     "time"
 
-    reachai "github.com/w8123/EnterpriseAgentFramework/reachai-go"
+    reachai "github.com/w8123/EnterpriseAgentFramework/reachai-go/v2"
 )
 
 func main() {
@@ -80,6 +80,18 @@ func main() {
 
 `CurrentInvocation(ctx)` 返回经签名验证的请求作用域身份副本。宿主必须自己核验该用户、租户、角色和每条业务记录权限，不能信任浏览器字段或把平台用户视为业务管理员。Embed broker 要求来源在 `AllowedOrigins`，并从宿主 `PrincipalResolver` 获取真实登录态；业务退出时调用 `RevokeBusinessSession`，失败须按业务策略可靠处理。
 
-`IndexUpsert`、`IndexBatch`、`IndexDelete` 对实际 UTF-8 正文签名且不自动重试。回源方法须设置 `BusinessIndexResolver: true` 和业务身份，输入为唯一必需的 `request` 对象，其中 `resourceType`、`resourceId`、`expectedSourceVersion` 为必需字符串；从业务数据库读取实际行并验证用户可见性后，用 `AuthorizeIndexRow` 和 `NewIndexResolution` 构造结果，SDK 校验调用用户、租户、项目和资源范围。
+## 业务数据索引
+
+```go
+index, err := client.BusinessIndex("orders")
+if err != nil { return err }
+_, err = index.Upsert(ctx, map[string]any{"bizId":"O-1", "revision":1, "fields":map[string]any{"name":"采购订单"}})
+if err != nil { return err }
+rows, err := index.SearchVisible(ctx, map[string]any{"query":"采购", "topK":5}, loadVisibleByID)
+```
+
+回调类型为 `func(context.Context, []string) (map[string]any, error)`，按 ID 只返回已授权行。候选查询用 `Search` 和 `Similar`，同步用 `BatchUpsert`、`Status` 和 `Delete(ctx, "O-1", 2)`。所有写入和删除均需传入业务系统提交的修订号。初始化用 `Initialize` 逐页写入并保存断点，`Deliver` 重放带原修订号的事件，`Declare` 提交结构供管理员核对。
+
+在需要员工身份的只读业务方法内调用 `SearchVisible`，通过回调从业务库读取当前员工可见的记录。将该方法授权给目标 Agent 或用作 Workflow 节点。
 
 平台可能复用相同清单的原快照，因此同步响应的 `syncId` 可以是旧快照编号，不能当成本次请求编号的回执。SDK 校验响应项目、非空快照编号和接收数量；来源接纳状态仍应在平台核对。仓库中执行 `go test ./...` 可运行共享签名向量和隔离测试；它们不代替实际业务和目标环境验收。

@@ -24,7 +24,7 @@ public class RuntimeWorkflowReleaseGateway {
     private final ObjectMapper json;
 
     public ResponseEntity<Object> publish(String workflowId, Map<String, Object> body, PlatformAuthenticatedSession session) {
-        byte[] payload = payload(body, List.of("version", "rolloutPercent", "note", "baseRevision"));
+        byte[] payload = payload(body, List.of("version", "note", "baseRevision"));
         String path = releasePath(workflowId) + "/publish";
         return runtime.publishWorkflowVersion(workflowId, headers(path, payload, session), payload);
     }
@@ -53,6 +53,9 @@ public class RuntimeWorkflowReleaseGateway {
     }
 
     private byte[] payload(Map<String, Object> body, List<String> fields) {
+        if (body != null && body.containsKey("rolloutPercent")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Workflow releases do not accept rolloutPercent");
+        }
         Map<String, Object> command = new LinkedHashMap<>();
         if (body != null) fields.forEach(field -> {
             if (body.containsKey(field)) command.put(field, body.get(field));

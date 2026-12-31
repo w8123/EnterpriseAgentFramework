@@ -19,7 +19,7 @@
       <aside class="emp-wf__sidebar" aria-label="工作流应用列表">
         <div class="emp-wf__sidebar-head">
           <strong>可用应用（{{ apps.length }}）</strong>
-          <button type="button" class="emp-wf__refresh" @click="loadApps">刷新</button>
+          <button type="button" class="emp-wf__refresh" :disabled="hasPendingWork" @click="loadApps">刷新</button>
         </div>
         <button
           v-for="app in apps"
@@ -31,6 +31,7 @@
           @click="selectApp(app.workflowId)"
         >
           <span class="emp-wf__app-name">{{ app.name }}</span>
+          <span v-if="isBusy(drafts.get(app.workflowId))" class="emp-wf__muted">处理中，切换应用不会中止</span>
           <span class="emp-wf__app-meta">
             {{ app.systemName }}<template v-if="app.version"> · {{ app.version }}</template>
           </span>
@@ -65,7 +66,7 @@
               :class="{ 'is-active': mode === 'batch' }"
               @click="mode = 'batch'"
             >
-              批量跑批
+              批量运行
             </button>
           </div>
         </header>
@@ -74,27 +75,29 @@
         <div v-if="mode === 'single'" class="emp-wf__single">
           <form class="emp-wf__form" @submit.prevent="handleRun">
             <template v-if="selectedApp.fields.length">
-              <div v-for="field in selectedApp.fields" :key="field.name" class="emp-wf__field">
-                <label class="emp-wf__label">
-                  <span>{{ field.name }}</span>
-                  <em v-if="field.required" class="emp-wf__req">*</em>
-                  <small v-if="field.description">{{ field.description }}</small>
+              <div v-for="(field, index) in selectedApp.fields" :key="field.name" class="emp-wf__field">
+                <label class="emp-wf__label" :for="fieldPrefix + index">
+                  <span>{{ field.description?.trim() || field.name }}</span>
+                  <em v-if="field.required" class="emp-wf__req">必填</em>
+                  <small v-if="field.description?.trim() && field.name !== field.description" aria-hidden="true">{{ field.name }}</small>
                 </label>
 
                 <div v-if="field.type === 'file'" class="emp-wf__file-row">
                   <input
-                    v-model="formValues[field.name]"
+                    v-model="draft.formValues[field.name]"
                     type="text"
+                    v-bind="fieldAttributes(field, index)"
                     class="emp-wf__input"
-                    :disabled="running"
+                    :disabled="draft.running"
                     placeholder="上传文件或粘贴链接"
                   />
-                  <label class="emp-wf__upload-btn" :class="{ 'is-disabled': running || uploadingField === field.name }">
-                    <span>{{ uploadingField === field.name ? '上传中…' : '上传文件' }}</span>
+                  <label class="emp-wf__upload-btn" :class="{ 'is-disabled': draft.running || !!draft.uploadingField }">
+                    <span>{{ draft.uploadingField === field.name ? '上传中…' : '上传文件' }}</span>
                     <input
                       type="file"
                       class="emp-wf__native-file"
-                      :disabled="running || uploadingField === field.name"
+                      :aria-label="'上传文件 · ' + (field.description?.trim() || field.name)"
+                      :disabled="draft.running || !!draft.uploadingField"
                       @change="handleFileSelect(field.name, $event)"
                     />
                   </label>
@@ -102,19 +105,21 @@
 
                 <label v-else-if="field.type === 'boolean'" class="emp-wf__checkbox-row">
                   <input
+                    v-bind="fieldAttributes(field, index)"
                     type="checkbox"
-                    :checked="Boolean(formValues[field.name])"
-                    :disabled="running"
-                    @change="formValues[field.name] = ($event.target as HTMLInputElement).checked"
+                    :checked="Boolean(draft.formValues[field.name])"
+                    :disabled="draft.running"
+                    @change="draft.formValues[field.name] = ($event.target as HTMLInputElement).checked"
                   />
-                  <span>{{ formValues[field.name] ? '是' : '否' }}</span>
+                  <span>{{ draft.formValues[field.name] ? '是' : '否' }}</span>
                 </label>
 
                 <select
                   v-else-if="field.options && field.options.length"
-                  v-model="formValues[field.name]"
+                  v-model="draft.formValues[field.name]"
+                  v-bind="fieldAttributes(field, index)"
                   class="emp-wf__input"
-                  :disabled="running"
+                  :disabled="draft.running"
                 >
                   <option value="">请选择…</option>
                   <option
@@ -128,95 +133,99 @@
 
                 <input
                   v-else-if="field.type === 'number' || field.type === 'integer'"
-                  v-model="formValues[field.name]"
+                  v-model="draft.formValues[field.name]"
                   type="number"
                   :step="field.type === 'integer' ? 1 : 'any'"
+                  v-bind="fieldAttributes(field, index)"
                   class="emp-wf__input"
-                  :disabled="running"
+                  :disabled="draft.running"
                 />
 
                 <textarea
                   v-else-if="field.type === 'object' || field.type === 'array'"
                   :value="formText(field.name)"
                   rows="3"
+                  v-bind="fieldAttributes(field, index)"
                   class="emp-wf__textarea"
-                  :disabled="running"
+                  :disabled="draft.running"
                   :placeholder="field.type === 'array' ? '输入合法 JSON 数组' : '输入合法 JSON 对象'"
-                  @input="formValues[field.name] = ($event.target as HTMLTextAreaElement).value"
+                  @input="draft.formValues[field.name] = ($event.target as HTMLTextAreaElement).value"
                 />
 
                 <textarea
                   v-else
                   :value="formText(field.name)"
                   rows="2"
+                  v-bind="fieldAttributes(field, index)"
                   class="emp-wf__textarea"
-                  :disabled="running"
+                  :disabled="draft.running"
                   :placeholder="field.description || `请输入 ${field.name}`"
-                  @input="formValues[field.name] = ($event.target as HTMLTextAreaElement).value"
+                  @input="draft.formValues[field.name] = ($event.target as HTMLTextAreaElement).value"
                 />
               </div>
             </template>
 
             <div v-else class="emp-wf__field">
-              <label class="emp-wf__label"><span>输入内容</span></label>
+              <label class="emp-wf__label" :for="fieldPrefix + 'message'"><span>输入内容</span></label>
               <textarea
-                v-model="freeMessage"
+                :id="fieldPrefix + 'message'"
+                v-model="draft.freeMessage"
                 rows="3"
                 class="emp-wf__textarea"
-                :disabled="running"
+                :disabled="draft.running"
                 placeholder="输入要处理的任务或问题…"
               />
             </div>
 
-            <p v-if="formError" class="emp-wf__error" role="alert">{{ formError }}</p>
+            <p v-if="draft.formError" :id="fieldPrefix + 'error'" class="emp-wf__error" role="alert">{{ draft.formError }}</p>
 
             <div class="emp-wf__actions">
-              <LiquidGlassButton type="primary" native-type="submit" :loading="running">
-                {{ running ? '运行中…' : '运行工作流' }}
+              <LiquidGlassButton type="primary" native-type="submit" :loading="draft.running" :disabled="!!draft.uploadingField">
+                {{ draft.running ? '运行中…' : '运行工作流' }}
               </LiquidGlassButton>
-              <LiquidGlassButton size="small" :disabled="running" @click="resetForm">重置</LiquidGlassButton>
+              <LiquidGlassButton size="small" :disabled="draft.running || !!draft.uploadingField" @click="resetForm">重置</LiquidGlassButton>
               <label class="emp-wf__checkbox-row" style="margin-left: auto">
                 <input
-                  v-model="multiTurnEnabled"
+                  v-model="draft.multiTurnEnabled"
                   type="checkbox"
-                  :disabled="running"
+                  :disabled="draft.running"
                   data-testid="emp-wf-multiturn"
                 />
                 <span>多轮连续对话</span>
               </label>
               <LiquidGlassButton
-                v-if="multiTurnEnabled && activeConversationId"
+                v-if="draft.multiTurnEnabled && draft.activeConversationId"
                 size="small"
-                :disabled="running"
+                :disabled="draft.running"
                 @click="startNewConversation"
               >
                 新对话
               </LiquidGlassButton>
             </div>
-            <p v-if="multiTurnEnabled && activeConversationId" class="emp-wf__muted">
-              当前对话 ID：<code>{{ activeConversationId }}</code>
+            <p v-if="draft.multiTurnEnabled && draft.activeConversationId" class="emp-wf__muted">
+              当前对话 ID：<code>{{ draft.activeConversationId }}</code>
             </p>
           </form>
 
-          <div v-if="lastResult" class="emp-wf__result" data-testid="emp-wf-result">
+          <div v-if="draft.lastResult" class="emp-wf__result" data-testid="emp-wf-result">
             <div class="emp-wf__result-head">
-              <span class="emp-wf__status" :class="lastResult.success ? 'is-ok' : 'is-fail'">
-                {{ lastResult.success ? '执行完成' : '执行失败' }}
+              <span class="emp-wf__status" :class="draft.lastResult.success ? 'is-ok' : 'is-fail'">
+                {{ draft.lastResult.success ? '执行完成' : '执行失败' }}
               </span>
-              <span v-if="lastElapsedMs != null" class="emp-wf__muted">{{ lastElapsedMs }} ms</span>
-              <span v-if="lastResult.traceId" class="emp-wf__muted">Trace {{ lastResult.traceId.slice(0, 12) }}…</span>
+              <span v-if="draft.lastElapsedMs != null" class="emp-wf__muted">{{ draft.lastElapsedMs }} ms</span>
+              <span v-if="draft.lastResult.traceId" class="emp-wf__muted">Trace {{ draft.lastResult.traceId.slice(0, 12) }}…</span>
             </div>
-            <p v-if="!lastResult.success && lastResult.errorMessage" class="emp-wf__error">
-              {{ lastResult.errorMessage }}
+            <p v-if="!draft.lastResult.success && draft.lastResult.errorMessage" class="emp-wf__error">
+              {{ draft.lastResult.errorMessage }}
             </p>
-            <pre v-if="lastResult.answer" class="emp-wf__answer">{{ lastResult.answer }}</pre>
-            <details v-if="lastResult.structuredOutput" class="emp-wf__structured">
+            <pre v-if="draft.lastResult.answer" class="emp-wf__answer">{{ draft.lastResult.answer }}</pre>
+            <details v-if="draft.lastResult.structuredOutput" class="emp-wf__structured">
               <summary>结构化结果（JSON）</summary>
-              <pre>{{ JSON.stringify(lastResult.structuredOutput, null, 2) }}</pre>
+              <pre>{{ JSON.stringify(draft.lastResult.structuredOutput, null, 2) }}</pre>
             </details>
-            <details v-if="lastResult.conversationVariables && Object.keys(lastResult.conversationVariables).length" class="emp-wf__structured">
+            <details v-if="draft.lastResult.conversationVariables && Object.keys(draft.lastResult.conversationVariables).length" class="emp-wf__structured">
               <summary>对话状态变量 (conversation.*)</summary>
-              <pre>{{ JSON.stringify(lastResult.conversationVariables, null, 2) }}</pre>
+              <pre>{{ JSON.stringify(draft.lastResult.conversationVariables, null, 2) }}</pre>
             </details>
           </div>
         </div>
@@ -224,35 +233,35 @@
         <!-- Batch Run -->
         <div v-else class="emp-wf__batch">
           <div class="emp-wf__batch-toolbar">
-            <LiquidGlassButton size="small" :disabled="batchRunning" @click="fillBatchTemplate">
+            <LiquidGlassButton size="small" :disabled="draft.batchRunning" @click="fillBatchTemplate">
               生成示例模板
             </LiquidGlassButton>
             <LiquidGlassButton
               type="primary"
               size="small"
-              :loading="batchRunning"
-              :disabled="!batchText.trim()"
+              :loading="draft.batchRunning"
+              :disabled="!draft.batchText.trim()"
               @click="handleRunBatch"
             >
-              {{ batchRunning ? `执行中 (${batchProgress.done}/${batchProgress.total})` : '开始批量运行' }}
+              {{ draft.batchRunning ? `执行中 (${draft.batchProgress.done}/${draft.batchProgress.total})` : '开始批量运行' }}
             </LiquidGlassButton>
-            <LiquidGlassButton size="small" :disabled="!batchResults.length" @click="downloadBatchCsv">
+            <LiquidGlassButton size="small" :disabled="!draft.batchResults.length" @click="downloadBatchCsv">
               导出结果 CSV
             </LiquidGlassButton>
           </div>
           <textarea
-            v-model="batchText"
+            v-model="draft.batchText"
             rows="5"
             class="emp-wf__textarea"
-            :disabled="batchRunning"
+            :disabled="draft.batchRunning"
             placeholder="粘贴 CSV（含表头）或 JSON 数组，按行批量执行并可导出结果"
           />
-          <p v-if="batchError" class="emp-wf__error" role="alert">{{ batchError }}</p>
-          <div v-if="batchResults.length" class="emp-wf__batch-results">
+          <p v-if="draft.batchError" class="emp-wf__error" role="alert">{{ draft.batchError }}</p>
+          <div v-if="draft.batchResults.length" class="emp-wf__batch-results">
             <p class="emp-wf__muted">
-              共 {{ batchResults.length }} 条 · 成功 {{ batchResults.filter((r) => r.success).length }} · 失败 {{ batchResults.filter((r) => !r.success).length }}
+              共 {{ draft.batchResults.length }} 条 · 成功 {{ draft.batchResults.filter((r) => r.success).length }} · 失败 {{ draft.batchResults.filter((r) => !r.success).length }}
             </p>
-            <div v-for="row in batchResults" :key="row.index" class="emp-wf__batch-row">
+            <div v-for="row in draft.batchResults" :key="row.index" class="emp-wf__batch-row">
               <span class="emp-wf__status" :class="row.success ? 'is-ok' : 'is-fail'">
                 #{{ row.index + 1 }} {{ row.success ? '成功' : '失败' }}
               </span>
@@ -267,7 +276,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useId, computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { LiquidGlassButton, LiquidGlassEmptyState } from '@/components/common/liquid-glass'
 import {
   EmployeePortalError,
@@ -284,6 +293,7 @@ import {
   type BatchRunRowResult,
 } from '@/utils/workflowBatchRunner'
 
+const fieldPrefix = useId() + '-wf-field-'
 const props = defineProps<{
   getToken: () => Promise<string>
   initialWorkflowId?: string
@@ -297,21 +307,28 @@ const apps = ref<EmployeeWorkflowApp[]>([])
 const selectedId = ref('')
 const mode = ref<'single' | 'batch'>('single')
 
-const formValues = reactive<Record<string, unknown>>({})
-const freeMessage = ref('')
-const multiTurnEnabled = ref(false)
-const activeConversationId = ref('')
-const formError = ref('')
-const running = ref(false)
-const uploadingField = ref('')
-const lastResult = ref<EmployeeWorkflowRunResult | null>(null)
-const lastElapsedMs = ref<number | null>(null)
+function createDraft(app: EmployeeWorkflowApp) {
+  const formValues: Record<string, unknown> = Object.create(null)
+  for (const field of app.fields || []) {
+    formValues[field.name] = field.defaultValue ?? (field.type === 'boolean' ? false : '')
+  }
+  return {
+    workflowId: app.workflowId, version: app.versionId ?? app.version, formValues,
+    freeMessage: '', multiTurnEnabled: false, activeConversationId: '', formError: '', errorField: '',
+    running: false, uploadingField: '', lastResult: null as EmployeeWorkflowRunResult | null,
+    lastElapsedMs: null as number | null, batchText: '', batchError: '', batchRunning: false,
+    batchProgress: { done: 0, total: 0 }, batchResults: [] as BatchRunRowResult[],
+  }
+}
 
-const batchText = ref('')
-const batchError = ref('')
-const batchRunning = ref(false)
-const batchProgress = reactive({ done: 0, total: 0 })
-const batchResults = ref<BatchRunRowResult[]>([])
+// Each operation keeps its own workflow's state even while its workspace is hidden.
+type Draft = ReturnType<typeof createDraft>
+const drafts = reactive(new Map<string, Draft>())
+const draft = computed(() => drafts.get(selectedId.value)!)
+const isBusy = (entry?: Draft) => Boolean(entry?.running || entry?.uploadingField || entry?.batchRunning)
+const hasPendingWork = computed(() => Array.from(drafts.values()).some(isBusy))
+const lifetime = new AbortController()
+onBeforeUnmount(() => lifetime.abort())
 
 const selectedApp = computed(() => apps.value.find((item) => item.workflowId === selectedId.value) || null)
 
@@ -323,18 +340,23 @@ function handleAuthFailure(err: unknown, fallback: string): string {
 }
 
 async function loadApps() {
+  if (loading.value || hasPendingWork.value) return
   loading.value = true
   loadError.value = ''
   try {
     const token = await props.getToken()
     const list = await listEmployeeWorkflowApps(token)
     apps.value = Array.isArray(list) ? list : []
+    for (const [id, entry] of drafts) {
+      const app = apps.value.find((item) => item.workflowId === id)
+      if (!app || (app.versionId ?? app.version) !== entry.version) drafts.delete(id)
+    }
     if (props.initialWorkflowId && apps.value.some((a) => a.workflowId === props.initialWorkflowId)) {
       selectedId.value = props.initialWorkflowId
     } else if (!apps.value.some((a) => a.workflowId === selectedId.value)) {
       selectedId.value = apps.value[0]?.workflowId || ''
     }
-    resetForm()
+    selectApp(selectedId.value)
   } catch (err) {
     loadError.value = handleAuthFailure(err, '加载工作流应用失败')
   } finally {
@@ -343,41 +365,28 @@ async function loadApps() {
 }
 
 function formText(fieldName: string): string {
-  const val = formValues[fieldName]
+  const val = draft.value.formValues[fieldName]
   if (val === undefined || val === null) return ''
   return typeof val === 'string' ? val : String(val)
 }
 
 function startNewConversation() {
-  activeConversationId.value = ''
-  lastResult.value = null
+  draft.value.activeConversationId = ''
+  draft.value.lastResult = null
 }
 
 function selectApp(workflowId: string) {
   selectedId.value = workflowId
-  activeConversationId.value = ''
-  lastResult.value = null
-  lastElapsedMs.value = null
-  batchResults.value = []
-  batchError.value = ''
-  resetForm()
+  if (selectedApp.value && !drafts.has(workflowId)) {
+    drafts.set(workflowId, createDraft(selectedApp.value))
+  }
 }
 
 function resetForm() {
-  Object.keys(formValues).forEach((k) => delete formValues[k])
-  formError.value = ''
-  freeMessage.value = ''
-  const app = selectedApp.value
-  if (!app) return
-  for (const field of app.fields || []) {
-    if (field.defaultValue !== undefined && field.defaultValue !== null) {
-      formValues[field.name] = field.defaultValue
-    } else if (field.type === 'boolean') {
-      formValues[field.name] = false
-    } else {
-      formValues[field.name] = ''
-    }
-  }
+  if (!selectedApp.value || draft.value.uploadingField || draft.value.running) return
+  draft.value.formValues = createDraft(selectedApp.value).formValues
+  draft.value.formError = ''
+  draft.value.freeMessage = ''
 }
 
 watch(() => props.initialWorkflowId, (wfId) => {
@@ -386,30 +395,60 @@ watch(() => props.initialWorkflowId, (wfId) => {
   }
 })
 
+class FieldInputError extends Error {
+  constructor(readonly fieldName: string, message: string) { super(message) }
+}
+
+function fieldAttributes(field: EmployeeWorkflowApp['fields'][number], index: number) {
+  const invalid = !!draft.value.formError && draft.value.errorField === field.name
+  return {
+    id: fieldPrefix + index,
+    'aria-required': field.required || undefined,
+    'aria-invalid': invalid || undefined,
+    'aria-describedby': invalid ? fieldPrefix + 'error' : undefined,
+  }
+}
+
 function coerceInputs(app: EmployeeWorkflowApp, raw: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
+  const out: Record<string, unknown> = Object.create(null)
   for (const field of app.fields || []) {
-    const val = raw[field.name]
-    if (field.required && (val === undefined || val === null || val === '')) {
-      throw new Error(`请填写必填项：${field.name}`)
+    const label = field.description?.trim() || field.name
+    const val = Object.prototype.hasOwnProperty.call(raw, field.name) ? raw[field.name] : undefined
+    const empty = val == null || (typeof val === 'string' && !val.trim())
+    if (field.required && empty) {
+      throw new FieldInputError(field.name, `请填写必填项：${label}`)
     }
-    if (val === undefined || val === null || val === '') continue
+    if (empty) continue
     if (field.type === 'object' || field.type === 'array') {
       if (typeof val === 'string') {
         try {
           out[field.name] = JSON.parse(val)
         } catch {
-          throw new Error(`字段「${field.name}」不是合法的 JSON`)
+          throw new FieldInputError(field.name, `字段「${label}」不是合法的 JSON`)
         }
       } else {
         out[field.name] = val
       }
+      const parsed = out[field.name]
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) !== (field.type === 'array')) {
+        throw new FieldInputError(field.name, `字段「${label}」必须是${field.type === 'array' ? '数组' : '对象'}`)
+      }
     } else if (field.type === 'number' || field.type === 'integer') {
+      const literal = typeof val === 'string' ? val.trim() : ''
+      if (typeof val !== 'number' && !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(literal)) {
+        throw new FieldInputError(field.name, `字段「${label}」必须是数字`)
+      }
       const n = Number(val)
-      if (Number.isNaN(n)) throw new Error(`字段「${field.name}」必须是数字`)
-      out[field.name] = field.type === 'integer' ? Math.trunc(n) : n
+      if (!Number.isFinite(n)) throw new FieldInputError(field.name, `字段「${label}」超出数值范围`)
+      if (field.type === 'integer' && !Number.isSafeInteger(n)) {
+        throw new FieldInputError(field.name, `字段「${label}」必须是安全范围内的整数`)
+      }
+      out[field.name] = n
     } else if (field.type === 'boolean') {
-      out[field.name] = val === true || val === 'true' || val === '1'
+      const literal = typeof val === 'string' ? val.trim().toLowerCase() : val
+      if (literal === true || literal === 'true' || literal === 1 || literal === '1') out[field.name] = true
+      else if (literal === false || literal === 'false' || literal === 0 || literal === '0') out[field.name] = false
+      else throw new FieldInputError(field.name, `字段「${label}」必须为 true、false、1 或 0`)
     } else {
       out[field.name] = val
     }
@@ -417,10 +456,7 @@ function coerceInputs(app: EmployeeWorkflowApp, raw: Record<string, unknown>): R
   return out
 }
 
-function pickMessage(app: EmployeeWorkflowApp, inputs: Record<string, unknown>): string | undefined {
-  if (!app.fields?.length) {
-    return freeMessage.value.trim() || undefined
-  }
+function pickMessage(inputs: Record<string, unknown>): string | undefined {
   for (const key of ['question', 'query', 'message', 'input', 'prompt']) {
     if (typeof inputs[key] === 'string' && String(inputs[key]).trim()) {
       return String(inputs[key]).trim()
@@ -433,91 +469,116 @@ async function handleFileSelect(fieldName: string, event: Event) {
   const input = event.target as HTMLInputElement | null
   const file = input?.files?.[0]
   if (input) input.value = ''
-  if (!file || !selectedApp.value) return
-  uploadingField.value = fieldName
-  formError.value = ''
+  const state = draft.value
+  if (!file || !state || state.uploadingField || state.running) return
+  state.uploadingField = fieldName
+  state.formError = ''
   try {
     const token = await props.getToken()
-    const uploaded = await uploadEmployeeWorkflowFile(token, selectedApp.value.workflowId, file)
-    formValues[fieldName] = uploaded.fileRef
+    if (lifetime.signal.aborted) return
+    const uploaded = await uploadEmployeeWorkflowFile(token, state.workflowId, file)
+    state.formValues[fieldName] = uploaded.fileRef
   } catch (err) {
-    formError.value = handleAuthFailure(err, '文件上传失败')
+    state.errorField = fieldName
+    state.formError = handleAuthFailure(err, '文件上传失败')
   } finally {
-    uploadingField.value = ''
+    state.uploadingField = ''
   }
 }
 
 async function handleRun() {
-  if (running.value || !selectedApp.value) return
-  formError.value = ''
+  const app = selectedApp.value
+  const state = draft.value
+  if (!app || state.running || state.uploadingField) return
+  state.formError = ''
   let inputs: Record<string, unknown> = {}
   try {
-    inputs = selectedApp.value.fields?.length ? coerceInputs(selectedApp.value, formValues) : {}
+    inputs = app.fields?.length ? coerceInputs(app, state.formValues) : {}
   } catch (err) {
-    formError.value = err instanceof Error ? err.message : '输入校验失败'
+    state.errorField = err instanceof FieldInputError ? err.fieldName : ''
+    state.formError = err instanceof Error ? err.message : '输入校验失败'
+    const index = app.fields.findIndex(field => field.name === state.errorField)
+    if (index >= 0) document.getElementById(fieldPrefix + index)?.focus()
     return
   }
-  const message = pickMessage(selectedApp.value, inputs)
-  running.value = true
-  lastResult.value = null
+  const message = app.fields?.length ? pickMessage(inputs) : state.freeMessage.trim() || undefined
+  state.running = true
+  state.lastResult = null
   const started = Date.now()
   try {
     const token = await props.getToken()
+    if (lifetime.signal.aborted) return
     let conversationId: string | undefined
-    if (multiTurnEnabled.value) {
-      if (!activeConversationId.value) {
-        activeConversationId.value = `conv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+    if (state.multiTurnEnabled) {
+      if (!state.activeConversationId) {
+        state.activeConversationId = `conv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
       }
-      conversationId = activeConversationId.value
+      conversationId = state.activeConversationId
     }
-    const result = await runEmployeeWorkflowApp(token, selectedApp.value.workflowId, { inputs, message, conversationId })
+    const result = await runEmployeeWorkflowApp(token, state.workflowId, { inputs, message, conversationId })
     if (result.conversationId) {
-      activeConversationId.value = result.conversationId
+      state.activeConversationId = result.conversationId
     }
-    lastResult.value = result
-    lastElapsedMs.value = Math.max(0, Date.now() - started)
+    state.lastResult = result
+    state.lastElapsedMs = Math.max(0, Date.now() - started)
   } catch (err) {
     const msg = handleAuthFailure(err, '运行失败')
-    lastResult.value = { success: false, status: 'FAILED', errorMessage: msg }
-    lastElapsedMs.value = Math.max(0, Date.now() - started)
+    state.lastResult = { success: false, status: 'FAILED', errorMessage: msg }
+    state.lastElapsedMs = Math.max(0, Date.now() - started)
   } finally {
-    running.value = false
+    state.running = false
   }
 }
 
 function fillBatchTemplate() {
+  const state = draft.value
   const app = selectedApp.value
   if (!app || !app.fields?.length) {
-    batchText.value = 'message\n"示例问题 1"\n"示例问题 2"'
+    state.batchText = 'message\n"示例问题 1"\n"示例问题 2"'
     return
   }
   const headers = app.fields.map((f) => f.name)
-  const row1 = app.fields.map((f) => (f.type === 'number' || f.type === 'integer' ? '1' : `示例_${f.name}_1`))
-  batchText.value = `${headers.join(',')}\n${row1.join(',')}`
+  const row1 = app.fields.map((f) => {
+    if (f.type === 'number' || f.type === 'integer') return '1'
+    if (f.type === 'boolean') return 'true'
+    if (f.type === 'array') return '[]'
+    if (f.type === 'object') return '{}'
+    return `示例_${f.name}_1`
+  })
+  state.batchText = `${headers.join(',')}\n${row1.join(',')}`
 }
 
 async function handleRunBatch() {
   const app = selectedApp.value
-  if (!app || batchRunning.value) return
-  batchError.value = ''
+  const state = draft.value
+  if (!app || state.batchRunning) return
+  state.batchError = ''
   let parsed
+  let prepared: Record<string, unknown>[]
+  state.batchResults = []
   try {
-    parsed = parseBatchDataset(batchText.value)
+    parsed = parseBatchDataset(state.batchText)
+    prepared = parsed.rows.map((row, index) => {
+      try {
+        return app.fields?.length ? coerceInputs(app, row) : row
+      } catch (err) {
+        throw new Error(`第 ${index + 1} 条数据有误，${err instanceof Error ? err.message : '请核对输入'}`)
+      }
+    })
   } catch (err) {
-    batchError.value = err instanceof Error ? err.message : '数据格式无效'
+    state.batchError = err instanceof Error ? err.message : '数据格式无效'
     return
   }
-  batchRunning.value = true
-  batchProgress.done = 0
-  batchProgress.total = parsed.rows.length
-  batchResults.value = []
+  state.batchRunning = true
+  state.batchProgress.done = 0
+  state.batchProgress.total = parsed.rows.length
   try {
     const token = await props.getToken()
-    batchResults.value = await runBatchRows(
+    state.batchResults = await runBatchRows(
       parsed.rows,
-      async (row) => {
-        const inputs = app.fields?.length ? coerceInputs(app, row) : row
-        const msg = pickMessage(app, inputs) || (typeof row.message === 'string' ? row.message : undefined)
+      async (row, index) => {
+        const inputs = prepared[index]
+        const msg = pickMessage(inputs) || (typeof row.message === 'string' ? row.message : undefined)
         const res = await runEmployeeWorkflowApp(token, app.workflowId, { inputs, message: msg })
         return {
           success: Boolean(res.success),
@@ -528,26 +589,28 @@ async function handleRunBatch() {
       },
       {
         maxConcurrency: 2,
+        signal: lifetime.signal,
         onProgress: (done, total) => {
-          batchProgress.done = done
-          batchProgress.total = total
+          state.batchProgress.done = done
+          state.batchProgress.total = total
         },
       },
     )
   } catch (err) {
-    batchError.value = handleAuthFailure(err, '批量运行失败')
+    state.batchError = handleAuthFailure(err, '批量运行失败')
   } finally {
-    batchRunning.value = false
+    state.batchRunning = false
   }
 }
 
 function downloadBatchCsv() {
-  if (!batchResults.value.length) return
-  const blob = new Blob([exportBatchResultsCsv(batchResults.value)], { type: 'text/csv;charset=utf-8' })
+  const state = draft.value
+  if (!state.batchResults.length) return
+  const blob = new Blob([exportBatchResultsCsv(state.batchResults)], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `${selectedApp.value?.workflowId || 'workflow'}-batch-results.csv`
+  link.download = `${state.workflowId}-batch-results.csv`
   document.body.appendChild(link)
   link.click()
   link.remove()
@@ -767,9 +830,22 @@ onMounted(() => {
   }
 }
 
-.emp-wf__native-file {
-  display: none;
+.emp-wf__upload-btn:focus-within {
+  outline: 2px solid var(--brand-on-surface);
+  outline-offset: 3px;
 }
+
+.emp-wf__native-file {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.emp-wf__file-row .emp-wf__input { min-width: 0; }
+.emp-wf__label, .emp-wf__error { overflow-wrap: anywhere; }
 
 .emp-wf__checkbox-row {
   display: inline-flex;

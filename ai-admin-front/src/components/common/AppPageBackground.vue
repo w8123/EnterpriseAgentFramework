@@ -1,12 +1,6 @@
 <template>
-  <div class="app-page-background" :class="{ 'is-local': local }" aria-hidden="true" />
+  <div class="app-page-background" aria-hidden="true" />
 </template>
-
-<script setup lang="ts">
-defineProps<{
-  local?: boolean
-}>()
-</script>
 
 <style scoped lang="scss">
 .app-page-background {
@@ -23,9 +17,5 @@ defineProps<{
   transition:
     background var(--motion-duration-normal) ease,
     box-shadow var(--motion-duration-normal) ease;
-}
-
-.app-page-background.is-local {
-  border-radius: inherit;
 }
 </style>

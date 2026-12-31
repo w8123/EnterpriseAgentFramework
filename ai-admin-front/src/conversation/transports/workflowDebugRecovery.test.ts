@@ -36,7 +36,7 @@ describe('Workflow debug terminal recovery', () => {
   })
 
   it.each(['EXPIRED', 'FAILED', 'CANCELLED', 'COMPLETED'])('never reopens a historical interaction after %s', (status) => {
-    const ui = { type: 'CONFIRM', interactionId: 'old-interaction', prompt: '确认执行？', blocking: true }
+    const ui = { schemaVersion: '1.0', type: 'CONFIRM_ACTION', component: 'confirm', interactionId: 'old-interaction', message: '确认执行？', behavior: { blocking: true } }
     const restored = {
       ...view(status), answer: timeout,
       messages: [{ role: 'assistant', content: '确认执行？', uiRequest: ui }],
@@ -201,8 +201,8 @@ describe('Workflow debug admission and interrupted-stream recovery', () => {
     expect(api.create).not.toHaveBeenCalled()
   })
 
-  it.each(['RUNNING', 'RESUMING'])('restoring %s reports an unconfirmed result without reopening its old interaction', (status) => {
-    const data = { ...view(status), uiRequest: { interactionId: 'old', type: 'form', fields: [] } }
+  it.each(['RUNNING', 'RESUMING', 'SUCCESS', 'WAITING', 'WAITING_USER', 'ERROR'])('restoring %s reports an unconfirmed result without reopening its old interaction', (status) => {
+    const data = { ...view(status), uiRequest: { interactionId: 'old', schemaVersion: '1.0', type: 'COLLECT_FIELDS', component: 'form', fields: [], behavior: { blocking: true } } }
     const snapshot = adaptWorkflowSessionViewToSnapshot(data)
     expect(snapshot.turnStatus).toBe('failed')
     expect(snapshot.error).toContain('尚未确认')

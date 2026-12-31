@@ -10,7 +10,6 @@ import java.util.regex.Pattern;
 
 /**
  * Canonical Workflow credential types and secret-shape validation.
- * Historical aliases are normalized only in this layer.
  */
 public final class WorkflowCredentialTypes {
 
@@ -39,21 +38,13 @@ public final class WorkflowCredentialTypes {
     private WorkflowCredentialTypes() {
     }
 
-    /**
-     * Normalize storage/runtime type to canonical form. Aliases are accepted only here.
-     */
     public static String normalizeType(String rawType) {
         String type = required(rawType, "type").toUpperCase(Locale.ROOT);
-        return switch (type) {
-            case BEARER, "TOKEN" -> BEARER;
-            case BASIC -> BASIC;
-            case API_KEY_HEADER, "API_KEY", "HEADER" -> API_KEY_HEADER;
-            case API_KEY_QUERY, "QUERY" -> API_KEY_QUERY;
-            case CUSTOM_HEADERS, "HEADERS", "CUSTOM" -> CUSTOM_HEADERS;
-            default -> throw new IllegalArgumentException(
-                    "Unsupported credential type: " + type + ". Canonical types: "
-                            + String.join(", ", CANONICAL));
-        };
+        if (!CANONICAL.contains(type)) {
+            throw new IllegalArgumentException("Unsupported credential type: " + type
+                    + ". Canonical types: " + String.join(", ", CANONICAL));
+        }
+        return type;
     }
 
     @SuppressWarnings("unchecked")
@@ -61,7 +52,7 @@ public final class WorkflowCredentialTypes {
         Map<String, Object> source = secret == null ? Map.of() : secret;
         return switch (canonicalType) {
             case BEARER -> {
-                String token = firstText(source, "token", "accessToken", "value");
+                String token = fieldText(source, "token");
                 Map<String, Object> login = normalizeLogin(source.get(LOGIN));
                 if (login != null) {
                     yield Map.of("token", "", LOGIN, login);
@@ -73,8 +64,11 @@ public final class WorkflowCredentialTypes {
                 yield Map.of("token", token);
             }
             case BASIC -> {
-                String username = firstText(source, "username", "user");
-                String password = firstText(source, "password", "secret");
+                if (source.containsKey("secret")) {
+                    throw new IllegalArgumentException("BASIC credentials use password");
+                }
+                String username = fieldText(source, "username");
+                String password = fieldText(source, "password");
                 if (!StringUtils.hasText(username)) {
                     throw new IllegalArgumentException("BASIC secret requires username");
                 }
@@ -88,8 +82,8 @@ public final class WorkflowCredentialTypes {
                 yield out;
             }
             case API_KEY_HEADER -> {
-                String headerName = firstText(source, "headerName", "name");
-                String apiKey = firstText(source, "apiKey", "value", "token");
+                String headerName = fieldText(source, "headerName");
+                String apiKey = fieldText(source, "apiKey");
                 if (!StringUtils.hasText(headerName) || !HEADER_NAME.matcher(headerName).matches()) {
                     throw new IllegalArgumentException("API_KEY_HEADER secret requires valid headerName");
                 }
@@ -108,8 +102,8 @@ public final class WorkflowCredentialTypes {
                 yield Map.of("headerName", headerName, "apiKey", apiKey);
             }
             case API_KEY_QUERY -> {
-                String paramName = firstText(source, "paramName", "name");
-                String apiKey = firstText(source, "apiKey", "value", "token");
+                String paramName = fieldText(source, "paramName");
+                String apiKey = fieldText(source, "apiKey");
                 if (!StringUtils.hasText(paramName) || !PARAM_NAME.matcher(paramName).matches()) {
                     throw new IllegalArgumentException("API_KEY_QUERY secret requires valid paramName");
                 }
@@ -161,7 +155,7 @@ public final class WorkflowCredentialTypes {
         if (!(raw instanceof Map<?, ?> rawMap) || rawMap.isEmpty()) return null;
         Map<String, Object> source = new LinkedHashMap<>();
         rawMap.forEach((key, value) -> source.put(String.valueOf(key), value));
-        String url = firstText(source, "url");
+        String url = fieldText(source, "url");
         if (!StringUtils.hasText(url)) throw new IllegalArgumentException("登录地址必填");
         rejectInjection(url, "login url");
         java.net.URI uri;
@@ -175,17 +169,17 @@ public final class WorkflowCredentialTypes {
                 || uri.getRawUserInfo() != null || url.length() > 500) {
             throw new IllegalArgumentException("登录地址要以 http:// 或 https:// 开头，不要带账号密码");
         }
-        String method = firstText(source, "method");
+        String method = fieldText(source, "method");
         method = method == null ? "POST" : method.toUpperCase(Locale.ROOT);
         if (!Set.of("POST", "GET").contains(method)) throw new IllegalArgumentException("登录请求只支持 POST 或 GET");
-        String contentType = firstText(source, "contentType");
+        String contentType = fieldText(source, "contentType");
         contentType = contentType == null ? LOGIN_JSON : contentType.toLowerCase(Locale.ROOT);
         if (!Set.of(LOGIN_JSON, LOGIN_FORM).contains(contentType)) {
             throw new IllegalArgumentException("登录请求格式只支持 JSON 或表单");
         }
         String body = source.get("body") == null ? "" : String.valueOf(source.get("body"));
         if (body.length() > 4000) throw new IllegalArgumentException("登录请求内容不能超过 4000 个字符");
-        String tokenPath = firstText(source, "tokenPath");
+        String tokenPath = fieldText(source, "tokenPath");
         if (tokenPath != null && !LOGIN_TOKEN_PATH.matcher(tokenPath).matches()) {
             throw new IllegalArgumentException("令牌位置只能写成 data.token 这样用点分隔的字段名");
         }
@@ -225,7 +219,7 @@ public final class WorkflowCredentialTypes {
             return names;
         }
         if (API_KEY_HEADER.equals(canonicalType)) {
-            String headerName = firstText(secret, "headerName", "name");
+            String headerName = fieldText(secret, "headerName");
             if (StringUtils.hasText(headerName)) {
                 names.add(headerName.toLowerCase(Locale.ROOT));
             }
@@ -249,14 +243,9 @@ public final class WorkflowCredentialTypes {
         }
     }
 
-    private static String firstText(Map<String, Object> secret, String... keys) {
-        for (String key : keys) {
-            Object value = secret.get(key);
-            if (value != null && StringUtils.hasText(String.valueOf(value))) {
-                return String.valueOf(value).trim();
-            }
-        }
-        return null;
+    private static String fieldText(Map<String, Object> secret, String key) {
+        Object value = secret.get(key);
+        return value != null && StringUtils.hasText(String.valueOf(value)) ? String.valueOf(value).trim() : null;
     }
 
     private static String required(String value, String field) {

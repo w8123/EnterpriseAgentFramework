@@ -4,6 +4,8 @@ import com.enterprise.ai.control.client.capability.CapabilityProxyClient;
 import com.enterprise.ai.control.mcp.infrastructure.McpHubProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -45,20 +47,60 @@ class PlatformEmbedCorsFilterTest {
         assertNull(rejected.getHeader("Access-Control-Allow-Origin"));
     }
 
-    @Test
-    void memoryDeletePreflightIsAllowedForPolicyOrigin() throws Exception {
-        PlatformEmbedCorsFilter filter = new PlatformEmbedCorsFilter(new PlatformEmbedCorsProperties(),
-                new PlatformEmbedOriginPolicy(capabilityWith(List.of(policy("[\"https://yudao.w8123.com\"]"))),
-                        new ObjectMapper()));
-        MockHttpServletRequest request = new MockHttpServletRequest("OPTIONS", "/api/embed/memories/7");
-        request.addHeader("Origin", "https://yudao.w8123.com");
-        request.addHeader("Access-Control-Request-Method", "DELETE");
-        request.addHeader("Access-Control-Request-Headers", "authorization");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        filter.doFilter(request, response, new MockFilterChain());
-
+    @ParameterizedTest
+    @CsvSource({"PUT,preferences", "PUT,input-defaults", "DELETE,input-defaults/7", "DELETE,7",
+            "POST,proposals/p1", "POST,erase-all"})
+    void memoryWritesRequireBothTheOriginPolicyAndTheMatchingBearer(String method, String suffix) throws Exception {
+        String path = "/api/embed/memories/" + suffix;
+        String origin = "https://host.example";
+        var policy = mock(PlatformEmbedOriginPolicy.class);
+        when(policy.allows(origin)).thenReturn(true);
+        when(policy.allows("https://other.example")).thenReturn(true);
+        var cors = new PlatformEmbedCorsFilter(new PlatformEmbedCorsProperties(), policy);
+        var preflight = new MockHttpServletRequest("OPTIONS", path);
+        preflight.addHeader("Origin", origin);
+        preflight.addHeader("Access-Control-Request-Method", method);
+        preflight.addHeader("Access-Control-Request-Headers", "authorization,content-type");
+        var response = new MockHttpServletResponse();
+        var preflightChain = new MockFilterChain();
+        cors.doFilter(preflight, response, preflightChain);
         assertEquals(200, response.getStatus());
-        assertEquals("https://yudao.w8123.com", response.getHeader("Access-Control-Allow-Origin"));
+        assertEquals(origin, response.getHeader("Access-Control-Allow-Origin"));
+        assertTrue(response.getHeader("Access-Control-Allow-Methods").contains(method));
+        assertNull(preflightChain.getRequest());
+
+        var tokens = mock(PlatformEmbedTokenService.class);
+        var claims = new PlatformEmbedTokenClaims();
+        claims.setOrigin(origin);
+        when(tokens.verify("fixture")).thenReturn(claims);
+        var bearer = new PlatformEmbedTokenOriginFilter(tokens);
+        for (String source : List.of(origin, "https://other.example", "https://denied.example")) {
+            var actual = new MockHttpServletRequest(method, path);
+            actual.addHeader("Origin", source);
+            actual.addHeader("Authorization", "Bearer fixture");
+            var result = new MockHttpServletResponse();
+            var endpoint = new MockFilterChain();
+            cors.doFilter(actual, result, (req, res) -> bearer.doFilter(req, res, endpoint));
+            assertEquals(origin.equals(source) ? 200 : 403, result.getStatus());
+            assertEquals(origin.equals(source), endpoint.getRequest() != null);
+        }
+        verify(tokens, times(2)).verify("fixture");
+    }
+
+    @Test
+    void explicitMethodRestrictionsStillDenyPut() throws Exception {
+        var properties = new PlatformEmbedCorsProperties();
+        properties.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
+        var policy = mock(PlatformEmbedOriginPolicy.class);
+        when(policy.allows("https://host.example")).thenReturn(true);
+        var cors = new PlatformEmbedCorsFilter(properties, policy);
+        var request = new MockHttpServletRequest("PUT", "/api/embed/memories/preferences");
+        request.addHeader("Origin", "https://host.example");
+        var result = new MockHttpServletResponse();
+        var endpoint = new MockFilterChain();
+        cors.doFilter(request, result, endpoint);
+        assertEquals(403, result.getStatus());
+        assertNull(endpoint.getRequest());
     }
 
     @Test

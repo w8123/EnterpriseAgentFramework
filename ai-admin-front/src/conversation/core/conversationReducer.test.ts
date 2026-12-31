@@ -59,7 +59,7 @@ describe('conversationReducer', () => {
     state = conversationReducer(state, {
       type: 'apply_event',
       event: createEvent('ui.requested', {
-        uiRequest: { component: 'FORM', interactionId: 'i1', title: 'Fill' },
+        uiRequest: { schemaVersion: '1.0', component: 'FORM', interactionId: 'i1', title: 'Fill' },
       }),
     })
     // ui.requested 只挂卡片；turnStatus 须等 turn.waiting / complete_turn
@@ -77,7 +77,7 @@ describe('conversationReducer', () => {
 
   it('completes a turn that contains a non-blocking output card', () => {
     const uiRequest = {
-      component: 'list_card',
+      schemaVersion: '1.0', component: 'list_card',
       interactionId: 'output-1',
       behavior: { blocking: false },
       presentation: { mode: 'card_only' },
@@ -100,7 +100,7 @@ describe('conversationReducer', () => {
 
   it('removes already streamed text when a card-only presentation arrives', () => {
     const uiRequest = {
-      component: 'list_card',
+      schemaVersion: '1.0', component: 'list_card',
       interactionId: 'output-streamed',
       presentation: { mode: 'card_only' },
     }
@@ -124,7 +124,7 @@ describe('conversationReducer', () => {
 
   it('keeps both blocks when presentation explicitly requests text and card', () => {
     const uiRequest = {
-      component: 'list_card',
+      schemaVersion: '1.0', component: 'list_card',
       interactionId: 'output-both',
       presentation: { mode: 'text_and_card' },
     }
@@ -140,7 +140,7 @@ describe('conversationReducer', () => {
 
   it('keeps only fallback text when presentation explicitly requests text only', () => {
     const uiRequest = {
-      component: 'list_card',
+      schemaVersion: '1.0', component: 'list_card',
       interactionId: 'output-text-only',
       presentation: { mode: 'text_only' },
     }
@@ -219,7 +219,7 @@ describe('conversationReducer', () => {
     let state = initialConversationState()
     state = conversationReducer(state, {
       type: 'add_interaction',
-      request: { component: 'confirm', interactionId: 'c1', message: 'ok?' },
+      request: { schemaVersion: '1.0', component: 'confirm', interactionId: 'c1', message: 'ok?' },
     })
     state = conversationReducer(state, {
       type: 'update_interaction_state',
@@ -346,5 +346,32 @@ describe('conversationReducer', () => {
     expect(text).toBe('hello')
     expect(text).not.toBe('hellohello')
     expect(state.turnStatus).toBe('completed')
+  })
+
+  it('reconciles authoritative newlines from turn.completed when streamed deltas omitted whitespace tokens', () => {
+    let state = initialConversationState('s-nl')
+    state = conversationReducer(state, { type: 'begin_assistant_placeholder', turnId: 't-nl' })
+    state = conversationReducer(state, {
+      type: 'apply_event',
+      event: createEvent('message.delta', { text: '🔹 实时查询' }, { sessionId: 's-nl' }),
+    })
+    state = conversationReducer(state, {
+      type: 'apply_event',
+      event: createEvent('message.delta', { text: '- 年假余额' }, { sessionId: 's-nl' }),
+    })
+    state = conversationReducer(state, {
+      type: 'apply_event',
+      event: createEvent('message.delta', { text: '- 华东商机预警' }, { sessionId: 's-nl' }),
+    })
+    state = conversationReducer(state, {
+      type: 'apply_event',
+      event: createEvent('turn.completed', {
+        answer: '🔹 实时查询\n- 年假余额\n- 华东商机预警',
+        sessionId: 's-nl',
+      }, { sessionId: 's-nl' }),
+    })
+    const assistant = state.messages.find((m) => m.role === 'assistant')!
+    const text = (assistant.blocks[0] as { text: string }).text
+    expect(text).toBe('🔹 实时查询\n- 年假余额\n- 华东商机预警')
   })
 })

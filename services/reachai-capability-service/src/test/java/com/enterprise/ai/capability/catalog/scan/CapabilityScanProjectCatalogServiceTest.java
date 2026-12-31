@@ -1,28 +1,21 @@
 package com.enterprise.ai.capability.catalog.scan;
 
-import com.enterprise.ai.agent.capability.catalog.scan.ScanModuleMapper;
-import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceKind;
-import com.enterprise.ai.capability.catalog.httpapi.HttpApiServiceScope;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectBlockers;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper;
-import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
-import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper;
+import com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetMapper;
+import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiHttpApiInventoryExtractor;
 import com.enterprise.ai.agent.registry.ProjectInstanceEntity;
 import com.enterprise.ai.agent.registry.ProjectInstanceMapper;
-import com.enterprise.ai.agent.registry.CapabilitySnapshotEntity;
-import com.enterprise.ai.agent.registry.CapabilitySnapshotMapper;
 import com.enterprise.ai.agent.registry.CapabilitySyncLogMapper;
 import com.enterprise.ai.agent.registry.RegistryCredentialEntity;
 import com.enterprise.ai.agent.registry.RegistryCredentialMapper;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -47,34 +40,28 @@ class CapabilityScanProjectCatalogServiceTest {
 
     private final ScanProjectMapper scanProjectMapper = mock(ScanProjectMapper.class);
     private final ScanProjectToolMapper scanProjectToolMapper = mock(ScanProjectToolMapper.class);
-    private final ToolDefinitionMapper toolDefinitionMapper = mock(ToolDefinitionMapper.class);
-    private final ScanModuleMapper scanModuleMapper = mock(ScanModuleMapper.class);
+    private final HttpApiAssetMapper apiAssets = mock(HttpApiAssetMapper.class);
     private final RegistryCredentialMapper registryCredentialMapper = mock(RegistryCredentialMapper.class);
     private final RegistrySecurityService registrySecurityService = mock(RegistrySecurityService.class);
     private final CapabilityScanProjectBlockerService scanProjectBlockerService =
             mock(CapabilityScanProjectBlockerService.class);
-    private final CapabilityScannerClient scannerClient = mock(CapabilityScannerClient.class);
+    private final OpenApiHttpApiInventoryExtractor scannerClient = mock(OpenApiHttpApiInventoryExtractor.class);
     private final ProjectInstanceMapper projectInstanceMapper = mock(ProjectInstanceMapper.class);
-    private final CapabilitySnapshotMapper capabilitySnapshotMapper = mock(CapabilitySnapshotMapper.class);
     private final CapabilitySyncLogMapper syncLogMapper = mock(CapabilitySyncLogMapper.class);
     private final ScannerHttpApiIntakeService scannerHttpApiIntake = mock(ScannerHttpApiIntakeService.class);
-    private final CapabilityCatalogGroupingService groupingService = mock(CapabilityCatalogGroupingService.class);
     private final CapabilityScanProjectCatalogService service =
             new CapabilityScanProjectCatalogService(
                     scanProjectMapper,
                     scanProjectToolMapper,
-                    scanModuleMapper,
                     registryCredentialMapper,
                     mock(com.enterprise.ai.agent.registry.RegistryEnrollmentService.class),
                     registrySecurityService,
                     scanProjectBlockerService,
-                    toolDefinitionMapper,
+                    apiAssets,
                     scannerClient,
-                    new ObjectMapper(),
                     scannerHttpApiIntake,
-                    new CapabilityScanProjectReadinessService(projectInstanceMapper, capabilitySnapshotMapper,
-                            registrySecurityService, new ObjectMapper(), syncLogMapper),
-                    groupingService);
+                    new CapabilityScanProjectReadinessService(projectInstanceMapper,
+                            registrySecurityService, new ObjectMapper(), syncLogMapper));
 
     {
         var revisions = mock(CapabilityScanRevisionService.class);
@@ -95,7 +82,7 @@ class CapabilityScanProjectCatalogServiceTest {
         project.setName("Orders");
         when(scanProjectMapper.selectList(any())).thenReturn(List.of(project));
 
-        List<ScanProjectEntity> result = service.list();
+        List<ScanProjectEntity> result = service.list(null, null, null, null);
 
         assertEquals(List.of(project), result);
         verify(scanProjectMapper).selectList(any());
@@ -127,7 +114,6 @@ class CapabilityScanProjectCatalogServiceTest {
         assertEquals("WARN", callback.status());
         assertTrue(callback.message().contains("CONFIGURED_NOT_PROBED"));
         assertTrue(callback.message().contains("回环地址"));
-        verify(capabilitySnapshotMapper, org.mockito.Mockito.times(1)).selectOne(any());
         verify(projectInstanceMapper, org.mockito.Mockito.times(1)).selectOne(any());
         assertEquals("FAIL", response.readiness().stream()
                 .filter(item -> "RUNTIME_READY".equals(item.key()))
@@ -154,12 +140,15 @@ class CapabilityScanProjectCatalogServiceTest {
 
         ProjectInstanceEntity csharp = instance("ONLINE", LocalDateTime.now().minusMinutes(1));
         csharp.setMetadataJson("{\"sdkLanguage\":\"csharp\"}");
-        when(projectInstanceMapper.selectOne(any())).thenReturn(csharp);
+        when(projectInstanceMapper.selectList(any())).thenReturn(List.of(csharp));
         Map<String, Object> onlineFacts = service.readinessFacts(7L);
         assertEquals(true, onlineFacts.get("online"));
         assertEquals("csharp", onlineFacts.get("sdkLanguage"));
+        assertEquals(1, onlineFacts.get("onlineInstanceCount"));
+        assertEquals("PASS", service.sdkAccessCheck(7L).overallStatus());
         assertEquals("PASS", runtimeReady(service.sdkAccessCheck(7L)));
 
+        when(projectInstanceMapper.selectList(any())).thenReturn(List.of());
         when(projectInstanceMapper.selectOne(any())).thenReturn(instance("ONLINE", LocalDateTime.now().minusMinutes(10)));
         assertEquals(false, service.readinessFacts(7L).get("online"));
         assertEquals("WARN", runtimeReady(service.sdkAccessCheck(7L)));
@@ -233,7 +222,7 @@ class CapabilityScanProjectCatalogServiceTest {
                 "v1",
                 " spec.yaml ",
                 "openapi: 3.0.3"
-        ));
+        , null, null));
 
         assertEquals(9L, result.getId());
         assertEquals("Orders API", inserted.get().getName());
@@ -247,9 +236,7 @@ class CapabilityScanProjectCatalogServiceTest {
         assertEquals("spec.yaml", inserted.get().getSpecFile());
         assertEquals("openapi: 3.0.3", inserted.get().getOpenapiDocument());
         assertEquals(64, inserted.get().getOpenapiDocumentSha256().length());
-        assertEquals(0, inserted.get().getToolCount());
         assertEquals("created", inserted.get().getStatus());
-        assertEquals("none", inserted.get().getAuthType());
         assertNotNull(inserted.get().getAiCodingAccessKey());
         assertFalse(inserted.get().getAiCodingAccessKey().isBlank());
         assertEquals(true, inserted.get().getAiCodingAccessEnabled());
@@ -260,18 +247,18 @@ class CapabilityScanProjectCatalogServiceTest {
         ScanProjectEntity project = new ScanProjectEntity();
         project.setId(9L);
         project.setProjectCode("orders");
-        when(scanProjectMapper.selectById(9L)).thenReturn(project);
+        when(scanProjectMapper.selectByIdForUpdate(9L)).thenReturn(project);
         when(scanProjectMapper.selectOne(any())).thenReturn(null);
 
         service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
                 "Orders", "orders", "REGISTERED", "prod", null, "PRIVATE", "https://api.example.com", "", null, null,
-                " https://erp.example.com/#/home "));
+                " https://erp.example.com/#/home ", null));
         assertEquals("https://erp.example.com/#/home", project.getBusinessPageUrl());
         service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
-                "Orders", "orders", "REGISTERED", "prod", null, "PRIVATE", "https://api.example.com", "", null, null));
+                "Orders", "orders", "REGISTERED", "prod", null, "PRIVATE", "https://api.example.com", "", null, null, null, null));
         assertEquals("https://erp.example.com/#/home", project.getBusinessPageUrl());
         service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
-                "Orders", "orders", "REGISTERED", "prod", null, "PRIVATE", "https://api.example.com", "", null, null, ""));
+                "Orders", "orders", "REGISTERED", "prod", null, "PRIVATE", "https://api.example.com", "", null, null, "", null));
         assertEquals("", project.getBusinessPageUrl());
     }
 
@@ -280,7 +267,7 @@ class CapabilityScanProjectCatalogServiceTest {
         for (String url : List.of("javascript:alert(1)", "https://user:pass@example.com/", "https://")) {
             assertThrows(IllegalArgumentException.class, () -> service.create(
                     new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
-                            "Orders", "orders", "REGISTERED", "prod", null, "PRIVATE", "https://api.example.com", "", null, null, url)));
+                            "Orders", "orders", "REGISTERED", "prod", null, "PRIVATE", "https://api.example.com", "", null, null, url, null)));
         }
     }
 
@@ -310,16 +297,11 @@ class CapabilityScanProjectCatalogServiceTest {
         assertEquals(markdown.strip(), created.getProjectBackground());
         assertEquals(markdown.strip(), inserted.get().getProjectBackground());
 
-        when(scanProjectMapper.selectById(9L)).thenReturn(created);
-        // Legacy 10-arg, 11-arg, and explicit null 12-arg requests all preserve existing projectBackground.
+        when(scanProjectMapper.selectByIdForUpdate(9L)).thenReturn(created);
+        // An omitted background must survive both absent and explicit business page URLs.
         service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
                 "Orders", "orders", "REGISTERED", "prod", "订单团队", "PROJECT",
-                "https://api.example.com", "/api", null, null));
-        assertEquals(markdown.strip(), created.getProjectBackground());
-
-        service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
-                "Orders", "orders", "REGISTERED", "prod", "订单团队", "PROJECT",
-                "https://api.example.com", "/api", null, null, "https://erp.example.com/"));
+                "https://api.example.com", "/api", null, null, null, null));
         assertEquals(markdown.strip(), created.getProjectBackground());
 
         service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
@@ -408,7 +390,7 @@ class CapabilityScanProjectCatalogServiceTest {
                         null,
                         null,
                         null
-                )));
+                , null, null)));
     }
 
     @Test
@@ -429,28 +411,7 @@ class CapabilityScanProjectCatalogServiceTest {
                         null,
                         null,
                         null
-                )));
-    }
-
-    @Test
-    void listsScanProjectToolsForExistingProject() {
-        ScanProjectEntity project = new ScanProjectEntity();
-        project.setId(7L);
-        when(scanProjectMapper.selectById(7L)).thenReturn(project);
-        ScanProjectToolEntity tool = tool(11L, "POST", "/orders", "Create order", "AI description", 99L);
-        when(scanProjectToolMapper.selectList(any())).thenReturn(List.of(tool));
-
-        List<ScanProjectToolEntity> result = service.listTools(7L);
-
-        assertEquals(List.of(tool), result);
-        verify(scanProjectToolMapper).selectList(any());
-    }
-
-    @Test
-    void rejectsToolListForMissingProject() {
-        when(scanProjectMapper.selectById(404L)).thenReturn(null);
-
-        assertThrows(IllegalArgumentException.class, () -> service.listTools(404L));
+                , null, null)));
     }
 
     @Test
@@ -468,68 +429,44 @@ class CapabilityScanProjectCatalogServiceTest {
         assertThrows(IllegalArgumentException.class, () -> service.update(7L,
                 new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
                         "Orders", "changed-code", "REGISTERED", "dev", null, "PRIVATE",
-                        "http://orders.local", "", null, null)));
+                        "http://orders.local", "", null, null, null, null)));
 
         verifyNoInteractions(scannerClient, registrySecurityService);
         verify(scanProjectMapper, never()).updateById(any());
     }
 
     @Test
-    void rescansProjectAndMarksMissingRowsRemoved() {
-        ScanProjectEntity project = project();
-        ScanProjectToolEntity stale = tool(11L, "GET", "/legacy", "Legacy", "AI", 501L);
-        stale.setProjectId(7L);
-        when(scanProjectMapper.selectById(7L)).thenReturn(project);
-        when(scanProjectBlockerService.analyze(7L)).thenReturn(new ScanProjectBlockers(false, List.of(), List.of(), List.of()));
-        when(scanProjectToolMapper.selectList(any())).thenReturn(List.of(stale), List.of(stale));
-        when(scannerClient.scanOpenApi(any())).thenReturn(okManifest(List.of()));
-
-        CapabilityScanProjectCatalogService.ScanResult result = service.rescan(7L);
-
-        assertEquals(0, result.toolCount());
-        assertEquals(true, stale.getRemovedFromSource());
-        assertNotNull(stale.getRemovedAt());
-        verify(scanProjectToolMapper).updateById(stale);
-        verify(scanProjectMapper).updateById(project);
-    }
-
-    @Test
-    void openApiRescanPrevalidatesFullHttpInventoryBeforeLegacyRowsAndObservesItAfterward() {
-        ScanProjectEntity project = project();
-        project.setEnvironment("prod");
+    void rescanUsesOnlyTheHttpInventoryAndLeavesSdkToolsAlone() {
+        var project = project();
         project.setContextPath("/orders-api");
-        project.setLastScannedAt(LocalDateTime.now().minusHours(1));
-        CapabilityScannerClient.HttpApiData httpApi = new CapabilityScannerClient.HttpApiData(
-                "openapi:contracts/orders.yaml:hash", "contracts/orders.yaml#/paths/~1orders/get", "scan-r1",
-                "GET", "/untrusted", "/orders", List.of(), List.of(), List.of(), List.of(), null, List.of(),
-                "UNKNOWN", List.of(), List.of(), "READ_ONLY");
-        CapabilityScannerClient.ToolData legacyTool = new CapabilityScannerClient.ToolData(
-                "findOrder", "Find order", List.of(),
-                new CapabilityScannerClient.ToolSourceData("openapi", "orders.yaml#/paths/~1orders/get"),
-                "GET", "/orders", null, "Order", Map.of());
-        CapabilityScannerClient.ManifestData manifest = new CapabilityScannerClient.ManifestData(
-                new CapabilityScannerClient.ProjectData("untrusted-scanner-name", "https://ignored", "/ignored"),
-                List.of(legacyTool), List.of(httpApi), true);
-        ScannerHttpApiIntakeService.Plan plan = new ScannerHttpApiIntakeService.Plan(
-                true, true, new com.enterprise.ai.capability.catalog.httpapi.HttpApiServiceScope(7L, "orders", "prod"),
-                HttpApiSourceKind.OPENAPI_SCAN, List.of());
+        project.setSpecFile("orders.yaml");
+        var inventory = new OpenApiHttpApiInventoryExtractor().scan("orders.yaml", """
+                openapi: 3.0.3
+                info: { title: Orders, version: '1' }
+                paths:
+                  /orders:
+                    head: { responses: { '204': {} } }
+                    options: { responses: { '204': {} } }
+                    trace: { responses: { '204': {} } }
+                """, "/orders-api");
+        assertEquals(3, inventory.operations().size());
+        var plan = mock(ScannerHttpApiIntakeService.Plan.class);
         when(scanProjectMapper.selectById(7L)).thenReturn(project);
-        when(scanProjectBlockerService.analyze(7L)).thenReturn(new ScanProjectBlockers(false, List.of(), List.of(), List.of()));
-        when(scanProjectToolMapper.selectList(any())).thenReturn(List.of());
-        when(scannerClient.scanOpenApi(any())).thenReturn(com.enterprise.ai.common.dto.ApiResult.ok(manifest));
-        when(scannerHttpApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, manifest.httpApis(), true)).thenReturn(plan);
+        when(scannerClient.scan(any(), any(), any())).thenReturn(inventory);
+        when(scannerHttpApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, inventory.operations(), true))
+                .thenReturn(plan);
+        when(scannerHttpApiIntake.observe(plan)).thenReturn(new ScannerHttpApiIntakeService.Summary(true, true, 3, 1));
 
-        CapabilityScanProjectCatalogService.ScanResult result = service.rescan(7L);
+        var result = service.rescan(7L);
 
-        assertEquals(List.of("orders__find_order"), result.toolNames());
-        ArgumentCaptor<CapabilityScannerClient.ScanRequest> request = ArgumentCaptor.forClass(CapabilityScannerClient.ScanRequest.class);
-        verify(scannerClient).scanOpenApi(request.capture());
-        assertEquals("openapi: 3.0.3", request.getValue().specContent(),
-                "the uploaded document is sent to the parser instead of a server-side path");
-        InOrder order = org.mockito.Mockito.inOrder(scannerHttpApiIntake, scanProjectToolMapper);
-        order.verify(scannerHttpApiIntake).prepare(HttpApiSourceKind.OPENAPI_SCAN, project, manifest.httpApis(), true);
-        order.verify(scanProjectToolMapper).insert(any());
-        order.verify(scannerHttpApiIntake).observe(plan);
+        assertEquals(3, result.apiCount());
+        assertTrue(result.inventoryComplete());
+        assertEquals(1, result.removedCount());
+        verify(scannerClient).scan(org.mockito.ArgumentMatchers.eq("orders.yaml"),
+                org.mockito.ArgumentMatchers.eq("openapi: 3.0.3"),
+                org.mockito.ArgumentMatchers.eq("/orders-api"));
+        verifyNoInteractions(scanProjectToolMapper);
+        verify(scanProjectMapper).updateById(project);
     }
 
     @Test
@@ -558,9 +495,9 @@ class CapabilityScanProjectCatalogServiceTest {
             assertTrue(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
             return 7L;
         }).when(scanProjectMapper).lockCapabilityChanges(7L);
-        when(scannerClient.scanOpenApi(any())).thenAnswer(call -> {
+        when(scannerClient.scan(any(), any(), any())).thenAnswer(call -> {
             assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
-            return okManifest(List.of());
+            return new OpenApiHttpApiInventoryExtractor.Result(List.of(), false);
         });
         assertThrows(CapabilityScanProjectCatalogService.ScanResultStaleException.class, () -> service.rescan(7L));
         verify(scanProjectMapper, org.mockito.Mockito.times(2)).lockCapabilityChanges(7L);
@@ -571,41 +508,15 @@ class CapabilityScanProjectCatalogServiceTest {
     }
 
     @Test
-    void scannerWireDistinguishesOldMissingInventoryFromExplicitEmptyAndPartialInventory() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
-        String project = "{\"name\":\"orders\",\"baseUrl\":\"http://scanner\",\"contextPath\":\"/ignored\"}";
-
-        CapabilityScannerClient.ManifestData oldWire = mapper.readValue(
-                "{\"project\":" + project + ",\"tools\":[]}", CapabilityScannerClient.ManifestData.class);
-        CapabilityScannerClient.ManifestData explicitEmpty = mapper.readValue(
-                "{\"project\":" + project + ",\"tools\":[],\"httpApis\":[],\"httpApiInventoryComplete\":true}",
-                CapabilityScannerClient.ManifestData.class);
-        CapabilityScannerClient.ManifestData partial = mapper.readValue(
-                "{\"project\":" + project + ",\"tools\":[],\"httpApis\":[],\"httpApiInventoryComplete\":false}",
-                CapabilityScannerClient.ManifestData.class);
-
-        assertNull(oldWire.httpApis());
-        assertNull(oldWire.httpApiInventoryComplete());
-        assertEquals(List.of(), explicitEmpty.httpApis());
-        assertEquals(true, explicitEmpty.httpApiInventoryComplete());
-        assertEquals(List.of(), partial.httpApis());
-        assertEquals(false, partial.httpApiInventoryComplete());
-    }
-
-    @Test
-    void sdkAccessCheckUsesSuccessfulSignedCallbackSnapshotAsCallbackEvidence() {
+    void sdkAccessCheckRequiresVerifiedPlatformCallbackForTheCurrentUrl() {
         ScanProjectEntity project = seededProject();
-        CapabilitySnapshotEntity callbackSnapshot = new CapabilitySnapshotEntity();
-        callbackSnapshot.setId(19L);
-        callbackSnapshot.setProjectId(7L);
-        callbackSnapshot.setSource("SDK_CALLBACK");
-        callbackSnapshot.setCreatedAt(LocalDateTime.of(2026, 7, 27, 9, 30));
-        callbackSnapshot.setPayloadJson(callbackPayload(project.getBaseUrl(), project.getContextPath()));
         when(scanProjectMapper.selectById(7L)).thenReturn(project);
         when(registrySecurityService.findPrimaryActiveCredential(any())).thenReturn(java.util.Optional.of(activeCredential()));
-        when(projectInstanceMapper.selectOne(any())).thenReturn(instance(
-                "ONLINE", LocalDateTime.now().minusMinutes(1)));
-        when(capabilitySnapshotMapper.selectOne(any())).thenReturn(callbackSnapshot);
+        when(projectInstanceMapper.selectList(any())).thenReturn(List.of(instance(
+                "ONLINE", LocalDateTime.now().minusMinutes(1))));
+        assertEquals("WARN", service.readinessFacts(7L).get("sdkCallbackStatus"));
+        when(syncLogMapper.lastVerifiedCallback(7L, "http://localhost:8080/orders-api/reachai/registry/capabilities/sync"))
+                .thenReturn(LocalDateTime.of(2026, 7, 27, 9, 30));
 
         CapabilityScanProjectReadinessService.SdkAccessCheckResponse response = service.sdkAccessCheck(7L);
 
@@ -642,7 +553,7 @@ class CapabilityScanProjectCatalogServiceTest {
         online.setBaseUrl("https://active.example.com/");
         String target = "https://active.example.com/orders-api/reachai/registry/capabilities/sync";
         when(scanProjectMapper.selectById(7L)).thenReturn(project);
-        when(projectInstanceMapper.selectOne(any())).thenReturn(online);
+        when(projectInstanceMapper.selectList(any())).thenReturn(List.of(online));
         when(syncLogMapper.lastVerifiedCallback(7L, target)).thenReturn(LocalDateTime.now());
         assertEquals("PASS", service.readinessFacts(7L).get("sdkCallbackStatus"));
         // Projects may rely exclusively on their business instance's callback address.
@@ -652,105 +563,16 @@ class CapabilityScanProjectCatalogServiceTest {
         // An offline heartbeat is newest overall. Scan still targets the other, online replica.
         ProjectInstanceEntity offline = instance("OFFLINE", LocalDateTime.now());
         offline.setBaseUrl("https://stopped.example.com");
-        when(projectInstanceMapper.selectOne(any())).thenReturn(offline, online);
+        when(projectInstanceMapper.selectList(any())).thenReturn(List.of(offline, online));
         assertEquals("PASS", service.readinessFacts(7L).get("sdkCallbackStatus"));
 
-        CapabilitySnapshotEntity old = new CapabilitySnapshotEntity();
-        old.setCreatedAt(LocalDateTime.now());
-        old.setPayloadJson(callbackPayload(online.getBaseUrl(), project.getContextPath()));
-        when(capabilitySnapshotMapper.selectOne(any())).thenReturn(old);
         online.setBaseUrl("https://new-target.example.com");
-        when(projectInstanceMapper.selectOne(any())).thenReturn(online);
+        when(projectInstanceMapper.selectList(any())).thenReturn(List.of(online));
         Map<String, Object> changed = service.readinessFacts(7L);
         assertEquals("WARN", changed.get("sdkCallbackStatus"));
         assertEquals("https://new-target.example.com/orders-api/reachai/registry/capabilities/sync",
                 changed.get("sdkCallbackEvidence"));
     }
-
-    @Test
-    void sdkAccessCheckDoesNotReuseCallbackEvidenceFromBeforeConfigurationUpdate() {
-        ScanProjectEntity project = seededProject();
-        project.setUpdateTime(LocalDateTime.of(2026, 7, 27, 10, 0));
-        CapabilitySnapshotEntity callbackSnapshot = new CapabilitySnapshotEntity();
-        callbackSnapshot.setId(19L);
-        callbackSnapshot.setProjectId(7L);
-        callbackSnapshot.setSource("SDK_CALLBACK");
-        callbackSnapshot.setCreatedAt(LocalDateTime.of(2026, 7, 27, 9, 30));
-        callbackSnapshot.setPayloadJson(callbackPayload("http://localhost:9090", "/orders-api"));
-        when(scanProjectMapper.selectById(7L)).thenReturn(project);
-        when(registrySecurityService.findPrimaryActiveCredential(any())).thenReturn(java.util.Optional.of(activeCredential()));
-        when(projectInstanceMapper.selectOne(any())).thenReturn(instance(
-                "ONLINE", LocalDateTime.now().minusMinutes(1)));
-        when(capabilitySnapshotMapper.selectOne(any())).thenReturn(callbackSnapshot);
-
-        CapabilityScanProjectReadinessService.SdkAccessCheckResponse response = service.sdkAccessCheck(7L);
-
-        CapabilityScanProjectReadinessService.SdkAccessCheckItem callback = response.checks().stream()
-                .filter(check -> "SDK_SYNC_CALLBACK".equals(check.key()))
-                .findFirst()
-                .orElseThrow();
-        assertEquals("WARN", callback.status());
-        assertTrue(callback.message().contains("STALE_EVIDENCE"));
-        assertEquals("PENDING", response.readiness().stream()
-                .filter(item -> "SDK_CALLBACK_READY".equals(item.key()))
-                .findFirst()
-                .orElseThrow()
-                .status());
-        assertEquals("WARN", response.overallStatus());
-    }
-
-    @Test
-    void sdkAccessCheckKeepsCallbackEvidenceAfterIdempotentReregistration() {
-        ScanProjectEntity project = seededProject();
-        project.setUpdateTime(LocalDateTime.of(2026, 7, 27, 10, 0));
-        CapabilitySnapshotEntity callbackSnapshot = new CapabilitySnapshotEntity();
-        callbackSnapshot.setId(19L);
-        callbackSnapshot.setProjectId(7L);
-        callbackSnapshot.setSource("SDK_CALLBACK");
-        callbackSnapshot.setCreatedAt(LocalDateTime.of(2026, 7, 27, 9, 30));
-        callbackSnapshot.setPayloadJson(callbackPayload("http://localhost:8080/", "/orders-api"));
-        when(scanProjectMapper.selectById(7L)).thenReturn(project);
-        when(registrySecurityService.findPrimaryActiveCredential(any())).thenReturn(java.util.Optional.of(activeCredential()));
-        when(projectInstanceMapper.selectOne(any())).thenReturn(instance(
-                "ONLINE", LocalDateTime.now().minusMinutes(1)));
-        when(capabilitySnapshotMapper.selectOne(any())).thenReturn(callbackSnapshot);
-
-        CapabilityScanProjectReadinessService.SdkAccessCheckResponse response = service.sdkAccessCheck(7L);
-
-        CapabilityScanProjectReadinessService.SdkAccessCheckItem callback = response.checks().stream()
-                .filter(check -> "SDK_SYNC_CALLBACK".equals(check.key()))
-                .findFirst()
-                .orElseThrow();
-        assertEquals("PASS", callback.status());
-        assertEquals("PASS", response.readiness().stream()
-                .filter(item -> "SDK_CALLBACK_READY".equals(item.key()))
-                .findFirst()
-                .orElseThrow()
-                .status());
-    }
-
-    private String callbackPayload(String baseUrl, String contextPath) {
-        return """
-                {
-                  "syncId":"sync-1",
-                  "source":"SDK_CALLBACK",
-                  "apply":false,
-                  "capabilities":[
-                    {
-                      "name":"orders.search",
-                      "baseUrl":"%s",
-                      "contextPath":"%s"
-                    }
-                  ]
-                }
-                """.formatted(baseUrl, contextPath);
-    }
-
-
-
-
-
-
 
     @Test
     void returnsOperationBlockersForExistingProject() {
@@ -772,13 +594,15 @@ class CapabilityScanProjectCatalogServiceTest {
     void deletionUsesOwnerBlockersAndDoesNotDeleteAnyProjectData() {
         ScanProjectEntity project = new ScanProjectEntity();
         project.setId(7L);
+        project.setProjectCode("orders");
+        when(scanProjectMapper.lockCapabilityChanges(7L)).thenReturn(7L);
         when(scanProjectMapper.selectById(7L)).thenReturn(project);
         ScanProjectBlockers blockers = new ScanProjectBlockers(true, List.of(), List.of(),
                 List.of(new ScanProjectBlockers.AssetRef("BUSINESS_METHOD", 21L, "orders:read", "查询订单")));
         when(scanProjectBlockerService.analyzeDeletion(7L)).thenReturn(blockers);
 
         var failure = assertThrows(CapabilityScanProjectCatalogService.ScanProjectBlockedException.class,
-                () -> service.delete(7L));
+                () -> service.delete(7L,"orders",9L));
 
         assertEquals(blockers, failure.blockers());
         var order = org.mockito.Mockito.inOrder(scanProjectMapper, scanProjectBlockerService);
@@ -786,16 +610,21 @@ class CapabilityScanProjectCatalogServiceTest {
         order.verify(scanProjectMapper).selectById(7L);
         order.verify(scanProjectBlockerService).analyzeDeletion(7L);
         verify(scanProjectMapper, never()).deleteById(any(Long.class));
-        verifyNoInteractions(scanProjectToolMapper, scanModuleMapper, registryCredentialMapper, groupingService);
+        verify(scanProjectMapper, never()).deleteModuleReferences(any());
+        verify(scanProjectMapper, never()).deleteModuleAssignments(any());
+        verify(scanProjectMapper, never()).deleteProjectModules(any());
+        verifyNoInteractions(scanProjectToolMapper, registryCredentialMapper);
     }
 
     @Test
     void deletionRefusesUnavailableBlockersAndRetainsTheProject() {
         ScanProjectEntity project = new ScanProjectEntity(); project.setId(7L);
+        project.setProjectCode("orders");
+        when(scanProjectMapper.lockCapabilityChanges(7L)).thenReturn(7L);
         when(scanProjectMapper.selectById(7L)).thenReturn(project);
-        assertThrows(IllegalStateException.class, () -> service.delete(7L));
+        assertThrows(IllegalStateException.class, () -> service.delete(7L,"orders",9L));
         verify(scanProjectMapper, never()).deleteById(any(Long.class));
-        verifyNoInteractions(scanProjectToolMapper, scanModuleMapper, registryCredentialMapper, groupingService);
+        verifyNoInteractions(scanProjectToolMapper, registryCredentialMapper);
     }
 
     @Test
@@ -812,13 +641,19 @@ class CapabilityScanProjectCatalogServiceTest {
     @Test
     void deletionWithoutAssetsOrReferencesKeepsTheEmptyProjectCleanupPath() {
         ScanProjectEntity project = new ScanProjectEntity(); project.setId(7L);
+        project.setProjectCode("orders");
+        when(scanProjectMapper.lockCapabilityChanges(7L)).thenReturn(7L);
         when(scanProjectMapper.selectById(7L)).thenReturn(project);
         when(scanProjectBlockerService.analyzeDeletion(7L)).thenReturn(ScanProjectBlockers.empty());
-        service.delete(7L);
-        verify(groupingService).deleteProject(7L);
+        when(scanProjectMapper.retire(7L,"orders",9L)).thenReturn(1);
+        when(scanProjectMapper.deleteById(7L)).thenReturn(1);
+        service.delete(7L,"orders",9L);
+        verify(scanProjectMapper).retire(7L,"orders",9L);
+        verify(scanProjectMapper).deleteModuleReferences(7L);
+        verify(scanProjectMapper).deleteModuleAssignments(7L);
+        verify(scanProjectMapper).deleteProjectModules(7L);
         verify(scanProjectMapper).deleteById(7L);
         verify(scanProjectToolMapper).delete(any());
-        verify(scanModuleMapper).delete(any());
         verify(registryCredentialMapper).delete(any());
     }
 
@@ -829,25 +664,6 @@ class CapabilityScanProjectCatalogServiceTest {
         assertThrows(IllegalArgumentException.class, () -> service.operationBlockers(404L, ScanProjectBlockers.Operation.RESCAN));
     }
 
-    private ScanProjectToolEntity tool(Long id,
-                                       String method,
-                                       String path,
-                                       String description,
-                                       String aiDescription,
-                                       Long globalToolDefinitionId) {
-        ScanProjectToolEntity tool = new ScanProjectToolEntity();
-        tool.setId(id);
-        tool.setHttpMethod(method);
-        tool.setEndpointPath(path);
-        tool.setSourceLocation("com.example.Controller#" + id);
-        tool.setName("tool" + id);
-        tool.setTitle("Tool " + id);
-        tool.setDescription(description);
-        tool.setAiDescription(aiDescription);
-        tool.setGlobalToolDefinitionId(globalToolDefinitionId);
-        return tool;
-    }
-
     private ScanProjectEntity project() {
         ScanProjectEntity project = new ScanProjectEntity();
         project.setId(7L);
@@ -855,28 +671,5 @@ class CapabilityScanProjectCatalogServiceTest {
         project.setProjectCode("orders");
         project.setVisibility("PROJECT");
         return project;
-    }
-
-    private ToolDefinitionEntity globalTool(Long id, ScanProjectToolEntity scanTool) {
-        ToolDefinitionEntity tool = new ToolDefinitionEntity();
-        tool.setId(id);
-        tool.setName(scanTool.getName());
-        tool.setTitle(scanTool.getTitle());
-        tool.setDescription(id == 100L ? scanTool.getDescription() + " old" : scanTool.getDescription());
-        tool.setParametersJson(scanTool.getParametersJson());
-        tool.setHttpMethod(scanTool.getHttpMethod());
-        tool.setBaseUrl(scanTool.getBaseUrl());
-        tool.setContextPath(scanTool.getContextPath());
-        tool.setEndpointPath(scanTool.getEndpointPath());
-        tool.setRequestBodyType(scanTool.getRequestBodyType());
-        tool.setResponseType(scanTool.getResponseType());
-        tool.setEnabled(scanTool.getEnabled());
-        return tool;
-    }
-
-    private com.enterprise.ai.common.dto.ApiResult<CapabilityScannerClient.ManifestData> okManifest(
-            List<CapabilityScannerClient.ToolData> tools) {
-        CapabilityScannerClient.ProjectData project = new CapabilityScannerClient.ProjectData("orders", "https://api.example.com", "/api");
-        return com.enterprise.ai.common.dto.ApiResult.ok(new CapabilityScannerClient.ManifestData(project, tools));
     }
 }

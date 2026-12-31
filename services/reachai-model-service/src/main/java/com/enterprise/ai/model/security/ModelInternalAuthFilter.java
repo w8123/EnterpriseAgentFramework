@@ -14,6 +14,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import com.enterprise.ai.common.internalauth.InternalTransportSecurityPolicy;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -22,7 +23,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -45,8 +45,8 @@ public class ModelInternalAuthFilter extends OncePerRequestFilter {
             @Value("${reachai.internal.auth.max-body-bytes:33554432}") int maxBodyBytes,
             ModelInternalNonceStore nonces, Environment environment) {
         this.secrets = InternalServiceSecretRing.accepted(secret, acceptedSecrets);
-        if (Arrays.stream(environment.getActiveProfiles())
-                .anyMatch(profile -> "prod".equalsIgnoreCase(profile) || "production".equalsIgnoreCase(profile))) {
+        if (InternalTransportSecurityPolicy.isProduction(environment.getActiveProfiles())
+                || InternalTransportSecurityPolicy.isProduction(environment.getDefaultProfiles())) {
             InternalServiceSecretRing.requireStrong(secret, secrets);
         }
         this.skewMillis = Math.max(1, Math.min(600, skewSeconds)) * 1000L;
@@ -85,7 +85,7 @@ public class ModelInternalAuthFilter extends OncePerRequestFilter {
             try {
                 com.enterprise.ai.model.service.ModelMeter.Call.attach(request,
                         scoped && body.length > 0 ? MAPPER.readTree(body) : null);
-            } catch (com.fasterxml.jackson.core.JsonProcessingException invalidJson) {
+            } catch (com.fasterxml.jackson.core.JsonProcessingException | IllegalArgumentException invalidRequest) {
                 response.sendError(HttpServletResponse.SC_BAD_REQUEST);
                 return;
             }

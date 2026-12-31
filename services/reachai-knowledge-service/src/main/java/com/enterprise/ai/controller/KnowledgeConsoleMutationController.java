@@ -22,12 +22,10 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * Signed Control → Knowledge console operations for knowledge bases, external connections,
@@ -42,11 +40,11 @@ public class KnowledgeConsoleMutationController {
     private final ExternalKnowledgeService externalKnowledgeService;
 
     @PostMapping("/bases")
-    public ApiResult<Void> createBase(HttpServletRequest request,
+    public ApiResult<Long> createBase(HttpServletRequest request,
                                       @Valid @RequestBody KnowledgeBaseRequest body) {
         requireVerifiedConsoleActor(request);
         knowledgeService.create(body);
-        return ApiResult.ok();
+        return ApiResult.ok("RESOURCE".equals(body.getScope()) ? knowledgeService.getByCode(body.getCode()).getId() : null);
     }
 
     @DeleteMapping("/bases/{code}")
@@ -93,25 +91,11 @@ public class KnowledgeConsoleMutationController {
                                           @PathVariable Long chunkId,
                                           @RequestBody ChunkUpdateRequest body) {
         requireVerifiedConsoleActor(request);
-        return ApiResult.ok(knowledgeService.updateChunk(chunkId, body));
-    }
-
-    @PostMapping("/chunks/{chunkId}/toggle")
-    public ApiResult<ChunkVO> toggleChunk(HttpServletRequest request,
-                                          @PathVariable Long chunkId,
-                                          @RequestParam(required = false) Integer enabled,
-                                          @RequestBody(required = false) Map<String, Object> body) {
-        requireVerifiedConsoleActor(request);
-        Integer resolved = enabled;
-        if (resolved == null && body != null && body.containsKey("enabled")) {
-            Object raw = body.get("enabled");
-            if (raw instanceof Boolean flag) {
-                resolved = flag ? 1 : 0;
-            } else if (raw instanceof Number number) {
-                resolved = number.intValue() == 0 ? 0 : 1;
-            }
+        try {
+            return ApiResult.ok(knowledgeService.updateChunk(chunkId, body));
+        } catch (org.springframework.dao.OptimisticLockingFailureException conflict) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, conflict.getMessage(), conflict);
         }
-        return ApiResult.ok(knowledgeService.toggleChunk(chunkId, resolved == null ? 1 : resolved));
     }
 
     @PostMapping("/chunks/{chunkId}/reembed")

@@ -12,6 +12,7 @@ import org.springframework.http.RequestEntity;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestTemplate;
 
 import java.net.URI;
@@ -24,44 +25,40 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class CapabilityCompatibilityProxyControllerTest {
 
     @Test
-    void keepsCapabilityRouteFamiliesAheadOfLegacyAgentFallback() throws Exception {
+    void onlyForwardsCurrentConsoleOperations() throws Exception {
         var method = CapabilityCompatibilityProxyController.class
                 .getDeclaredMethod("proxy", RequestEntity.class, HttpServletRequest.class);
-        var retiredCapabilities = CapabilityCompatibilityProxyController.class
-                .getDeclaredMethod("retiredCapabilities");
-        var registryMethod = CapabilityCompatibilityProxyController.class
-                .getDeclaredMethod("proxyRegistry", RequestEntity.class, HttpServletRequest.class);
-
         assertArrayEquals(new String[] {
                 "/api/scan-projects",
                 "/api/scan-projects/{*path}"
         }, method.getAnnotation(org.springframework.web.bind.annotation.RequestMapping.class).path());
-        assertArrayEquals(new String[] {
-                "/api/capabilities",
-                "/api/capabilities/{*path}"
-        }, retiredCapabilities.getAnnotation(org.springframework.web.bind.annotation.RequestMapping.class).path());
-        assertArrayEquals(new String[] {"/api/registry/{*path}"},
-                registryMethod.getAnnotation(org.springframework.web.bind.annotation.RequestMapping.class).path());
-    }
 
-    @Test
-    void retiresPublicCapabilityKernelWithoutProxying() {
-        RestTemplate restTemplate = new RestTemplate();
-        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
-        CapabilityCompatibilityProxyController controller =
-                new CapabilityCompatibilityProxyController(restTemplate, "http://capability:18605");
-
-        ResponseEntity<byte[]> response = controller.retiredCapabilities();
-
-        assertEquals(HttpStatus.GONE, response.getStatusCode());
-        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
-        assertEquals("{\"code\":\"CAPABILITY_KERNEL_ROUTE_RETIRED\","
-                        + "\"message\":\"The public /api/capabilities product entry has been retired\"}",
-                new String(response.getBody(), StandardCharsets.UTF_8));
+        var restTemplate = new RestTemplate();
+        var server = MockRestServiceServer.createServer(restTemplate);
+        var controller = new CapabilityCompatibilityProxyController(restTemplate, "http://capability:18605");
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        for (String path : List.of("/api/capabilities", "/api/capabilities/1",
+                "/api/registry/capability-diff-items/12/review",
+                "/api/registry/projects/orders/capability-diff-items/12/review",
+                "/api/registry/projects/orders/capabilities/apply",
+                "/api/registry/projects/orders/instances/unknown")) {
+            mvc.perform(post(path)).andExpect(status().isNotFound());
+        }
+        String instances = "/api/registry/projects/orders/instances/";
+        for (String op : List.of("status", "purge-offline")) {
+            server.expect(requestTo("http://capability:18605" + instances + op))
+                    .andExpect(method(HttpMethod.POST)).andRespond(withStatus(HttpStatus.OK));
+        }
+        for (String op : List.of("status", "purge-offline")) {
+            mvc.perform(post(instances + op).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isOk());
+        }
         server.verify();
     }
 
@@ -206,43 +203,18 @@ class CapabilityCompatibilityProxyControllerTest {
     }
 
     @Test
-    void rejectsRetiredRegistryManagementRoutesBeforeProxying() {
-        RestTemplate restTemplate = new RestTemplate();
-        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
-        CapabilityCompatibilityProxyController controller =
-                new CapabilityCompatibilityProxyController(restTemplate, "http://capability:18605");
-        RequestEntity<byte[]> requestEntity = RequestEntity
-                .method(HttpMethod.POST, URI.create("/api/registry/capability-diff-items/12/review"))
-                .contentType(MediaType.APPLICATION_JSON)
-                .body("{\"action\":\"APPLY\"}".getBytes(StandardCharsets.UTF_8));
-        MockHttpServletRequest servletRequest = new MockHttpServletRequest(
-                "POST", "/api/registry/capability-diff-items/12/review");
-
-        ResponseEntity<byte[]> response = controller.proxyRegistry(requestEntity, servletRequest);
-
-        assertEquals(HttpStatus.GONE, response.getStatusCode());
-        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
-        server.verify();
-    }
-
-    @Test
-    void rejectsProjectScopedRegistryManagementRoutesBeforeProxying() {
-        RestTemplate restTemplate = new RestTemplate();
-        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
-        CapabilityCompatibilityProxyController controller =
-                new CapabilityCompatibilityProxyController(restTemplate, "http://capability:18605");
-        RequestEntity<byte[]> requestEntity = RequestEntity
-                .method(HttpMethod.POST,
-                        URI.create("/api/registry/projects/orders/capability-diff-items/12/review"))
-                .contentType(MediaType.APPLICATION_JSON)
-                .body("{\"action\":\"APPLY\"}".getBytes(StandardCharsets.UTF_8));
-        MockHttpServletRequest servletRequest = new MockHttpServletRequest(
-                "POST", "/api/registry/projects/orders/capability-diff-items/12/review");
-
-        ResponseEntity<byte[]> response = controller.proxyRegistry(requestEntity, servletRequest);
-
-        assertEquals(HttpStatus.GONE, response.getStatusCode());
-        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
+    void directConsoleAdapterCannotProxyArbitraryPathsOrMethods() {
+        var restTemplate = new RestTemplate();
+        var server = MockRestServiceServer.createServer(restTemplate);
+        var controller = new CapabilityCompatibilityProxyController(restTemplate, "http://capability:18605");
+        String status = "/api/registry/projects/orders/instances/status";
+        String unknown = "/api/registry/projects/orders/instances/unknown";
+        assertEquals(HttpStatus.NOT_FOUND, controller.proxyRegistry(
+                new RequestEntity<byte[]>(HttpMethod.GET, URI.create(status)),
+                new MockHttpServletRequest("GET", status)).getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, controller.proxyRegistry(
+                new RequestEntity<byte[]>(HttpMethod.POST, URI.create(unknown)),
+                new MockHttpServletRequest("POST", unknown)).getStatusCode());
         server.verify();
     }
 }

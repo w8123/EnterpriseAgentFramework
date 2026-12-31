@@ -114,7 +114,9 @@ class ReachAiRegistryAutoConfigurationTest {
                             properties.getCapability().getScanMode());
 
                     ReachCapabilityBeanScanner scanner = context.getBean(ReachCapabilityBeanScanner.class);
-                    List<ReachCapabilityDescriptor> descriptors = scanner.scan();
+                    ReachCapabilityBeanScanner.ScanResult result = scanner.scanResult();
+                    assertEquals(0, result.getHttpApis().size());
+                    List<ReachCapabilityDescriptor> descriptors = result.getBusinessMethods();
                     assertEquals(1, descriptors.size());
                     assertEquals("contract.query", descriptors.get(0).getName());
                 });

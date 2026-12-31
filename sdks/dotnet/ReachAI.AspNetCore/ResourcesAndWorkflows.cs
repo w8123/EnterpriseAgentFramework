@@ -149,6 +149,18 @@ internal static class SignedProjectHttp
         return trimmed;
     }
 
+    internal static HttpClient CreateDefaultHttp() =>
+        new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(120) };
+
+    internal static Func<ReachAiCredentials> DefaultCredentials(ReachAiOptions options) => () =>
+        !string.IsNullOrWhiteSpace(options.AppKey) && !string.IsNullOrWhiteSpace(options.AppSecret)
+            ? new ReachAiCredentials(options.AppKey, options.AppSecret)
+            : throw new InvalidOperationException("ReachAI credentials unavailable");
+
+    internal static bool IsSuccess(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object && root.TryGetProperty("code", out var code)
+        && code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var value) && value == 200;
+
     internal static async Task<JsonElement> SendAsync(
         HttpClient http,
         string registryUrl,
@@ -194,9 +206,7 @@ internal static class SignedProjectHttp
         }
         using var doc = JsonDocument.Parse(buffer.Length == 0 ? "{}"u8.ToArray() : buffer.ToArray());
         var root = doc.RootElement;
-        if (root.ValueKind != JsonValueKind.Object
-            || !root.TryGetProperty("code", out var code) || code.ToString() != "200"
-            || !root.TryGetProperty("data", out var data))
+        if (!IsSuccess(root) || !root.TryGetProperty("data", out var data))
             throw new InvalidOperationException("ReachAI application request failed");
         return data.Clone();
     }
@@ -209,20 +219,14 @@ public sealed class ReachAiResources
     private readonly Func<ReachAiCredentials> credentialProvider;
 
     public ReachAiResources(ReachAiRegistryClient registry, ReachAiOptions options)
-        : this(options, CreateDefaultHttp(), () => registry.Credentials) { }
+        : this(options, null, () => registry.Credentials) { }
 
     public ReachAiResources(ReachAiOptions options, HttpClient? http = null, Func<ReachAiCredentials>? credentialProvider = null)
     {
         this.options = options ?? throw new ArgumentNullException(nameof(options));
-        this.http = http ?? CreateDefaultHttp();
-        this.credentialProvider = credentialProvider ?? (() =>
-            !string.IsNullOrWhiteSpace(options.AppKey) && !string.IsNullOrWhiteSpace(options.AppSecret)
-                ? new ReachAiCredentials(options.AppKey, options.AppSecret)
-                : throw new InvalidOperationException("ReachAI credentials unavailable"));
+        this.http = http ?? SignedProjectHttp.CreateDefaultHttp();
+        this.credentialProvider = credentialProvider ?? SignedProjectHttp.DefaultCredentials(options);
     }
-
-    private static HttpClient CreateDefaultHttp() =>
-        new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(120) };
 
     private Task<JsonElement> InvokeAsync(string operation, object payload, CancellationToken ct) =>
         SignedProjectHttp.SendAsync(
@@ -491,20 +495,14 @@ public sealed class ReachWorkflowClient
     private readonly Func<ReachAiCredentials> credentialProvider;
 
     public ReachWorkflowClient(ReachAiRegistryClient registry, ReachAiOptions options)
-        : this(options, CreateDefaultHttp(), () => registry.Credentials) { }
+        : this(options, null, () => registry.Credentials) { }
 
     public ReachWorkflowClient(ReachAiOptions options, HttpClient? http = null, Func<ReachAiCredentials>? credentialProvider = null)
     {
         this.options = options ?? throw new ArgumentNullException(nameof(options));
-        this.http = http ?? CreateDefaultHttp();
-        this.credentialProvider = credentialProvider ?? (() =>
-            !string.IsNullOrWhiteSpace(options.AppKey) && !string.IsNullOrWhiteSpace(options.AppSecret)
-                ? new ReachAiCredentials(options.AppKey, options.AppSecret)
-                : throw new InvalidOperationException("ReachAI credentials unavailable"));
+        this.http = http ?? SignedProjectHttp.CreateDefaultHttp();
+        this.credentialProvider = credentialProvider ?? SignedProjectHttp.DefaultCredentials(options);
     }
-
-    private static HttpClient CreateDefaultHttp() =>
-        new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(120) };
 
     private Task<JsonElement> RequestAsync(HttpMethod method, string suffix, object? payload, CancellationToken ct) =>
         SignedProjectHttp.SendAsync(

@@ -39,7 +39,6 @@ describe('useCollapsiblePageHeader motion timing', () => {
   function mountHarness(reducedMotion: boolean) {
     stubMatchMedia({ reducedMotion })
     const onLayoutChange = vi.fn()
-    const onScroll = vi.fn()
     let collapsed: Readonly<Ref<boolean>> | undefined
     let setCollapsed: ((value: boolean) => void) | undefined
 
@@ -48,7 +47,6 @@ describe('useCollapsiblePageHeader motion timing', () => {
         const controller = useCollapsiblePageHeader({
           rootSelector: '.test-page',
           onLayoutChange,
-          onScroll,
         })
         collapsed = controller.collapsed
         setCollapsed = controller.setCollapsed
@@ -64,11 +62,10 @@ describe('useCollapsiblePageHeader motion timing', () => {
       collapsed: () => collapsed?.value,
       setCollapsed: (value: boolean) => setCollapsed?.(value),
       onLayoutChange,
-      onScroll,
     }
   }
 
-  it('waits for the 240ms visual transition before recalculating normal-motion layout', async () => {
+  it('waits for the 220ms visual transition before recalculating normal-motion layout', async () => {
     const harness = mountHarness(false)
 
     harness.setCollapsed(true)
@@ -76,14 +73,13 @@ describe('useCollapsiblePageHeader motion timing', () => {
 
     expect(harness.collapsed()).toBe(true)
     expect(harness.onLayoutChange).not.toHaveBeenCalled()
-    expect(harness.onScroll).not.toHaveBeenCalled()
 
-    await vi.advanceTimersByTimeAsync(239)
+    await vi.advanceTimersByTimeAsync(219)
     expect(harness.onLayoutChange).not.toHaveBeenCalled()
 
     await vi.advanceTimersByTimeAsync(1)
     expect(harness.onLayoutChange).toHaveBeenCalledWith(true)
-    expect(harness.onScroll).toHaveBeenCalledOnce()
+    expect(harness.onLayoutChange).toHaveBeenCalledOnce()
   })
 
   it('recalculates immediately when reduced motion removes the CSS transition', async () => {
@@ -94,7 +90,7 @@ describe('useCollapsiblePageHeader motion timing', () => {
 
     expect(harness.collapsed()).toBe(true)
     expect(harness.onLayoutChange).toHaveBeenCalledWith(true)
-    expect(harness.onScroll).toHaveBeenCalledOnce()
+    expect(harness.onLayoutChange).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)
   })
 })

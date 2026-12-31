@@ -21,6 +21,12 @@ public final class CatalogReadAuthorization {
 
     private CatalogReadAuthorization() { }
 
+    static void rejectRetiredFilters(HttpServletRequest request) {
+        if (request.getParameterMap().containsKey("groupId") || request.getParameterMap().containsKey("ungrouped")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported catalog filter");
+        }
+    }
+
     public static Map<String, Object> body(PlatformAuthenticatedSession session, Long requestedProjectId) {
         return body(session, PlatformPermissions.PLATFORM_READ, requestedProjectId, false);
     }

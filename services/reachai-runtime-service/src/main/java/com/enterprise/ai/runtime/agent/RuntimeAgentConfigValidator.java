@@ -1,5 +1,10 @@
 package com.enterprise.ai.runtime.agent;
 
+import com.enterprise.ai.runtime.model.AgentModelSelection;
+import com.enterprise.ai.common.agent.AgentCapabilityScope;
+import com.enterprise.ai.runtime.execution.market.MarketBinding;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowToolCatalogQuery;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowToolCatalogQuery.Reference;
@@ -12,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -21,7 +27,7 @@ final class RuntimeAgentConfigValidator {
     static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
     static final Set<String> SKILL_ACTIVATION_MODES = Set.of("MODEL_SELECTED", "ALWAYS", "EXPLICIT");
     static final Set<String> SKILL_SCRIPT_POLICIES = Set.of("DENY", "SANDBOX_REVIEWED");
-    static final Set<String> SKILL_VISIBILITIES = Set.of("PRIVATE", "PROJECT", "SHARED", "PUBLIC");
+    static final Set<String> SKILL_VISIBILITIES = Set.of("PRIVATE", "PROJECT", "SHARED", "PUBLIC", "INDEPENDENT");
     static final Set<String> A2A_RISK_LEVELS = Set.of("READ", "WRITE", "IRREVERSIBLE");
     static final Set<String> MANAGED_EXECUTOR_TOOLS = Set.of(
             "managed_executor.start", "managed_executor.status", "managed_executor.read_result");
@@ -38,7 +44,7 @@ final class RuntimeAgentConfigValidator {
         return value != null && SHA256.matcher(value).matches();
     }
 
-    static void validatePublishable(ObjectMapper objectMapper, RuntimeAgentConfigVersionEntity target) {
+    static Optional<AgentModelSelection> validatePublishable(ObjectMapper objectMapper, RuntimeAgentConfigVersionEntity target) {
         if (!StringUtils.hasText(target.getSystemPrompt())) {
             throw new IllegalArgumentException("发布前请先填写 Agent 的系统提示词");
         }
@@ -49,6 +55,7 @@ final class RuntimeAgentConfigValidator {
             throw new IllegalArgumentException("Agent toolCatalogMode must be ALLOW_LIST or PROJECT_CAPABILITIES");
         }
         validateConfigJson(objectMapper, target.getConfigJson());
+        return AgentModelSelection.read(target.getConfigJson(), target.getModelInstanceId());
     }
 
     static void validateConfigJson(ObjectMapper objectMapper, String configJson) {
@@ -71,16 +78,62 @@ final class RuntimeAgentConfigValidator {
     }
 
     static void validateBusinessProject(ObjectMapper mapper, String json, String projectCode) {
-        validateDraftBusinessProject(mapper, json, () -> projectCode);
+        validateDraftBusinessProject(mapper, json, json, () -> projectCode);
     }
 
-    static void validateDraftBusinessProject(ObjectMapper mapper, String json, java.util.function.Supplier<String> projectCode) {
+    static void pinBusinessScope(ObjectMapper mapper, RuntimeAgentConfigVersionEntity target, String project,
+                                 AgentCapabilityScope reviewed) {
+        if (!RuntimeAgentToolCatalogMode.projectCapabilities(target.getToolCatalogMode())) {
+            if (reviewed != null) throw new RuntimeAgentDraftConflictException();
+            return;
+        }
+        // Never trust a snapshot supplied through the draft JSON in lieu of signed publication facts.
+        if (reviewed == null || reviewed.pins() == null || !reviewed.projectCode().equals(project))
+            throw new RuntimeAgentDraftConflictException();
+        try {
+            ObjectNode root = StringUtils.hasText(target.getConfigJson())
+                    ? (ObjectNode) mapper.readTree(target.getConfigJson()) : mapper.createObjectNode();
+            ObjectNode settings = root.withObject("/businessDiscovery");
+            var source = AgentCapabilityScope.selection(settings, project);
+            if (!source.withPins(reviewed.pins()).equals(reviewed)) throw new RuntimeAgentDraftConflictException();
+            for (var pin : reviewed.pins().entrySet()) {
+                String key = pin.getKey();
+                boolean enabled = key.startsWith("PAGE:") ? settings.path("pages").asBoolean()
+                        : key.startsWith("ACTION:") ? settings.path("actions").asBoolean()
+                        : settings.path("interfaces").asBoolean(true);
+                if (!enabled || source.pins() != null && !source.pins().getOrDefault(key, List.of()).containsAll(pin.getValue())
+                        || "CUSTOM".equals(source.mode()) && (source.exclude().contains(key)
+                        || source.modules().isEmpty() && !source.include().contains(key)))
+                    throw new RuntimeAgentDraftConflictException();
+            }
+            if (settings.path("scope") instanceof ObjectNode selection) {
+                selection.set("pins", mapper.valueToTree(reviewed.pins()));
+            } else {
+                settings.set("scope", mapper.valueToTree(reviewed));
+            }
+            target.setConfigJson(mapper.writeValueAsString(root));
+        } catch (java.io.IOException invalid) {
+            throw new IllegalArgumentException("Agent configJson must be valid JSON", invalid);
+        }
+    }
+
+    static void validateDraftBusinessProject(ObjectMapper mapper, String json, String previousConfig,
+                                             java.util.function.Supplier<String> projectCode) {
         if (!StringUtils.hasText(json)) return;
         try {
             var settings = mapper.readTree(json).get("businessDiscovery");
             validateBusinessDiscovery(settings);
-            if (settings != null && settings.has("scope") && !settings.path("scope").path("projectCode").asText().equals(projectCode.get()))
+            if (settings == null || !settings.has("scope")) return;
+            var scope = settings.path("scope");
+            if (!scope.path("projectCode").asText().equals(projectCode.get()))
                 throw new IllegalArgumentException("能力范围与当前项目不匹配，请重新选择");
+            // Draft input can discard a snapshot to reselect, but only publication can mint one.
+            if (scope.has("pins") && !Objects.equals(json, previousConfig)) {
+                var previous = StringUtils.hasText(previousConfig)
+                        ? AgentCapabilityScope.parse(mapper.readTree(previousConfig).at("/businessDiscovery/scope")) : null;
+                if (!AgentCapabilityScope.parse(scope).equals(previous))
+                    throw new IllegalArgumentException("固定范围只能沿用原版本，请按当前目录重新选择");
+            }
         } catch (java.io.IOException invalid) {
             throw new IllegalArgumentException("Agent configJson must be valid JSON", invalid);
         }
@@ -89,13 +142,15 @@ final class RuntimeAgentConfigValidator {
     private static void validateBusinessDiscovery(JsonNode config) {
         if (config == null) return;
         if (!config.isObject()) throw new IllegalArgumentException("businessDiscovery must be an object");
-        com.enterprise.ai.common.agent.AgentCapabilityScope.parse(config.get("scope"));
+        AgentCapabilityScope.parse(config.get("scope"));
+        com.enterprise.ai.common.agent.AgentBusinessSystem.read(config);
+        com.enterprise.ai.common.agent.AgentBusinessSystem.writeRequests(config);
         com.enterprise.ai.common.agent.AgentCapabilityLoading.read(config);
         config.fields().forEachRemaining(entry -> {
             JsonNode value = entry.getValue();
             boolean valid = switch (entry.getKey()) {
                 case "interfaces", "pages", "actions", "hybrid" -> value.isBoolean();
-                case "scope", "strategy", "threshold" -> true;
+                case "scope", "systems", "sourceVersion", "ownerEnabled", "writeRequests", "strategy", "threshold" -> true;
                 case "limit" -> value.isIntegralNumber() && value.canConvertToInt()
                         && value.intValue() >= 1 && value.intValue() <= 8;
                 case "embeddingModelInstanceId", "rerankModelInstanceId" ->
@@ -119,7 +174,7 @@ final class RuntimeAgentConfigValidator {
         if (!config.path("enabled").isBoolean()) {
             throw new IllegalArgumentException("Agent managedExecutor.enabled must be boolean");
         }
-        if (config.hasNonNull("executorProvider")) {
+        if (config.path("enabled").asBoolean() || config.has("executorProvider")) {
             String provider = requiredManagedIdentifier(config, "executorProvider", 32).toUpperCase(Locale.ROOT);
             if (!Set.of("CODEX", "OPENCODE", "DEEPSEEK_HARNESS", "ANTIGRAVITY").contains(provider)) {
                 throw new IllegalArgumentException("Agent managedExecutor.executorProvider is invalid");
@@ -236,6 +291,31 @@ final class RuntimeAgentConfigValidator {
         }
     }
 
+    static String requireA2aRisk(String risk) {
+        if (risk == null || !A2A_RISK_LEVELS.contains(risk)) {
+            throw new IllegalArgumentException("A2A riskLevel must be READ, WRITE, or IRREVERSIBLE");
+        }
+        return risk;
+    }
+
+    static String workflowToolRisk(String risk, String apiFloor, String businessFloor, Boolean readOnly) {
+        String value = risk == null
+                ? "IRREVERSIBLE".equals(businessFloor) ? "IRREVERSIBLE"
+                : "WRITE".equals(apiFloor) || "WRITE".equals(businessFloor) || Boolean.FALSE.equals(readOnly)
+                ? "WRITE" : "READ"
+                : requireWorkflowToolRisk(risk);
+        assertApiRisk(apiFloor, value, readOnly);
+        assertBusinessMethodRisk(businessFloor, value, readOnly);
+        return value;
+    }
+
+    static String requireWorkflowToolRisk(String risk) {
+        if (risk == null || !Set.of("READ", "PAGE_ACTION", "WRITE", "IRREVERSIBLE").contains(risk)) {
+            throw new IllegalArgumentException("Agent Workflow Tool riskLevel is invalid");
+        }
+        return risk;
+    }
+
     static void assertApiRisk(String ownerFloor, String risk, Boolean readOnly) {
         if ("WRITE".equals(ownerFloor) && (Boolean.TRUE.equals(readOnly)
                 || risk != null && !("WRITE".equalsIgnoreCase(risk) || "IRREVERSIBLE".equalsIgnoreCase(risk)))) {
@@ -256,7 +336,8 @@ final class RuntimeAgentConfigValidator {
 
     static void validatePinnedApiRisk(RuntimeAgentWorkflowToolMapper toolMapper,
                                       RuntimeWorkflowToolCatalogQuery workflowCatalog,
-                                      RuntimeAgentConfigVersionEntity target) {
+                                      RuntimeAgentConfigVersionEntity target,
+                                      java.util.function.Consumer<RuntimeWorkflowToolCatalogQuery.Workflow> access) {
         var tools = toolMapper.selectList(Wrappers.<RuntimeAgentWorkflowToolEntity>lambdaQuery()
                 .eq(RuntimeAgentWorkflowToolEntity::getAgentConfigVersionId, target.getId())
                 .eq(RuntimeAgentWorkflowToolEntity::getEnabled, true));
@@ -267,8 +348,9 @@ final class RuntimeAgentConfigValidator {
             if (entry == null || entry.version() == null || !entry.version().executable()) {
                 throw new IllegalArgumentException("Agent Workflow Tool requires an executable pinned Workflow version");
             }
-            assertApiRisk(entry.version().httpApiRiskFloor(), firstText(tool.getRiskLevel(), "READ"), tool.getReadOnly());
-            assertBusinessMethodRisk(entry.version().businessMethodRiskFloor(), firstText(tool.getRiskLevel(), "READ"), tool.getReadOnly());
+            access.accept(entry.workflow());
+            workflowToolRisk(requireWorkflowToolRisk(tool.getRiskLevel()),
+                    entry.version().httpApiRiskFloor(), entry.version().businessMethodRiskFloor(), tool.getReadOnly());
         }
     }
 
@@ -283,6 +365,8 @@ final class RuntimeAgentConfigValidator {
         for (RuntimeAgentSkillBindingEntity binding : bindings) {
             String visibility = upperOrDefault(binding.getVisibility(), "");
             if (!SKILL_VISIBILITIES.contains(visibility)
+                    || ("INDEPENDENT".equals(visibility) && (StringUtils.hasText(binding.getProjectCode())
+                    || StringUtils.hasText(agentProjectCode)))
                     || ("PROJECT".equals(visibility) && !StringUtils.hasText(binding.getProjectCode()))) {
                 throw new IllegalArgumentException(
                         "Agent Skill binding has an invalid scope: " + binding.getPublisher() + "/"
@@ -330,9 +414,7 @@ final class RuntimeAgentConfigValidator {
             requiredText(binding.getRemoteAgentKeySnapshot(), 128, "A2A remoteAgentKey");
             requiredText(binding.getDescriptionSnapshot(), 2000, "A2A description");
             requiredText(binding.getPermissionKey(), 160, "A2A permissionKey");
-            if (!A2A_RISK_LEVELS.contains(upperOrDefault(binding.getRiskLevel(), ""))) {
-                throw new IllegalArgumentException("A2A binding riskLevel is invalid");
-            }
+            requireA2aRisk(binding.getRiskLevel());
             if (binding.getTimeoutMs() == null || binding.getTimeoutMs() < 1_000L
                     || binding.getTimeoutMs() > 600_000L) {
                 throw new IllegalArgumentException("A2A binding timeout is invalid");
@@ -343,14 +425,15 @@ final class RuntimeAgentConfigValidator {
                 throw new IllegalArgumentException("A2A binding snapshots must not be empty");
             }
         }
-        validateUniqueToolNames(toolMapper, remoteAgentBindingMapper, target);
+        validateUniqueToolNames(objectMapper, toolMapper, remoteAgentBindingMapper, target);
     }
 
-    static void validateUniqueToolNames(RuntimeAgentWorkflowToolMapper toolMapper,
+    static void validateUniqueToolNames(ObjectMapper objectMapper, RuntimeAgentWorkflowToolMapper toolMapper,
                                         RuntimeAgentRemoteBindingMapper remoteAgentBindingMapper,
                                         RuntimeAgentConfigVersionEntity target) {
         if (target == null || target.getId() == null) return;
         Set<String> names = new HashSet<>();
+        for (var pin : MarketBinding.tools(objectMapper, target.getConfigJson())) names.add(pin.toolName());
         for (RuntimeAgentWorkflowToolEntity tool : toolMapper.selectList(
                 Wrappers.<RuntimeAgentWorkflowToolEntity>lambdaQuery()
                         .eq(RuntimeAgentWorkflowToolEntity::getAgentConfigVersionId, target.getId()))) {

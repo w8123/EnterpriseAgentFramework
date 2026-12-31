@@ -1,11 +1,10 @@
-import type { RunSummary } from '@/types/runops'
 import type { RouteLocationRaw } from 'vue-router'
 
 export type DashboardDomainStatus = 'loading' | 'ready' | 'error'
 export type DashboardDataDomain = 'projects' | 'agents' | 'workflows' | 'agentStats' | 'runs' | 'health'
 export type DashboardMetricTone = 'blue' | 'cyan' | 'violet' | 'green' | 'orange'
 export type DashboardMetricIcon = 'agent' | 'enabled' | 'runs' | 'users' | 'tokens' | 'success'
-export type DashboardRangeDays = 1 | 7
+export type DashboardRangeDays = 1 | 7 | 30
 
 export interface DashboardDomainState<T> {
   status: DashboardDomainStatus
@@ -87,7 +86,6 @@ export interface DashboardProjectSummaryItem {
   tokens: number
   tokenCoverage: number | null
   technicalCompletionRate: number | null
-  sampleRuns: RunSummary[]
   /** 当前时间范围内的真实运行分桶，用于项目卡片微趋势。 */
   runSeries?: number[]
 }
@@ -212,7 +210,8 @@ export interface DashboardWidgetContext {
   deniedDomains?: Partial<Record<DashboardDataDomain, boolean>>
   metrics: Record<string, DashboardMetricCardModel>
   runsStatus: DashboardDomainStatus
-  runsData: RunSummary[]
+  totalRuns: number
+  distinctUsers: number | null
   agentRanking: DashboardAgentRankingItem[]
   projectStatus: DashboardDomainStatus
   projectSummaries: DashboardProjectSummaryItem[]

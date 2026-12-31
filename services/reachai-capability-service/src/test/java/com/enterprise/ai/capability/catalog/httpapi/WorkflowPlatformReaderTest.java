@@ -26,7 +26,8 @@ class WorkflowPlatformReaderTest {
         }
 
         @Override
-        public Fetched fetchJson(String rawUrl, Map<String, String> sent) {
+        public Fetched fetchJson(String rawUrl, Map<String, String> sent, String projectCode) {
+            assertEquals("orders", projectCode);
             calls.add(rawUrl);
             headers.add(sent);
             String body = responses.get(rawUrl);
@@ -51,7 +52,7 @@ class WorkflowPlatformReaderTest {
                           {"number":{"label":"金额","variable":"amount","required":false}},
                           {"file":{"label":"合同文件","variable":"doc","required":false}}
                         ]}"""));
-        HttpApiDocumentImportService.Preview preview = new WorkflowPlatformReader(json, fetcher)
+        HttpApiDocumentImportService.Preview preview = new WorkflowPlatformReader(json, fetcher, "orders")
                 .read(new WorkflowPlatformReader.Request("dify", "https://dify.example.com/", "app-secret", null), "");
 
         assertEquals("DIFY", preview.format());
@@ -79,7 +80,7 @@ class WorkflowPlatformReaderTest {
         StubFetcher chat = new StubFetcher(Map.of(
                 "https://api.dify.ai/v1/info", "{\"name\":\"客服\",\"mode\":\"advanced-chat\"}",
                 "https://api.dify.ai/v1/parameters", "{\"user_input_form\":[]}"));
-        var preview = new WorkflowPlatformReader(json, chat).read(new WorkflowPlatformReader.Request("DIFY", "https://api.dify.ai/v1", "k", null), null);
+        var preview = new WorkflowPlatformReader(json, chat, "orders").read(new WorkflowPlatformReader.Request("DIFY", "https://api.dify.ai/v1", "k", null), null);
         var message = byKey(preview).get("POST /v1/chat-messages");
         assertNotNull(message);
         assertEquals("READ_ONLY", message.request().sideEffect());
@@ -88,14 +89,14 @@ class WorkflowPlatformReaderTest {
         StubFetcher old = new StubFetcher(Map.of(
                 "https://api.dify.ai/v1/info", "{\"name\":\"旧版\"}",
                 "https://api.dify.ai/v1/parameters", "{\"user_input_form\":[]}"));
-        var both = new WorkflowPlatformReader(json, old).read(new WorkflowPlatformReader.Request("DIFY", "https://api.dify.ai/v1", "k", null), null);
+        var both = new WorkflowPlatformReader(json, old, "orders").read(new WorkflowPlatformReader.Request("DIFY", "https://api.dify.ai/v1", "k", null), null);
         assertEquals(2, both.candidates().size());
     }
 
     @Test
     void difyWrongKeyIsExplained() {
         StubFetcher fetcher = new StubFetcher(Map.of("https://api.dify.ai/v1/info", "401"));
-        var reader = new WorkflowPlatformReader(json, fetcher);
+        var reader = new WorkflowPlatformReader(json, fetcher, "orders");
         var error = assertThrows(IllegalArgumentException.class,
                 () -> reader.read(new WorkflowPlatformReader.Request("DIFY", "https://api.dify.ai/v1", "bad", null), null));
         assertTrue(error.getMessage().contains("API 密钥"));
@@ -113,7 +114,7 @@ class WorkflowPlatformReaderTest {
                   {"id":"3","name":"定时报表","active":true,"nodes":[{"type":"n8n-nodes-base.scheduleTrigger","parameters":{}}]}
                 ],"nextCursor":null}""";
         StubFetcher fetcher = new StubFetcher(Map.of("https://n8n.example.com/api/v1/workflows?limit=100", page));
-        var preview = new WorkflowPlatformReader(json, fetcher)
+        var preview = new WorkflowPlatformReader(json, fetcher, "orders")
                 .read(new WorkflowPlatformReader.Request("N8N", "https://n8n.example.com/", "n8n-key", null), "");
 
         assertEquals("n8n-key", fetcher.headers.get(0).get("X-N8N-API-KEY"));
@@ -135,13 +136,16 @@ class WorkflowPlatformReaderTest {
 
     @Test
     void n8nPastedWebhookUrls() {
-        var preview = new WorkflowPlatformReader(json, new StubFetcher(Map.of())).read(new WorkflowPlatformReader.Request("n8n", null, null,
-                "https://n8n.example.com/webhook/ticket\nGET https://n8n.example.com/webhook-test/report\nnot a url"), "");
+        var preview = new WorkflowPlatformReader(json, new StubFetcher(Map.of()), "orders").read(new WorkflowPlatformReader.Request("n8n", null, null,
+                "https://n8n.example.com/webhook/ticket\nGET https://n8n.example.com/webhook-test/report\nDELETE https://n8n.example.com/webhook/close\nnot a url"), "");
         var candidates = byKey(preview);
+        var deletion = candidates.get("DELETE /webhook/close").request();
+        assertNull(deletion.requestBody());
+        assertEquals("IRREVERSIBLE", deletion.sideEffect());
         assertEquals("POST", candidates.get("POST /webhook/ticket").request().httpMethod());
         assertTrue(candidates.get("GET /webhook-test/report").warnings().get(0).contains("测试地址"));
         assertEquals(1, preview.skipped());
         assertThrows(IllegalArgumentException.class,
-                () -> new WorkflowPlatformReader(json, new StubFetcher(Map.of())).read(new WorkflowPlatformReader.Request("n8n", null, null, null), ""));
+                () -> new WorkflowPlatformReader(json, new StubFetcher(Map.of()), "orders").read(new WorkflowPlatformReader.Request("n8n", null, null, null), ""));
     }
 }

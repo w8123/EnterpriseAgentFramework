@@ -1,6 +1,7 @@
 package com.enterprise.ai.reach.sdk.agent;
 
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflow;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -20,6 +21,8 @@ public final class ReachAgent {
     private final Map<String, String> skills;
     private final List<String> handoffAgents;
     private final Map<String, Object> middleware;
+    private final Map<String, Object> businessDiscovery;
+    private final List<Map<String, Object>> marketTools;
 
     private ReachAgent(Builder builder) {
         this.code = builder.code;
@@ -35,6 +38,20 @@ public final class ReachAgent {
         this.middleware = builder.middleware.isEmpty()
                 ? Collections.<String, Object>emptyMap()
                 : Collections.unmodifiableMap(new LinkedHashMap<String, Object>(builder.middleware));
+        Map<String, Object> sources = new LinkedHashMap<>();
+        if (builder.ownerScope != null || !builder.systems.isEmpty() || !builder.writeRequests.isEmpty()) {
+            sources.put("sourceVersion", 2);
+            sources.put("ownerEnabled", builder.ownerScope != null);
+            if (builder.ownerScope != null) sources.put("scope", builder.ownerScope);
+            if (!builder.systems.isEmpty()) sources.put("systems", immutableRows(builder.systems));
+            if (!builder.writeRequests.isEmpty()) sources.put("writeRequests", immutableRows(builder.writeRequests));
+        }
+        this.businessDiscovery = Collections.unmodifiableMap(sources);
+        this.marketTools = immutableRows(builder.marketTools);
+    }
+
+    private static List<Map<String, Object>> immutableRows(List<Map<String, Object>> rows) {
+        return Collections.unmodifiableList(new ArrayList<>(rows));
     }
 
     public static Builder define(String code) { return new Builder(code); }
@@ -50,6 +67,10 @@ public final class ReachAgent {
     public Map<String, String> getSkills() { return skills; }
     public List<String> getHandoffAgents() { return handoffAgents; }
     public Map<String, Object> getMiddleware() { return middleware; }
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public Map<String, Object> getBusinessDiscovery() { return businessDiscovery; }
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public List<Map<String, Object>> getMarketTools() { return marketTools; }
 
     public static final class Builder {
         private final String code;
@@ -63,6 +84,10 @@ public final class ReachAgent {
         private final Map<String, String> skills = new LinkedHashMap<String, String>();
         private final List<String> handoffAgents = new ArrayList<String>();
         private final Map<String, Object> middleware = new LinkedHashMap<String, Object>();
+        private Map<String, Object> ownerScope;
+        private final List<Map<String, Object>> systems = new ArrayList<>();
+        private final List<Map<String, Object>> writeRequests = new ArrayList<>();
+        private final List<Map<String, Object>> marketTools = new ArrayList<>();
 
         private Builder(String code) {
             if (code == null || !code.matches("[a-z0-9][a-z0-9_-]{0,95}")) {
@@ -108,6 +133,84 @@ public final class ReachAgent {
             if (skills.containsKey(qualifiedName)) throw new IllegalArgumentException("Duplicate Skill: " + qualifiedName);
             skills.put(qualifiedName, required(version, "Skill version", 64));
             return this;
+        }
+
+        /** Explicitly include the signed project's own reads. No keys selects all eligible reads. */
+        public Builder ownerProject(String projectCode, String... readKeys) {
+            if (ownerScope != null) throw new IllegalArgumentException("Duplicate owner project");
+            ownerScope = readScope(required(projectCode, "owner project code", 128), readKeys);
+            return this;
+        }
+
+        /** Select authorized reads in another project by CAPABILITY: or HTTP_API: key. Omit keys for all eligible reads. */
+        public Builder linkedProject(long projectId, String projectCode, String... readKeys) {
+            Map<String, Object> row = project(projectId, projectCode);
+            String code = (String) row.get("projectCode");
+            if (systems.size() >= 8) throw new IllegalArgumentException("At most 8 linked projects");
+            for (Map<String, Object> other : systems) {
+                if (Long.valueOf(projectId).equals(other.get("projectId"))
+                        || code.equalsIgnoreCase((String) other.get("projectCode")))
+                    throw new IllegalArgumentException("Duplicate linked project");
+            }
+            row.put("scope", readScope(code, readKeys));
+            systems.add(Collections.unmodifiableMap(row));
+            return this;
+        }
+
+        /** Declare one write for target-project review. This grants no permission to execute it. */
+        public Builder requestWrite(long projectId, String projectCode, String sourceKind, String sourceRef) {
+            if (!"CAPABILITY".equals(sourceKind) && !"HTTP_API".equals(sourceKind))
+                throw new IllegalArgumentException("Invalid write source kind");
+            Map<String, Object> row = project(projectId, projectCode);
+            row.put("sourceKind", sourceKind);
+            row.put("sourceRef", required(sourceRef, "write source reference", 768));
+            if (writeRequests.contains(row)) throw new IllegalArgumentException("Duplicate write request");
+            writeRequests.add(Collections.unmodifiableMap(row));
+            return this;
+        }
+
+        /** Reference an authorized API Market connection. Credentials and request presets stay on the platform. */
+        public Builder marketTool(long connectionId, long connectionRevision, long operationId, String sourceRevision) {
+            if (connectionId <= 0 || connectionRevision <= 0 || operationId <= 0
+                    || sourceRevision == null || !sourceRevision.matches("[a-f0-9]{64}"))
+                throw new IllegalArgumentException("Invalid API Market reference");
+            if (marketTools.size() >= 16) throw new IllegalArgumentException("At most 16 API Market references");
+            for (Map<String, Object> other : marketTools) {
+                if (Long.valueOf(connectionId).equals(other.get("connectionId")))
+                    throw new IllegalArgumentException("Duplicate API Market connection");
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("connectionId", connectionId);
+            row.put("connectionRevision", connectionRevision);
+            row.put("operationId", operationId);
+            row.put("sourceRevision", sourceRevision);
+            marketTools.add(Collections.unmodifiableMap(row));
+            return this;
+        }
+
+        private static Map<String, Object> project(long projectId, String projectCode) {
+            if (projectId < 1) throw new IllegalArgumentException("Invalid project ID");
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("projectId", projectId);
+            row.put("projectCode", required(projectCode, "project code", 128));
+            return row;
+        }
+
+        private static Map<String, Object> readScope(String projectCode, String[] keys) {
+            if (keys == null) throw new IllegalArgumentException("Invalid read keys");
+            List<String> selected = new ArrayList<>();
+            for (String raw : keys) {
+                String key = required(raw, "read key", 768);
+                if (!key.matches("(CAPABILITY|HTTP_API):.+") || selected.contains(key))
+                    throw new IllegalArgumentException("Invalid or duplicate read key");
+                selected.add(key);
+            }
+            Map<String, Object> scope = new LinkedHashMap<>();
+            scope.put("projectCode", projectCode);
+            scope.put("mode", selected.isEmpty() ? "ALL" : "CUSTOM");
+            scope.put("follow", "READ");
+            scope.put("include", Collections.unmodifiableList(selected));
+            return Collections.unmodifiableMap(scope);
         }
 
         /** Declares a same-project specialist Agent target eligible for {@code handoff_to_<slug>} delegation. */

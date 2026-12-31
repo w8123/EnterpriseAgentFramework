@@ -18,7 +18,6 @@ public record A2aCredential(
         String materialCiphertext,
         String encryptionKeyId,
         String encryptionNonce,
-        String externalRef,
         String fingerprint,
         int versionNo,
         A2aCredentialStatus status,
@@ -47,12 +46,12 @@ public record A2aCredential(
                 && credentialType == A2aCredentialType.API_KEY
                 && "HASHED".equals(materialMode)
                 && materialHash != null && !materialHash.isBlank()
-                && materialCiphertext == null && externalRef == null;
+                && materialCiphertext == null && encryptionKeyId == null && encryptionNonce == null;
         boolean outboundEncrypted = direction == A2aDirection.OUTBOUND
                 && (credentialType == A2aCredentialType.API_KEY
                     || credentialType == A2aCredentialType.BEARER)
                 && "ENCRYPTED".equals(materialMode)
-                && materialHash == null && externalRef == null
+                && materialHash == null
                 && materialCiphertext != null && !materialCiphertext.isBlank()
                 && encryptionKeyId != null && !encryptionKeyId.isBlank()
                 && encryptionNonce != null && !encryptionNonce.isBlank();
@@ -76,13 +75,13 @@ public record A2aCredential(
                     "a revoked credential cannot be reactivated");
         }
         return new A2aCredential(id, credentialKey, name, direction, credentialType, materialMode,
-                materialHash, materialCiphertext, encryptionKeyId, encryptionNonce, externalRef,
+                materialHash, materialCiphertext, encryptionKeyId, encryptionNonce,
                 fingerprint, versionNo, next, notBefore, expiresAt, lastUsedAt, rotatedFromId,
                 createdBy, createdAt, updatedAt);
     }
 
     public boolean usableAt(LocalDateTime now) {
-        return (status == A2aCredentialStatus.ACTIVE || status == A2aCredentialStatus.GRACE)
+        return status == A2aCredentialStatus.ACTIVE
                 && (notBefore == null || !now.isBefore(notBefore))
                 && (expiresAt == null || now.isBefore(expiresAt));
     }

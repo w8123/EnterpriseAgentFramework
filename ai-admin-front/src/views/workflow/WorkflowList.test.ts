@@ -37,6 +37,9 @@ const mocks = vi.hoisted(() => ({
   deleteWorkflow: vi.fn(),
 }))
 
+
+vi.mock('@/views/automation/AutomationLinks.vue', () => ({ default: { template: '<span />' } }))
+
 vi.mock('@/api/scanProject', () => ({
   getScanProjects: (...args: unknown[]) => mocks.getScanProjects(...args),
 }))
@@ -66,7 +69,7 @@ function createProject(id: number, projectCode?: string | null): ScanProject {
     projectCode,
     baseUrl: '',
     contextPath: '',
-    toolCount: 0,
+    apiCount: 0,
     status: 'created',
   }
 }
@@ -262,6 +265,7 @@ function createWorkflowRouter() {
         projectScope: {
           permission: PLATFORM_PERMISSION_WORKFLOW_READ,
           resourceLabel: 'Workflow',
+          authorizedCatalog: true,
           requiresProjectCode: true,
         },
       },
@@ -280,7 +284,6 @@ function createWorkflowRouter() {
     },
     { path: '/registry/projects/:projectCode', name: 'RegistryProjectDetail', component: Probe },
     { path: '/workflows/:workflowId/studio', name: 'WorkflowStudio', component: Probe },
-    { path: '/workflows/:workflowId/versions', name: 'WorkflowVersions', component: Probe },
   ]
   return createRouter({ history: createMemoryHistory(), routes })
 }
@@ -340,6 +343,7 @@ async function mountWorkflowList(path: string, includeSidebar = false, sidebarCo
         LiquidGlassLayer: true,
         LiquidGlassDropdownSurface: true,
         ElEmpty: passthroughStub('ElEmpty'),
+        ElSwitch: true,
         ElTooltip: passthroughStub('ElTooltip'),
         ElButton: ElButtonStub,
         ElCard: passthroughStub('ElCard'),
@@ -394,6 +398,31 @@ describe('WorkflowList project scope integration', () => {
     sessionStorage.clear()
   })
 
+  it('只有独立角色且无项目目录时可查看授权工作流并新建独立应用', async () => {
+    markPlatformSessionAuthenticated(createSession('standalone', [
+      { scopeType: 'INDEPENDENT', scopeValue: '*', permissionCode: PLATFORM_PERMISSION_WORKFLOW_READ },
+      { scopeType: 'INDEPENDENT', scopeValue: '*', permissionCode: PLATFORM_PERMISSION_WORKFLOW_WRITE },
+    ]))
+    expect(acknowledgePlatformExplorationNotice()).toBe(true)
+    mocks.getScanProjects.mockResolvedValue({ data: [] })
+    const standalone = { ...createWorkflow('alone', null, null), resourceActions: ['READ', 'WRITE'] }
+    mocks.listWorkflows.mockResolvedValue({ data: [standalone] })
+    const mounted = await mountWorkflowList('/workflows')
+    const vm = mounted.workflowWrapper.vm as unknown as {
+      createForm: { name: string; keySlug: string }
+      openCreateDialog: () => void
+      submitCreateWorkflow: () => Promise<void>
+    }
+    expect(mounted.router.currentRoute.value.query).toMatchObject({ scope: 'all' })
+    expect(mounted.workflowWrapper.vm).toHaveProperty('workflows', [standalone])
+    vm.openCreateDialog()
+    vm.createForm.name = '团队查询'
+    vm.createForm.keySlug = 'team-query'
+    await vm.submitCreateWorkflow()
+    expect(mocks.createWorkflow).toHaveBeenCalledWith(expect.objectContaining({ projectId: null, projectCode: null }))
+    expect(mocks.createWorkflow.mock.calls[0][0]).not.toHaveProperty('id')
+  })
+
   it('uses only the explicit B identity and never issues an unbounded request', async () => {
     authenticate(['project-a', 'project-b'])
     mocks.listWorkflows.mockResolvedValue({ data: [createWorkflow('b', 2, 'project-b')] })
@@ -427,17 +456,23 @@ describe('WorkflowList project scope integration', () => {
     mounted = await mountWorkflowList('/workflows?projectId=999')
     expect(mocks.listWorkflows).not.toHaveBeenCalled()
 
+    mocks.listWorkflows.mockResolvedValue({ data: [] })
     mounted = await mountWorkflowList('/workflows?scope=all')
-    expect(mocks.listWorkflows).not.toHaveBeenCalled()
-
+    expect(mocks.listWorkflows).toHaveBeenCalledOnce()
+    expect(mounted.router.currentRoute.value.query.scope).toBe('all')
+    mocks.listWorkflows.mockClear()
     mounted = await mountWorkflowList('/workflows')
-    expect(mocks.listWorkflows).not.toHaveBeenCalled()
+    expect(mocks.listWorkflows).toHaveBeenCalledOnce()
+    expect(mounted.router.currentRoute.value.query.scope).toBe('all')
   })
 
   it('keeps Agent and Workflow resource labels on the shared host and sidebar', async () => {
     authenticate([], [], false, false, true)
     const mounted = await mountWorkflowList('/workflows?scope=all', true)
-    expect(mounted.wrapper.text()).toContain('没有全部 Workflow')
+    expect(mounted.wrapper.text()).toContain('全部可见')
+    expect(mounted.wrapper.text()).toContain('Workflow 总数')
+    expect(mounted.wrapper.text()).not.toContain('没有全部 Workflow')
+    expect(mocks.listWorkflows).toHaveBeenCalledWith({})
     expect(mounted.wrapper.text()).not.toContain('没有全部 Agent')
 
     await mounted.router.push('/agent?scope=all')
@@ -559,7 +594,7 @@ describe('WorkflowList project scope integration', () => {
     }))
   })
 
-  it('keeps all-scope create blank instead of preselecting the first writable project', async () => {
+  it('allows explicit standalone selection without inheriting a previously selected project', async () => {
     authenticate(['project-a', 'project-b'], ['project-a', 'project-b'], true, true)
     const mounted = await mountWorkflowList('/workflows?scope=all')
     const workflowVm = mounted.workflowWrapper.vm as unknown as {
@@ -578,12 +613,11 @@ describe('WorkflowList project scope integration', () => {
     projectSelect?.vm.$emit('change', 2)
     await settle()
     expect(workflowVm.createForm.projectId).toBe(2)
-    projectSelect?.vm.$emit('update:modelValue', projectSelect?.props('valueOnClear'))
-    projectSelect?.vm.$emit('clear')
+    projectSelect?.vm.$emit('update:modelValue', 'independent')
     await settle()
     expect(workflowVm.createForm.projectId).toBeNull()
-    workflowVm.createForm.name = 'Platform workflow'
-    workflowVm.createForm.keySlug = 'platform-workflow'
+    workflowVm.createForm.name = '独立工作流'
+    workflowVm.createForm.keySlug = 'independent-workflow'
     await workflowVm.submitCreateWorkflow()
     expect(mocks.createWorkflow).toHaveBeenCalledWith(expect.objectContaining({
       projectId: null,
@@ -591,7 +625,7 @@ describe('WorkflowList project scope integration', () => {
     }))
   })
 
-  it('does not fall back to a platform workflow after a project-only user clears selection', async () => {
+  it('blocks malformed selection and standalone creation when only granted project write', async () => {
     authenticate(['project-a', 'project-b'], ['project-b'], true, false)
     const mounted = await mountWorkflowList('/workflows?scope=all')
     const workflowVm = mounted.workflowWrapper.vm as unknown as {
@@ -612,9 +646,12 @@ describe('WorkflowList project scope integration', () => {
     await settle()
     expect(workflowVm.createForm.projectId).toBe(2)
     projectSelect?.vm.$emit('update:modelValue', projectSelect?.props('valueOnClear'))
-    projectSelect?.vm.$emit('clear')
     await settle()
-    expect(workflowVm.createForm.projectId).toBeNull()
+    expect(workflowVm.createForm.projectId).toBe(2)
+    await workflowVm.submitCreateWorkflow()
+    expect(mocks.createWorkflow).not.toHaveBeenCalled()
+    projectSelect?.vm.$emit('update:modelValue', 'independent')
+    await settle()
     await workflowVm.submitCreateWorkflow()
     expect(mocks.createWorkflow).not.toHaveBeenCalled()
   })
@@ -665,7 +702,7 @@ describe('WorkflowList project scope integration', () => {
   it('recovers directly from a blocked scope via the in-page project selector without relying on the sidebar', async () => {
     authenticate(['project-a'])
     mocks.listWorkflows.mockResolvedValue({ data: [createWorkflow('wf-a', 1, 'project-a')] })
-    const mounted = await mountWorkflowList('/workflows', false, true)
+    const mounted = await mountWorkflowList('/workflows?projectId=unknown', false, true)
     expect(mounted.wrapper.find('.workflow-scope-panel').exists()).toBe(true)
     const inlineSelect = mounted.workflowWrapper.find('.project-scope-state__picker').findComponent({ name: 'ElSelect' })
     expect(inlineSelect.exists()).toBe(true)
@@ -879,7 +916,7 @@ describe('WorkflowList project scope integration', () => {
     expect(actions).not.toContain('删除')
   })
 
-  it('shows draft delete entry only for deletable drafts with delete permission across project and platform rows', async () => {
+  it('shows draft delete entry only for deletable drafts with delete permission across project and independent rows', async () => {
     authenticate(['project-a', 'project-b'], ['project-a'], true, false, false, true)
     const deletableDraft = createWorkflow('draft-a', 1, 'project-a')
     const activeWorkflow: WorkflowWorkingCopy = {
@@ -889,8 +926,9 @@ describe('WorkflowList project scope integration', () => {
     }
     const readonlyProjectDraft = createWorkflow('draft-b', 2, 'project-b')
     const platformDraft = createWorkflow('draft-platform', null, null)
+    const ownDraft = { ...createWorkflow('owned', null, null), resourceActions: ['READ', 'WRITE', 'DELETE'] }
     mocks.listWorkflows.mockResolvedValue({
-      data: [deletableDraft, activeWorkflow, readonlyProjectDraft, platformDraft],
+      data: [deletableDraft, activeWorkflow, readonlyProjectDraft, platformDraft, ownDraft],
     })
 
     const mounted = await mountWorkflowList('/workflows?scope=all')
@@ -910,8 +948,10 @@ describe('WorkflowList project scope integration', () => {
     await settle()
     const refreshedPlatformCell = mounted.workflowWrapper
       .find('[data-column-label="操作"] [data-row-id="draft-platform"]')
-    expect(refreshedPlatformCell.text()).toContain('编排')
-    expect(refreshedPlatformCell.text()).toContain('删除')
+    expect(refreshedPlatformCell.text()).not.toContain('编排')
+    expect(refreshedPlatformCell.text()).not.toContain('删除')
+    expect(cellText('owned')).toContain('编排')
+    expect(cellText('owned')).toContain('删除')
   })
 
   it('confirms and deletes a draft without navigating to studio, then refreshes the list', async () => {

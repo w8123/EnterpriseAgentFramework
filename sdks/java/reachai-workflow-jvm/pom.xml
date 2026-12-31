@@ -9,7 +9,14 @@
         <relativePath>../../../pom.xml</relativePath>
     </parent>
     <artifactId>reachai-workflow-jvm</artifactId>
-    <version>1.1.1</version>
+    <version>2.0.1</version>
+    <licenses>
+        <license>
+            <name>MIT License</name>
+            <url>https://opensource.org/license/mit/</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
     <name>ReachAI Embedded Workflow Runner</name>
     <description>In-process execution of Java-defined business workflows on JDK 17.</description>
     <properties>
@@ -22,4 +29,16 @@
             <version>${project.version}</version>
         </dependency>
     </dependencies>
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}</directory>
+                <targetPath>META-INF</targetPath>
+                <includes><include>LICENSE</include></includes>
+            </resource>
+        </resources>
+    </build>
 </project>

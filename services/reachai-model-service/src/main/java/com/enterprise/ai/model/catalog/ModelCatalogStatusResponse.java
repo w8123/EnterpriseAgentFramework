@@ -10,7 +10,6 @@ import java.util.List;
 @Data
 @Builder
 public class ModelCatalogStatusResponse {
-    private boolean enabled;
     private boolean autoSyncEnabled;
     private String zoneId;
     private LocalDate businessDate;

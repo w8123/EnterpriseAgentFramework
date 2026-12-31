@@ -52,7 +52,7 @@ public record CapabilityInvocationRequest(
         String bodyQualifiedName = text(values.get("qualifiedName"));
         String pathQualifiedName = normalize(qualifiedName);
         if (bodyQualifiedName != null && !bodyQualifiedName.equals(pathQualifiedName)) {
-            throw new IllegalArgumentException("Capability qualifiedName does not match the signed path");
+            throw new IllegalArgumentException("Capability qualifiedName does not match the invocation target");
         }
         return new CapabilityInvocationRequest(
                 CONTRACT_VERSION,
@@ -111,29 +111,6 @@ public record CapabilityInvocationRequest(
             wire.put("traceContext", traceContext);
         }
         return wire;
-    }
-
-    public Map<String, Object> toLegacyExecutionMap() {
-        Map<String, Object> legacy = new LinkedHashMap<>();
-        legacy.put("invocationId", invocationId);
-        legacy.put("input", input);
-        legacy.put("context", context);
-        if (!constraints.isEmpty()) {
-            legacy.put("constraints", constraints);
-        }
-        if (!evaluationPolicy.isEmpty()) {
-            legacy.put("evaluationPolicy", evaluationPolicy);
-        }
-        if (deadlineEpochMs != null) {
-            legacy.put("deadlineEpochMs", deadlineEpochMs);
-        }
-        if (idempotencyKey != null) {
-            legacy.put("idempotencyKey", idempotencyKey);
-        }
-        if (!traceContext.isEmpty()) {
-            legacy.put("traceContext", traceContext);
-        }
-        return legacy;
     }
 
     @SuppressWarnings("unchecked")

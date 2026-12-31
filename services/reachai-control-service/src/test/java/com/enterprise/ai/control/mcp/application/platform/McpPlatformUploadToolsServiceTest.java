@@ -4,13 +4,13 @@ import com.enterprise.ai.control.identity.*;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeImportPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformSkillPackagePort;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+import com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadMapper;
+import com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadEntity;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -22,13 +22,12 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class McpPlatformUploadToolsServiceTest {
-    @TempDir Path directory;
     private final McpPlatformKnowledgeImportPort imports = mock(McpPlatformKnowledgeImportPort.class);
     private final McpPlatformSkillPackagePort skills = mock(McpPlatformSkillPackagePort.class);
     private final PlatformAiConnectionService.ConnectionIdentity actor = identity(19L);
 
     @Test void uploadsBelongToTheirConnectionAndAreUsedOnce() {
-        var store = new McpPlatformUploadStore(directory, Clock.systemUTC());
+        var store = new McpPlatformUploadStore(sharedMapper());
         var tools = new McpPlatformUploadToolsService(store, imports, skills);
         var upload = store.put(actor, "../手册.pdf", new ByteArrayInputStream("pdf".getBytes(StandardCharsets.UTF_8)));
         assertEquals("手册.pdf", upload.fileName());
@@ -42,7 +41,7 @@ class McpPlatformUploadToolsServiceTest {
     }
 
     @Test void lostImportIsUnknownAndTheUploadCannotBeReplayed() {
-        var store = new McpPlatformUploadStore(directory, Clock.systemUTC());
+        var store = new McpPlatformUploadStore(sharedMapper());
         var tools = new McpPlatformUploadToolsService(store, imports, skills);
         var upload = store.put(actor, "orders.zip", new ByteArrayInputStream(new byte[] {1, 2, 3}));
         doReturn(ResponseEntity.ok(Map.of("skills", List.of()))).when(skills).discover(any(), any());
@@ -55,10 +54,16 @@ class McpPlatformUploadToolsServiceTest {
     }
 
     @Test void expiredOversizedAndExcessUploadsAreRefused() {
-        var past = new McpPlatformUploadStore(directory, Clock.fixed(Instant.parse("2026-10-30T00:00:00Z"), ZoneOffset.UTC));
+        var mapper = sharedMapper();
+        var past = new McpPlatformUploadStore(mapper, Clock.fixed(Instant.parse("2026-10-30T00:00:00Z"), ZoneOffset.UTC));
         var upload = past.put(actor, "a.txt", new ByteArrayInputStream(new byte[] {1}));
-        var later = new McpPlatformUploadStore(directory, Clock.fixed(Instant.parse("2026-10-30T02:00:00Z"), ZoneOffset.UTC));
-        assertThrows(ResponseStatusException.class, () -> later.read(actor, upload.uploadId(), false));
+        var later = new McpPlatformUploadStore(mapper, Clock.fixed(Instant.parse("2026-10-30T02:00:00Z"), ZoneOffset.UTC));
+        assertEquals(404, assertThrows(ResponseStatusException.class, () -> later.read(actor, upload.uploadId(), false)).getStatusCode().value());
+        assertEquals(413, assertThrows(ResponseStatusException.class,
+                () -> past.put(identity(20L), "large.bin", new java.io.InputStream() {
+                    @Override public int read() { return 1; }
+                    @Override public int read(byte[] bytes) { return bytes.length; }
+                })).getStatusCode().value());
         assertEquals(404, assertThrows(ResponseStatusException.class, () -> past.read(identity(20L), upload.uploadId(), false)).getStatusCode().value());
         for (int i = 0; i < 4; i++) past.put(actor, "b.txt", new ByteArrayInputStream(new byte[] {1}));
         assertEquals(429, assertThrows(ResponseStatusException.class,
@@ -69,11 +74,11 @@ class McpPlatformUploadToolsServiceTest {
         assertEquals(400, tools.submitKnowledgeImport(actor, upload.uploadId(), "kb", "unknown", 500, 50).getStatusCode().value());
     }
 
-    @Test void sharedMapperSharesUploadsAcrossControlInstancesAndConsumesAtomicallyOnce() {
-        var rows = new java.util.concurrent.ConcurrentHashMap<String, com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadEntity>();
-        var sharedMapper = mock(com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadMapper.class);
-        when(sharedMapper.insert(any())).thenAnswer(inv -> {
-            com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadEntity entity = inv.getArgument(0);
+    private static McpPlatformUploadMapper sharedMapper() {
+        var rows = new java.util.concurrent.ConcurrentHashMap<String, McpPlatformUploadEntity>();
+        var sharedMapper = mock(McpPlatformUploadMapper.class);
+        when(sharedMapper.insert(any(McpPlatformUploadEntity.class))).thenAnswer(inv -> {
+            McpPlatformUploadEntity entity = inv.getArgument(0);
             rows.put(entity.getUploadId(), entity);
             return 1;
         });
@@ -90,7 +95,7 @@ class McpPlatformUploadToolsServiceTest {
             java.time.LocalDateTime now = inv.getArgument(2);
             var row = rows.get(id);
             if (row == null || row.getConnectionId() != connId || !row.getExpiresAt().isAfter(now)) return null;
-            var meta = new com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadEntity();
+            var meta = new McpPlatformUploadEntity();
             meta.setUploadId(row.getUploadId());
             meta.setConnectionId(row.getConnectionId());
             meta.setFileName(row.getFileName());
@@ -121,9 +126,14 @@ class McpPlatformUploadToolsServiceTest {
             return removed.get();
         });
 
+        return sharedMapper;
+    }
+
+    @Test void sharedMapperSharesUploadsAcrossControlInstancesAndConsumesAtomicallyOnce() {
+        var sharedMapper = sharedMapper();
         Clock clock = Clock.fixed(Instant.parse("2026-12-08T04:00:00Z"), ZoneOffset.UTC);
-        var replicaA = new McpPlatformUploadStore(directory.resolve("node-a"), clock, sharedMapper);
-        var replicaB = new McpPlatformUploadStore(directory.resolve("node-b"), clock, sharedMapper);
+        var replicaA = new McpPlatformUploadStore(sharedMapper, clock);
+        var replicaB = new McpPlatformUploadStore(sharedMapper, clock);
 
         byte[] payload = "跨节点上传包".getBytes(StandardCharsets.UTF_8);
         var uploadedOnA = replicaA.put(actor, "../跨节点.zip", new ByteArrayInputStream(payload));
@@ -145,22 +155,35 @@ class McpPlatformUploadToolsServiceTest {
                 () -> replicaB.read(actor, uploadedOnA.uploadId(), true)).getStatusCode().value());
     }
 
-    @Test void unmigratedUploadTableFallsBackToLocalDiskWithoutLosingStream() {
-        var brokenMapper = mock(com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadMapper.class);
-        var dbDown = new org.springframework.dao.InvalidDataAccessResourceUsageException("Table control_mcp_platform_upload doesn't exist");
-        when(brokenMapper.insert(any())).thenThrow(dbDown);
-        when(brokenMapper.selectActiveMetadata(anyString(), anyLong(), any())).thenThrow(dbDown);
-        when(brokenMapper.selectActiveWithContent(anyString(), anyLong(), any())).thenThrow(dbDown);
+    @Test void databaseFailureNeverCreatesALocalCopyOrRetriesAnUncertainWrite() {
+        var mapper = mock(McpPlatformUploadMapper.class);
+        var unavailable = new org.springframework.dao.DataAccessResourceFailureException("internal-storage-detail");
+        when(mapper.insert(any(McpPlatformUploadEntity.class))).thenThrow(unavailable).thenReturn(0);
+        when(mapper.selectActiveMetadata(anyString(), anyLong(), any())).thenThrow(unavailable);
+        when(mapper.selectActiveWithContent(anyString(), anyLong(), any())).thenThrow(unavailable);
+        var store = new McpPlatformUploadStore(mapper);
+        byte[] data = {1, 2};
+        var failure = assertThrows(ResponseStatusException.class, () -> store.put(actor, "a.txt", new ByteArrayInputStream(data)));
+        assertEquals(503, failure.getStatusCode().value());
+        assertFalse(failure.getMessage().contains("internal-storage-detail"));
+        verify(mapper).insert(any(McpPlatformUploadEntity.class));
+        assertEquals(503, assertThrows(ResponseStatusException.class,
+                () -> store.put(actor, "b.txt", new ByteArrayInputStream(data))).getStatusCode().value());
+        assertEquals(503, assertThrows(ResponseStatusException.class, () -> store.describe(actor, "id")).getStatusCode().value());
+        assertEquals(503, assertThrows(ResponseStatusException.class, () -> store.read(actor, "id", true)).getStatusCode().value());
+        verify(mapper, never()).consumeActive(anyString(), anyLong(), any());
+    }
 
-        var store = new McpPlatformUploadStore(directory.resolve("fallback"), Clock.systemUTC(), brokenMapper);
-        assertFalse(store.isPersistenceFallbackWarned());
-        byte[] content = "降级上传内容".getBytes(StandardCharsets.UTF_8);
-        var upload = store.put(actor, "fallback.txt", new ByteArrayInputStream(content));
-        assertTrue(store.isPersistenceFallbackWarned());
-        assertEquals("fallback.txt", store.describe(actor, upload.uploadId()).fileName());
-        assertArrayEquals(content, store.read(actor, upload.uploadId(), true));
-        assertEquals(404, assertThrows(ResponseStatusException.class,
-                () -> store.read(actor, upload.uploadId(), false)).getStatusCode().value());
+    @Test void missingTableBlocksTheUploadBeforeReadingBytes() {
+        var mapper = mock(McpPlatformUploadMapper.class);
+        when(mapper.deleteExpiredBefore(any(), anyInt()))
+                .thenThrow(new org.springframework.dao.InvalidDataAccessResourceUsageException("missing table"));
+        var content = new ByteArrayInputStream(new byte[]{1, 2});
+        var store = new McpPlatformUploadStore(mapper);
+        assertEquals(503, assertThrows(ResponseStatusException.class,
+                () -> store.put(actor, "a.txt", content)).getStatusCode().value());
+        assertEquals(2, content.available());
+        verify(mapper, never()).insert(any(McpPlatformUploadEntity.class));
     }
 
     private static PlatformAiConnectionService.ConnectionIdentity identity(long connectionId) {

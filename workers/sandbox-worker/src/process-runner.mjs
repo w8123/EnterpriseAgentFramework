@@ -1,7 +1,6 @@
 import { isolatedProgram, supportsDynamicCode } from './dynamic-code.mjs';
 import { prepareWorkspace } from './workspace.mjs';
 import { spawn, spawnSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -192,7 +191,8 @@ export class SandboxProcessRunner {
     this.configuredNodeModulesDir = typeof options.nodeModulesDir === 'string' && options.nodeModulesDir.trim()
       ? path.resolve(options.nodeModulesDir.trim())
       : '';
-    this.dynamicCode = supportsDynamicCode(options.dynamicCode === true);
+    this.dynamicCodeRequested = options.dynamicCode === true;
+    this.dynamicCode = supportsDynamicCode(this.dynamicCodeRequested);
     this.activeExecutions = 0;
     this.pythonExecutable = detectPython(options.pythonExecutable);
     this.nodeExecutable = process.execPath;
@@ -424,11 +424,11 @@ export class SandboxProcessRunner {
   }
 
   async executeWorkflowPython(request) {
-    if (!this.pythonExecutable) {
+    if (!this.allowedRuntimes.has('python') || !this.pythonExecutable) {
       return {
         ok: false,
         code: 'RUNTIME_GRAPH_CODE_PYTHON_UNAVAILABLE',
-        message: 'Python 3 runtime is not installed in this sandbox worker',
+        message: 'Python 3 runtime is unavailable in this sandbox worker',
       };
     }
     if (!request || typeof request !== 'object' || typeof request.code !== 'string' || !request.code.trim()) {
@@ -438,7 +438,7 @@ export class SandboxProcessRunner {
         message: '代码为空',
       };
     }
-    const timeoutMs = clampTimeout(request.timeoutMs, 3_000, 30_000);
+    const timeoutMs = clampTimeout(request.timeoutMs, 3_000, Math.min(this.maxTimeoutMs, 10_000));
     const stdinPayload = Buffer.from(
       JSON.stringify({
         code: request.code,
@@ -504,16 +504,10 @@ export class SandboxProcessRunner {
   resolveRuntime(scriptPath, requestedRuntime) {
     const ext = path.posix.extname(scriptPath).toLowerCase();
     const inferred = inferRuntimeFromExtension(ext);
-    const runtime = requestedRuntime && String(requestedRuntime).trim().toLowerCase() !== 'auto'
-      ? String(requestedRuntime).trim().toLowerCase()
-      : inferred;
+    const runtime = requestedRuntime === undefined ? inferred : requestedRuntime;
 
-    if (!runtime) {
-      throw new SandboxExecutionError(
-        'SANDBOX_RUNTIME_UNSUPPORTED',
-        `Unsupported script extension for sandbox execution: ${scriptPath}`,
-        400,
-      );
+    if (typeof runtime !== 'string' || !['node', 'python', 'shell'].includes(runtime)) {
+      throw new SandboxExecutionError('SANDBOX_RUNTIME_UNSUPPORTED', 'Unsupported script runtime', 400);
     }
     if (inferred && inferred !== runtime) {
       throw new SandboxExecutionError(
@@ -608,14 +602,13 @@ function normalizeArgs(rawArgs) {
     throw new SandboxExecutionError('SANDBOX_ARGS_INVALID', 'args must be an array of at most 64 items');
   }
   return rawArgs.map((item, idx) => {
-    if (typeof item !== 'string' && typeof item !== 'number' && typeof item !== 'boolean') {
-      throw new SandboxExecutionError('SANDBOX_ARGS_INVALID', `args[${idx}] must be a string, number, or boolean`);
+    if (typeof item !== 'string') {
+      throw new SandboxExecutionError('SANDBOX_ARGS_INVALID', `args[${idx}] must be a string`);
     }
-    const str = String(item);
-    if (str.length > 8192 || str.includes('\x00')) {
+    if (item.length > 8192 || item.includes('\x00')) {
       throw new SandboxExecutionError('SANDBOX_ARGS_INVALID', `args[${idx}] exceeds length limit or contains NUL`);
     }
-    return str;
+    return item;
   });
 }
 
@@ -650,11 +643,10 @@ function normalizeEnv(rawEnv) {
     if (FORBIDDEN_ENV_KEYS.has(key) || key.startsWith('LD_') || key.startsWith('DYLD_') || key.startsWith('REACHAI_')) {
       throw new SandboxExecutionError('SANDBOX_ENV_FORBIDDEN', `Protected environment variable cannot be overridden: ${key}`);
     }
-    const text = String(value ?? '');
-    if (text.length > 8192 || text.includes('\x00')) {
+    if (typeof value !== 'string' || value.length > 8192 || value.includes('\x00')) {
       throw new SandboxExecutionError('SANDBOX_ENV_INVALID', `Environment variable ${key} value is invalid`);
     }
-    clean[key] = text;
+    clean[key] = value;
   }
   return clean;
 }
@@ -887,9 +879,9 @@ function detectShell(configured) {
 function clampTimeout(requested, defaultTimeoutMs, maxTimeoutMs) {
   const numeric = Number(requested);
   if (!Number.isFinite(numeric) || numeric <= 0) {
-    return defaultTimeoutMs;
+    return Math.min(defaultTimeoutMs, maxTimeoutMs);
   }
-  return Math.max(100, Math.min(maxTimeoutMs, Math.trunc(numeric)));
+  return Math.min(maxTimeoutMs, Math.max(100, Math.trunc(numeric)));
 }
 
 function clampOutputBytes(requested, maxConfigured) {

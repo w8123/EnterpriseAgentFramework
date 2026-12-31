@@ -28,7 +28,7 @@ class ModelCatalogAiAnalyzerTest {
     void parsesStrictJsonAndBoundsConfidence() throws Exception {
         List<ModelCatalogCandidate> candidates = analyzer.parseCandidates("""
                 {"models":[{"modelName":"gpt-5.6-sol","displayName":"GPT-5.6 Sol",
-                "modelType":"llm","lifecycleStatus":"active","capabilities":{"tools":true},
+                "modelType":"llm","lifecycleStatus":"active","capabilities":{"supportsTools":true},
                 "evidenceExcerpt":"gpt-5.6-sol","confidence":1.4}]}
                 """);
 
@@ -36,7 +36,7 @@ class ModelCatalogAiAnalyzerTest {
         assertEquals("LLM", candidates.get(0).modelType());
         assertEquals("ACTIVE", candidates.get(0).lifecycleStatus());
         assertEquals(1.0d, candidates.get(0).confidence());
-        assertEquals(true, candidates.get(0).capabilities().get("tools"));
+        assertEquals(true, candidates.get(0).capabilities().get("supportsTools"));
     }
 
     @Test

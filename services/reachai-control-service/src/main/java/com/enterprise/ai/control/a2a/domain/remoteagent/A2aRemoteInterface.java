@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.a2a.domain.remoteagent;
 
+import com.enterprise.ai.control.a2a.domain.publication.A2aPublicationRevision;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import com.enterprise.ai.control.a2a.domain.A2aDomainText;
 
@@ -33,6 +34,6 @@ public record A2aRemoteInterface(
     }
 
     public boolean supportedByFirstRelease() {
-        return "HTTP+JSON".equalsIgnoreCase(protocolBinding) && "1.0".equals(protocolVersion);
+        return "HTTP+JSON".equalsIgnoreCase(protocolBinding) && A2aPublicationRevision.PROTOCOL_VERSION.equals(protocolVersion);
     }
 }

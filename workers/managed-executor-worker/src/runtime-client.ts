@@ -24,6 +24,7 @@ export interface RuntimeWorkerClaimV1 {
   acceptanceProfile: string;
   maxWallTimeMs: number;
   approvalTimeoutMs: number;
+  approvalWaitBudgetMs: number;
   leaseExpiresAt: string;
 }
 
@@ -33,6 +34,7 @@ export interface RuntimeWorkerMutationV1 {
   lastEventSequence: number;
   cancelRequested: boolean;
   leaseExpiresAt: string | null;
+  approvalRemainingMs?: number | null;
 }
 
 export interface RuntimeWorkerCommandV1 {
@@ -127,7 +129,6 @@ export class ManagedRuntimeClient {
     outcome: 'SUCCEEDED' | 'FAILED' | 'CANCELLED',
     options: {
       errorCode?: string;
-      errorMessage?: string;
       artifacts?: RuntimeArtifactDescriptorV1[];
     } = {},
   ): Promise<RuntimeWorkerMutationV1> {
@@ -135,7 +136,6 @@ export class ManagedRuntimeClient {
       outcome,
       artifacts: options.artifacts || [],
       ...(options.errorCode ? { errorCode: options.errorCode } : {}),
-      ...(options.errorMessage ? { errorMessage: options.errorMessage } : {}),
     });
   }
 

@@ -31,12 +31,6 @@ public class RuntimeWorkflowPublicController {
     private final RuntimeWorkflowDebugService debugService;
     private final RuntimeWorkflowNodeCapabilityRegistry nodeCapabilityRegistry;
 
-    public RuntimeWorkflowPublicController(RuntimeWorkflowManagementService workflowManagementService,
-                                           RuntimeWorkflowStudioService studioService,
-                                           RuntimeWorkflowDebugService debugService) {
-        this(workflowManagementService, studioService, debugService, new RuntimeWorkflowNodeCapabilityRegistry());
-    }
-
     @Autowired
     public RuntimeWorkflowPublicController(RuntimeWorkflowManagementService workflowManagementService,
                                            RuntimeWorkflowStudioService studioService,
@@ -45,9 +39,7 @@ public class RuntimeWorkflowPublicController {
         this.workflowManagementService = workflowManagementService;
         this.studioService = studioService;
         this.debugService = debugService;
-        this.nodeCapabilityRegistry = nodeCapabilityRegistry == null
-                ? new RuntimeWorkflowNodeCapabilityRegistry()
-                : nodeCapabilityRegistry;
+        this.nodeCapabilityRegistry = nodeCapabilityRegistry;
     }
 
     @GetMapping("/api/workflows")

@@ -87,7 +87,8 @@ export function parseAgentP1Config(configJson?: string | null): {
           }
         } else if (item && typeof item === 'object' && !Array.isArray(item)) {
           const rec = item as Record<string, unknown>
-          const rawCode = rec.agentCode ?? rec.agentId ?? rec.keySlug
+          if ('agentId' in rec || 'keySlug' in rec) continue
+          const rawCode = rec.agentCode
           const code = typeof rawCode === 'string' ? rawCode.trim() : ''
           if (code && !seen.has(code)) {
             seen.add(code)
@@ -124,6 +125,13 @@ export function mergeAgentP1Config(
     }
   }
 
+  if (root.handoffAgents != null && (!Array.isArray(root.handoffAgents) || root.handoffAgents.some(item => {
+    if (typeof item === 'string') return !item.trim()
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return true
+    return 'agentId' in item || 'keySlug' in item || typeof item.agentCode !== 'string' || !item.agentCode.trim()
+  }))) {
+    throw new Error('同项目移交对象无效，请核对 agentCode 后再保存。')
+  }
   const mwOut: Record<string, unknown> = {
     ...(root.middleware && typeof root.middleware === 'object' && !Array.isArray(root.middleware)
       ? (root.middleware as Record<string, unknown>)

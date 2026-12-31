@@ -97,7 +97,7 @@ class RuntimeAutomationGateway {
                 payload);
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(runtimeBaseUrl + path + query(query)))
-                .timeout(Duration.ofSeconds(45))
+                .timeout(Duration.ofSeconds(AutomationWorkSource.PATH.equals(path) ? 3 : 45))
                 .header("Accept", "application/json");
         if (payload.length > 0) builder.header("Content-Type", "application/json");
         headers.forEach(builder::header);

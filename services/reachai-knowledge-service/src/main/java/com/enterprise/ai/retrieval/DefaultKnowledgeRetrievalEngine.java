@@ -17,6 +17,7 @@ import com.enterprise.ai.repository.KnowledgeHitLogRepository;
 import com.enterprise.ai.vector.VectorSearchRequest;
 import com.enterprise.ai.vector.VectorSearchResult;
 import com.enterprise.ai.vector.VectorService;
+import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -58,6 +59,9 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
     private long vectorRetryDelayMs = 300;
 
     private static final int VECTOR_RECALL_ATTEMPTS = 2;
+    private static final int MAX_MILVUS_IN_LITERALS = 200;
+    private static final float RERANK_COARSE_WEIGHT = 0.35f;
+    private static final float RERANK_MODEL_WEIGHT = 0.65f;
 
     /**
      * Production retrieval engine shared by console retrievalTest and {@link KnowledgeRetrievalCore}.
@@ -96,7 +100,14 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         int failedKnowledgeBaseCount = 0;
         long retrievalStageStartedAt = System.currentTimeMillis();
 
+        List<KnowledgeMetadataFilter> metadataFilters = request.getMetadataFilters();
+        String metadataFilterLogic = request.getMetadataFilterLogic();
+        boolean hasMetadataFilters = metadataFilters != null && !metadataFilters.isEmpty();
+
         for (KnowledgeBase kb : knowledgeBases) {
+            if (hasMetadataFilters && !kbAllowsMetadataFilters(kb.getCode(), metadataFilters, metadataFilterLogic)) {
+                continue;
+            }
             float threshold = request.getScoreThreshold() != null ? request.getScoreThreshold()
                     : valueOrDefault(kb.getSimilarityThreshold(), defaultScoreThreshold);
             int kbTopK = request.getTopK() == null && kb.getTopK() != null
@@ -124,11 +135,17 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             ChannelWeights weights = ChannelWeights.resolve(searchMode, request, kb);
             channelsByCode.put(kb.getCode(), weights);
             try {
+                KbFilterPlan filterPlan = hasMetadataFilters
+                        ? resolveKbFilterPlan(kb, metadataFilters, metadataFilterLogic)
+                        : KbFilterPlan.UNFILTERED;
+                if (filterPlan.emptyMatch()) {
+                    continue;
+                }
                 for (int qIdx = 0; qIdx < effectiveQueries.size(); qIdx++) {
                     String currentQuery = effectiveQueries.get(qIdx);
                     double qWeight = qIdx == 0 ? 1.2 : 1.0;
                     if (weights.vector() > 0) {
-                        List<VectorSearchResult> results = vectorRecall(currentQuery, kb, poolSize);
+                        List<VectorSearchResult> results = vectorRecall(currentQuery, kb, poolSize, filterPlan.milvusExpr());
                         if (results == null) {
                             results = List.of();
                         }
@@ -147,6 +164,12 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                                 if (chunk == null || (chunk.getEnabled() != null && chunk.getEnabled() == 0)) {
                                     continue;
                                 }
+                                if (filterPlan.allowedChunkIds() != null && !filterPlan.allowedChunkIds().contains(chunk.getId())) {
+                                    continue;
+                                }
+                                if (filterPlan.allowedFileIds() != null && !filterPlan.allowedFileIds().contains(chunk.getFileId())) {
+                                    continue;
+                                }
                                 RetrievalTestResponse.RetrievalItem item = buildRetrievalItem(kb, chunk);
                                 item.setVectorScore(sr.getScore());
                                 item.setScore(sr.getScore());
@@ -161,14 +184,14 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                         }
                     }
                     if (weights.keyword() > 0) {
-                        List<Chunk> keywordCandidates = keywordSearch(kb.getId(), currentQuery, poolSize);
+                        List<Chunk> keywordCandidates = keywordSearch(kb.getId(), currentQuery, poolSize, filterPlan);
                         if (keywordCandidates == null) {
                             keywordCandidates = List.of();
                         }
                         keywordRawCandidateCount += keywordCandidates.size();
                         List<RetrievalTestResponse.RetrievalItem> kwMatched = new ArrayList<>();
                         for (Chunk chunk : keywordCandidates) {
-                            float keywordScore = keywordScore(currentQuery, chunk.getContent());
+                            float keywordScore = keywordScore(currentQuery, searchableText(chunk));
                             if (keywordScore >= threshold) {
                                 RetrievalTestResponse.RetrievalItem item = buildRetrievalItem(kb, chunk);
                                 item.setKeywordScore(keywordScore);
@@ -219,6 +242,9 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
 
         long rerankStageStartedAt = System.currentTimeMillis();
         applyModelRerank(request.getQuery(), kbMap, allItems, request.getRerankEnabled());
+        if (!externalItems.isEmpty()) {
+            applyModelRerank(request.getQuery(), kbMap, externalItems, request.getRerankEnabled());
+        }
         long rerankStageMs = Math.max(0L, System.currentTimeMillis() - rerankStageStartedAt);
 
         boolean multiQueryRrfActive = effectiveQueries.size() > 1;
@@ -236,9 +262,28 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 item.setReason(item.getReason() + " + rrf(queries=" + hitQueries + ")");
             }
         }
+        for (RetrievalTestResponse.RetrievalItem extItem : externalItems) {
+            KnowledgeBase kb = kbMap.get(extItem.getKnowledgeBaseCode());
+            boolean useRerank = request.getRerankEnabled() != null ? request.getRerankEnabled()
+                    : kb != null && Boolean.TRUE.equals(kb.getRerankEnabled());
+            if (useRerank && extItem.getRerankScore() != null && extItem.getScore() != null) {
+                extItem.setScore(extItem.getScore() * RERANK_COARSE_WEIGHT + extItem.getRerankScore() * RERANK_MODEL_WEIGHT);
+                extItem.setReason(extItem.getReason() + " + rerank");
+            } else {
+                extItem.setRerankScore(null);
+                if (!allItems.isEmpty() && "IMA".equalsIgnoreCase(extItem.getExternalProvider()) && extItem.getScore() != null) {
+                    // IMA produces positional scores (0.95, 0.90...) rather than true cosine similarities;
+                    // calibrate with lexical overlap when blending alongside real similarity-scored local KBs.
+                    float lexical = keywordScore(request.getQuery(), extItem.getContent());
+                    extItem.setScore(extItem.getScore() * 0.45f + Math.max(0.30f, lexical) * 0.55f);
+                    extItem.setReason(extItem.getReason() + " + calibrated");
+                }
+            }
+        }
         int rerankedCandidateCount = (int) allItems.stream()
                 .filter(item -> item.getRerankScore() != null)
-                .count();
+                .count()
+                + (int) externalItems.stream().filter(item -> item.getRerankScore() != null).count();
         allItems = allItems.stream()
                 .filter(item -> item.getScore() != null)
                 .collect(Collectors.toList());
@@ -246,13 +291,12 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         allItems.addAll(externalItems);
 
         allItems.sort(Comparator.comparingDouble(RetrievalTestResponse.RetrievalItem::getScore).reversed());
-        List<KnowledgeMetadataFilter> metadataFilters = request.getMetadataFilters();
         List<RetrievalTestResponse.RetrievalItem> topItems;
-        if (metadataFilters != null && !metadataFilters.isEmpty()) {
+        if (hasMetadataFilters) {
             enrichRetrievalItems(allItems);
             allItems = allItems.stream()
                     .filter(item -> KnowledgeMetadataFilter.matchesAll(
-                            metadataFilters, request.getMetadataFilterLogic(), metadataAttributes(item)))
+                            metadataFilters, metadataFilterLogic, metadataAttributes(item)))
                     .collect(Collectors.toList());
             topItems = allItems.stream().limit(topK).collect(Collectors.toList());
         } else {
@@ -322,6 +366,10 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             if (!scope.allows(base.getId(), base.getScope(), base.getWorkspaceId(), base.getProjectCode())) {
                 throw new IllegalArgumentException("工作流无权使用指定知识库或引用已变更");
             }
+            if (scope.resourceAuthorized() && com.enterprise.ai.domain.KnowledgeBaseSettings.isExternal(base)
+                    && !scope.externalQuery()) {
+                throw new IllegalArgumentException("该工作流尚未获准向外部知识源发送检索问题");
+            }
             ids.put(base.getCode(), base.getId());
         }
         if (ids.isEmpty() || !ids.keySet().equals(new LinkedHashSet<>(request.getKnowledgeBaseCodes()))) {
@@ -354,16 +402,6 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             item.setFileName(info != null && StringUtils.hasText(info.getFileName()) ? info.getFileName() : "未知文件");
             if (info != null && StringUtils.hasText(info.getFileType())) {
                 item.setFileType(info.getFileType());
-            }
-            if (item.getChunkIndex() == null) {
-                String chunkId = item.getChunkId();
-                if (chunkId != null && chunkId.contains("_chunk_")) {
-                    try {
-                        String indexStr = chunkId.substring(chunkId.lastIndexOf("_chunk_") + 7);
-                        item.setChunkIndex(Integer.parseInt(indexStr));
-                    } catch (NumberFormatException ignored) {
-                    }
-                }
             }
         });
     }
@@ -438,12 +476,39 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         return byVectorId;
     }
 
-    private List<Chunk> keywordSearch(Long knowledgeBaseId, String queryText, int limit) {
+    private List<Chunk> keywordSearch(Long knowledgeBaseId, String queryText, int limit, KbFilterPlan filterPlan) {
         List<String> terms = tokenize(queryText);
         if (terms.isEmpty()) {
             return List.of();
         }
-        return chunkRepository.keywordCandidates(knowledgeBaseId, terms, queryText.trim().toLowerCase(Locale.ROOT), limit);
+        String phrase = queryText.trim().toLowerCase(Locale.ROOT);
+        if ((filterPlan.allowedFileIds() != null && filterPlan.allowedFileIds().isEmpty())
+                || (filterPlan.allowedChunkIds() != null && filterPlan.allowedChunkIds().isEmpty())) {
+            return List.of();
+        }
+        return chunkRepository.keywordCandidates(
+                knowledgeBaseId, terms, phrase, filterPlan.allowedFileIds(), filterPlan.allowedChunkIds(), limit);
+    }
+
+    private static String searchableText(Chunk chunk) {
+        if (chunk == null) {
+            return "";
+        }
+        String content = chunk.getContent() == null ? "" : chunk.getContent();
+        boolean hasSection = StringUtils.hasText(chunk.getSectionPath());
+        boolean hasTitle = StringUtils.hasText(chunk.getTitle());
+        if (!hasSection && !hasTitle) {
+            return content;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (hasSection) {
+            sb.append(chunk.getSectionPath().trim()).append('\n');
+        }
+        if (hasTitle) {
+            sb.append(chunk.getTitle().trim()).append('\n');
+        }
+        sb.append(content);
+        return sb.toString();
     }
 
     private float keywordScore(String queryText, String content) {
@@ -479,7 +544,7 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         float score = vectorScore * weights.vector() + keywordScore * weights.keyword();
         boolean rerankApplied = useRerank && item.getRerankScore() != null;
         if (rerankApplied) {
-            score = score * 0.8f + item.getRerankScore() * 0.2f;
+            score = score * RERANK_COARSE_WEIGHT + item.getRerankScore() * RERANK_MODEL_WEIGHT;
         } else {
             item.setRerankScore(null);
         }
@@ -493,7 +558,7 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 + ", keyword=" + formatScore(item.getKeywordScore()) + ")";
     }
 
-    private List<VectorSearchResult> vectorRecall(String queryText, KnowledgeBase kb, int kbTopK) {
+    private List<VectorSearchResult> vectorRecall(String queryText, KnowledgeBase kb, int kbTopK, String filterExpression) {
         RuntimeException first = null;
         for (int attempt = 1; attempt <= VECTOR_RECALL_ATTEMPTS; attempt++) {
             try {
@@ -502,6 +567,7 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                         .collectionName(requireVectorCollectionName(kb))
                         .queryVector(queryVector)
                         .topK(kbTopK)
+                        .filterExpression(filterExpression)
                         .outputFields(List.of("id", "file_id", "content"))
                         .build();
                 return vectorService.search(searchRequest);
@@ -683,6 +749,182 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             }
         }
         buffer.setLength(0);
+    }
+
+    private record KbFilterPlan(boolean emptyMatch,
+                                Set<String> allowedFileIds,
+                                Set<Long> allowedChunkIds,
+                                String milvusExpr) {
+        static final KbFilterPlan UNFILTERED = new KbFilterPlan(false, null, null, null);
+        static final KbFilterPlan EMPTY = new KbFilterPlan(true, Set.of(), Set.of(), null);
+    }
+
+    static boolean kbAllowsMetadataFilters(String kbCode,
+                                           List<KnowledgeMetadataFilter> filters,
+                                           String logic) {
+        if (filters == null || filters.isEmpty()) {
+            return true;
+        }
+        boolean orLogic = "OR".equalsIgnoreCase(logic == null ? "" : logic.trim());
+        List<KnowledgeMetadataFilter> valid = filters.stream()
+                .filter(f -> f != null && StringUtils.hasText(f.field()))
+                .toList();
+        if (valid.isEmpty()) {
+            return true;
+        }
+        Map<String, String> kbAttr = Map.of("knowledgeBaseCode", kbCode == null ? "" : kbCode);
+        if (!orLogic) {
+            List<KnowledgeMetadataFilter> kbOnly = valid.stream()
+                    .filter(f -> "knowledgeBaseCode".equals(f.field().trim()))
+                    .toList();
+            return kbOnly.isEmpty() || KnowledgeMetadataFilter.matchesAll(kbOnly, "AND", kbAttr);
+        }
+        boolean allKbScoped = valid.stream().allMatch(f -> "knowledgeBaseCode".equals(f.field().trim()));
+        return !allKbScoped || KnowledgeMetadataFilter.matchesAll(valid, "OR", kbAttr);
+    }
+
+    private KbFilterPlan resolveKbFilterPlan(KnowledgeBase kb,
+                                             List<KnowledgeMetadataFilter> filters,
+                                             String logic) {
+        List<KnowledgeMetadataFilter> valid = filters == null ? List.of() : filters.stream()
+                .filter(f -> f != null && StringUtils.hasText(f.field()))
+                .toList();
+        if (valid.isEmpty()) {
+            return KbFilterPlan.UNFILTERED;
+        }
+        boolean orLogic = "OR".equalsIgnoreCase(logic == null ? "" : logic.trim());
+        if (!orLogic) {
+            List<KnowledgeMetadataFilter> nonKb = valid.stream()
+                    .filter(f -> !"knowledgeBaseCode".equals(f.field().trim()))
+                    .toList();
+            if (nonKb.isEmpty()) {
+                return KbFilterPlan.UNFILTERED;
+            }
+            boolean onlyDirectFileId = nonKb.stream().allMatch(DefaultKnowledgeRetrievalEngine::isPositiveFileIdFilter);
+            if (onlyDirectFileId) {
+                Set<String> candidateFileIds = intersectDirectFileIdFilters(nonKb);
+                if (candidateFileIds.isEmpty()) {
+                    return KbFilterPlan.EMPTY;
+                }
+                return new KbFilterPlan(false, candidateFileIds, null, milvusInExpr("file_id", candidateFileIds));
+            }
+        }
+
+        List<FileInfo> kbFiles = fileInfoRepository.selectList(
+                new LambdaQueryWrapper<FileInfo>().eq(FileInfo::getKnowledgeBaseId, kb.getId()));
+        List<Chunk> kbChunkHeaders = chunkRepository.selectList(
+                new LambdaQueryWrapper<Chunk>()
+                        .select(Chunk::getId, Chunk::getFileId, Chunk::getVectorId,
+                                Chunk::getTitle, Chunk::getElementType, Chunk::getSectionPath, Chunk::getEnabled)
+                        .eq(Chunk::getKnowledgeBaseId, kb.getId())
+                        .ne(Chunk::getEnabled, 0));
+        Map<String, FileInfo> fileById = kbFiles == null ? Map.of() : kbFiles.stream()
+                .filter(f -> f != null && StringUtils.hasText(f.getFileId()))
+                .collect(Collectors.toMap(FileInfo::getFileId, f -> f, (a, b) -> a));
+
+        boolean hasChunkLevelFilter = valid.stream().anyMatch(f -> {
+            String field = f.field().trim();
+            return "title".equals(field) || "elementType".equals(field) || "sectionPath".equals(field);
+        });
+        if (!hasChunkLevelFilter && kbFiles != null && !kbFiles.isEmpty()) {
+            Set<String> matchedFileIds = new LinkedHashSet<>();
+            for (FileInfo fi : kbFiles) {
+                if (fi == null || !StringUtils.hasText(fi.getFileId())) continue;
+                Map<String, String> attrs = new LinkedHashMap<>();
+                attrs.put("knowledgeBaseCode", kb.getCode());
+                attrs.put("fileId", fi.getFileId());
+                if (fi.getFileName() != null) attrs.put("fileName", fi.getFileName());
+                if (fi.getFileType() != null) attrs.put("fileType", fi.getFileType());
+                if (KnowledgeMetadataFilter.matchesAll(valid, logic, attrs)) {
+                    matchedFileIds.add(fi.getFileId());
+                }
+            }
+            if (matchedFileIds.isEmpty()) {
+                return KbFilterPlan.EMPTY;
+            }
+            return new KbFilterPlan(false, matchedFileIds, null, milvusInExpr("file_id", matchedFileIds));
+        }
+
+        if (kbChunkHeaders == null || kbChunkHeaders.isEmpty()) {
+            return KbFilterPlan.EMPTY;
+        }
+        Set<Long> matchedChunkIds = new LinkedHashSet<>();
+        Set<String> matchedFileIds = new LinkedHashSet<>();
+        Set<String> matchedVectorIds = new LinkedHashSet<>();
+        for (Chunk header : kbChunkHeaders) {
+            if (header == null || (header.getEnabled() != null && header.getEnabled() == 0)) {
+                continue;
+            }
+            FileInfo fi = header.getFileId() == null ? null : fileById.get(header.getFileId());
+            Map<String, String> attrs = new LinkedHashMap<>();
+            attrs.put("knowledgeBaseCode", kb.getCode());
+            if (header.getFileId() != null) attrs.put("fileId", header.getFileId());
+            if (fi != null && fi.getFileName() != null) attrs.put("fileName", fi.getFileName());
+            if (fi != null && fi.getFileType() != null) attrs.put("fileType", fi.getFileType());
+            if (header.getTitle() != null) attrs.put("title", header.getTitle());
+            if (header.getElementType() != null) attrs.put("elementType", header.getElementType());
+            if (header.getSectionPath() != null) attrs.put("sectionPath", header.getSectionPath());
+            if (KnowledgeMetadataFilter.matchesAll(valid, logic, attrs)) {
+                if (header.getId() != null) matchedChunkIds.add(header.getId());
+                if (StringUtils.hasText(header.getFileId())) matchedFileIds.add(header.getFileId());
+                if (StringUtils.hasText(header.getVectorId())) matchedVectorIds.add(header.getVectorId());
+            }
+        }
+        if (matchedChunkIds.isEmpty()) {
+            return KbFilterPlan.EMPTY;
+        }
+        String milvusExpr = matchedVectorIds.size() <= MAX_MILVUS_IN_LITERALS
+                ? milvusInExpr("id", matchedVectorIds)
+                : milvusInExpr("file_id", matchedFileIds);
+        return new KbFilterPlan(false, matchedFileIds, matchedChunkIds, milvusExpr);
+    }
+
+    private static boolean isPositiveFileIdFilter(KnowledgeMetadataFilter filter) {
+        if (filter == null || !"fileId".equals(filter.field().trim())) {
+            return false;
+        }
+        String op = StringUtils.hasText(filter.operator()) ? filter.operator().trim().toLowerCase(Locale.ROOT) : "equals";
+        return "equals".equals(op) || "eq".equals(op) || "=".equals(op) || "in".equals(op);
+    }
+
+    private static Set<String> intersectDirectFileIdFilters(List<KnowledgeMetadataFilter> filters) {
+        Set<String> acc = null;
+        for (KnowledgeMetadataFilter f : filters) {
+            String op = StringUtils.hasText(f.operator()) ? f.operator().trim().toLowerCase(Locale.ROOT) : "equals";
+            String raw = f.value() == null ? "" : f.value().trim();
+            Set<String> current = new LinkedHashSet<>();
+            if ("in".equals(op)) {
+                for (String token : raw.split("[,，\\n]+")) {
+                    if (!token.trim().isEmpty()) current.add(token.trim());
+                }
+            } else if (!raw.isEmpty()) {
+                current.add(raw);
+            }
+            if (acc == null) {
+                acc = current;
+            } else {
+                acc.retainAll(current);
+            }
+            if (acc.isEmpty()) {
+                return Set.of();
+            }
+        }
+        return acc == null ? Set.of() : Set.copyOf(acc);
+    }
+
+    static String milvusInExpr(String fieldName, Collection<String> values) {
+        if (values == null || values.isEmpty() || values.size() > MAX_MILVUS_IN_LITERALS) {
+            return null;
+        }
+        JsonStringEncoder encoder = JsonStringEncoder.getInstance();
+        if (values.size() == 1) {
+            String single = values.iterator().next();
+            return fieldName + " == \"" + new String(encoder.quoteAsString(single)) + "\"";
+        }
+        String joined = values.stream()
+                .map(v -> "\"" + new String(encoder.quoteAsString(v)) + "\"")
+                .collect(Collectors.joining(", "));
+        return fieldName + " in [" + joined + "]";
     }
 
     private float valueOrDefault(Float value, float fallback) {

@@ -96,6 +96,14 @@ export function httpApiOutputPorts(alias: string, contract: HttpApiContract | nu
   ]
 }
 
+const httpApiSources = new Set(['STARTER_MVC', 'OPENAPI_SCAN', 'MANUAL'])
+
+export function isSupportedHttpApiSource(summary: HttpApiSummary): boolean {
+  return Array.isArray(summary.sourceKinds) && summary.sourceKinds.length > 0
+    && summary.sourceKinds.every(kind => httpApiSources.has(kind))
+    && !/^http-api:[^:]+:[^:]+:market:/i.test(summary.qualifiedName)
+}
+
 export function httpApiReadinessReason(
   summary: HttpApiSummary | null | undefined,
   detail: HttpApiDetail | null | undefined,
@@ -106,6 +114,9 @@ export function httpApiReadinessReason(
   if (!scope.projectId || !scope.projectCode || !scope.environment) return '当前 Workflow 项目或环境尚未确认'
   if (summary.projectId !== scope.projectId || summary.projectCode !== scope.projectCode
       || summary.environment !== scope.environment) return 'API 不属于当前 Workflow 项目及环境'
+  if (!isSupportedHttpApiSource(summary) || (detail && !isSupportedHttpApiSource(detail.summary))) {
+    return '不支持该 HTTP API 来源'
+  }
   if (!['GET', 'POST'].includes(summary.httpMethod)) return '本批仅支持只读 GET 或明确 WRITE 的 POST JSON API'
   if (!summary.sourceConfirmed || summary.sourceStatus !== 'ACCEPTED'
       || !summary.acceptedContractHash || summary.acceptedContractHash !== summary.candidateContractHash
@@ -128,9 +139,6 @@ export function httpApiReadinessReason(
     if (!['READ_ONLY', 'NONE'].includes(contract.sideEffect)) return '该 API 未被明确声明为只读'
     if (contract.requestBody) return '只读 GET 不支持请求体'
   } else {
-    if (summary.sourceKinds?.includes('API_MARKET_OPERATION') || /:market:[a-f0-9]{64}$/.test(summary.qualifiedName)) {
-      return '本批不支持市场 WRITE API'
-    }
     if (contract.sideEffect !== 'WRITE') return 'POST API 必须由来源明确声明为 WRITE'
     const bodyReason = postBodyReason(contract)
     if (bodyReason) return bodyReason
@@ -146,20 +154,11 @@ export function httpApiReadinessReason(
   if (connection.status !== 'CONFIGURED' || !connection.revision || connection.blockingReason) {
     return connection.blockingReason || '连接尚未达到可用状态'
   }
-  if (summary.sourceKinds?.includes('API_MARKET_OPERATION') || /:market:[a-f0-9]{64}$/.test(summary.qualifiedName)) {
-    const proof = connection.verification
-    if (proof?.status !== 'VERIFIED' || proof.apiId !== summary.id
-        || proof.acceptedContractHash !== summary.acceptedContractHash
-        || proof.sourceSetRevision !== summary.sourceSetRevision
-        || proof.connectionRevision !== connection.revision
-        || proof.credentialRevision !== connection.credentialRevision) {
-      return proof?.reason || '当前市场 API 尚未通过真实 Console GET 验证，请在 API 详情完成验证'
-    }
-  }
   return ''
 }
 
 export function applyHttpApiSelection(config: ToolNodeConfig, detail: HttpApiDetail) {
+  if (!isSupportedHttpApiSource(detail.summary)) throw new Error('不支持该 HTTP API 来源')
   const targets = httpApiInputTargets(detail.acceptedContract)
   const old = config.httpApiAssetId === detail.summary.id ? config.inputMapping || {} : {}
   const mapping: Record<string, unknown> = {}
@@ -171,10 +170,8 @@ export function applyHttpApiSelection(config: ToolNodeConfig, detail: HttpApiDet
   config.assetReference = { kind: 'TOOL', assetType: 'HTTP_API', assetId: detail.summary.id,
     name: detail.summary.qualifiedName, qualifiedName: detail.summary.qualifiedName, projectCode: detail.summary.projectCode }
   config.inputMapping = mapping
-  config.argumentSource = 'inputMapping'
   config.credentialRef = ''
   config.mappingNote = ''
   config.runtimeConfigExtras = {}
-  config.nestedConfigExtras = {}
   return targets
 }

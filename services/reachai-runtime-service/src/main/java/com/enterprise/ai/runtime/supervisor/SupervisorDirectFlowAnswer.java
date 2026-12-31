@@ -50,7 +50,6 @@ final class SupervisorDirectFlowAnswer {
     private static boolean directAnswerNode(JsonNode node) {
         if (!"ANSWER".equalsIgnoreCase(node.path("type").asText("").trim())) return false;
         JsonNode config = node.path("config");
-        return config.path(CONFIG_KEY).asBoolean(false)
-                || config.path("answerConfig").path(CONFIG_KEY).asBoolean(false);
+        return config.path(CONFIG_KEY).asBoolean(false);
     }
 }

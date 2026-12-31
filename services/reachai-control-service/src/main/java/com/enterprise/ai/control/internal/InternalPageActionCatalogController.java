@@ -7,7 +7,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,22 +21,15 @@ public class InternalPageActionCatalogController {
     private final ControlInternalServiceAuthVerifier authVerifier;
     private final PageCatalogApplicationService pageCatalog;
 
-    @GetMapping("/{projectCode}/{pageKey}/{actionKey}")
-    public ResponseEntity<PageActionCatalogEntry> getPageAction(HttpServletRequest request,
-                                                                @PathVariable String projectCode,
-                                                                @PathVariable String pageKey,
-                                                                @PathVariable String actionKey) {
-        authVerifier.requireRuntime(request, new byte[0]);
-        return findActionEntry(projectCode, pageKey, actionKey);
-    }
-
     @GetMapping("/lookup")
     public ResponseEntity<PageActionCatalogEntry> lookup(HttpServletRequest request,
                                                          @RequestParam String projectCode,
                                                          @RequestParam String pageKey,
                                                          @RequestParam String actionKey) {
         authVerifier.requireRuntime(request, new byte[0]);
-        return findActionEntry(projectCode, pageKey, actionKey);
+        return pageCatalog.findAction(projectCode, pageKey, actionKey)
+                .map(row -> ResponseEntity.ok(toEntry(row)))
+                .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @GetMapping
@@ -56,14 +48,6 @@ public class InternalPageActionCatalogController {
                 .stream()
                 .map(this::toEntry)
                 .toList());
-    }
-
-    private ResponseEntity<PageActionCatalogEntry> findActionEntry(String projectCode,
-                                                                   String pageKey,
-                                                                   String actionKey) {
-        return pageCatalog.findAction(projectCode, pageKey, actionKey)
-                .map(row -> ResponseEntity.ok(toEntry(row)))
-                .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     private PageActionCatalogEntry toEntry(ActionView row) {

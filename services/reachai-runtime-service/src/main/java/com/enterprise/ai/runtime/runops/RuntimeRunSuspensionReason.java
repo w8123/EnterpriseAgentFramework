@@ -7,7 +7,7 @@ public enum RuntimeRunSuspensionReason {
 
     public static RuntimeRunSuspensionReason fromCode(String code) {
         if ("SUPERVISOR_CONFIRMATION_REQUIRED".equalsIgnoreCase(code)) return APPROVAL;
-        if ("RUNTIME_GRAPH_INTERACTION_WAITING".equalsIgnoreCase(code)) return USER_INPUT;
+        if ("RUNTIME_GRAPH_INTERACTION_WAITING".equalsIgnoreCase(code) || "AGENT_INPUT_REQUIRED".equalsIgnoreCase(code)) return USER_INPUT;
         return null;
     }
 }

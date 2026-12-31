@@ -66,7 +66,7 @@ class A2aTaskDispatchServiceTest {
 
     @Test
     void preparesFrozenConfigAndAttestedRemotePrincipal() {
-        byte[] canonical = "{\"messageId\":\"msg-1\"}".getBytes(StandardCharsets.UTF_8);
+        byte[] canonical = "{\"messageId\":\"msg-1\",\"parts\":[{\"text\":\"hello\"}],\"role\":\"ROLE_USER\"}".getBytes(StandardCharsets.UTF_8);
         TaskRecord task = task(A2aTaskState.TASK_STATE_SUBMITTED, "NONE", NOW.plusMinutes(2));
         when(tasks.lockTaskByExecutionId("exec-1")).thenReturn(Optional.of(task));
         A2aPublication publication = mock(A2aPublication.class);
@@ -91,14 +91,15 @@ class A2aTaskDispatchServiceTest {
         when(trust.taskTimeoutMs()).thenReturn(60_000L);
         when(trusts.findActiveById(10L)).thenReturn(Optional.of(trust));
         MessageRecord message = message(canonical);
-        when(tasks.findLatestMessage(
-                A2aDirection.INBOUND, 7L, "tenant-a", 12L, "ROLE_USER"))
+        when(tasks.findTaskInput(
+                A2aDirection.INBOUND, 7L, "tenant-a", 12L, 21L))
                 .thenReturn(Optional.of(message));
         when(cipher.decrypt(any(), any())).thenReturn(canonical);
 
-        var preparation = service.prepareDispatch("exec-1");
+        var preparation = service.prepareDispatch("exec-1", 21L);
 
         assertThat(preparation.executable()).isTrue();
+        assertThat(preparation.classification()).isEqualTo("INTERNAL");
         assertThat(preparation.command().agentId()).isEqualTo("agent-1");
         assertThat(preparation.command().agentConfigVersionId()).isEqualTo(42L);
         assertThat(preparation.command().principalKey()).isEqualTo("partner-agent");
@@ -115,7 +116,7 @@ class A2aTaskDispatchServiceTest {
         TaskRecord task = task(A2aTaskState.TASK_STATE_WORKING, "REQUESTED", NOW.plusMinutes(2));
         when(tasks.lockTaskByExecutionId("exec-1")).thenReturn(Optional.of(task));
 
-        service.applyCancelResult("exec-1", new CancelResult(true, true, false));
+        service.applyCancelResult("exec-1", new CancelResult(true));
 
         ArgumentCaptor<TaskRecord> saved = ArgumentCaptor.forClass(TaskRecord.class);
         verify(tasks).saveTask(saved.capture());
@@ -143,7 +144,7 @@ class A2aTaskDispatchServiceTest {
                 null,
                 null,
                 null,
-                null));
+                null), "INTERNAL");
 
         ArgumentCaptor<TaskRecord> saved = ArgumentCaptor.forClass(TaskRecord.class);
         verify(tasks).saveTask(saved.capture());
@@ -159,7 +160,7 @@ class A2aTaskDispatchServiceTest {
         TaskRecord task = task(A2aTaskState.TASK_STATE_WORKING, "NONE", NOW.minusSeconds(1));
         when(tasks.lockTaskByExecutionId("exec-1")).thenReturn(Optional.of(task));
 
-        var preparation = service.prepareDispatch("exec-1");
+        var preparation = service.prepareDispatch("exec-1", 21L);
 
         assertThat(preparation.executable()).isFalse();
         ArgumentCaptor<TaskRecord> saved = ArgumentCaptor.forClass(TaskRecord.class);
@@ -181,7 +182,7 @@ class A2aTaskDispatchServiceTest {
     private MessageRecord message(byte[] canonical) {
         return new MessageRecord(
                 21L, "msg-1", A2aDirection.INBOUND, 7L, "tenant-a",
-                11L, 12L, "ROLE_USER", "ciphertext", null, "key-1", "nonce-1",
+                11L, 12L, "ROLE_USER", "ciphertext", "key-1", "nonce-1",
                 sha256(canonical), sha256(canonical), canonical.length, "INTERNAL", "Message received",
                 "{}", NOW.plusDays(1), null, NOW);
     }

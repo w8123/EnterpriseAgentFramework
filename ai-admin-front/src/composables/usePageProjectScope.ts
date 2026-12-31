@@ -33,8 +33,10 @@ import {
   type ResolvedProjectScopeSuccess,
 } from '@/utils/projectScope'
 export interface ProjectScopeRouteConfig {
-  permission: string
+  permission: string | readonly string[]
   resourceLabel: string
+  /** Unscoped requests on this route are filtered by the service before returning results. */
+  authorizedCatalog?: boolean
   requiresProjectCode?: boolean
   /** Clear contextual selection only when the user explicitly chooses a different scope. */
   resetQueryKeysOnScopeChange?: string[]
@@ -44,6 +46,7 @@ declare module 'vue-router' {
   interface RouteMeta {
     public?: unknown
     requiredPermissions?: unknown
+    anyPermissions?: unknown
     projectScope?: ProjectScopeRouteConfig
   }
 }
@@ -181,8 +184,14 @@ export function createPageProjectScope(): PageProjectScopeController {
   let routeSignature = ''
   let normalizationRevision: number | null = null
 
+  function configuredPermissions(): readonly string[] {
+    const raw = routeConfig.value?.permission
+    if (!raw) return []
+    return typeof raw === 'string' ? [raw] : raw
+  }
+
   function syncRouteContext() {
-    const nextSignature = `${route.fullPath}|${platformSessionId.value}|${routeConfig.value?.permission || ''}`
+    const nextSignature = `${route.fullPath}|${platformSessionId.value}|${configuredPermissions().join(',')}`
     if (nextSignature === routeSignature && defaultCaptured.value === isActive.value) return
 
     routeSignature = nextSignature
@@ -198,7 +207,7 @@ export function createPageProjectScope(): PageProjectScopeController {
 
     const nextReference = parseProjectScopeQuery(toScopeQuery(route.query))
     if (nextReference.kind === 'unspecified') {
-      capturedDefaultProjectId.value = projectStore.currentProjectId
+      capturedDefaultProjectId.value = routeConfig.value?.authorizedCatalog ? null : projectStore.currentProjectId
       addressConfirmed.value = false
     } else {
       addressConfirmed.value = nextReference.kind !== 'invalid'
@@ -211,25 +220,25 @@ export function createPageProjectScope(): PageProjectScopeController {
   const reference = computed<ProjectScopeQueryReference | null>(() => (
     isActive.value ? parseProjectScopeQuery(toScopeQuery(route.query)) : null
   ))
-  const canSelectAll = computed(() => (
-    isActive.value
-      && routeConfig.value !== null
-      && hasPlatformGlobalPermissionGrant(
-        platformSessionUser.value?.permissionGrants,
-        routeConfig.value.permission,
-      )
-  ))
+  const canSelectAll = computed(() => {
+    if (!isActive.value || routeConfig.value === null) return false
+    if (routeConfig.value.authorizedCatalog) return true
+    const perms = configuredPermissions()
+    return perms.length > 0 && perms.some(permission => (
+      hasPlatformGlobalPermissionGrant(platformSessionUser.value?.permissionGrants, permission)
+    ))
+  })
 
   function canReadProject(project: ProjectScopeCatalogProject) {
-    const permission = routeConfig.value?.permission
-    if (!permission) return false
-    return hasPlatformResourcePermission(
+    const perms = configuredPermissions()
+    if (!perms.length) return false
+    return perms.some(permission => hasPlatformResourcePermission(
       platformSessionUser.value?.permissionGrants,
       permission,
       'PROJECT',
       null,
       project.projectCode,
-    )
+    ))
   }
 
   const readableProjects = computed<readonly ScanProject[]>(() => {
@@ -271,7 +280,7 @@ export function createPageProjectScope(): PageProjectScopeController {
 
   const currentScopeLabel = computed(() => {
     if (!isActive.value || navigationPending.value) return NO_SCOPE_LABEL
-    if (resolution.value?.kind === 'all' && addressConfirmed.value) return '全部项目'
+    if (resolution.value?.kind === 'all' && addressConfirmed.value) return routeConfig.value?.authorizedCatalog ? '全部可见' : '全部项目'
     if (resolution.value?.kind === 'project' && addressConfirmed.value) return resolution.value.project.name
     if (resolution.value?.kind === 'blocked' && resolution.value.reason === 'project-required') return '请选择项目'
     return NO_SCOPE_LABEL
@@ -428,16 +437,11 @@ export function createPageProjectScope(): PageProjectScopeController {
     navigationPending.value = true
     navigationError.value = null
     try {
-      const navigationResult = await router.push({
+      await router.push({
         path: currentPath,
         query: toLocationQueryRaw(withProjectScopeQuery(nextQuery, resolvedScope)),
         hash: route.hash,
       })
-      if (navigationResult && routeRevision.value === revision) {
-        navigationPending.value = false
-        navigationError.value = '未能切换项目，仍保留当前范围，请重新选择'
-        return false
-      }
       if (routeRevision.value === revision) {
         navigationPending.value = false
         navigationError.value = '未能切换项目，仍保留当前范围，请重新选择'

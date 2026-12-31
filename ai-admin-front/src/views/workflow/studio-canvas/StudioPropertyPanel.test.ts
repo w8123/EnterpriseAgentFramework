@@ -80,7 +80,7 @@ describe('StudioPropertyPanel', () => {
 
   it('edits the selected node in place with config / test / trace tabs', async () => {
     const node = variableNode()
-    const wrapper = render(node)
+    const wrapper = render(node, { canDebug: true })
     try {
       await nextTick(); await flushPromises()
       const tabs = wrapper.find('.node-property-tabs').findAll('.el-tabs__item').slice(0, 3).map((item) => item.text())
@@ -92,6 +92,8 @@ describe('StudioPropertyPanel', () => {
       await inputs[0].trigger('change')
       expect(node.data.label).toBe('库存状态')
       expect(wrapper.emitted('mark-dirty')).toBeTruthy()
+      await wrapper.setProps({ canDebug: false })
+      expect(wrapper.find('.node-property-tabs').findAll('.el-tabs__item').map(item => item.text())).not.toContain('测试')
     } finally { wrapper.unmount() }
   })
 

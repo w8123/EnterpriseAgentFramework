@@ -54,9 +54,6 @@ const emit = defineEmits<{
           </div>
           <small v-if="props.description">{{ props.description }}</small>
         </div>
-        <div v-if="$slots.aside" class="glass-dialog-header__aside">
-          <slot name="aside" />
-        </div>
       </div>
     </template>
 
@@ -210,11 +207,6 @@ const emit = defineEmits<{
 
 .glass-dialog-header__status .el-icon {
   font-size: 12px;
-}
-
-.glass-dialog-header__aside {
-  flex: 0 0 auto;
-  margin-left: auto;
 }
 
 .glass-dialog-footer {
@@ -395,10 +387,6 @@ const emit = defineEmits<{
 
   .glass-composed-dialog.app-dialog.el-dialog .el-dialog__header {
     padding-right: 64px;
-  }
-
-  .glass-dialog-header__aside {
-    display: none;
   }
 
   .glass-dialog-footer {

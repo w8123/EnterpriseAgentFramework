@@ -33,8 +33,8 @@ class PersonalMemoryInternalAuthFilterTest {
         when(nonceStore.tryConsume(eq(InternalServiceAuthHeaders.CALLER_CONTROL),
                 eq("nonce-1"), any(Duration.class))).thenReturn(true);
         KnowledgeInternalAuthFilter filter =
-                new KnowledgeInternalAuthFilter(SECRET, "", 300, nonceStore, new ObjectMapper(), null);
-        byte[] body = "{\"tenantId\":\"default\",\"runtimeUserId\":\"42\",\"query\":\"中文\"}"
+                new KnowledgeInternalAuthFilter(SECRET, "", 300, 104_857_600, 10_485_760, nonceStore, new ObjectMapper(), new MockEnvironment());
+        byte[] body = "{\"tenantId\":\"default\",\"ownerDomain\":\"PLATFORM\",\"runtimeUserId\":\"42\",\"query\":\"中文\"}"
                 .getBytes(StandardCharsets.UTF_8);
         MockHttpServletRequest request = signed(body, "default", "42", "nonce-1");
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -51,8 +51,8 @@ class PersonalMemoryInternalAuthFilterTest {
     void rejectsHeaderBodyOwnerMismatchBeforeNonceConsumption() throws Exception {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
         KnowledgeInternalAuthFilter filter =
-                new KnowledgeInternalAuthFilter(SECRET, "", 300, nonceStore, new ObjectMapper(), null);
-        byte[] body = "{\"tenantId\":\"default\",\"runtimeUserId\":\"victim\",\"query\":\"x\"}"
+                new KnowledgeInternalAuthFilter(SECRET, "", 300, 104_857_600, 10_485_760, nonceStore, new ObjectMapper(), new MockEnvironment());
+        byte[] body = "{\"tenantId\":\"default\",\"ownerDomain\":\"PLATFORM\",\"runtimeUserId\":\"victim\",\"query\":\"x\"}"
                 .getBytes(StandardCharsets.UTF_8);
         MockHttpServletRequest request = signed(body, "default", "attacker", "nonce-2");
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -67,8 +67,8 @@ class PersonalMemoryInternalAuthFilterTest {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
         when(nonceStore.tryConsume(any(), any(), any())).thenReturn(false);
         KnowledgeInternalAuthFilter filter =
-                new KnowledgeInternalAuthFilter(SECRET, "", 300, nonceStore, new ObjectMapper(), null);
-        byte[] body = "{\"tenantId\":\"default\",\"runtimeUserId\":\"42\"}"
+                new KnowledgeInternalAuthFilter(SECRET, "", 300, 104_857_600, 10_485_760, nonceStore, new ObjectMapper(), new MockEnvironment());
+        byte[] body = "{\"tenantId\":\"default\",\"ownerDomain\":\"PLATFORM\",\"runtimeUserId\":\"42\"}"
                 .getBytes(StandardCharsets.UTF_8);
         MockHttpServletResponse response = new MockHttpServletResponse();
 
@@ -85,8 +85,8 @@ class PersonalMemoryInternalAuthFilterTest {
         when(nonceStore.tryConsume(eq(InternalServiceAuthHeaders.CALLER_CONTROL),
                 eq("nonce-rotation"), any(Duration.class))).thenReturn(true);
         KnowledgeInternalAuthFilter filter = new KnowledgeInternalAuthFilter(
-                active, previous, 300, nonceStore, new ObjectMapper(), null);
-        byte[] body = "{\"tenantId\":\"default\",\"runtimeUserId\":\"42\"}"
+                active, previous, 300, 104_857_600, 10_485_760, nonceStore, new ObjectMapper(), new MockEnvironment());
+        byte[] body = "{\"tenantId\":\"default\",\"ownerDomain\":\"PLATFORM\",\"runtimeUserId\":\"42\"}"
                 .getBytes(StandardCharsets.UTF_8);
         MockHttpServletResponse response = new MockHttpServletResponse();
 
@@ -99,21 +99,26 @@ class PersonalMemoryInternalAuthFilterTest {
     @Test
     void productionProfileRejectsWeakActiveOrOverlapSecret() {
         MockEnvironment production = new MockEnvironment();
+        production.setDefaultProfiles("production");
+        assertThrows(IllegalStateException.class, () -> new KnowledgeInternalAuthFilter(
+                "short", "", 300, 104_857_600, 10_485_760, mock(KnowledgeInternalNonceStore.class),
+                new ObjectMapper(), production));
+        production.setDefaultProfiles("default");
         production.setActiveProfiles("prod");
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
 
         assertThrows(IllegalStateException.class,
                 () -> new KnowledgeInternalAuthFilter(
-                        "short", "", 300, nonceStore, new ObjectMapper(), production));
+                        "short", "", 300, 104_857_600, 10_485_760, nonceStore, new ObjectMapper(), production));
         assertThrows(IllegalStateException.class,
                 () -> new KnowledgeInternalAuthFilter(
                         "knowledge-active-internal-service-secret-32bytes", "short",
-                        300, nonceStore, new ObjectMapper(), production));
+                        300, 104_857_600, 10_485_760, nonceStore, new ObjectMapper(), production));
 
         new KnowledgeInternalAuthFilter(
                 "knowledge-active-internal-service-secret-32bytes",
                 "knowledge-previous-internal-service-secret-32bytes",
-                300, nonceStore, new ObjectMapper(), production);
+                300, 104_857_600, 10_485_760, nonceStore, new ObjectMapper(), production);
     }
 
     private static MockHttpServletRequest signed(byte[] body, String tenant, String user, String nonce) {

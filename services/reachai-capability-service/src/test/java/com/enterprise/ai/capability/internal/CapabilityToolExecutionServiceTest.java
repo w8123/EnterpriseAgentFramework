@@ -1,7 +1,8 @@
 package com.enterprise.ai.capability.internal;
 
-import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
-import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper;
+import com.enterprise.ai.common.capability.CapabilityInvocationRequest;
+
+import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodCatalogService;
 import com.enterprise.ai.agent.registry.RegistryCredentialEntity;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
 import com.enterprise.ai.reach.sdk.auth.ReachAiInvocationClaims;
@@ -24,7 +25,7 @@ class CapabilityToolExecutionServiceTest {
 
     @Test
     void acceptsPublicRefusalOnlyFromTheSignedReadCallbackWithTheExactEnvelope() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         RegistrySecurityService security = mock(RegistrySecurityService.class);
         RegistryCredentialEntity credential = new RegistryCredentialEntity();
         credential.setAppKey("orders"); credential.setAppSecret("secret");
@@ -36,32 +37,33 @@ class CapabilityToolExecutionServiceTest {
                     org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, "Unprocessable", body.get().getBytes(java.nio.charset.StandardCharsets.UTF_8), java.nio.charset.StandardCharsets.UTF_8);
         };
         CapabilityToolExecutionService service = new CapabilityToolExecutionService(
-                BusinessMethodExecutionFixtures.catalog(mapper), invoker, security, mock(CapabilitySourceContractGuard.class));
-        ToolDefinitionEntity tool = tool("orders:queryOrder", true);
-        tool.setProjectCode("orders"); tool.setSideEffect("READ_ONLY");
-        tool.setEndpointPath("/reachai/capabilities/queryOrder/invoke");
-        when(mapper.selectOne(any())).thenReturn(tool);
-        var result = service.execute(tool.getQualifiedName(), Map.of());
+                methods, invoker, security, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("orders:queryOrder");
+        tool.sideEffect = "READ_ONLY";
+        tool.endpointPath = "/reachai/capabilities/queryOrder/invoke";
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
+        var result = service.execute(CapabilityInvocationRequest.fromRuntime(tool.qualifiedName, Map.of()));
         assertEquals("BUSINESS_FAILED", result.get("status"));
         assertEquals("CAPABILITY_BUSINESS_REFUSED", result.get("code"));
         assertEquals("无法查询这笔订单。", result.get("message"));
         assertNull(result.get("data"));
-        tool.setSideEffect("WRITE");
-        assertThrows(org.springframework.web.client.HttpClientErrorException.class, () -> service.execute(tool.getQualifiedName(), Map.of()));
-        tool.setSideEffect("READ_ONLY");
+        tool.sideEffect = "WRITE";
+        assertThrows(org.springframework.web.client.HttpClientErrorException.class, () -> service.execute(CapabilityInvocationRequest.fromRuntime(tool.qualifiedName, Map.of())));
+        tool.sideEffect = "READ_ONLY";
         body.set("{\"success\":false,\"code\":\"CAPABILITY_BUSINESS_REFUSED\",\"message\":\"private details\"}");
-        assertThrows(org.springframework.web.client.HttpClientErrorException.class, () -> service.execute(tool.getQualifiedName(), Map.of()));
+        assertThrows(org.springframework.web.client.HttpClientErrorException.class, () -> service.execute(CapabilityInvocationRequest.fromRuntime(tool.qualifiedName, Map.of())));
     }
 
     @Test
     void executesEnabledHttpToolThroughInvoker() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of("orderStatus", "PAID")));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, null, mock(CapabilitySourceContractGuard.class));
-        when(mapper.selectOne(any())).thenReturn(tool("orders:queryOrder", true));
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, null, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("orders:queryOrder");
+        when(methods.find(tool.qualifiedName)).thenReturn(Optional.of(tool.definition()));
 
-        Map<String, Object> response = service.execute("orders:queryOrder",
-                Map.of("input", Map.of("orderNo", "A001")));
+        Map<String, Object> response = service.execute(CapabilityInvocationRequest.fromRuntime("orders:queryOrder",
+                Map.of("input", Map.of("orderNo", "A001"))));
 
         assertEquals(true, response.get("success"));
         assertEquals("orders:queryOrder", response.get("qualifiedName"));
@@ -69,25 +71,26 @@ class CapabilityToolExecutionServiceTest {
         assertEquals(Map.of("orderStatus", "PAID"), response.get("data"));
         assertEquals("POST", invoker.invocation.method());
         assertEquals("http://orders/api/orders/query", invoker.invocation.url());
-        assertEquals(Map.of("orderNo", "A001"), invoker.invocation.body());
+        assertEquals(Map.of("orderNo", "A001"), invoker.invocation.payload());
     }
 
     @Test
     void forwardsInvocationControlsToTheOutboundTransport() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         CapturingInvoker invoker = new CapturingInvoker(
                 Map.of("statusCode", 200, "body", Map.of("ok", true)));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, null, mock(CapabilitySourceContractGuard.class));
-        when(mapper.selectOne(any())).thenReturn(tool("orders:queryOrder", true));
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, null, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("orders:queryOrder");
+        when(methods.find(tool.qualifiedName)).thenReturn(Optional.of(tool.definition()));
         Map<String, Object> traceContext = Map.of(
                 "traceparent", "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01");
 
-        service.execute("orders:queryOrder", Map.of(
+        service.execute(CapabilityInvocationRequest.fromRuntime("orders:queryOrder", Map.of(
                 "input", Map.of("orderNo", "A001"),
                 "invocationId", "inv-7",
                 "deadlineEpochMs", 123456789L,
                 "idempotencyKey", "wf:inv-7",
-                "traceContext", traceContext));
+                "traceContext", traceContext)));
 
         assertEquals("inv-7", invoker.invocation.metadata().get("invocationId"));
         assertEquals(123456789L, invoker.invocation.metadata().get("deadlineEpochMs"));
@@ -97,14 +100,15 @@ class CapabilityToolExecutionServiceTest {
 
     @Test
     void marksNon200BusinessResponseAsCapabilityFailure() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         CapturingInvoker invoker = new CapturingInvoker(Map.of(
                 "statusCode", 200,
                 "body", Map.of("code", "500", "success", false, "message", "无权查看班组")));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, null, mock(CapabilitySourceContractGuard.class));
-        when(mapper.selectOne(any())).thenReturn(tool("qmssmp:team.search", true));
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, null, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("demoqa:team.search");
+        when(methods.find(tool.qualifiedName)).thenReturn(Optional.of(tool.definition()));
 
-        Map<String, Object> response = service.execute("qmssmp:team.search", Map.of("input", Map.of()));
+        Map<String, Object> response = service.execute(CapabilityInvocationRequest.fromRuntime("demoqa:team.search", Map.of("input", Map.of())));
 
         assertEquals(false, response.get("success"));
         assertEquals("CAPABILITY_BUSINESS_RESPONSE_FAILED", response.get("code"));
@@ -114,18 +118,19 @@ class CapabilityToolExecutionServiceTest {
 
     @Test
     void treatsYudaoHttp200WithForbiddenBusinessCodeAsFailure() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("code", 403);
         body.put("msg", "没有该操作权限");
         body.put("data", null);
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", body));
         CapabilityToolExecutionService service = new CapabilityToolExecutionService(
-                com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper),
+                methods,
                 invoker, null, mock(CapabilitySourceContractGuard.class));
-        when(mapper.selectOne(any())).thenReturn(tool("yudao:erpProductPage", true));
+        var tool = new BusinessMethodExecutionFixtures("yudao:erpProductPage");
+        when(methods.find(tool.qualifiedName)).thenReturn(Optional.of(tool.definition()));
 
-        Map<String, Object> response = service.execute("yudao:erpProductPage", Map.of("input", Map.of()));
+        Map<String, Object> response = service.execute(CapabilityInvocationRequest.fromRuntime("yudao:erpProductPage", Map.of("input", Map.of())));
 
         assertEquals(false, response.get("success"));
         assertEquals("CAPABILITY_BUSINESS_RESPONSE_FAILED", response.get("code"));
@@ -135,13 +140,14 @@ class CapabilityToolExecutionServiceTest {
 
     @Test
     void keepsStringBusinessCode200Successful() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         Map<String, Object> businessBody = Map.of("code", "200", "success", true, "data", Map.of("total", 0));
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", businessBody));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, null, mock(CapabilitySourceContractGuard.class));
-        when(mapper.selectOne(any())).thenReturn(tool("qmssmp:team.search", true));
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, null, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("demoqa:team.search");
+        when(methods.find(tool.qualifiedName)).thenReturn(Optional.of(tool.definition()));
 
-        Map<String, Object> response = service.execute("qmssmp:team.search", Map.of("input", Map.of()));
+        Map<String, Object> response = service.execute(CapabilityInvocationRequest.fromRuntime("demoqa:team.search", Map.of("input", Map.of())));
 
         assertEquals(true, response.get("success"));
         assertEquals(businessBody, response.get("data"));
@@ -149,53 +155,55 @@ class CapabilityToolExecutionServiceTest {
 
     @Test
     void rejectsDisabledTool() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         CapabilityToolExecutionService service = new CapabilityToolExecutionService(
-                com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper),
+                methods,
                 invocation -> Map.of(), null, mock(CapabilitySourceContractGuard.class));
-        when(mapper.selectOne(any())).thenReturn(tool("orders:queryOrder", false));
+        var tool = new BusinessMethodExecutionFixtures("orders:queryOrder");
+        tool.enabled = false;
+        when(methods.find(tool.qualifiedName)).thenReturn(Optional.of(tool.definition()));
 
-        IllegalStateException ex = assertThrows(IllegalStateException.class,
-                () -> service.execute("orders:queryOrder", Map.of()));
+        CapabilityInvocationPolicyException ex = assertThrows(CapabilityInvocationPolicyException.class,
+                () -> service.execute(CapabilityInvocationRequest.fromRuntime("orders:queryOrder", Map.of())));
 
-        assertEquals("Tool definition is disabled: orders:queryOrder", ex.getMessage());
+        assertEquals("CAPABILITY_TOOL_DISABLED", ex.code());
     }
 
     @Test
     void signedEvalPolicyRejectsWriteOrUndeclaredCapabilityBeforeInvocation() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of()));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, null, mock(CapabilitySourceContractGuard.class));
-        ToolDefinitionEntity tool = tool("orders:updateOrder", true);
-        tool.setSideEffect("WRITE");
-        when(mapper.selectOne(any())).thenReturn(tool);
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, null, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("orders:updateOrder");
+        tool.sideEffect = "WRITE";
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
 
-        IllegalStateException ex = assertThrows(IllegalStateException.class,
-                () -> service.execute("orders:updateOrder", Map.of(
+        CapabilityInvocationPolicyException ex = assertThrows(CapabilityInvocationPolicyException.class,
+                () -> service.execute(CapabilityInvocationRequest.fromRuntime("orders:updateOrder", Map.of(
                         "input", Map.of("orderNo", "A001"),
                         "evaluationPolicy", Map.of(
                                 "mode", "READ_ONLY_EXECUTION",
-                                "sideEffectPolicy", "READ_ONLY_ONLY"))));
+                                "sideEffectPolicy", "READ_ONLY_ONLY")))));
 
-        assertTrue(ex.getMessage().startsWith("EVAL_SIDE_EFFECT_BLOCKED"));
+        assertEquals("CAPABILITY_EVAL_SIDE_EFFECT_BLOCKED", ex.code());
         assertNull(invoker.invocation);
     }
 
     @Test
     void signedEvalPolicyAllowsExplicitReadOnlyCapability() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         CapturingInvoker invoker = new CapturingInvoker(
                 Map.of("statusCode", 200, "body", Map.of("orderStatus", "PAID")));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, null, mock(CapabilitySourceContractGuard.class));
-        ToolDefinitionEntity tool = tool("orders:queryOrder", true);
-        tool.setSideEffect("READ_ONLY");
-        when(mapper.selectOne(any())).thenReturn(tool);
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, null, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("orders:queryOrder");
+        tool.sideEffect = "READ_ONLY";
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
 
-        Map<String, Object> response = service.execute("orders:queryOrder", Map.of(
+        Map<String, Object> response = service.execute(CapabilityInvocationRequest.fromRuntime("orders:queryOrder", Map.of(
                 "input", Map.of("orderNo", "A001"),
                 "evaluationPolicy", Map.of(
                         "mode", "READ_ONLY_EXECUTION",
-                        "sideEffectPolicy", "READ_ONLY_ONLY")));
+                        "sideEffectPolicy", "READ_ONLY_ONLY"))));
 
         assertEquals(true, response.get("success"));
         assertEquals("orders:queryOrder", response.get("qualifiedName"));
@@ -203,78 +211,128 @@ class CapabilityToolExecutionServiceTest {
     }
 
     @Test
-    void rejectsResolverWhenExactToolOrProjectConstraintDoesNotMatch() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
-        CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of()));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, null, mock(CapabilitySourceContractGuard.class));
-        ToolDefinitionEntity tool = tool("mall:order.resolve", true);
-        tool.setProjectCode("mall");
-        when(mapper.selectOne(any())).thenReturn(tool);
+    void executionPinRequiresCredentialsEvenForReadOnlyMethodsAndCannotMatchANullRevision() {
+        var methods = mock(BusinessMethodCatalogService.class);
+        var tool = new BusinessMethodExecutionFixtures("orders:queryOrder");
+        tool.sideEffect = "READ_ONLY";
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
+        var invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of()));
+        var guard = mock(CapabilitySourceContractGuard.class);
+        var security = mock(RegistrySecurityService.class);
+        var incomplete = new RegistryCredentialEntity();
+        incomplete.setAppSecret(" ");
+        when(security.findPrimaryActiveCredential("orders")).thenReturn(Optional.of(incomplete));
+        var pin = new LinkedHashMap<String, Object>();
+        pin.put("expectedExecutionRevision", tool.executionRevision());
+        for (var service : java.util.List.of(new CapabilityToolExecutionService(methods, invoker, null, guard),
+                new CapabilityToolExecutionService(methods, invoker, security, guard))) {
+            var rejected = assertThrows(CapabilityInvocationPolicyException.class,
+                    () -> service.execute(CapabilityInvocationRequest.fromRuntime("orders:queryOrder", Map.of("constraints", pin))));
+            assertEquals("BUSINESS_METHOD_EXECUTION_BINDING_CHANGED", rejected.code());
+        }
+        pin.put("expectedExecutionRevision", null);
+        var service = new CapabilityToolExecutionService(methods, invoker, security, guard);
+        assertThrows(CapabilityInvocationPolicyException.class,
+                () -> service.execute(CapabilityInvocationRequest.fromRuntime("orders:queryOrder", Map.of("constraints", pin))));
+        assertNull(invoker.invocation);
+    }
 
-        IllegalStateException projectMismatch = assertThrows(IllegalStateException.class,
-                () -> service.execute("mall:order.resolve", Map.of(
+    @Test
+    void unpinnedReadCanRemainAnonymousButVersionedCallbackStillRequiresSigning() {
+        var methods = mock(BusinessMethodCatalogService.class);
+        var tool = new BusinessMethodExecutionFixtures("orders:queryOrder");
+        tool.sideEffect = "READ_ONLY";
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
+        var security = mock(RegistrySecurityService.class);
+        when(security.findPrimaryActiveCredential("orders")).thenReturn(Optional.empty());
+        var invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of("ok", true)));
+        var service = new CapabilityToolExecutionService(methods,
+                invoker, security, mock(CapabilitySourceContractGuard.class));
+        var result = service.execute(CapabilityInvocationRequest.fromRuntime("orders:queryOrder", Map.of("constraints", Map.of("expectedProjectCode", "orders"),
+                "evaluationPolicy", Map.of("mode", "READ_ONLY_EXECUTION"))));
+        assertEquals(true, result.get("success"));
+        assertNull(invoker.invocation.metadata().get("headers"));
+
+        invoker.invocation = null;
+        tool.metadata = Map.of("implementationRevision", "policy-v2");
+        tool.endpointPath = "/reachai/capabilities/queryOrder/revisions/policy-v2/invoke";
+        var rejected = assertThrows(CapabilityInvocationPolicyException.class,
+                () -> service.execute(CapabilityInvocationRequest.fromRuntime("orders:queryOrder", Map.of())));
+        assertEquals("BUSINESS_METHOD_EXECUTION_BINDING_CHANGED", rejected.code());
+        assertNull(invoker.invocation);
+    }
+
+    @Test
+    void rejectsResolverWhenExactToolOrProjectConstraintDoesNotMatch() {
+        var methods = mock(BusinessMethodCatalogService.class);
+        CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of()));
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, null, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("mall:order.resolve");
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
+
+        CapabilityInvocationPolicyException projectMismatch = assertThrows(CapabilityInvocationPolicyException.class,
+                () -> service.execute(CapabilityInvocationRequest.fromRuntime("mall:order.resolve", Map.of(
                         "input", Map.of(),
                         "constraints", Map.of(
                                 "expectedQualifiedName", "mall:order.resolve",
-                                "expectedProjectCode", "crm"))));
-        assertEquals("Tool does not belong to the required project", projectMismatch.getMessage());
+                                "expectedProjectCode", "crm")))));
+        assertEquals("CAPABILITY_POLICY_PROJECT_MISMATCH", projectMismatch.code());
         assertNull(invoker.invocation);
 
-        IllegalStateException nameMismatch = assertThrows(IllegalStateException.class,
-                () -> service.execute("mall:order.resolve", Map.of(
+        CapabilityInvocationPolicyException nameMismatch = assertThrows(CapabilityInvocationPolicyException.class,
+                () -> service.execute(CapabilityInvocationRequest.fromRuntime("mall:order.resolve", Map.of(
                         "input", Map.of(),
                         "constraints", Map.of(
                                 "expectedQualifiedName", "mall:customer.resolve",
-                                "expectedProjectCode", "mall"))));
-        assertEquals("Tool does not match the required qualified name", nameMismatch.getMessage());
+                                "expectedProjectCode", "mall")))));
+        assertEquals("CAPABILITY_POLICY_QUALIFIED_NAME_MISMATCH", nameMismatch.code());
         assertNull(invoker.invocation);
     }
 
     @Test
     void rejectsResolverWithoutCurrentUserOrSignedBusinessIdentity() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of()));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, null, mock(CapabilitySourceContractGuard.class));
-        ToolDefinitionEntity tool = tool("mall:order.resolve", true);
-        tool.setProjectCode("mall");
-        when(mapper.selectOne(any())).thenReturn(tool);
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, null, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("mall:order.resolve");
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
         Map<String, Object> constraints = Map.of(
                 "expectedQualifiedName", "mall:order.resolve",
                 "expectedProjectCode", "mall",
                 "requireUserIdentity", true,
                 "requireSignedInvocation", true);
 
-        IllegalStateException missingUser = assertThrows(IllegalStateException.class,
-                () -> service.execute("mall:order.resolve", Map.of(
-                        "input", Map.of(), "context", Map.of(), "constraints", constraints)));
-        assertEquals("Tool invocation requires a current user identity", missingUser.getMessage());
+        CapabilityInvocationPolicyException missingUser = assertThrows(CapabilityInvocationPolicyException.class,
+                () -> service.execute(CapabilityInvocationRequest.fromRuntime("mall:order.resolve", Map.of(
+                        "input", Map.of(), "context", Map.of(), "constraints", constraints))));
+        assertEquals("CAPABILITY_IDENTITY_REQUIRED", missingUser.code());
 
-        IllegalStateException unsigned = assertThrows(IllegalStateException.class,
-                () -> service.execute("mall:order.resolve", Map.of(
+        CapabilityInvocationPolicyException unsigned = assertThrows(CapabilityInvocationPolicyException.class,
+                () -> service.execute(CapabilityInvocationRequest.fromRuntime("mall:order.resolve", Map.of(
                         "input", Map.of(),
                         "context", Map.of("externalUserId", "user-1"),
-                        "constraints", constraints)));
+                        "constraints", constraints))));
         assertEquals("Tool invocation requires a signed business identity", unsigned.getMessage());
         assertNull(invoker.invocation);
     }
 
     @Test
     void appendsInputAsQueryStringForGetTool() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of("orderStatus", "PAID")));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, null, mock(CapabilitySourceContractGuard.class));
-        ToolDefinitionEntity tool = tool("orders:queryOrder", true);
-        tool.setHttpMethod("GET");
-        when(mapper.selectOne(any())).thenReturn(tool);
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, null, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("orders:queryOrder");
+        tool.httpMethod = "GET";
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
 
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("orderNo", "A001");
         input.put("verbose", true);
-        service.execute("orders:queryOrder", Map.of("input", input));
+        service.execute(CapabilityInvocationRequest.fromRuntime("orders:queryOrder", Map.of("input", input)));
 
         assertEquals("GET", invoker.invocation.method());
         assertEquals("http://orders/api/orders/query?orderNo=A001&verbose=true", invoker.invocation.url());
-        assertEquals(Map.of(), invoker.invocation.body());
+        assertEquals(Map.of(), invoker.invocation.payload());
     }
 
 
@@ -283,26 +341,25 @@ class CapabilityToolExecutionServiceTest {
 
     @Test
     void signsSdkInvocationWithRuntimePrincipal() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         RegistrySecurityService securityService = mock(RegistrySecurityService.class);
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of("ok", true)));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, securityService, mock(CapabilitySourceContractGuard.class));
-        ToolDefinitionEntity tool = tool("qmssmp:teamArchivePage", true);
-        tool.setProjectCode("qmssmp");
-        tool.setCapabilityMetadataJson("{\"businessIdentityRequired\":true}");
-        when(mapper.selectOne(any())).thenReturn(tool);
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, securityService, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("demoqa:teamArchivePage");
+        tool.metadata = Map.of("businessIdentityRequired", true);
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
         RegistryCredentialEntity credential = new RegistryCredentialEntity();
-        credential.setProjectCode("qmssmp");
-        credential.setAppKey("qmssmp");
+        credential.setProjectCode("demoqa");
+        credential.setAppKey("demoqa");
         credential.setAppSecret("secret");
-        when(securityService.findPrimaryActiveCredential("qmssmp")).thenReturn(Optional.of(credential));
+        when(securityService.findPrimaryActiveCredential("demoqa")).thenReturn(Optional.of(credential));
 
         CapabilityInvocationPolicyException noIdentity = assertThrows(CapabilityInvocationPolicyException.class,
-                () -> service.execute("qmssmp:teamArchivePage", Map.of("input", Map.of())));
+                () -> service.execute(CapabilityInvocationRequest.fromRuntime("demoqa:teamArchivePage", Map.of("input", Map.of()))));
         assertEquals("CAPABILITY_BUSINESS_IDENTITY_REQUIRED", noIdentity.code());
         assertNull(invoker.invocation);
 
-        service.execute("qmssmp:teamArchivePage", Map.of(
+        service.execute(CapabilityInvocationRequest.fromRuntime("demoqa:teamArchivePage", Map.of(
                 "input", Map.of("pageIndex", 1),
                 "context", Map.of(
                         "externalUserId", "u-1",
@@ -311,12 +368,12 @@ class CapabilityToolExecutionServiceTest {
                         "deptName", "Operations",
                         "roles", java.util.List.of("team-reader"),
                         "attributes", Map.of("region", "east"),
-                        "sessionId", "s-1")));
+                        "sessionId", "s-1"))));
 
         Map<?, ?> headers = (Map<?, ?>) invoker.invocation.metadata().get("headers");
         String token = String.valueOf(headers.get(ReachAiInvocationToken.HEADER_NAME));
         ReachAiInvocationClaims claims = ReachAiInvocationToken.verify(
-                "secret", token, "qmssmp", "queryOrder", System.currentTimeMillis());
+                "secret", token, "demoqa", "teamArchivePage", System.currentTimeMillis());
         assertEquals("u-1", claims.getExternalUserId());
         assertEquals("Alice", claims.getUserName());
         assertEquals("dept-1", claims.getDeptId());
@@ -328,60 +385,54 @@ class CapabilityToolExecutionServiceTest {
 
     @Test
     void signsSdkInvocationWithDeclaredCapabilityNameInsteadOfStorageName() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         RegistrySecurityService securityService = mock(RegistrySecurityService.class);
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of("ok", true)));
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper), invoker, securityService, mock(CapabilitySourceContractGuard.class));
-        ToolDefinitionEntity tool = tool("bzjs10:qmssmp.team.search", true);
-        tool.setName("bzjs10_qmssmp_team_search");
-        tool.setProjectCode("bzjs10");
-        tool.setSourceLocation("sdk:bzjs10:qmssmp.team.search");
-        when(mapper.selectOne(any())).thenReturn(tool);
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods, invoker, securityService, mock(CapabilitySourceContractGuard.class));
+        var tool = new BusinessMethodExecutionFixtures("bzjs10:demoqa.team.search");
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
         RegistryCredentialEntity credential = new RegistryCredentialEntity();
         credential.setProjectCode("bzjs10");
         credential.setAppKey("bzjs10");
         credential.setAppSecret("secret");
         when(securityService.findPrimaryActiveCredential("bzjs10")).thenReturn(Optional.of(credential));
 
-        service.execute("bzjs10:qmssmp.team.search", Map.of("input", Map.of("managerName", "张三")));
+        service.execute(CapabilityInvocationRequest.fromRuntime("bzjs10:demoqa.team.search", Map.of("input", Map.of("managerName", "张三"))));
 
         Map<?, ?> headers = (Map<?, ?>) invoker.invocation.metadata().get("headers");
         String token = String.valueOf(headers.get(ReachAiInvocationToken.HEADER_NAME));
         ReachAiInvocationClaims claims = ReachAiInvocationToken.verify(
-                "secret", token, "bzjs10", "qmssmp.team.search", System.currentTimeMillis());
-        assertEquals("qmssmp.team.search", claims.getCapabilityName());
+                "secret", token, "bzjs10", "demoqa.team.search", System.currentTimeMillis());
+        assertEquals("demoqa.team.search", claims.getCapabilityName());
 
-        tool.setCapabilityMetadataJson("{\"implementationRevision\":\"policy-v2\"}");
-        tool.setEndpointPath("/reachai/capabilities/qmssmp.team.search/revisions/policy-v2/invoke");
-        service.execute("bzjs10:qmssmp.team.search", Map.of("input", Map.of("managerName", "张三")));
+        tool.metadata = Map.of("implementationRevision", "policy-v2");
+        tool.endpointPath = "/reachai/capabilities/demoqa.team.search/revisions/policy-v2/invoke";
+        service.execute(CapabilityInvocationRequest.fromRuntime("bzjs10:demoqa.team.search", Map.of("input", Map.of("managerName", "张三"))));
         String pinnedToken = ((Map<?, ?>) invoker.invocation.metadata().get("headers")).get(ReachAiInvocationToken.HEADER_NAME).toString();
-        assertEquals("qmssmp.team.search/revisions/policy-v2", ReachAiInvocationToken.verify(
-                "secret", pinnedToken, "bzjs10", "qmssmp.team.search/revisions/policy-v2", System.currentTimeMillis()).getCapabilityName());
+        assertEquals("demoqa.team.search/revisions/policy-v2", ReachAiInvocationToken.verify(
+                "secret", pinnedToken, "bzjs10", "demoqa.team.search/revisions/policy-v2", System.currentTimeMillis()).getCapabilityName());
         assertThrows(IllegalArgumentException.class, () -> ReachAiInvocationToken.verify(
-                "secret", pinnedToken, "bzjs10", "qmssmp.team.search", System.currentTimeMillis()));
+                "secret", pinnedToken, "bzjs10", "demoqa.team.search", System.currentTimeMillis()));
     }
 
     @Test
     void routesPinnedImplementationRevisionToMatchingOnlineInstance() {
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        var methods = mock(BusinessMethodCatalogService.class);
         RegistrySecurityService securityService = mock(RegistrySecurityService.class);
         com.enterprise.ai.agent.registry.ProjectInstanceMapper instanceMapper =
                 mock(com.enterprise.ai.agent.registry.ProjectInstanceMapper.class);
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of("ok", true)));
         CapabilityToolExecutionService service = new CapabilityToolExecutionService(
-                com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper),
+                methods,
                 invoker, securityService, mock(CapabilitySourceContractGuard.class));
         service.setProjectInstanceMapper(instanceMapper);
 
-        ToolDefinitionEntity tool = tool("orders:refund.quote", true);
-        tool.setProjectId(7L);
-        tool.setProjectCode("orders");
-        tool.setBaseUrl("http://legacy-gateway:8080");
-        tool.setContextPath("");
-        tool.setSourceLocation("sdk:orders:refund.quote");
-        tool.setCapabilityMetadataJson("{\"implementationRevision\":\"policy-v2\"}");
-        tool.setEndpointPath("/reachai/capabilities/refund.quote/revisions/policy-v2/invoke");
-        when(mapper.selectOne(any())).thenReturn(tool);
+        var tool = new BusinessMethodExecutionFixtures("orders:refund.quote");
+        tool.baseUrl = "http://legacy-gateway:8080";
+        tool.contextPath = "";
+        tool.metadata = Map.of("implementationRevision", "policy-v2");
+        tool.endpointPath = "/reachai/capabilities/refund.quote/revisions/policy-v2/invoke";
+        when(methods.find(tool.qualifiedName)).thenAnswer(call -> Optional.of(tool.definition()));
 
         RegistryCredentialEntity credential = new RegistryCredentialEntity();
         credential.setProjectCode("orders");
@@ -407,27 +458,10 @@ class CapabilityToolExecutionServiceTest {
 
         when(instanceMapper.selectList(any())).thenReturn(java.util.List.of(oldPod, newPod));
 
-        service.execute("orders:refund.quote", Map.of("input", Map.of("orderId", "O-1")));
+        service.execute(CapabilityInvocationRequest.fromRuntime("orders:refund.quote", Map.of("input", Map.of("orderId", "O-1"))));
         assertEquals("http://pod-v2:8080/reachai/capabilities/refund.quote/revisions/policy-v2/invoke",
                 invoker.invocation.url());
     }
-
-    private ToolDefinitionEntity tool(String qualifiedName, boolean enabled) {
-        ToolDefinitionEntity entity = new ToolDefinitionEntity();
-        entity.setId(9L);
-        entity.setName("queryOrder");
-        entity.setTitle("查询订单");
-        entity.setQualifiedName(qualifiedName);
-        entity.setEnabled(enabled);
-        entity.setHttpMethod("POST");
-        entity.setBaseUrl("http://orders");
-        entity.setContextPath("/api");
-        entity.setEndpointPath("/orders/query");
-        entity.setRequestBodyType("json");
-        entity.setResponseType("json");
-        return entity;
-    }
-
 
     private static final class CapturingInvoker implements CapabilityHttpToolInvoker {
         private final Map<String, Object> response;

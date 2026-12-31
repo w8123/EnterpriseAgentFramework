@@ -3,7 +3,9 @@ import { strict as assert } from 'node:assert'
 import { readFile } from 'node:fs/promises'
 import { canonicalizeNuget } from './canonicalize-nuget.mjs'
 
-const packagePath = new URL('../../services/reachai-control-service/src/main/resources/ai-assist/artifacts/dotnet-sdk/ReachAI.AspNetCore.1.0.0.nupkg', import.meta.url)
+const resources = new URL('../../services/reachai-control-service/src/main/resources/ai-assist/', import.meta.url)
+const { csharp } = JSON.parse(await readFile(new URL('sdk-releases.json', resources), 'utf8'))
+const packagePath = new URL(`artifacts/dotnet-sdk/ReachAI.AspNetCore.${csharp[0].version}.nupkg`, resources)
 
 test('published NuGet archive is already deterministic and valid on reinspection', async () => {
   const bytes = await readFile(packagePath)

@@ -30,8 +30,10 @@ class KnowledgeConsoleCatalogHttpTest {
     private final KnowledgeDependencyInfoContributor dependencies = mock(KnowledgeDependencyInfoContributor.class);
 
     private MockMvc mvc() {
-        return MockMvcBuilders.standaloneSetup(new KnowledgeConsoleCatalogController(knowledge, scopes, dependencies))
-                .addFilters(new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, nonces)).build();
+        return MockMvcBuilders.standaloneSetup(new KnowledgeConsoleCatalogController(knowledge, scopes, dependencies,
+                mock(com.enterprise.ai.external.ExternalKnowledgeService.class)))
+                .addFilters(new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, 10_485_760, nonces,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment())).build();
     }
 
     @Test void unsignedTamperedAndReplayedCommandsNeverReachTheOwner() throws Exception {
@@ -46,10 +48,11 @@ class KnowledgeConsoleCatalogHttpTest {
 
     @Test void canonicalFileScopeAndContentTravelInTheSameSignedContract() throws Exception {
         when(nonces.tryConsume(any(), any(), any(Duration.class))).thenReturn(true);
-        when(scopes.describeFileScope("file-1")).thenReturn(new DocumentImportResourceScope("team", "orders", "PROJECT"));
+        when(scopes.describeFileScope("file-1")).thenReturn(new DocumentImportResourceScope(7L, "team", "orders", "PROJECT"));
         when(knowledge.getChunksByFileId("file-1")).thenReturn(List.of());
         mvc().perform(signed("{\"operation\":\"FILE_CHUNKS\",\"fileId\":\"file-1\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.contractVersion").value(1))
+                .andExpect(jsonPath("$.data.resource.id").value(7))
                 .andExpect(jsonPath("$.data.resource.projectCode").value("orders")).andExpect(jsonPath("$.data.data").isArray());
         verify(knowledge).getChunksByFileId("file-1");
     }
@@ -66,11 +69,11 @@ class KnowledgeConsoleCatalogHttpTest {
         verifyNoInteractions(knowledge, dependencies);
     }
 
-    @Test void legacyCatalogRowsUseTheSameCanonicalDefaultsAsFileAndImportAuthorization() throws Exception {
+    @Test void workspaceCatalogRowsUseTheSameCanonicalScopeAsFileAuthorization() throws Exception {
         when(nonces.tryConsume(any(), any(), any(Duration.class))).thenReturn(true);
-        var legacy = new com.enterprise.ai.domain.dto.KnowledgeBaseVO(); legacy.setCode("legacy");
-        when(knowledge.listAll()).thenReturn(List.of(legacy));
-        when(scopes.describeKnowledgeBaseScope("legacy")).thenReturn(new DocumentImportResourceScope("default", null, "WORKSPACE"));
+        var workspaceBase = new com.enterprise.ai.domain.dto.KnowledgeBaseVO(); workspaceBase.setCode("workspaceBase");
+        when(knowledge.listAll()).thenReturn(List.of(workspaceBase));
+        when(scopes.describeKnowledgeBaseScope("workspaceBase")).thenReturn(new DocumentImportResourceScope(7L, "default", null, "WORKSPACE"));
         mvc().perform(signed("{\"operation\":\"BASES\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.data[0].workspaceId").value("default"))
                 .andExpect(jsonPath("$.data.data[0].scope").value("WORKSPACE"));
@@ -82,7 +85,8 @@ class KnowledgeConsoleCatalogHttpTest {
         when(settings.context("kb")).thenReturn(java.util.Map.of("contractVersion", 1, "revision", "a".repeat(64)));
         var controller = new com.enterprise.ai.controller.KnowledgeSettingsInternalController(settings);
         var mvc = MockMvcBuilders.standaloneSetup(controller)
-                .addFilters(new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, nonces)).build();
+                .addFilters(new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, 10_485_760, nonces,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment())).build();
         String contextPath = KnowledgeInternalAuthFilter.CATALOG_PREFIX + "/settings/context";
         mvc.perform(post(contextPath).contentType("application/json").content("{\"kbCode\":\"kb\"}"))
                 .andExpect(status().isUnauthorized());

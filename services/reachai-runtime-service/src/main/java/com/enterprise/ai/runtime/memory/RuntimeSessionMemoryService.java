@@ -11,8 +11,6 @@ import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.state.AgentState;
 import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.state.InMemoryAgentStateStore;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,50 +38,20 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
     private final RuntimeConversationSessionMapper sessionMapper;
     private final RuntimeConversationEventMapper eventMapper;
     private final RuntimeSessionMemoryProperties properties;
-    private final RuntimeToolResultArtifactService toolResultArtifactService;
     private final RuntimeSessionRetentionStore retentionStore;
     private final RuntimeSessionStateEraser stateEraser;
 
-    @Autowired
     public RuntimeSessionMemoryService(
             AgentStateStore stateStore,
             RuntimeConversationSessionMapper sessionMapper,
             RuntimeConversationEventMapper eventMapper,
             RuntimeSessionMemoryProperties properties,
-            ObjectProvider<RuntimeToolResultArtifactService> toolResultArtifactServiceProvider,
-            ObjectProvider<RuntimeSessionRetentionStore> retentionStoreProvider,
-            ObjectProvider<RuntimeSessionStateEraser> stateEraserProvider) {
-        this(stateStore, sessionMapper, eventMapper, properties,
-                toolResultArtifactServiceProvider.getIfAvailable(),
-                retentionStoreProvider.getIfAvailable(),
-                stateEraserProvider.getIfAvailable());
-    }
-
-    /** Compatibility constructor for isolated tests and transient Runtime use. */
-    public RuntimeSessionMemoryService(
-            AgentStateStore stateStore,
-            RuntimeConversationSessionMapper sessionMapper,
-            RuntimeConversationEventMapper eventMapper,
-            RuntimeSessionMemoryProperties properties) {
-        this(stateStore, sessionMapper, eventMapper, properties,
-                (RuntimeToolResultArtifactService) null,
-                (RuntimeSessionRetentionStore) null,
-                (RuntimeSessionStateEraser) null);
-    }
-
-    RuntimeSessionMemoryService(
-            AgentStateStore stateStore,
-            RuntimeConversationSessionMapper sessionMapper,
-            RuntimeConversationEventMapper eventMapper,
-            RuntimeSessionMemoryProperties properties,
-            RuntimeToolResultArtifactService toolResultArtifactService,
             RuntimeSessionRetentionStore retentionStore,
             RuntimeSessionStateEraser stateEraser) {
         this.stateStore = stateStore;
         this.sessionMapper = sessionMapper;
         this.eventMapper = eventMapper;
         this.properties = properties;
-        this.toolResultArtifactService = toolResultArtifactService;
         this.retentionStore = retentionStore;
         this.stateEraser = stateEraser;
     }
@@ -92,13 +60,7 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
         return new RuntimeSessionMemoryService(
                 new InMemoryAgentStateStore(), null, null,
                 new RuntimeSessionMemoryProperties(
-                        false, "in-memory", "", "", "", false, 40, 65_535, 600));
-    }
-
-    public RuntimeSessionMemoryKey resolve(RuntimeAgentView agent,
-                                           String requestedSessionId,
-                                           WorkflowExecutionIdentity identity) {
-        return resolve(agent, requestedSessionId, identity, true, 0);
+                        false, "in-memory", "", "", "", false, 40, 65_535, 600), null, null);
     }
 
     /**
@@ -159,10 +121,6 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
                 userKey, sessionKey, identity.source().name(), Math.max(0, contextWindow), businessProject);
     }
 
-    public AgentStateStore stateStore() {
-        return stateStore;
-    }
-
     /**
      * AgentScope persists its own state before the Runtime turn ledger is finalized. Guard that
      * write with the exact database lease owner so a timed-out/zombie execution cannot recreate
@@ -177,15 +135,6 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
                     "persistent AgentScope state requires an active turn lease");
         }
         return new TurnFencedAgentStateStore(stateStore, key, turnLeaseOwner.trim());
-    }
-
-    @Transactional
-    public void prepare(RuntimeSessionMemoryKey key,
-                        RuntimeAgentView agent,
-                        Long agentConfigVersionId) {
-        if (key != null && key.persistent()) {
-            requireSession(key, agent, agentConfigVersionId);
-        }
     }
 
     @Transactional
@@ -373,25 +322,8 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
                 .orElseGet(List::of);
     }
 
-    @Transactional
-    public void recordTurn(RuntimeSessionMemoryKey key,
-                           RuntimeAgentView agent,
-                           Long agentConfigVersionId,
-                           String traceId,
-                           String turnId,
-                           String userMessage,
-                           String assistantReply,
-                           String outcomeCode,
-                           boolean success,
-                           boolean waiting,
-                           boolean agentStateContainsTurn) {
-        recordTurn(key, agent, agentConfigVersionId, traceId, turnId,
-                userMessage, assistantReply, outcomeCode, success, waiting,
-                agentStateContainsTurn, null);
-    }
-
     /**
-     * Production fencing overload. The turn owner acquired before execution must
+     * The turn owner acquired before execution must
      * still own the ACTIVE row before any event or AgentState write is committed.
      */
     @Transactional
@@ -410,23 +342,24 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
         if (key == null || !key.persistent()) {
             return;
         }
+        if (!StringUtils.hasText(turnLeaseOwner)) {
+            throw new IllegalArgumentException("persistent memory requires a turn lease owner");
+        }
         RuntimeConversationSessionEntity session = requireSession(key, agent, agentConfigVersionId);
-        if (StringUtils.hasText(turnLeaseOwner)) {
-            LocalDateTime fenceTime = LocalDateTime.now();
-            int fenced = sessionMapper.update(null,
-                    new LambdaUpdateWrapper<RuntimeConversationSessionEntity>()
-                            .eq(RuntimeConversationSessionEntity::getId, session.getId())
-                            .eq(RuntimeConversationSessionEntity::getStatus,
-                                    RuntimeSessionRetentionStore.ACTIVE)
-                            .eq(RuntimeConversationSessionEntity::getTurnLeaseOwner,
-                                    turnLeaseOwner.trim())
-                            .set(RuntimeConversationSessionEntity::getTurnLeaseExpiresAt,
-                                    fenceTime.plusSeconds(properties.turnLeaseSeconds()))
-                            .set(RuntimeConversationSessionEntity::getUpdatedAt, fenceTime));
-            if (fenced != 1) {
-                throw new RuntimeSessionBusyException(
-                        "turn lease was lost before session memory could be persisted");
-            }
+        LocalDateTime fenceTime = LocalDateTime.now();
+        int fenced = sessionMapper.update(null,
+                new LambdaUpdateWrapper<RuntimeConversationSessionEntity>()
+                        .eq(RuntimeConversationSessionEntity::getId, session.getId())
+                        .eq(RuntimeConversationSessionEntity::getStatus,
+                                RuntimeSessionRetentionStore.ACTIVE)
+                        .eq(RuntimeConversationSessionEntity::getTurnLeaseOwner,
+                                turnLeaseOwner.trim())
+                        .set(RuntimeConversationSessionEntity::getTurnLeaseExpiresAt,
+                                fenceTime.plusSeconds(properties.turnLeaseSeconds()))
+                        .set(RuntimeConversationSessionEntity::getUpdatedAt, fenceTime));
+        if (fenced != 1) {
+            throw new RuntimeSessionBusyException(
+                    "turn lease was lost before session memory could be persisted");
         }
         String durableTurnId = StringUtils.hasText(turnId)
                 ? turnId.trim()
@@ -452,21 +385,19 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
                 .set(RuntimeConversationSessionEntity::getEventCount, next - 1)
                 .set(RuntimeConversationSessionEntity::getLastTurnAt, now)
                 .set(RuntimeConversationSessionEntity::getUpdatedAt, now);
-        if (StringUtils.hasText(turnLeaseOwner)) {
-            sessionUpdate.eq(RuntimeConversationSessionEntity::getTurnLeaseOwner,
-                    turnLeaseOwner.trim());
-        }
+        sessionUpdate.eq(RuntimeConversationSessionEntity::getTurnLeaseOwner, turnLeaseOwner.trim());
         int updated = sessionMapper.update(null, sessionUpdate);
-        if (StringUtils.hasText(turnLeaseOwner) && updated != 1) {
+        if (updated != 1) {
             throw new RuntimeSessionBusyException(
                     "turn lease was lost while session memory was being persisted");
         }
         session.setEventCount(next - 1);
     }
 
-    @Transactional
+    // Commit the claim before erasing external state so a failed clear can be recovered.
+    @Override
     public void clear(String publicSessionId, WorkflowExecutionIdentity identity) {
-        if (!StringUtils.hasText(publicSessionId) || identity == null || !identity.canResolveUserAcl()) {
+        if (sessionMapper == null || !StringUtils.hasText(publicSessionId) || identity == null || !identity.canResolveUserAcl()) {
             return;
         }
         String tenantId = normalized(identity.tenantId(), DEFAULT_TENANT);
@@ -495,48 +426,24 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
                 throw RuntimeSessionRetentionException.notFound();
             }
         }
-        if (retentionStore != null && stateEraser != null) {
-            String owner = UUID.randomUUID().toString();
-            String actorHash = RuntimeSessionRetentionSupport.actorHash(identity.userId().trim());
-            LocalDateTime now = LocalDateTime.now();
-            retentionStore.claimClear(session, owner, actorHash, now);
-            try {
-                stateEraser.clearTransient(session);
-                retentionStore.completeClear(
-                        session, owner, "RUNTIME_USER", actorHash, LocalDateTime.now());
-            } catch (RuntimeException failure) {
-                try {
-                    retentionStore.recordFailure(
-                            session, "CLEAR_FAILED", "RUNTIME_USER", actorHash,
-                            null, failure, LocalDateTime.now());
-                } catch (RuntimeException auditFailure) {
-                    failure.addSuppressed(auditFailure);
-                }
-                throw failure;
-            }
-            return;
-        }
-        // Compatibility path for isolated unit tests that do not construct the
-        // production retention collaborators.
-        if (Boolean.TRUE.equals(session.getLegalHold())) {
-            throw RuntimeSessionRetentionException.legalHold();
-        }
-        String status = normalizedStatus(session.getStatus());
-        if (RuntimeSessionRetentionStore.CLEARING.equals(status)
-                || RuntimeSessionRetentionStore.PURGING.equals(status)) {
-            throw RuntimeSessionRetentionException.lifecycleBusy();
-        }
-        stateStore.delete(session.getStateUserKey(), session.getStateSessionKey());
-        if (toolResultArtifactService != null) {
-            toolResultArtifactService.scrubSession(
-                    session.getStateUserKey(), session.getStateSessionKey(), session.getAgentId());
-        }
+        String owner = UUID.randomUUID().toString();
+        String actorHash = RuntimeSessionRetentionSupport.actorHash(identity.userId().trim());
         LocalDateTime now = LocalDateTime.now();
-        sessionMapper.update(null, new LambdaUpdateWrapper<RuntimeConversationSessionEntity>()
-                .eq(RuntimeConversationSessionEntity::getId, session.getId())
-                .set(RuntimeConversationSessionEntity::getStatus, RuntimeSessionRetentionStore.CLEARED)
-                .set(RuntimeConversationSessionEntity::getClearedAt, now)
-                .set(RuntimeConversationSessionEntity::getUpdatedAt, now));
+        retentionStore.claimClear(session, owner, actorHash, now);
+        try {
+            stateEraser.clearTransient(session);
+            retentionStore.completeClear(
+                    session, owner, "RUNTIME_USER", actorHash, LocalDateTime.now());
+        } catch (RuntimeException failure) {
+            try {
+                retentionStore.recordFailure(
+                        session, "CLEAR_FAILED", "RUNTIME_USER", actorHash,
+                        null, failure, LocalDateTime.now());
+            } catch (RuntimeException auditFailure) {
+                failure.addSuppressed(auditFailure);
+            }
+            throw failure;
+        }
     }
 
     private RuntimeConversationSessionEntity requireSession(RuntimeSessionMemoryKey key,
@@ -729,7 +636,7 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
         if (context == null) {
             return false;
         }
-        int overflow = context.size() - contextWindow(key);
+        int overflow = windowStart(context, key);
         if (overflow <= 0) {
             return false;
         }
@@ -779,8 +686,15 @@ public class RuntimeSessionMemoryService implements RuntimeSessionClearPort {
         if (context == null || context.isEmpty()) {
             return List.of();
         }
+        return List.copyOf(context.subList(windowStart(context, key), context.size()));
+    }
+
+    private int windowStart(List<Msg> context, RuntimeSessionMemoryKey key) {
         int start = Math.max(0, context.size() - contextWindow(key));
-        return List.copyOf(context.subList(start, context.size()));
+        // A tool result without its corresponding assistant call is not a valid conversation prefix.
+        // Dropping a partial group must not expand the configured window.
+        while (start < context.size() && context.get(start).getRole() == MsgRole.TOOL) start++;
+        return start;
     }
 
     private String truncate(String value) {

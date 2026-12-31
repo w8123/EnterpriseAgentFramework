@@ -41,7 +41,7 @@ class ManagedExecutorAgentDelegationServiceTest {
     }
 
     @Test
-    void resolvesOnlyAnExplicitStrictPublishedVersionPolicyForATrustedInteractiveUser() {
+    void resolvesOnlyAnExplicitStrictActiveVersionPolicyForATrustedInteractiveUser() {
         var policy = service.resolvePolicy(config(validPolicy(false)), identity());
 
         assertThat(policy.enabled()).isTrue();
@@ -66,9 +66,37 @@ class ManagedExecutorAgentDelegationServiceTest {
                 .enabled()).isFalse();
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"PUBLISHED", "ARCHIVED"})
+    void inactiveVersionsCannotDelegateOrSimulateEvenWhenExplicitlyRequested(String status) {
+        var auto = service(true);
+        var snapshot = config(validPolicy(true)).toBuilder().status(status).build();
+        var input = Map.<String, Object>of("managedExecutorRequested", true);
+        var policy = auto.resolvePolicy(snapshot, identity());
+
+        assertThat(policy.enabled()).isFalse();
+        assertThat(auto.resolveEvaluationPolicy(snapshot, "QMS").enabled()).isFalse();
+        assertThat(auto.availableTools(policy, input)).isEmpty();
+        assertThatThrownBy(() -> auto.invoke(ManagedExecutorAgentDelegationService.START_TOOL,
+                policy, snapshot, identity(), input, Map.of("objective", "inspect the repository"), "trace-1"))
+                .isInstanceOf(ManagedExecutorAgentDelegationService.DelegationException.class)
+                .hasMessage("MANAGED_EXECUTOR_TOOL_NOT_ALLOWED");
+        verifyNoInteractions(executionService, artifactReadService);
+    }
+
+    @Test
+    void enabledDelegationCannotInferProviderFromTheAllowlist() {
+        String explicit = "\"executorProvider\":\"CODEX\",";
+        for (String replacement : java.util.List.of("", "\"executorProvider\":null,", "\"executorProvider\":\" \",")) {
+            var config = config(validPolicy(false).replace(explicit, replacement));
+            assertThat(service.resolvePolicy(config, identity()).enabled()).isFalse();
+            assertThat(service.resolveEvaluationPolicy(config, "QMS").enabled()).isFalse();
+        }
+    }
+
     @Test
     void openCodeRequiresAnExplicitProviderAllowlist() {
-        var config = config(validPolicy(false).replace("\"enabled\":true", "\"enabled\":true,\"executorProvider\":\"OPENCODE\""));
+        var config = config(validPolicy(false).replace("CODEX", "OPENCODE"));
         assertThat(service.resolvePolicy(config, identity()).enabled()).isFalse();
         var properties = new ManagedExecutorProperties(true, false, "QMS", "ANALYZE_READONLY", "CODEX,OPENCODE",
                 2, 14_400, 90, 65_535, 100, 262_144, 1_048_576);
@@ -144,7 +172,7 @@ class ManagedExecutorAgentDelegationServiceTest {
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void startReturnsImmediatelyAndUsesOnlyTrustedIdentityAndImmutablePolicyAuthority(boolean automatic) {
         var service = service(automatic);
-        RuntimeAgentConfigSnapshot config = config(validPolicy(automatic)).toBuilder().status("ACTIVE").build();
+        RuntimeAgentConfigSnapshot config = config(validPolicy(automatic));
         var policy = service.resolvePolicy(config, identity());
         AtomicReference<com.enterprise.ai.runtime.managed.ManagedExecutionViews.CreateRequest> captured =
                 new AtomicReference<>();
@@ -207,13 +235,12 @@ class ManagedExecutorAgentDelegationServiceTest {
     }
 
     @Test
-    void activeVersionCanDelegateButArchivedCannotAndObjectivesAreAlsoChecked() {
-        var live = config(validPolicy(true)).toBuilder().status("ACTIVE").build();
+    void activeVersionCanDelegateButReplayAndProductionMutationsAreDenied() {
+        var live = config(validPolicy(true));
         var auto = service(true);
         var policy = auto.resolvePolicy(live, identity());
         assertThat(policy.autoRouteEnabled()).isTrue();
         assertThat(auto.resolveEvaluationPolicy(live, "QMS").autoRouteEnabled()).isTrue();
-        assertThat(auto.resolvePolicy(live.toBuilder().status("ARCHIVED").build(), identity()).enabled()).isFalse();
         var input = Map.<String, Object>of("message", "检查仓库");
         var objective = Map.<String, Object>of("objective", "deploy to production");
         var replay = Map.<String, Object>of("entryType", "REPLAY", "managedExecutorRequested", true);
@@ -344,7 +371,7 @@ class ManagedExecutorAgentDelegationServiceTest {
                 enabled,
                 autoRouteEnabled,
                 "QMS",
-                "ANALYZE_READONLY,WORKSPACE_PATCH",
+                "ANALYZE_READONLY,WORKSPACE_PATCH", "CODEX",
                 10,
                 14_400,
                 90,
@@ -359,7 +386,7 @@ class ManagedExecutorAgentDelegationServiceTest {
     private RuntimeAgentConfigSnapshot config(String json) {
         RuntimeAgentConfigSnapshot config = RuntimeAgentConfigSnapshot.builder()
                 .id(42L)
-                .status("PUBLISHED")
+                .status("ACTIVE")
                 .configJson(json)
                 .build();
         return config;
@@ -372,6 +399,7 @@ class ManagedExecutorAgentDelegationServiceTest {
     private String validPolicy(boolean autoRouteEnabled) {
         return """
                 {"managedExecutor":{
+                  "executorProvider":"CODEX",
                   "enabled":true,
                   "autoRouteEnabled":%s,
                   "allowedTools":["managed_executor.start","managed_executor.status","managed_executor.read_result"],

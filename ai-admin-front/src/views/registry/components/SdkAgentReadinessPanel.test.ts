@@ -54,7 +54,7 @@ describe('SDK Agent readiness in the project workbench', () => {
     start(); await flushPromises()
     expect(view.text()).toContain('待完成的 Agent 登记')
     expect(view.text()).toContain('模型 catalog')
-    expect(view.text()).toContain('请平台管理员为本项目授权')
+    expect(view.text()).toContain('为该模型别名启用「代码定义的 Agent / Workflow」')
     item.currentModelStatus = 'AVAILABLE'
     await view.find('button').trigger('click'); await flushPromises()
     expect(view.text()).toContain('等待业务服务在成功心跳后重新登记')
@@ -159,5 +159,9 @@ describe('SDK Agent readiness in the project workbench', () => {
     const grantBtn = view.findAll('button').find((b) => b.text().includes('立即授权此模型别名'))!
     await grantBtn.trigger('click')
     expect(view.emitted('open-resource-grants')).toEqual([[{ modelAlias: 'catalog' }]])
+    grants(['platform:read', 'agent:read', 'workflow:read'])
+    await flushPromises()
+    expect(view.text()).toContain('模型 catalog')
+    expect(view.text()).not.toContain('立即授权此模型别名')
   })
 })

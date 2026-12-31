@@ -7,7 +7,7 @@ import java.time.LocalDateTime;
 
 /** Immutable execution data exported by its owning module. */
 @Value
-@Builder
+@Builder(toBuilder = true)
 public class RuntimeWorkflowPublishedVersionView {
     Long id;
     String workflowId;
@@ -16,6 +16,20 @@ public class RuntimeWorkflowPublishedVersionView {
     String graphSpecSnapshotJson;
     String status;
     LocalDateTime publishedAt;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.Getter(lombok.AccessLevel.NONE)
+    @lombok.EqualsAndHashCode.Exclude
+    RuntimeWorkflowPersonalRisk personalRisk;
+
+    public boolean businessMounted() {
+        return personalRisk == null ? RuntimeBusinessWorkflowPolicy.mounted(graphSpecSnapshotJson) : personalRisk.mounted();
+    }
+
+    public boolean localReadOnly() {
+        if (personalRisk != null) return personalRisk.readOnly();
+        return (!businessMounted() || "ACTIVE".equals(status)) && RuntimeBusinessWorkflowPolicy.readOnly(graphSpecSnapshotJson);
+    }
 
     public static RuntimeWorkflowPublishedVersionView fromEntity(RuntimeWorkflowVersionEntity entity) {
         if (entity == null) return null;

@@ -66,7 +66,8 @@ export interface ExternalIdentityCommand {
   deptId?: string
   deptName?: string
   status?: string
-  roles: string[]
+  /** 同一身份省略时保留原绑定，显式空数组撤销全部。换绑必须指定新身份的角色。 */
+  roles?: string[]
 }
 
 export function listBusinessUsers(params: {

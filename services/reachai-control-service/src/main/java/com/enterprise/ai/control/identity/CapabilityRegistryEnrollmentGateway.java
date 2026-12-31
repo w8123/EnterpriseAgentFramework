@@ -77,11 +77,13 @@ public class CapabilityRegistryEnrollmentGateway {
             String token = text(root, "enrollmentToken");
             String normalizedProjectCode = text(root, "projectCode");
             String expiresAt = text(root, "expiresAt");
-            if (!StringUtils.hasText(token) || !StringUtils.hasText(normalizedProjectCode)
+            JsonNode ttl = root.path("ttlHours");
+            if (!ttl.isIntegralNumber() || !ttl.canConvertToInt() || ttl.intValue() <= 0
+                    || !StringUtils.hasText(token) || !StringUtils.hasText(normalizedProjectCode)
                     || !StringUtils.hasText(expiresAt)) {
                 throw new IllegalStateException("Capability service returned an invalid Enrollment Token response");
             }
-            return new IssuedEnrollment(token, normalizedProjectCode, expiresAt, root.path("ttlHours").asInt(72));
+            return new IssuedEnrollment(token, normalizedProjectCode, expiresAt, ttl.intValue());
         } catch (HttpClientErrorException.BadRequest invalid) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目编码或 SDK 接入配置无效", invalid);
         } catch (HttpClientErrorException.Conflict conflict) {

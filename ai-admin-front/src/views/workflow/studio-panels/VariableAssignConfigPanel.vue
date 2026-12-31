@@ -1,15 +1,23 @@
 <template>
   <div class="node-specific-panel">
-    <ConfigSection title="赋值规则" description="设置目标变量与取值来源">
+    <LiquidGlassNotice
+      v-if="sourceError"
+      :title="sourceError"
+      type="error"
+      class="panel-alert"
+      data-testid="variable-assign-config-error"
+      source="backdrop"
+    />
+    <ConfigSection v-else title="赋值规则" description="设置目标变量与取值来源">
       <LiquidGlassNotice
-        title="下游使用 var.变量名 引用单次运行变量；写入 conversation.变量名 可在多轮对话间自动持久化。所有赋值计算成功后一起写入。"
+        title="var.变量名 用于本次运行，conversation.变量名 可跨轮次使用。简单赋值读取节点开始时的值。有序操作逐项读取上一步结果，全部成功后一起写入。"
         type="info"
         class="panel-alert"
         source="backdrop"
       />
       <LiquidGlassNotice
-        v-if="jsonError"
-        :title="jsonError"
+        v-if="editError"
+        :title="editError"
         type="error"
         class="panel-alert"
         data-testid="variable-assign-json-error"
@@ -92,6 +100,7 @@
 import ConfigSection from './ConfigSection.vue'
 import { computed, ref, watch } from 'vue'
 import type { CanvasNodeData, StudioVariableOption, VariableAssignOperator } from '@/types/studio'
+import { variableAssignmentFields } from '@/utils/studio/fromGraphNode'
 import {
   buildAssignmentsFromRows,
   VARIABLE_ASSIGN_OPERATORS,
@@ -111,7 +120,8 @@ const emit = defineEmits<{
 }>()
 
 const rows = ref<VariableAssignRow[]>([])
-const jsonError = ref('')
+const sourceError = ref('')
+const editError = ref('')
 
 const normalizedVariableOptions = computed(() => {
   const options = props.variableOptions || []
@@ -142,15 +152,28 @@ function toRow(target: string, value: unknown, operator: VariableAssignOperator 
 }
 
 watch(
-  () => [props.data.assignments, props.data.variableOperations] as const,
-  ([assignments, operations]) => {
-    const next = operations && operations.length
-      ? operations.map((op) => toRow(op.target, op.value ?? null, op.operator || 'set'))
-      : Object.entries(assignments || {}).map(([target, value]) => toRow(target, value, 'set'))
-    if (JSON.stringify(next) !== JSON.stringify(rows.value)) {
-      rows.value = next.length ? next : [toRow('var_field_1', 'input', 'set')]
-      sync()
+  () => [props.nodeId, props.data.assignments, props.data.variableOperations] as const,
+  ([nodeId, assignments, operations]) => {
+    sourceError.value = ''
+    editError.value = ''
+    if (assignments === undefined && operations === undefined) {
+      rows.value = []
+      emit('validation-change', { nodeId, valid: false, message: '至少配置一条赋值。' })
+      return
     }
+    try {
+      // Validate the entire source before allowing edits. Never mutate a node just by opening it.
+      const fields = variableAssignmentFields({ assignments, operations })
+      rows.value = fields.operations
+        ? fields.operations.map(op => toRow(op.target, op.value ?? null, op.operator))
+        : Object.entries(fields.assignments).map(([target, value]) => toRow(target, value))
+    } catch (error) {
+      rows.value = []
+      sourceError.value = error instanceof Error ? error.message : '赋值配置无效。'
+      emit('validation-change', { nodeId, valid: false, message: sourceError.value })
+      return
+    }
+    emit('validation-change', { nodeId, valid: true })
   },
   { immediate: true, deep: true },
 )
@@ -172,22 +195,35 @@ function onOperatorChange(item: VariableAssignRow) {
 }
 
 function sync() {
-  const built = buildAssignmentsFromRows(rows.value)
-  if (!built.ok) {
-    jsonError.value = `第 ${built.index + 1} 项：${built.error}`
-    emit('validation-change', {
-      nodeId: props.nodeId,
-      valid: false,
-      message: jsonError.value,
-    })
+  if (sourceError.value) return
+  if (!rows.value.length) {
+    editError.value = ''
+    emit('validation-change', { nodeId: props.nodeId, valid: false, message: '至少配置一条赋值。' })
     return
   }
-  jsonError.value = ''
-  props.data.assignments = built.assignments as CanvasNodeData['assignments']
-  if (built.operations?.length) {
+  // Editing a sequence of set operations must retain its sequential reads.
+  const operations = props.data.variableOperations
+  const orderedSets = operations && operations.length > 0 && operations.every(op => op.operator === 'set')
+  const built = buildAssignmentsFromRows(rows.value, orderedSets)
+  if (!built.ok) {
+    editError.value = `第 ${built.index + 1} 项：${built.error}`
+    emit('validation-change', { nodeId: props.nodeId, valid: false, message: editError.value })
+    return
+  }
+  try {
+    variableAssignmentFields(built)
+  } catch (error) {
+    editError.value = error instanceof Error ? error.message : '赋值配置无效。'
+    emit('validation-change', { nodeId: props.nodeId, valid: false, message: editError.value })
+    return
+  }
+  editError.value = ''
+  if (built.operations) {
+    delete props.data.assignments
     props.data.variableOperations = built.operations
   } else {
     delete props.data.variableOperations
+    props.data.assignments = built.assignments
   }
   emit('validation-change', { nodeId: props.nodeId, valid: true })
 }

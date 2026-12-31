@@ -212,10 +212,10 @@ function validateService(service) {
   }
 
   const cycles = cyclicEdges(observedEdges)
-  const allowedCycleEdges = new Set(service.allowedCycleEdges || [...allowedPairs].flatMap(pair => {
-    const [from, to] = pair.split('|')
-    return [edge(from, to), edge(to, from)]
-  }))
+  if (!Array.isArray(service.allowedCycleEdges)) {
+    fail(`[missing explicit allowedCycleEdges] ${serviceName}`)
+  }
+  const allowedCycleEdges = new Set(Array.isArray(service.allowedCycleEdges) ? service.allowedCycleEdges : [])
   for (const dependency of cycles.edges) {
     if (!allowedCycleEdges.has(dependency)) fail(`[new cyclic module dependency] ${serviceName}: ${dependency}`)
   }

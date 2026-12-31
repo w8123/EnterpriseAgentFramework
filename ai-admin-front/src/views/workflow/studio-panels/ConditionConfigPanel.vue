@@ -64,6 +64,7 @@
 </template>
 
 <script setup lang="ts">
+import { defaultConditionConfig } from '@/utils/studio/defaults'
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableSelect from './StudioVariableSelect.vue'
 import { computed } from 'vue'
@@ -78,25 +79,12 @@ const props = defineProps<{
   variableOptions?: Array<string | StudioVariableOption>
 }>()
 
-const DEFAULT_CONFIG: ConditionNodeConfig = {
-  groups: [{ id: 'matched', logic: 'AND', conditions: [{ left: 'lastOutput', operator: 'not_empty' }] }],
-  defaultRoute: 'else',
-}
-
-const config = computed<ConditionNodeConfig>(() => props.data.conditionConfig || DEFAULT_CONFIG)
+const config = computed<ConditionNodeConfig>(() => props.data.conditionConfig ?? defaultConditionConfig())
 
 function ensureConfig(): ConditionNodeConfig {
-  if (!props.data.conditionConfig) {
-    props.data.conditionConfig = {
-      groups: DEFAULT_CONFIG.groups.map((g) => ({
-        ...g,
-        conditions: g.conditions.map((c) => ({ ...c })),
-      })),
-      defaultRoute: DEFAULT_CONFIG.defaultRoute,
-    }
-  }
-  return props.data.conditionConfig
+  return props.data.conditionConfig ??= defaultConditionConfig()
 }
+
 
 function write(patch: Partial<ConditionNodeConfig>) {
   Object.assign(ensureConfig(), patch)

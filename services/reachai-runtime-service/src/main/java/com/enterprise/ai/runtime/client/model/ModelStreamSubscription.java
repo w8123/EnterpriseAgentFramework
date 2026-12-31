@@ -31,11 +31,6 @@ public final class ModelStreamSubscription {
         }
     }
 
-    /** 替换主资源（例如从 Future 切换到 InputStream），旧资源若尚未取消则保留一并关闭。 */
-    public void replace(AutoCloseable closeable) {
-        attach(closeable);
-    }
-
     public boolean isCancelled() {
         return cancelled.get();
     }

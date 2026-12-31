@@ -86,7 +86,7 @@ describe('Office file message binding', () => {
       tokenProvider: () => 'token', getOfficeFileIds: () => selection,
       fetchImpl: async (_url, init) => {
         payloads.push(JSON.parse(String(init?.body)))
-        return preferStream ? new Response('event: turn.completed\ndata: {}\n\n', {
+        return preferStream ? new Response('event: message.completed\ndata: {"answer":"done"}\n\n', {
           headers: { 'content-type': 'text/event-stream' },
         }) : jsonResponse({ answer: 'ok' })
       },
@@ -95,11 +95,12 @@ describe('Office file message binding', () => {
       selection = ids
       const events = []
       for await (const event of transport.startTurn({ message: 'report' })) events.push(event)
-      expect(events.length).toBeGreaterThan(0)
+      expect(events[events.length - 1]?.type).toBe('turn.completed')
     }
     expect(payloads[0]).not.toHaveProperty('officeFileIds')
-    expect(payloads[1]).toEqual({ message: 'report', officeFileIds: [] })
-    expect(payloads[2]).toEqual({ message: 'report', officeFileIds: ['file-1'] })
+    const a2uiCapabilities = { catalogs: ['https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json', 'urn:reachai:typed-input:1'] }
+    expect(payloads[1]).toEqual({ message: 'report', officeFileIds: [], a2uiVersion: '1.0', a2uiCapabilities })
+    expect(payloads[2]).toEqual({ message: 'report', officeFileIds: ['file-1'], a2uiVersion: '1.0', a2uiCapabilities })
   })
 })
 
@@ -167,9 +168,9 @@ describe('EmbedOfficeFiles sharing, inbox, and scheduled reports', () => {
     expect(wrapper.text()).not.toContain('stale.csv')
     state.reports = [makeArtifact('report-2', 'daily.xlsx')]
     const countBeforeRefresh = calls.length
-    if (findButton(wrapper, '刷新')) await clickButton(wrapper, '刷新')
-    if (calls.length === countBeforeRefresh) await wrapper.setProps({ refresh: 1 })
+    await wrapper.setProps({ refresh: 1 })
     await flushPromises()
+    expect(calls.length).toBeGreaterThan(countBeforeRefresh)
     expect(wrapper.text()).toContain('daily.xlsx')
     await clickButton(wrapper, labels.receive)
     expect(wrapper.get('[role="status"]').text()).toContain('已接收')

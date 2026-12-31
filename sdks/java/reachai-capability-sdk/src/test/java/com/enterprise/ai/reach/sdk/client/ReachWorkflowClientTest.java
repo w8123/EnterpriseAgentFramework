@@ -103,6 +103,31 @@ class ReachWorkflowClientTest {
     }
 
     @Test
+    void reconnectReturnsOriginalExecutionAndAwaitsWorkerCancellation() {
+        final java.util.concurrent.atomic.AtomicInteger polls = new java.util.concurrent.atomic.AtomicInteger();
+        ReachWorkflowClient client = new ReachWorkflowClient(
+                () -> config,
+                (method, url, headers, body) -> {
+                    assertTrue(url.endsWith("/executions/wfe_existing"));
+                    String status = polls.incrementAndGet() == 1 ? "CANCELLING" : "CANCELLED";
+                    return "{\"code\":200,\"data\":{\"executionId\":\"wfe_existing\",\"status\":\"" + status + "\"}}";
+                },
+                (url, headers, body, consumer) -> consumer.onEvent("execution.snapshot",
+                        "{\"executionId\":\"wfe_existing\",\"status\":\"RUNNING\"}"));
+        AtomicReference<ReachWorkflowClient.WorkflowExecutionResult> snapshot = new AtomicReference<>();
+        client.stream("chat-flow", Collections.emptyMap(), ReachWorkflowClient.RunOptions.defaults().idempotencyKey("key"),
+                new ReachWorkflowClient.StreamListener() {
+                    @Override
+                    public void onSnapshot(ReachWorkflowClient.WorkflowExecutionResult result) {
+                        snapshot.set(result);
+                    }
+                });
+        assertEquals("RUNNING", snapshot.get().getStatus());
+        assertEquals("CANCELLED", client.awaitCompletion(snapshot.get().getExecutionId(), 50L, 5000L).getStatus());
+        assertEquals(2, polls.get());
+    }
+
+    @Test
     void supportsIdempotencyBusinessKeyAwaitCompletionAndOrderedBatchExecution() {
         final java.util.concurrent.atomic.AtomicInteger polls = new java.util.concurrent.atomic.AtomicInteger();
         final java.util.List<String> payloads = Collections.synchronizedList(new ArrayList<String>());
@@ -248,6 +273,13 @@ class ReachWorkflowClientTest {
                         return "{\"code\":200,\"data\":{\"executionId\":\"e2\",\"traceId\":\"t2\",\"status\":\"WAITING_INPUT\","
                                 + "\"success\":true,\"waiting\":true,\"interactionId\":\"int-9\"}}";
                     }
+                    if (current == 2) {
+                        return "{\"code\":200,\"data\":{\"executionId\":\"ep\",\"status\":\"WAITING_INPUT\","
+                                + "\"success\":true,\"waiting\":true,\"code\":\"WORKFLOW_BREAKPOINT_PAUSED\"}}";
+                    }
+                    if (current == 3) {
+                        return "{\"code\":200,\"data\":{\"executionId\":\"ex\",\"status\":\"WAITING_INPUT\",\"waiting\":true}}";
+                    }
                     return "{\"code\":200,\"data\":{\"executionId\":\"e3\",\"traceId\":\"t3\",\"status\":\"FAILED\","
                             + "\"success\":false,\"waiting\":false,\"code\":\"CAPABILITY_BUSINESS_REFUSED\","
                             + "\"errorMessage\":\"无法查询该单据，请核对单号。\"}}";
@@ -261,7 +293,15 @@ class ReachWorkflowClientTest {
 
         com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult<ApprovalDto> pending = client.runTyped(wf, "TK-2", opts);
         assertTrue(pending.isPending());
-        assertEquals("int-9", pending.getApprovalId());
+        assertEquals("int-9", pending.getInteractionId());
+        assertEquals("INTERACTION", pending.getWaitingKind().name());
+        assertEquals(null, pending.getApprovalId());
+        com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult<ApprovalDto> paused = client.runTyped(wf, "TK-2", opts);
+        assertTrue(paused.isPending());
+        assertEquals("BREAKPOINT", paused.getWaitingKind().name());
+        assertEquals("ep", paused.getRunId());
+        assertEquals(null, paused.getApprovalId());
+        assertEquals("WORKFLOW_WAITING_ID_MISSING", client.runTyped(wf, "TK-2", opts).getErrorCode());
 
         com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult<ApprovalDto> refused = client.runTyped(wf, "TK-3", opts);
         assertTrue(!refused.isSuccess());

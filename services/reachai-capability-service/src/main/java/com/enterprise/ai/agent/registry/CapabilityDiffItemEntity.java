@@ -44,12 +44,11 @@ public class CapabilityDiffItemEntity {
     private String intakeMode;
 
     /**
-     * 执行评审前的能力目录状态。仅保存可被 SDK apply 改写的扫描目录与运行时调用投影字段，
-     * 用于把回滚落实到真实执行资产，而不是只回写 review_status。
+     * 评审前的扫描目录、调用投影和方法源资产状态，供漂移检查和回滚使用。
      */
     private String beforeStateJson;
 
-    /** PENDING / APPLIED / IGNORED / ROLLED_BACK。 */
+    /** 评审状态，包括自动接纳、诊断、取代、未变化和回滚。 */
     private String reviewStatus;
 
     private String reviewNote;

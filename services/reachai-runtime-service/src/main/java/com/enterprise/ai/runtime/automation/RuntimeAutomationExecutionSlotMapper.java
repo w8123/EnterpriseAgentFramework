@@ -79,6 +79,7 @@ public interface RuntimeAutomationExecutionSlotMapper {
             SET leased_until = #{leasedUntil}, updated_at = UTC_TIMESTAMP(6)
             WHERE automation_id = #{automationId} AND slot_no = #{slotNo}
               AND occurrence_id = #{occurrenceId} AND lease_token = #{leaseToken}
+              AND leased_until >= UTC_TIMESTAMP(6)
             """)
     int renew(@Param("automationId") Long automationId,
               @Param("slotNo") int slotNo,

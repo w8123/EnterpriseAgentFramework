@@ -26,7 +26,6 @@ import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Public Control ingress for signed IM approval card callbacks (Feishu / DingTalk / WeCom / Standard):
@@ -44,16 +43,6 @@ public class ControlWorkflowApprovalWebhookController {
     private static final String PRINCIPAL_PREFIX = "wf-approval:";
     private static final int MAX_BODY_BYTES = 65_536;
     private static final int MAX_FORWARDED_HEADERS = 40;
-    private static final Set<String> EXPLICIT_FORWARD_HEADERS = Set.of(
-            "content-type",
-            "x-reachai-timestamp",
-            "x-reachai-signature",
-            "x-reachai-webhook-timestamp",
-            "x-reachai-webhook-signature",
-            "x-lark-request-timestamp",
-            "x-lark-signature",
-            "x-dingtalk-timestamp",
-            "x-dingtalk-signature");
 
     private final InternalServiceAuthSigner signer;
     private final RuntimeProxyClient runtime;
@@ -144,7 +133,7 @@ public class ControlWorkflowApprovalWebhookController {
             if (lower.startsWith("x-reachai-internal-") || HttpHeaders.COOKIE.equalsIgnoreCase(lower)) {
                 continue;
             }
-            if (EXPLICIT_FORWARD_HEADERS.contains(lower) || lower.startsWith("x-")) {
+            if (HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(lower) || lower.startsWith("x-")) {
                 String value = request.getHeader(name);
                 if (value != null && value.length() <= 2048) {
                     headers.put(lower, value);

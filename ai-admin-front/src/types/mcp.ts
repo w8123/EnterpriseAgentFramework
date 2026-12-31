@@ -1,9 +1,9 @@
 /** MCP 开放领域类型，与 Control 服务 /api/mcp 契约一一对应。 */
 
 export type McpPublicationState = 'DRAFT' | 'VALIDATING' | 'READY' | 'PUBLISHED' | 'SUSPENDED' | 'ARCHIVED'
-export type McpItemKind = 'CAPABILITY' | 'WORKFLOW'
+export type McpItemKind = 'CAPABILITY' | 'HTTP_API' | 'WORKFLOW'
 export type McpClientState = 'ACTIVE' | 'ROTATED' | 'REVOKED' | 'EXPIRED'
-export type McpCallDirection = 'OUTBOUND' | 'INBOUND'
+export type McpCallDirection = 'OUTBOUND'
 export type McpRiskLevel = 'READ' | 'WRITE' | 'PAGE_ACTION' | 'IRREVERSIBLE' | 'UNKNOWN'
 
 /** 对外发布聚合根。 */
@@ -17,7 +17,7 @@ export interface McpPublication {
   updatedAt: string | null
 }
 
-/** 发布条目：草稿态组成单元，引用 Capability 或已发布 Workflow。 */
+/** 发布条目：草稿态组成单元，引用业务方法、已接纳 HTTP API 或已发布 Workflow。 */
 export interface McpPublicationItem {
   id: number
   publicationId: number
@@ -109,7 +109,7 @@ export interface McpPrecheckReport {
   tools: McpToolProjectionView[]
 }
 
-/** 双向调用流水条目（列表返回已脱敏，正文仅详情接口返回）。 */
+/** MCP 对外调用流水条目（列表返回已脱敏，正文仅详情接口返回）。 */
 export interface McpCallLogEntry {
   id: number | null
   direction: McpCallDirection
@@ -174,6 +174,19 @@ export interface McpPublicationItemAddRequest {
   riskLevelOverride?: Exclude<McpRiskLevel, 'UNKNOWN'> | null
 }
 
+/** 批量添加发布条目请求体。 */
+export interface McpPublicationItemBatchAddRequest {
+  items: McpPublicationItemAddRequest[]
+  skipExisting?: boolean
+}
+
+/** 批量添加发布条目响应体。 */
+export interface McpPublicationItemBatchAddResult {
+  addedCount: number
+  skippedCount: number
+  items: McpPublicationItem[]
+}
+
 /** 创建凭证请求体。 */
 export interface McpClientCreateRequest {
   name: string
@@ -203,21 +216,7 @@ export interface McpEmployeeAccessView {
   enabled: boolean
   /** 写操作（非只读能力）先审批，通过后才以员工身份执行。 */
   writeApprovalRequired: boolean
-  /** 当前发布版本里的能力数，以及其中对员工和助手不可见的数量（旧版本发布缺少风险标记）。 */
-  toolCount?: number
-  hiddenToolCount?: number
-}
-
-export interface McpProjectEmployeeAccessView {
-  found: boolean
-  publicationId: number | null
-  publicationName: string | null
-  publicationState: string | null
-  projectId: number | null
-  projectCode: string | null
-  displayName: string | null
-  enabled: boolean
-  writeApprovalRequired: boolean
+  /** 当前发布版本里的能力数，以及其中对员工和助手不可见的数量。 */
   toolCount: number
   hiddenToolCount: number
 }
@@ -254,6 +253,7 @@ export type McpWriteApprovalState = 'PENDING' | 'EXECUTING' | 'SUCCEEDED' | 'FAI
 /** 员工 AI 工具发起的一次写操作，等待或已经过审批。 */
 export interface McpWriteApproval {
   id: number
+  ownRequest?: boolean
   state: McpWriteApprovalState | string
   tenantId: string
   connectionId: number

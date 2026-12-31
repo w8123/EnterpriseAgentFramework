@@ -185,7 +185,11 @@ class SupervisorSandboxExecutionTest {
         adminProps.setOfficeStorage("local");
         adminProps.setWorkspaceRoot(tempDir.resolve("office-store").toString());
         Map<String, ConfiguredWorker> workers = new LinkedHashMap<>();
-        workers.put("office", new ConfiguredWorker(officeUrl, OFFICE_SECRET, "python,node"));
+        var officeWorker = new ConfiguredWorker();
+        officeWorker.setUrl(officeUrl);
+        officeWorker.setSharedSecret(OFFICE_SECRET);
+        officeWorker.setAllowedRuntimes("python,node");
+        workers.put("office", officeWorker);
         adminProps.setWorkers(workers);
 
         SkillSandboxExecutor primaryExecutor = new SidecarHttpSkillSandboxExecutor(baseProps, objectMapper);
@@ -194,10 +198,9 @@ class SupervisorSandboxExecutionTest {
         taskCoordinator = new SandboxTaskCoordinator(configStore, workerRegistry);
         consumerService = new SandboxConsumerService(taskCoordinator);
         adminService = new RuntimeSandboxAdminService(baseProps, adminProps, configStore, workerRegistry, taskCoordinator);
-        officeStore = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office-store").toString());
+        officeStore = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office-store").toString(), "local", java.util.Optional.empty());
 
-        toolbox = new SupervisorSkillScriptToolbox(primaryExecutor, baseProps, objectMapper, taskCoordinator);
-        toolbox.setSandboxConsumerService(consumerService);
+        toolbox = new SupervisorSkillScriptToolbox(objectMapper, taskCoordinator, consumerService);
         toolbox.setWorkspaceStore(officeStore);
     }
 
@@ -214,8 +217,8 @@ class SupervisorSandboxExecutionTest {
         nextOutputFileName.set("季度汇总.csv");
 
         WorkflowExecutionIdentity employee = WorkflowExecutionIdentity.fromEmbedSession(
-                "acme", 7L, "qmssmp", "alice");
-        var scope = new OfficeWorkspaceStore.Scope("acme", "alice", "qmssmp", "team-assistant", "chat-01", 3L);
+                "acme", 7L, "demoqa", "alice");
+        var scope = new OfficeWorkspaceStore.Scope("acme", "alice", "demoqa", "team-assistant", "chat-01", 3L);
         String uploadedId = officeStore.upload(scope, "销售明细.csv",
                 Base64.getEncoder().encodeToString("部门,金额\n研发,1200\n".getBytes(StandardCharsets.UTF_8))).id();
 
@@ -268,7 +271,8 @@ class SupervisorSandboxExecutionTest {
         SupervisorRuntimeAdapter.SupervisorResult result = adapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
                         agent(), configWithJson(configJson), List.of(), input,
-                        null, null, null, employee, List.of(), null, List.of(), List.of()));
+                        null, null, null, employee, List.of(), null, List.of(), List.of(),
+                null, null, null, null));
 
         assertTrue(result.success(), result.answer());
         assertEquals("已完成销售明细分析并生成季度汇总报表。", result.answer());
@@ -329,8 +333,8 @@ class SupervisorSandboxExecutionTest {
     }
 
     @Test
-    void masterSwitchDisabledBlocksBothSkillsAndCodeWhileLegacyPreservesReviewedSkillWithoutDynamicCode() throws Exception {
-        WorkflowExecutionIdentity caller = WorkflowExecutionIdentity.fromEmbedSession("acme", 7L, "qmssmp", "alice");
+    void onlyExplicitlyEnabledSandboxExposesReviewedSkillsWithoutGrantingDynamicCode() throws Exception {
+        WorkflowExecutionIdentity caller = WorkflowExecutionIdentity.fromEmbedSession("acme", 7L, "demoqa", "alice");
 
         // 1. Master switch disabled (sandbox.enabled = false): neither Skill scripts nor dynamic code open or run
         SupervisorSandboxConfig disabledCfg = SupervisorSandboxConfig.parse(objectMapper, objectMapper.writeValueAsString(
@@ -372,16 +376,18 @@ class SupervisorSandboxExecutionTest {
                 "skill", "company/sales-skill",
                 "scriptPath", "scripts/analyze.py"));
         assertTrue(SupervisorPromptSupport.isSuccessfulToolResult(okReviewedSkill));
+        assertEquals("scripts/analyze.py", lastSkillPayload.get().path("scriptPath").asText());
+        assertEquals("python", lastSkillPayload.get().path("runtime").asText());
         assertEquals(1, defaultSkillExecCount.get());
     }
 
     @Test
     void skillUsesSandboxConsumerVerifyForExplicitEnvironmentAndRequiredContractComponents() throws Exception {
-        Overview saved = adminService.saveEnvironment("1", objectMapper.valueToTree(Map.of(
+        Overview saved = adminService.saveEnvironment("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", 1,
                 "environment", Map.of(
                         "id", "",
-                        "name", "办公数据分析环境",
+                        "version", 1, "name", "办公数据分析环境",
                         "worker", "office",
                         "max", 2,
                         "timeout", 20,
@@ -393,7 +399,7 @@ class SupervisorSandboxExecutionTest {
                 .filter(e -> "office".equals(e.worker()))
                 .findFirst().orElseThrow().id();
 
-        WorkflowExecutionIdentity caller = WorkflowExecutionIdentity.fromEmbedSession("acme", 7L, "qmssmp", "alice");
+        WorkflowExecutionIdentity caller = WorkflowExecutionIdentity.fromEmbedSession("acme", 7L, "demoqa", "alice");
 
         // 1. Auto environment (""): SandboxConsumerService.verify matches shared "office" env satisfying required=["pandas"]
         SupervisorSandboxConfig autoCfg = SupervisorSandboxConfig.parse(objectMapper, objectMapper.writeValueAsString(
@@ -449,8 +455,8 @@ class SupervisorSandboxExecutionTest {
 
     @Test
     void enforcesReadWriteAndReuseFilePermissionsAcrossTurnsOnSharedOfficeWorkspace() throws Exception {
-        WorkflowExecutionIdentity caller = WorkflowExecutionIdentity.fromEmbedSession("acme", 7L, "qmssmp", "alice");
-        var scope = new OfficeWorkspaceStore.Scope("acme", "alice", "qmssmp", "team-assistant", "chat-files", 1L);
+        WorkflowExecutionIdentity caller = WorkflowExecutionIdentity.fromEmbedSession("acme", 7L, "demoqa", "alice");
+        var scope = new OfficeWorkspaceStore.Scope("acme", "alice", "demoqa", "team-assistant", "chat-files", 1L);
         String uploadedId = officeStore.upload(scope, "原始订单.csv",
                 Base64.getEncoder().encodeToString("id,total\n1,100\n".getBytes(StandardCharsets.UTF_8))).id();
 
@@ -527,11 +533,11 @@ class SupervisorSandboxExecutionTest {
     @Test
     void sharesSingleTurnCallQuotaBetweenSkillScriptsAndDynamicCodeAndPropagatesCancellation() throws Exception {
         produceWorkspaceOutput.set(false);
-        adminService.updatePolicy("1", objectMapper.valueToTree(Map.of(
+        adminService.updatePolicy("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", 1,
                 "policy", Map.of("limit", 2, "queue", true, "wait", 5, "calls", 2))));
 
-        WorkflowExecutionIdentity caller = WorkflowExecutionIdentity.fromEmbedSession("acme", 7L, "qmssmp", "alice");
+        WorkflowExecutionIdentity caller = WorkflowExecutionIdentity.fromEmbedSession("acme", 7L, "demoqa", "alice");
         SupervisorSandboxConfig bothCfg = sandboxCfg(true, "", true, true, true, true, true);
         var sharedSession = toolbox.open(preparedSkills, bothCfg, "agent/team-assistant", false, caller, noopHost());
         assertNotNull(sharedSession);
@@ -539,6 +545,13 @@ class SupervisorSandboxExecutionTest {
                 sharedSession.tools().stream().map(AgentTool::getName).toList());
 
         // Call 1: Skill script consumes 1 of 2 shared calls
+        for (String invalid : List.of("js", "py", "node", "nodejs")) {
+            assertEquals(ToolResultState.ERROR,
+                    sharedSession.invokeCode(Map.of("language", invalid, "code", "1")).getState());
+        }
+        assertEquals(ToolResultState.ERROR,
+                sharedSession.invokeCode(Map.of("runtime", "python", "code", "1")).getState());
+        assertEquals(0, defaultCodeExecCount.get());
         ToolResultBlock call1 = sharedSession.invoke(Map.of(
                 "skill", "company/sales-skill",
                 "scriptPath", "scripts/analyze.py"));
@@ -569,7 +582,7 @@ class SupervisorSandboxExecutionTest {
         RuntimeAgentExecutionCancellation cancellation = new RuntimeAgentExecutionCancellation();
         onCodeExecuteHook.set(cancellation::cancel);
 
-        var scope = new OfficeWorkspaceStore.Scope("acme", "alice", "qmssmp", "team-assistant", "chat-cancel", 1L);
+        var scope = new OfficeWorkspaceStore.Scope("acme", "alice", "demoqa", "team-assistant", "chat-cancel", 1L);
         String cancelConfigJson = objectMapper.writeValueAsString(Map.of(
                 "sandbox", Map.of(
                         "enabled", true, "environmentId", "",
@@ -593,7 +606,8 @@ class SupervisorSandboxExecutionTest {
         SupervisorRuntimeAdapter.SupervisorResult cancelledResult = adapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
                         agent(), configWithJson(cancelConfigJson), List.of(), cancelInput,
-                        null, null, cancellation, caller, List.of(), null, List.of(), List.of()));
+                        null, null, cancellation, caller, List.of(), null, List.of(), List.of(),
+                null, null, null, null));
         assertFalse(cancelledResult.success());
         assertEquals("SUPERVISOR_CANCELLED", cancelledResult.code());
         assertTrue(officeStore.list(scope).isEmpty(), "Cancelled turn must not publish Office artifacts");
@@ -633,7 +647,9 @@ class SupervisorSandboxExecutionTest {
                 traceService,
                 objectMapper,
                 null,
-                skillRepoFactory);
+                skillRepoFactory,
+            new SupervisorMiddlewarePipeline(objectMapper, null),
+            new SupervisorWorkspaceToolbox(objectMapper));
         adapter.setBusinessMethodRiskGuard(mock(SupervisorBusinessMethodRiskGuard.class));
         adapter.setSkillScriptToolbox(toolbox);
         return adapter;
@@ -665,7 +681,7 @@ class SupervisorSandboxExecutionTest {
 
     private RuntimeAgentView agent() {
         return new RuntimeAgentView(
-                "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", "企业数据分析助手",
+                "agent-1", 7L, "demoqa", "team-assistant", "班组助手", "企业数据分析助手",
                 "PROJECT", null, true,
                 7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
     }
@@ -713,6 +729,21 @@ class SupervisorSandboxExecutionTest {
         int brace = raw.indexOf('{');
         assertTrue(brace >= 0, "Expected JSON object in ToolResultBlock, got: " + raw);
         return objectMapper.readTree(raw.substring(brace));
+    }
+
+    @Test
+    void missingSignedInspectionCannotFallBackToAnUnsignedWorkerHealthCheck() {
+        officeServer.removeContext("/v1/admin/inspect");
+        AtomicInteger publicProbes = new AtomicInteger();
+        officeServer.createContext("/healthz", exchange -> {
+            publicProbes.incrementAndGet();
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        var result = workerRegistry.inspect("office", true);
+        assertEquals("DOWN", result.view().status());
+        assertTrue(result.view().message().contains("404"));
+        assertEquals(0, publicProbes.get());
     }
 
     private HttpServer createWorkerServer(boolean officeWorker) throws IOException {

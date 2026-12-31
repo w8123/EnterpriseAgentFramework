@@ -118,7 +118,7 @@
                     @click="toggleExpanded(nodeKey(group.parent))"
                   >
                     <el-icon class="trace-detail-toggle__chevron"><ArrowRight /></el-icon>
-                    <span>{{ collapseDetailTitle(group.parent) }}</span>
+                    <span>入参 / 出参</span>
                     <span class="trace-detail-toggle__hint">
                       {{ isExpanded(nodeKey(group.parent)) ? '收起' : '展开' }}
                     </span>
@@ -130,7 +130,7 @@
             <div v-if="isExpanded(nodeKey(group.parent))" class="trace-card__details">
               <section class="trace-detail-block">
                 <div class="trace-detail-block__head">
-                  <strong>{{ argLabel(group.parent) }}</strong>
+                  <strong>输入</strong>
                   <el-button
                     size="small"
                     text
@@ -148,7 +148,7 @@
 
               <section class="trace-detail-block">
                 <div class="trace-detail-block__head">
-                  <strong>{{ resultLabel(group.parent) }}</strong>
+                  <strong>输出</strong>
                   <el-button
                     size="small"
                     text
@@ -162,21 +162,6 @@
                   class="trace-json"
                   :class="{ 'pre-trace-span': isInternalTraceSpan(group.parent.toolName) }"
                 >{{ prettyJson(group.parent.resultSummary) }}</pre>
-              </section>
-
-              <section v-if="!isInternalTraceSpan(group.parent.toolName)" class="trace-detail-block">
-                <div class="trace-detail-block__head">
-                  <strong>召回结果</strong>
-                  <el-button
-                    size="small"
-                    text
-                    :icon="DocumentCopy"
-                    @click="copyText(JSON.stringify(group.parent.retrievalCandidates || [], null, 2), '召回结果')"
-                  >
-                    复制
-                  </el-button>
-                </div>
-                <pre class="trace-json">{{ JSON.stringify(group.parent.retrievalCandidates || [], null, 2) }}</pre>
               </section>
             </div>
           </article>
@@ -267,7 +252,7 @@
                           @click="toggleExpanded(nodeKey(child))"
                         >
                           <el-icon class="trace-detail-toggle__chevron"><ArrowRight /></el-icon>
-                          <span>{{ collapseDetailTitle(child) }}</span>
+                          <span>入参 / 出参</span>
                           <span class="trace-detail-toggle__hint">
                             {{ isExpanded(nodeKey(child)) ? '收起' : '展开' }}
                           </span>
@@ -279,7 +264,7 @@
                   <div v-if="isExpanded(nodeKey(child))" class="trace-card__details">
                     <section class="trace-detail-block">
                       <div class="trace-detail-block__head">
-                        <strong>{{ argLabel(child) }}</strong>
+                        <strong>输入</strong>
                         <el-button
                           size="small"
                           text
@@ -297,7 +282,7 @@
 
                     <section class="trace-detail-block">
                       <div class="trace-detail-block__head">
-                        <strong>{{ resultLabel(child) }}</strong>
+                        <strong>输出</strong>
                         <el-button
                           size="small"
                           text
@@ -311,21 +296,6 @@
                         class="trace-json"
                         :class="{ 'pre-trace-span': isInternalTraceSpan(child.toolName) }"
                       >{{ prettyJson(child.resultSummary) }}</pre>
-                    </section>
-
-                    <section v-if="!isInternalTraceSpan(child.toolName)" class="trace-detail-block">
-                      <div class="trace-detail-block__head">
-                        <strong>召回结果</strong>
-                        <el-button
-                          size="small"
-                          text
-                          :icon="DocumentCopy"
-                          @click="copyText(JSON.stringify(child.retrievalCandidates || [], null, 2), '召回结果')"
-                        >
-                          复制
-                        </el-button>
-                      </div>
-                      <pre class="trace-json">{{ JSON.stringify(child.retrievalCandidates || [], null, 2) }}</pre>
                     </section>
                   </div>
                 </article>
@@ -430,11 +400,6 @@ function toggleExpanded(key: string) {
   }
 }
 
-function collapseDetailTitle(node: TraceNode): string {
-  if (isInternalTraceSpan(node.toolName)) return '入参 / 出参'
-  return '入参 / 出参 / 召回'
-}
-
 function metaChips(node: TraceNode): MetaChip[] {
   const chips: MetaChip[] = []
   if (node.agentName) chips.push({ key: 'agent', label: node.agentName })
@@ -457,24 +422,6 @@ function formatMs(value?: number | null) {
 function formatTimestamp(value?: string) {
   if (!value) return ''
   return value.replace('T', ' ').replace(/\.\d+Z?$/, '')
-}
-
-function argLabel(node: TraceNode): string {
-  if (node.toolName === '_trace:embedding.encode') return '向量化请求摘要'
-  if (node.toolName.startsWith('_trace:llm.stream#')) return '大模型请求'
-  if (node.toolName === '_trace:milvus.tool_search') return 'Milvus 检索条件'
-  if (node.toolName === 'runtime.agent.run') return 'Runtime 调用输入'
-  if (node.toolName === '_trace:agentscope.run') return 'AgentScope 调用输入'
-  return '输入'
-}
-
-function resultLabel(node: TraceNode): string {
-  if (node.toolName === '_trace:embedding.encode') return '向量化结果'
-  if (node.toolName.startsWith('_trace:llm.stream#')) return '大模型输出'
-  if (node.toolName === '_trace:milvus.tool_search') return 'Milvus 命中结果'
-  if (node.toolName === 'runtime.agent.run') return '最终输出与 Runtime 元数据'
-  if (node.toolName === '_trace:agentscope.run') return '最终输出与元数据'
-  return '输出'
 }
 
 function prettyJson(raw?: string | null): string {

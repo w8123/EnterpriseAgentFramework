@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { createConversationController } from '../core/createConversationController'
 import { createAgentDebugTransport } from './createAgentDebugTransport'
 import { createEmbedTransport } from './createEmbedTransport'
 import {
@@ -51,6 +52,139 @@ function sessionView(overrides: Record<string, unknown> = {}) {
   }
 }
 
+describe('confirmed stream outcomes', () => {
+  const interactionId = 'spv_' + 'a'.repeat(32)
+  const uiRequest = { schemaVersion: '1.0', type: 'CONFIRM_ACTION', component: 'confirm', interactionId, title: '确认' }
+  const pending = {
+    success: false, answer: '请确认', uiRequest, sessionId: 's1',
+    metadata: { interactionId, interactionPending: true, code: 'SUPERVISOR_CONFIRMATION_REQUIRED', traceId: 't1' },
+  }
+  const wait = { status: 'WAITING_USER', interactionId, uiRequest }
+  function frame(name: string, payload: unknown) {
+    return 'event: ' + name + '\ndata: ' + JSON.stringify(payload) + '\n\n'
+  }
+
+  async function execute(source: 'agent' | 'embed' | 'json', response: () => Response, resume = false) {
+    const fetchImpl = vi.fn(async () => response())
+    const options = { getSessionId: () => 's1', setSessionId: vi.fn(), fetchImpl }
+    const transport = source === 'agent'
+      ? createAgentDebugTransport({ ...options, agentId: 'agent-1' })
+      : createEmbedTransport({ ...options, apiBase: '/embed', tokenProvider: () => 'token', preferStream: source !== 'json' })
+    const published: string[] = []
+    const controller = createConversationController({ transport, onPublicEvent: event => published.push(event.type) })
+    if (resume) await controller.submitInteraction(interactionId, 'confirm')
+    else await controller.send('hi')
+    const state = controller.getState()
+    const assistant = state.messages[state.messages.length - 1]
+    controller.dispose()
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    return { published, state, assistant }
+  }
+
+  it('preserves the user prompt and a blocking interaction through Embed JSON', async () => {
+    const { state } = await execute('json', () => Response.json({ code: 200, data: {
+      answer: 'hello', sessionId: 's1', uiRequest: { ...uiRequest, schemaVersion: '1.0', message: '?' },
+    } }))
+    expect(state.messages).toHaveLength(2)
+    expect(state.turnStatus).toBe('waiting')
+  })
+
+  it('renders only the card while preserving the JSON text fallback', async () => {
+    const { state, assistant } = await execute('json', () => Response.json({ code: 200, data: {
+      answer: 'duplicated details', sessionId: 's1', uiRequest: {
+        schemaVersion: '1.0', component: 'list_card', interactionId: 'output-card-only', presentation: { mode: 'card_only' },
+      },
+    } }))
+    expect(assistant.blocks.filter(block => block.type === 'text')).toHaveLength(0)
+    expect(assistant.blocks.filter(block => block.type === 'interaction')).toHaveLength(1)
+    expect(state.turnStatus).toBe('completed')
+  })
+
+  it.each([{ answer: 'raw' }, { code: 0, data: { answer: 'old' } }, { data: { answer: 'missing' } }])('rejects non-contract JSON %#', async payload => {
+    const { state } = await execute('json', () => Response.json(payload))
+    expect(state.turnStatus).toBe('failed')
+  })
+
+  it.each(['agent', 'embed', 'json'] as const)('keeps Supervisor confirmation pending without a retry in %s', async source => {
+    const { published, state, assistant } = await execute(source, () => source === 'json'
+      ? Response.json({ code: 200, data: pending })
+      : sseResponse([
+        ...(source === 'agent' ? [frame('execution.started', {}), frame('ui.requested', uiRequest)] : []),
+        frame('turn.waiting', wait),
+        frame(source === 'agent' ? 'execution.completed' : 'message.completed', pending),
+      ]))
+    expect(state.turnStatus).toBe('waiting')
+    expect(state.error).toBeNull()
+    expect(assistant.metadata?.traceId).toBe('t1')
+    expect(published.filter(type => type === 'turn.waiting')).toHaveLength(1)
+    expect(published).not.toContain('turn.failed')
+    expect(published).not.toContain('turn.completed')
+    expect(assistant.blocks.filter(block => block.type === 'interaction')).toHaveLength(1)
+    expect(assistant.blocks.some(block => block.type === 'error')).toBe(false)
+  })
+
+  it('preserves a validated turn.waiting if the stream ends before the full result', async () => {
+    const { state, assistant } = await execute('agent', () => sseResponse([
+      frame('ui.requested', uiRequest), frame('turn.waiting', wait),
+    ]))
+    expect(state.turnStatus).toBe('waiting')
+    expect(assistant.metadata).toMatchObject({ interactionPending: true, interactionId })
+    expect(assistant.blocks).toMatchObject([{ type: 'interaction', state: 'waiting', request: { interactionId } }])
+  })
+
+  it('does not render an actionable confirmation when the result and request ids disagree', async () => {
+    const { state, assistant } = await execute('agent', () => sseResponse([
+      frame('ui.requested', uiRequest), frame('turn.waiting', { ...wait, interactionId: 'different' }),
+      frame('execution.completed', { ...pending, metadata: { ...pending.metadata, interactionId: 'different' } }),
+    ]))
+    expect(state.turnStatus).toBe('failed')
+    expect(state.errorRetryable).toBe(false)
+    expect(assistant.blocks.some(block => block.type === 'interaction')).toBe(false)
+  })
+
+  it.each(['agent', 'embed'] as const)('does not infer success from EOF or invalid terminal frames in %s', async source => {
+    const done = source === 'agent' ? 'execution.completed' : 'message.completed'
+    for (const suffix of ['', 'event: ' + done + '\ndata: {"success":fa', frame(done, {}), frame(done, [1])]) {
+      const { published, state, assistant } = await execute(source, () => sseResponse([
+        'event: message.delta\ndata: 处理中\n\n', suffix,
+      ]))
+      expect(published).not.toContain('turn.completed')
+      expect(state.turnStatus).toBe('failed')
+      expect(state.errorRetryable).toBe(false)
+      expect(assistant.status).toBe('failed')
+      expect(assistant.blocks).toMatchObject([
+        { type: 'text', text: '处理中', status: 'completed' },
+        { type: 'error', retryable: false, text: expect.stringContaining('尚未确认') },
+      ])
+    }
+  })
+
+  it('does not replay an approval submission after a network failure', async () => {
+    const { state } = await execute('agent', () => { throw new Error('connection lost') }, true)
+    expect(state.errorRetryable).toBe(false)
+    expect(state.error).toContain('尚未确认')
+  })
+
+  it('permits manually retrying a rejected prompt but never an ambiguous outcome or approval', async () => {
+    for (const [status, resume, retryable] of [
+      [400, false, true], [400, true, false], [408, false, false], [409, false, false], [502, false, false],
+    ] as const) {
+      const { state } = await execute('agent', () => new Response(null, { status }), resume)
+      expect(state.turnStatus).toBe('failed')
+      expect(state.errorRetryable).toBe(retryable)
+      if (status === 408 || status === 502) expect(state.error).toContain('尚未确认')
+    }
+  })
+
+  it('disables an embedded confirmation card if its stream ends before the result', async () => {
+    const { state, assistant } = await execute('embed', () => sseResponse([frame('ui.requested', uiRequest)]))
+    expect(state.errorRetryable).toBe(false)
+    expect(assistant.blocks).toMatchObject([
+      { type: 'interaction', state: 'failed', retryable: false }, { type: 'error', retryable: false },
+    ])
+  })
+})
+
 describe('createAgentDebugTransport', () => {
   const originalFetch = globalThis.fetch
 
@@ -73,13 +207,19 @@ describe('createAgentDebugTransport', () => {
       getDebugConfigVersionId: () => 12,
       fetchImpl: globalThis.fetch,
     })
-    for await (const _ of transport.startTurn({ message: 'hi', managedExecutorRequested: true })) { /* drain */ }
+    for await (const _ of transport.startTurn({ message: 'hi', managedExecutorRequested: true, usePersonalMemory: true })) { /* drain */ }
     const body = JSON.parse((globalThis.fetch as any).mock.calls[0][1].body)
+    expect(body.usePersonalMemory).toBe(true)
     expect(body.managedExecutorRequested).toBe(true)
+    expect(body.a2uiVersion).toBe('1.0')
+    expect(body.a2uiCapabilities.catalogs).toContain('urn:reachai:typed-input:1')
     for await (const _ of transport.startTurn({ message: 'next' })) { /* drain */ }
     for await (const _ of transport.resumeInteraction!('i1', 'confirm', {})) { /* drain */ }
     for (const call of vi.mocked(globalThis.fetch).mock.calls.slice(1)) {
       expect(JSON.parse(String(call[1]?.body))).not.toHaveProperty('managedExecutorRequested')
+      expect(JSON.parse(String(call[1]?.body))).not.toHaveProperty('usePersonalMemory')
+      expect(JSON.parse(String(call[1]?.body))).toHaveProperty('a2uiVersion', '1.0')
+      expect(JSON.parse(String(call[1]?.body))).toHaveProperty('debugConfigVersionId', 12)
     }
     expect(body.debugConfigVersionId).toBe(12)
     expect(body.entryType).toBe('DEBUG')
@@ -116,13 +256,64 @@ describe('createAgentDebugTransport', () => {
 describe('createEmbedTransport', () => {
   const originalFetch = globalThis.fetch
 
+  it.each([true, false])('negotiates A2UI and resumes the pending server surface (stream=%s)', async preferStream => {
+    const interactionId = 'aui_0123456789abcdef0123456789abcdef'
+    const pending = { type: 'AGENT_INPUT', component: 'a2ui', interactionId, behavior: { blocking: true } }
+    const body = { answer: '补充条件', uiRequest: pending }
+    const requests: Record<string, unknown>[] = []
+    const transport = createEmbedTransport({
+      apiBase: '/embed', tokenProvider: () => 'token', preferStream, restoreHistory: true, resultKeys: ['records.table'],
+      getSessionId: () => 'session', setSessionId: vi.fn(),
+      fetchImpl: async (url, init) => {
+        if (init?.method === 'GET') {
+          expect(String(url)).toContain('&a2uiVersion=1.0')
+          return Response.json({ code: 200, data: { epoch: '1', messages: [], pendingUiRequest: pending } })
+        }
+        requests.push(JSON.parse(String(init?.body)))
+        const result = requests.length === 1 ? body : { answer: '完成', uiRequest: {
+          type: 'AGENT_DISPLAY', component: 'a2ui', interactionId: 'display', behavior: { blocking: false },
+        } }
+        return preferStream ? sseResponse(['event: message.completed\ndata: ' + JSON.stringify(result) + '\n\n'])
+          : Response.json({ code: 200, data: result })
+      },
+    })
+    const events = []
+    for await (const event of transport.startTurn({ message: '查询' })) events.push(event.type)
+    expect(events).toContain('turn.waiting')
+    const restored = await transport.restoreSession!()
+    expect(restored?.turnStatus).toBe('waiting')
+    expect(restored?.messages[0].blocks[0]).toMatchObject({ type: 'interaction', state: 'waiting', request: pending })
+    const values = { a2ui: { version: '1.0', action: { name: 'submit', surfaceId: interactionId } } }
+    for await (const event of transport.resumeInteraction!(interactionId, 'submit', values)) events.push(event.type)
+    expect(events[events.length - 1]).toBe('turn.completed')
+    expect(requests).toMatchObject([{ a2uiVersion: '1.0' }, { a2uiVersion: '1.0', action: 'submit', values }])
+    expect(requests[0].a2uiCapabilities).toEqual({
+      catalogs: ['https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json', 'urn:reachai:typed-input:1', 'urn:reachai:result-view:1'],
+      components: ['records.table'],
+    })
+    transport.dispose()
+  })
+
+  it.each([true, false])('allows only correction of rejected input, without replaying the prompt (stream=%s)', async preferStream => {
+    const code = 'AGENT_INPUT_INVALID'
+    const transport = createEmbedTransport({
+      apiBase: '/embed', tokenProvider: () => 'token', preferStream, getSessionId: () => 'session', setSessionId: vi.fn(),
+      fetchImpl: async () => preferStream ? sseResponse(['event: error\ndata: ' + JSON.stringify({ code }) + '\n\n'])
+        : Response.json({ message: '请核对输入', data: { metadata: { code } } }, { status: 400 }),
+    })
+    const events = []
+    for await (const event of transport.resumeInteraction!('ix', 'submit', {})) events.push(event)
+    expect(events[events.length - 1]).toMatchObject({ type: 'turn.failed', data: { code, retryable: true } })
+    transport.dispose()
+  })
+
   it('restores authorized history in order, including across an empty page', async () => {
     const pages = [
-      { epoch: '7', messages: [{ id: 3, role: 'assistant', text: 'answer', createdAt: '2026-01-01T00:00:03' }], nextBeforeId: 3 },
-      { epoch: '7', messages: [], nextBeforeId: 2 },
-      { epoch: '7', messages: [{ id: 1, role: 'user', text: 'question', createdAt: '2026-01-01T00:00:01' }], nextBeforeId: null },
+      { epoch: '7', messages: [{ id: '3', role: 'assistant', text: 'answer', createdAt: '2026-01-01T00:00:03' }], nextBeforeId: '3' },
+      { epoch: '7', messages: [], nextBeforeId: '2' },
+      { epoch: '7', messages: [{ id: '1', role: 'user', text: 'question', createdAt: '2026-01-01T00:00:01' }], nextBeforeId: null },
     ]
-    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ data: pages.shift() }), { status: 200 }))
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ code: 200, data: pages.shift() }), { status: 200 }))
     const transport = createEmbedTransport({ apiBase: '/embed', tokenProvider: () => 'target-token',
       getSessionId: () => 'same-session', setSessionId: () => {}, fetchImpl, restoreHistory: true })
     const snapshot = await transport.restoreSession!()
@@ -137,10 +328,10 @@ describe('createEmbedTransport', () => {
 
   it('discards a restore when the history epoch changes between pages', async () => {
     const pages = [
-      { epoch: '7', messages: [{ id: 3, role: 'user', text: 'old', createdAt: '2026-01-01T00:00:03' }], nextBeforeId: 3 },
+      { epoch: '7', messages: [{ id: '3', role: 'user', text: 'old', createdAt: '2026-01-01T00:00:03' }], nextBeforeId: '3' },
       { epoch: '8', messages: [], nextBeforeId: null },
     ]
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ data: pages.shift() }), { status: 200 }))
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ code: 200, data: pages.shift() }), { status: 200 }))
     const transport = createEmbedTransport({ apiBase: '/embed', tokenProvider: () => 'target-token',
       getSessionId: () => 'same-session', setSessionId: () => {}, fetchImpl, restoreHistory: true })
     await expect(transport.restoreSession!()).rejects.toThrow('history changed')
@@ -227,18 +418,25 @@ describe('createEmbedTransport', () => {
       fetchImpl: async (_url, init) => {
         payloads.push(JSON.parse(String(init?.body)))
         return preferStream ? sseResponse(['event: message.completed\ndata: {"answer":"ok"}\n\n'])
-          : new Response(JSON.stringify({ data: { answer: 'ok' } }))
+          : new Response(JSON.stringify({ code: 200, data: { answer: 'ok' } }))
       },
     })
-    for await (const _ of transport.startTurn({ message: 'first', managedExecutorRequested: true })) { /* drain */ }
+    for await (const _ of transport.startTurn({ message: 'first', managedExecutorRequested: true, skipMemory: true, usePersonalMemory: true, modelInstanceId: 'model-1' })) { /* drain */ }
     for await (const _ of transport.startTurn({ message: 'next' })) { /* drain */ }
-    expect(payloads).toEqual([{ message: 'first', managedExecutorRequested: true }, { message: 'next' }])
+    await expect((async () => {
+      for await (const _ of transport.startTurn({ message: 'submit', interactionId: 'step', uiSubmit: { action: 'ok' } })) { /* drain */ }
+    })()).rejects.toThrow('resumeInteraction')
+    const a2uiCapabilities = { catalogs: ['https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json', 'urn:reachai:typed-input:1'] }
+    expect(payloads).toEqual([
+      { message: 'first', managedExecutorRequested: true, skipMemory: true, modelInstanceId: 'model-1', a2uiVersion: '1.0', a2uiCapabilities },
+      { message: 'next', a2uiVersion: '1.0', a2uiCapabilities },
+    ])
     transport.dispose()
   })
 
   it('creates session then streams messages', async () => {
     ;(globalThis.fetch as any)
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { sessionId: 'emb-1' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 200, data: { sessionId: 'emb-1' } }), { status: 200 }))
       .mockResolvedValueOnce(
         sseResponse([
           'event: message.delta\ndata: {"text":"A"}\n\n',
@@ -269,7 +467,7 @@ describe('createEmbedTransport', () => {
     ;(globalThis.fetch as any)
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { sessionId: 'emb-new' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 200, data: { sessionId: 'emb-new' } }), { status: 200 }))
       .mockResolvedValueOnce(sseResponse([
         'event: message.delta\ndata: {"text":"Recovered"}\n\n',
         'event: message.completed\ndata: {"answer":"Recovered"}\n\n',
@@ -308,6 +506,26 @@ describe('createEmbedTransport', () => {
     transport.dispose()
   })
 
+  it('never silently replays a strict workbench turn in a new session after transfer', async () => {
+    for (const preferStream of [true, false]) {
+      const fetchImpl = vi.fn(async () => new Response(null, { status: 401 }))
+      const setSessionId = vi.fn()
+      const transport = createEmbedTransport({
+        apiBase: '/api/embed', tokenProvider: () => 'initial', getSessionId: () => 'old',
+        setSessionId, preferStream, strictSession: true, onUnauthorized: async () => 'fresh', fetchImpl,
+      })
+      const send = async () => {
+        for await (const event of transport.startTurn({ message: '保留原对话' })) {
+          expect(event.type).not.toBe('turn.completed')
+        }
+      }
+      await expect(send()).rejects.toThrow('401')
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+      expect(setSessionId).not.toHaveBeenCalled()
+      transport.dispose()
+    }
+  })
+
   it('dedupes concurrent ensureSession into a single POST /chat/sessions', async () => {
     let resolveCreate: ((value: Response) => void) | undefined
     const createPromise = new Promise<Response>((resolve) => {
@@ -329,7 +547,7 @@ describe('createEmbedTransport', () => {
     const p1 = transport.ensureSession()
     const p2 = transport.ensureSession()
     expect(globalThis.fetch).toHaveBeenCalledTimes(1)
-    resolveCreate?.(new Response(JSON.stringify({ data: { sessionId: 'emb-once' } }), { status: 200 }))
+    resolveCreate?.(new Response(JSON.stringify({ code: 200, data: { sessionId: 'emb-once' } }), { status: 200 }))
     await expect(Promise.all([p1, p2])).resolves.toEqual(['emb-once', 'emb-once'])
     expect(sessionId).toBe('emb-once')
     transport.dispose()
@@ -352,9 +570,9 @@ describe('createEmbedTransport', () => {
 
   it('uses JSON messages path when preferStream is false', async () => {
     ;(globalThis.fetch as any)
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { sessionId: 'emb-json' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 200, data: { sessionId: 'emb-json' } }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
-        data: { answer: 'ok', sessionId: 'emb-json' },
+        code: 200, data: { answer: 'ok', sessionId: 'emb-json' },
       }), { status: 200 }))
 
     let sessionId: string | undefined
@@ -379,14 +597,14 @@ describe('createEmbedTransport', () => {
 
   it('finishes JSON turns with non-blocking output cards', async () => {
     ;(globalThis.fetch as any)
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { sessionId: 'emb-output' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 200, data: { sessionId: 'emb-output' } }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
-        data: {
+        code: 200, data: {
           answer: 'done',
           sessionId: 'emb-output',
           uiRequest: {
             interactionId: 'output-1',
-            component: 'list_card',
+            schemaVersion: '1.0', component: 'list_card',
             behavior: { blocking: false },
             presentation: { mode: 'card_only' },
           },
@@ -413,10 +631,10 @@ describe('createEmbedTransport', () => {
 
   it('falls back to JSON only on 404 before consuming stream body', async () => {
     ;(globalThis.fetch as any)
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { sessionId: 'emb-fb' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 200, data: { sessionId: 'emb-fb' } }), { status: 200 }))
       .mockResolvedValueOnce(new Response('not found', { status: 404 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
-        data: { answer: 'fallback', sessionId: 'emb-fb' },
+        code: 200, data: { answer: 'fallback', sessionId: 'emb-fb' },
       }), { status: 200 }))
 
     let sessionId: string | undefined
@@ -585,7 +803,7 @@ describe('createWorkflowWorkingCopyTransport', () => {
 
   it('submits only for interaction resume on existing session', async () => {
     createWorkflowDebugSession.mockResolvedValueOnce({
-      data: sessionView({ sessionId: 'wf-wait', status: 'WAITING' }),
+      data: sessionView({ sessionId: 'wf-wait', status: 'SUSPENDED' }),
     })
     submitWorkflowDebugSession.mockResolvedValueOnce({
       data: sessionView({ sessionId: 'wf-wait', status: 'COMPLETED' }),
@@ -648,7 +866,7 @@ describe('createWorkflowWorkingCopyTransport', () => {
 
   it('rejects resume after clearSession and never creates', async () => {
     createWorkflowDebugSession.mockResolvedValueOnce({
-      data: sessionView({ sessionId: 'wf-clear', status: 'WAITING' }),
+      data: sessionView({ sessionId: 'wf-clear', status: 'SUSPENDED' }),
     })
     let hostSessionId: string | undefined
     const transport = createWorkflowWorkingCopyTransport({
@@ -713,7 +931,7 @@ describe('createWorkflowWorkingCopyTransport', () => {
 
   it('WORKFLOW_INITIAL_INPUT_ID still creates a new session', async () => {
     createWorkflowDebugSession.mockResolvedValueOnce({
-      data: sessionView({ sessionId: 'wf-init', status: 'WAITING' }),
+      data: sessionView({ sessionId: 'wf-init', status: 'SUSPENDED' }),
     })
     let hostSessionId: string | undefined
     const transport = createWorkflowWorkingCopyTransport({
@@ -918,8 +1136,8 @@ describe('createWorkflowWorkingCopyTransport', () => {
           'event: turn.started\ndata: {"phase":"create"}\n\n'
           + 'event: node.output.delta\ndata: {"nodeId":"llm-final","text":"hello","publicUserOutput":true}\n\n'
           + 'event: message.delta\ndata: {"text":"hello"}\n\n'
-          + 'event: turn.completed\ndata: {"sessionId":"wf-hello","status":"SUCCESS","answer":"hello"}\n\n'
-          + 'event: session.completed\ndata: {"sessionId":"wf-hello","status":"SUCCESS","answer":"hello"}\n\n',
+          + 'event: turn.completed\ndata: {"sessionId":"wf-hello","status":"COMPLETED","answer":"hello"}\n\n'
+          + 'event: session.completed\ndata: {"sessionId":"wf-hello","status":"COMPLETED","answer":"hello"}\n\n',
         ))
         controller.close()
       },
@@ -928,7 +1146,7 @@ describe('createWorkflowWorkingCopyTransport', () => {
       headers: { 'Content-Type': 'text/event-stream' },
     }))
     getWorkflowDebugSession.mockResolvedValueOnce({
-      data: sessionView({ sessionId: 'wf-hello', status: 'SUCCESS', answer: 'hello' }),
+      data: sessionView({ sessionId: 'wf-hello', status: 'COMPLETED', answer: 'hello' }),
     })
 
     let hostSessionId: string | undefined

@@ -11,10 +11,10 @@
           @update:model-value="write({ knowledgeBaseCode: String($event || '') })"
         >
           <el-option
-            v-for="item in knowledgeOptions"
-            :key="item.code || item.id"
+            v-for="item in knowledgeOptions.filter(kb => kb.code?.trim())"
+            :key="item.code"
             :label="item.name || item.code"
-            :value="item.code || item.id"
+            :value="item.code"
           />
         </el-select>
         <div v-if="knowledgeOptionsLoadError" class="hint">
@@ -55,6 +55,7 @@
 </template>
 
 <script setup lang="ts">
+import { defaultKnowledgeWriteConfig } from '@/utils/studio/defaults'
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
 import { computed, nextTick, ref } from 'vue'
@@ -75,13 +76,7 @@ const emit = defineEmits<{
 
 const contentRef = ref<{ textarea?: HTMLTextAreaElement } | null>(null)
 
-const config = computed<KnowledgeWriteNodeConfig>(() => props.data.knowledgeWriteConfig || {
-  knowledgeBaseCode: '',
-  titleExpression: '工作流写入',
-  contentExpression: 'lastOutput',
-  tags: [],
-  mode: 'draft',
-})
+const config = computed<KnowledgeWriteNodeConfig>(() => props.data.knowledgeWriteConfig ?? defaultKnowledgeWriteConfig())
 
 function write(patch: Partial<KnowledgeWriteNodeConfig>) {
   props.data.knowledgeWriteConfig = { ...config.value, ...patch }

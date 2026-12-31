@@ -48,11 +48,6 @@ public record A2aRemoteCardSnapshot(
         signatureStatus = A2aDomainText.requireText(signatureStatus, "signatureStatus");
     }
 
-    public boolean requiresAuthentication() {
-        return securityRequirementsJson != null && !securityRequirementsJson.isBlank()
-                && !"[]".equals(securityRequirementsJson.trim());
-    }
-
     private static List<String> requireModes(List<String> modes, String field) {
         if (modes == null || modes.isEmpty()) {
             throw new A2aDomainException("A2A_REMOTE_MEDIA_MODE_REQUIRED",

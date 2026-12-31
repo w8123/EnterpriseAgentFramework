@@ -69,7 +69,7 @@ public class PageMapScanTaskProvider implements AiCodingTaskKindProvider {
                 task.projectId());
         ObjectNode root = objectMapper.createObjectNode();
         root.put("schema", "reachai.ai-coding.page-map-context.v1");
-        root.set("project", safeProject(source, task));
+        root.set("project", PageTaskProject.project(objectMapper, source, task));
 
         ObjectNode scope = root.putObject("scope");
         scope.put("accessMode", "READ_ONLY");
@@ -179,33 +179,6 @@ public class PageMapScanTaskProvider implements AiCodingTaskKindProvider {
                 throw new IllegalArgumentException(
                         "duplicate pageKey in page-map report: " + pageKey);
             }
-        }
-    }
-
-    private ObjectNode safeProject(
-            Map<String, Object> source,
-            TaskDescriptor task) {
-        Map<String, Object> project = source == null ? Map.of() : source;
-        ObjectNode safe = objectMapper.createObjectNode();
-        safe.put("id", task.projectId());
-        safe.put("projectCode", task.projectCode());
-        copyText(project, safe, "name");
-        copyText(project, safe, "projectKind");
-        copyText(project, safe, "environment");
-        copyText(project, safe, "baseUrl");
-        copyText(project, safe, "contextPath");
-        copyText(project, safe, "repositoryUrl");
-        copyText(project, safe, "repositoryRoot");
-        return safe;
-    }
-
-    private static void copyText(
-            Map<String, Object> source,
-            ObjectNode target,
-            String field) {
-        Object value = source.get(field);
-        if (value != null && StringUtils.hasText(String.valueOf(value))) {
-            target.put(field, String.valueOf(value));
         }
     }
 

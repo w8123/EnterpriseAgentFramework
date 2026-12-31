@@ -61,7 +61,7 @@ class RuntimeMcpWorkflowVersionPersistenceTest {
                 new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource()));
         mcp = new RuntimeMcpToolExecutionService(mock(RuntimeCapabilityCatalogClient.class), graph,
                 (RuntimePublishedWorkflowSnapshotQuery) proxy.getProxy(), roots, mock(RuntimeTraceEvidenceWriter.class),
-                runs, new ObjectMapper(), executor, scheduler);
+                runs, new ObjectMapper(), executor, scheduler, null, null);
         database.jdbc().update("""
                 INSERT INTO runtime_workflow (id, key_slug, name, project_id, project_code, status, default_model_instance_id)
                 VALUES ('wf-orders', 'orders-flow', '当前草稿', 9, 'other-project', 'DRAFT', 'draft-model')
@@ -138,8 +138,8 @@ class RuntimeMcpWorkflowVersionPersistenceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "[]", "{", "{\"defaultModelInstanceId\":32}",
-            "{\"defaultModelInstanceId\":null,\"projectId\":-1}"})
+    @ValueSource(strings = {"{}", "[]", "{", "{\"id\":\"wf-orders\",\"defaultModelInstanceId\":32}",
+            "{\"id\":\"wf-orders\",\"defaultModelInstanceId\":null,\"projectId\":-1}"})
     void refusesIncompleteOrMalformedExecutionSnapshots(String json) {
         snapshot(json);
         failure(44L, "MCP_WORKFLOW_SNAPSHOT_INVALID");
@@ -155,19 +155,19 @@ class RuntimeMcpWorkflowVersionPersistenceTest {
 
     @Test
     void authorizesThePublishedProjectAndIgnoresForgedArgumentScope() {
-        snapshot("{\"projectId\":9,\"projectCode\":\"billing\",\"defaultModelInstanceId\":null}");
+        snapshot("{\"id\":\"wf-orders\",\"projectId\":9,\"projectCode\":\"billing\",\"defaultModelInstanceId\":null}");
         failure(44L, "MCP_WORKFLOW_PROJECT_SCOPE_DENIED");
     }
 
     @Test
     void refusesASnapshotWithoutProjectScope() {
-        snapshot("{\"defaultModelInstanceId\":null}");
+        snapshot("{\"id\":\"wf-orders\",\"defaultModelInstanceId\":null}");
         failure(44L, "MCP_WORKFLOW_PROJECT_SCOPE_DENIED");
     }
 
     @Test
     void explicitNullPublishedModelStillOverridesCallerDefaults() {
-        snapshot("{\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":null}");
+        snapshot("{\"id\":\"wf-orders\",\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":null}");
         assertTrue(execute(44L).success());
         var arguments = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(graph).execute(anyString(), arguments.capture(), any(), any(), any(WorkflowExecutionIdentity.class));
@@ -194,7 +194,7 @@ class RuntimeMcpWorkflowVersionPersistenceTest {
     private RuntimeMcpToolExecutionService.ExecutionOutcome execute(Long id) {
         return mcp.execute(new RuntimeMcpToolExecutionService.ExecutionRequest("WORKFLOW", "wf-orders", id,
                 "orders_tool", Map.of("workflowDefaultModelInstanceId", "caller-model", "businessValue", 42,
-                        "projectId", 9, "projectCode", "billing"), Map.of(), 5_000L),
+                        "projectId", 9, "projectCode", "billing"), Map.of(), 5_000L, null),
                 WorkflowExecutionIdentity.fromMcpRemoteClient("tenant-a", 8L, "orders", "client-1"));
     }
 

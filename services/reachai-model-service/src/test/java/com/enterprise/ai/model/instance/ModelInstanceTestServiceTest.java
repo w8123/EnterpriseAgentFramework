@@ -34,6 +34,22 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ModelInstanceTestServiceTest {
+    @Test
+    void visionUsesOneOperationAndNeverProbesTheRetiredAlias() {
+        var instances = mock(ModelInstanceService.class);
+        var entity = new ModelInstanceEntity();
+        var runtime = ModelInstanceRuntime.builder().modelType("LLM").id("vision-model").build();
+        when(instances.getActiveEntity("vision-model")).thenReturn(entity);
+        when(instances.toRuntime(entity)).thenReturn(runtime);
+        var probes = new ModelProbeService(instances, client, mock(com.enterprise.ai.model.runtime.MediaAdapter.class));
+        assertEquals(400, assertThrows(BizException.class, () -> probes.run(
+                new ModelProbeService.Probe("vision-model", "verify-vision", null, null, null, null))).getCode());
+        org.mockito.Mockito.verifyNoInteractions(client);
+        probes.run(new ModelProbeService.Probe("vision-model", "vision", null, null, null, null));
+        verify(client).verifyImage(org.mockito.ArgumentMatchers.same(runtime), any(), anyString());
+        verify(instances).invalidateRuntime("vision-model");
+    }
+
 
     private ModelInstanceMapper mapper;
     private OpenAiCompatibleRuntimeClient client;
@@ -132,20 +148,23 @@ class ModelInstanceTestServiceTest {
 
         BizException ex = assertThrows(BizException.class, () -> testService.testSaved("id-1"));
         assertTrue(ex.getMessage().contains("已归档"));
+        var draft = new ModelInstanceRequest();
+        draft.setId("id-1");
+        assertThrows(ModelInstanceService.ArchivedModelException.class, () -> testService.testDraft(draft));
         verify(client, never()).chat(any(), any(), any(Duration.class));
     }
 
     @Test
-    void draftMergesMaskedConnectionAndDoesNotUpdateDb() {
+    void draftKeepsOmittedCredentialAndDoesNotUpdateDb() {
         ModelInstanceEntity entity = savedEntity("id-1", ModelInstanceStatus.ACTIVE);
         when(mapper.selectById("id-1")).thenReturn(entity);
         when(client.chat(any(), any(), any(Duration.class))).thenReturn(ChatResponse.builder().content("ok").build());
 
         ModelInstanceRequest draft = new ModelInstanceRequest();
         draft.setId("id-1");
-        draft.setConnection(Map.of(
-                "baseUrl", "https://api.openai.com/v1",
-                "apiKey", "sk-li******efgh"));
+        draft.setConnection(Map.of("baseUrl", "https://api.openai.com/v1"));
+        draft.setDefaultOptions(Map.of("fallbackInstanceIds", List.of("backup")));
+        assertEquals(List.of("backup"), instanceService.buildRuntimeForDraft(draft).getDefaultOptions().get("fallbackInstanceIds"));
 
         ModelInstanceTestResponse response = testService.testDraft(draft);
 

@@ -46,7 +46,7 @@ class RuntimeWorkflowAiCodingPublicControllerTest {
     void delegatesCreatePatchAndPublish() {
         RuntimeWorkflowAiCodingService.CreateRequest create = new RuntimeWorkflowAiCodingService.CreateRequest(
                 "Order Assistant", "order-assistant", 12L, "orders", null,
-                "PAGE_ASSISTANT", "GRAPH_SPEC", null, new GraphSpec(), Map.of(), Map.of(), "create");
+                "PAGE_ASSISTANT", "GRAPH_SPEC", null, new GraphSpec(), Map.of(), Map.of(), java.util.List.of(), "create");
         RuntimeWorkflowAiCodingService.ContextView context = contextView("wf-ai-1");
         when(service.createWorkflow(create)).thenReturn(context);
         assertEquals(context, controller.create(create).getBody());
@@ -71,10 +71,10 @@ class RuntimeWorkflowAiCodingPublicControllerTest {
         verify(service).patchWorkflow("wf-ai-1", patch);
 
         RuntimeWorkflowAiCodingService.PublishRequest publish =
-                new RuntimeWorkflowAiCodingService.PublishRequest("v1.0.0", 100, "first", "codex");
+                new RuntimeWorkflowAiCodingService.PublishRequest("2026-07-01T09:00", "v1.0.0", "first", "codex");
         RuntimeWorkflowAiCodingService.PublishView publishView =
                 new RuntimeWorkflowAiCodingService.PublishView(
-                        "wf-ai-1", 1L, "v1.0.0", "ACTIVE", 100, "codex", null);
+                        "wf-ai-1", 1L, "v1.0.0", "ACTIVE", "codex", null);
         when(service.publishWorkflow("wf-ai-1", publish)).thenReturn(publishView);
         assertEquals(publishView, controller.publish("wf-ai-1", publish).getBody());
         verify(service).publishWorkflow("wf-ai-1", publish);

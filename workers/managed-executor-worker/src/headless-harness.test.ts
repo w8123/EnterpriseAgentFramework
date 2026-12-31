@@ -34,13 +34,6 @@ function mustBeRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function mustBeNumber(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    assert.fail(`Expected finite number, got ${typeof value}`);
-  }
-  return value;
-}
-
 function createSink(onEmit?: (event: ManagedEvent, index: number) => Promise<void> | void): {
   sink: ManagedEventSink;
   events: ManagedEvent[];

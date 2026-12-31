@@ -5,7 +5,6 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.enterprise.ai.common.exception.GlobalExceptionHandler;
 import com.enterprise.ai.model.account.ModelProviderAccountMapper;
 import com.enterprise.ai.model.instance.*;
-import com.enterprise.ai.model.runtime.OpenAiCompatibleRuntimeClient;
 import com.enterprise.ai.model.security.CredentialCipher;
 import com.enterprise.ai.model.service.ModelRoutingService;
 import com.enterprise.ai.model.template.ModelTemplateService;
@@ -55,7 +54,7 @@ class ModelCredentialPrivacyTest {
                 cache, mock(ModelProviderAccountMapper.class));
         mvc = MockMvcBuilders.standaloneSetup(
                 new ModelInstanceController(service, mock(ModelInstanceTestService.class), mock(ModelDiscoveryService.class)),
-                new ModelController(new ModelRoutingService(service, cache, new OpenAiCompatibleRuntimeClient(json))))
+                new ModelController(new ModelRoutingService(service, cache, com.enterprise.ai.model.runtime.ModelRuntimeTestSupport.client(json))))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
 

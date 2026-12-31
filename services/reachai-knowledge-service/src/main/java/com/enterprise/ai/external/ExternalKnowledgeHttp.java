@@ -25,7 +25,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Outbound JSON calls to external knowledge bases. Self-hosted RAGFlow / Dify usually live on the same intranet,
@@ -46,9 +45,6 @@ public class ExternalKnowledgeHttp {
 
     private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get("application/json; charset=utf-8");
-    private static final Set<Integer> PLATFORM_INTERNAL_PORTS = Set.of(
-            18601, 18602, 18603, 18604, 18605, 18608);
-
     private final ObjectMapper mapper = new ObjectMapper();
     private final OkHttpClient baseClient;
     private final Duration requestTimeout;
@@ -190,7 +186,7 @@ public class ExternalKnowledgeHttp {
             throw new ExternalKnowledgeException("服务地址必须是 http:// 或 https:// 开头的完整地址");
         }
         int port = EgressIpPolicy.effectivePort(uri);
-        if (PLATFORM_INTERNAL_PORTS.contains(port) || EgressIpPolicy.isReachAiInternalPort(port)) {
+        if (EgressIpPolicy.isReachAiInternalPort(port)) {
             throw new ExternalKnowledgeException("不允许访问平台内部服务端口：" + port);
         }
         if (EgressIpPolicy.isMetadataHost(uri.getHost()) || EgressIpPolicy.isAlwaysDeniedHostLiteral(uri.getHost())) {

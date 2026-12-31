@@ -8,6 +8,67 @@ const {
   bodySignature,
 } = require('../dist/index.js');
 
+test('stream decoder handles split UTF-8, comments, multiline data and an unterminated final event', async () => {
+  const bytes = Buffer.from(': heartbeat\r\nevent: message.delta\r\ndata: {\r\ndata: "text":"你好"}\r\n\r\ndata: {"n":2}');
+  const client = new ReachWorkflowClient({
+    registryUrl: 'https://control.example.com', projectCode: 'erp', appKey: 'example', appSecret: 'fixture',
+    fetch: async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    })),
+  });
+  const events = [];
+  for await (const event of client.stream('order-flow', {})) events.push(event);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].text, '你好');
+  assert.equal(events[1].event, 'message');
+  assert.deepEqual(events[1].data, { n: 2 });
+});
+
+test('leaving a stream releases the reader and cancels the pending response', async () => {
+  let cancelled = false;
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from('event:\rdata: {"n":1}\r\r: heartbeat'));
+    },
+    cancel() { cancelled = true; },
+  });
+  const client = new ReachWorkflowClient({
+    registryUrl: 'https://control.example.com', projectCode: 'erp', appKey: 'example', appSecret: 'fixture',
+    fetch: async () => new Response(body),
+  });
+  for await (const event of client.stream('order-flow', {})) {
+    assert.equal(event.event, 'message');
+    break;
+  }
+  assert.equal(cancelled, true);
+  assert.equal(body.locked, false);
+});
+
+test('a repeated stream exposes a snapshot and cancellation waits for worker acknowledgement', async () => {
+  let polls = 0;
+  const client = new ReachWorkflowClient({
+    registryUrl: 'https://control.example.com', projectCode: 'erp', appKey: 'example', appSecret: 'fixture',
+    fetch: async url => {
+      if (url.endsWith('/stream')) {
+        return new Response('event: execution.snapshot\ndata: {"executionId":"wfe_retry","status":"CANCELLING"}\n\n',
+          { headers: { 'content-type': 'text/event-stream' } });
+      }
+      assert.ok(url.endsWith('/executions/wfe_retry'));
+      return Response.json({ code: 200, data: { executionId: 'wfe_retry', status: ++polls === 1 ? 'CANCELLING' : 'CANCELLED' } });
+    },
+  });
+  const events = [];
+  for await (const ev of client.stream('order-flow', {}, { idempotencyKey: 'same-key' })) events.push(ev);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event, 'execution.snapshot');
+  assert.equal(events[0].result, undefined);
+  assert.equal((await client.awaitCompletion(events[0].data.executionId, 20, 3000)).status, 'CANCELLED');
+  assert.equal(polls, 2);
+});
+
 test('ReachWorkflowClient supports signed run, stream, await/signal, query, trace, and batch', async () => {
   let polls = 0;
   const mockFetch = async (url, init) => {
@@ -191,7 +252,7 @@ test('Node ReachGraph builder and webhook signature verification', () => {
   assert.equal(verifyWebhookSignature('wrong', ts, raw, sig), false);
 });
 
-test('Node ReachGraph builds all 23 node types, JSON Schema inputSchema, conversationVariables, and legacy overloads', () => {
+test('Node ReachGraph builds all 23 node types, JSON Schema inputSchema, conversationVariables, and WHILE loops', () => {
   const spec = ReachGraph.workflow('all-nodes-ts', '全23节点TS工作流', 'Parity verification')
     .inputField('orderId', 'string', true, '订单号')
     .inputField('amount', 'number', false, '金额')
@@ -208,7 +269,6 @@ test('Node ReachGraph builds all 23 node types, JSON Schema inputSchema, convers
     })
     // 3. KNOWLEDGE_RETRIEVAL
     .retrieve('n_kb', ['kb_orders', 'kb_policy'], '{{ params.orderId }}', {
-      knowledgeBaseCodes: ['kb_orders', 'kb_policy'],
       topK: 5,
       similarityThreshold: 0.7,
       searchMode: 'hybrid',
@@ -218,7 +278,7 @@ test('Node ReachGraph builds all 23 node types, JSON Schema inputSchema, convers
       metadataFilterLogic: 'OR',
     })
     // 4. KNOWLEDGE_WRITE
-    .knowledgeWrite('n_kbw', 'kb_audit', 'Audit', 'lastOutput', { mode: 'publish', tags: ['v1'] })
+    .knowledgeWrite('n_kbw', 'kb_audit', 'Audit', 'lastOutput')
     // 5. TOOL
     .tool('n_tool', 'orders.getOrder', { id: 'params.orderId' }, { credentialRef: 'erp-cred' })
     // 6. HTTP_REQUEST
@@ -305,7 +365,7 @@ test('Node ReachGraph builds all 23 node types, JSON Schema inputSchema, convers
       args: { id: 'params.orderId' },
     })
     // 23. ANSWER
-    .answer('n_answer', '完成', false, true)
+    .answer('n_answer', '完成', { directAnswer: true })
     .edge('n_input', 'n_answer')
     .entry('n_input')
     .exits('n_answer')
@@ -330,7 +390,13 @@ test('Node ReachGraph builds all 23 node types, JSON Schema inputSchema, convers
   assert.deepEqual(byId.n_kb.config.knowledgeBaseCodes, ['kb_orders', 'kb_policy']);
   assert.equal(byId.n_kb.config.evidencePolicy, 'REQUIRED');
   assert.equal(byId.n_kb.config.metadataFilterLogic, 'OR');
+  assert.deepEqual(byId.n_kbw.config, {
+    knowledgeBaseCode: 'kb_audit', titleExpression: 'Audit', contentExpression: 'lastOutput',
+  });
   assert.deepEqual(byId.n_tool.config.inputMapping, { id: 'params.orderId' });
+  assert.equal(byId.n_tool.ref.name, 'orders.getOrder');
+  assert.equal(byId.n_tool.ref.qualifiedName, 'orders.getOrder');
+  assert.equal('qualifiedName' in byId.n_tool.config, false);
   assert.equal('arguments' in byId.n_tool.config, false);
   assert.equal(byId.n_code.config.language, 'python');
   assert.deepEqual(byId.n_code.config.inputs, { x: 'params.orderId' });
@@ -343,27 +409,86 @@ test('Node ReachGraph builds all 23 node types, JSON Schema inputSchema, convers
   assert.equal(byId.n_app.config.onTimeout, 'route_timeout');
   assert.equal(byId.n_answer.config.directAnswer, true);
 
-  // Verify loopWhile and legacy overloads remain backward-compatible
-  const compat = ReachGraph.workflow('compat-ts')
-    .retrieve('legacy_ret', 'kb_legacy', '{{ input }}', 3)
-    .httpRequest('legacy_http', 'POST', 'https://legacy.example.com', { Authorization: 'Bearer x' }, '{"a":1}')
-    .ifElse('legacy_if', [{ left: 'params.x', operator: 'eq', right: 1, route: 'yes' }])
-    .code('legacy_code', 'function main(i){return {};}', 'javascript', ['a', 'b'])
-    .humanApproval('legacy_app', '审批', '确认？', ['finance'])
-    .loopWhile('w_loop', 'legacy_code', 'legacy_code', ['legacy_code'], {
+  const loop = ReachGraph.workflow('while-ts')
+    .code('body', 'function main(inputs){return {};}').loopWhile('w_loop', 'body', 'body', ['body'], {
       breakConditions: [{ left: 'var.done', operator: 'equals', right: true }],
       loopVariables: [{ name: 'done', value: false }],
-    })
-    .toJSON();
+    }).toJSON();
+  assert.equal(loop.nodes.find((n) => n.id === 'w_loop').config.mode, 'WHILE');
+  assert.deepEqual(loop.exitNodeIds, ['w_loop']);
+});
 
-  const compatById = Object.fromEntries(compat.nodes.map((n) => [n.id, n]));
-  assert.deepEqual(compatById.legacy_ret.config.knowledgeBaseCodes, ['kb_legacy']);
-  assert.equal(compatById.legacy_ret.config.topK, 3);
-  assert.deepEqual(compatById.legacy_http.config.headers, { Authorization: 'Bearer x' });
-  assert.equal(compatById.legacy_if.config.conditionGroups[0].id, 'yes');
-  assert.deepEqual(compatById.legacy_code.config.inputs, { a: 'a', b: 'b' });
-  assert.equal(compatById.legacy_app.config.approverMode, 'ASSIGNED');
-  assert.deepEqual(compatById.legacy_app.config.approverUsers, ['finance']);
-  assert.equal(compatById.w_loop.config.mode, 'WHILE');
-  assert.deepEqual(compat.exitNodeIds, ['w_loop']);
+test('builders reject ambiguous positional inputs and retired CODE languages', () => {
+  const g = ReachGraph.workflow('invalid');
+  assert.throws(() => g.retrieve('r', 'kb', 'q', 3), /options/);
+  assert.throws(() => g.retrieve('r', []), /knowledgeBaseCodes/);
+  for (const field of ['knowledgeBaseCode', 'minScore']) {
+    assert.throws(() => g.retrieve('r', ['kb'], 'q', { [field]: 'old' }), /options/);
+    assert.throws(() => ReachGraph.workflow('bad').retrieve('r', ['kb']).config(field, 'old'), /similarityThreshold/);
+  }
+  assert.throws(() => g.httpRequest('h', 'GET', 'https://example.invalid', { Authorization: 'x' }), /headers/);
+  assert.throws(() => g.httpRequest('h', 'POST', 'https://example.invalid', { name: 'x' }, {}), /headers/);
+  assert.throws(() => g.ifElse('i', [{ left: 'params.x', operator: 'eq', right: 1 }]), /conditionGroups/);
+  assert.throws(() => g.code('c', 'x', 'javascript', ['a']), /inputs/);
+  assert.throws(() => g.humanApproval('a', 't', 'p', ['finance']), /approverUsers/);
+  assert.throws(() => g.humanApproval('a', 't', 'p', { assignees: [] }), /approverUsers/);
+  assert.throws(() => g.answer('a', 'x', false, true), /options/);
+  for (const lang of ['python3', 'py', 'js']) assert.throws(() => g.code('c', 'x', lang), /language/);
+  assert.throws(() => g.documentExtract('d', ''), /sourceExpression/);
+  const graph = () => ReachGraph.workflow('options');
+  for (const [field, value] of [['mode', 'draft'], ['tags', []]]) {
+    assert.throws(() => graph().knowledgeWrite('w', 'kb', 'title', 'input', { [field]: value }), /config/);
+    assert.throws(() => graph().knowledgeWrite('w', 'kb').config(field, value), /config/);
+  }
+  for (const field of ['approvers', 'approverRoleCodes']) {
+    assert.throws(() => graph().humanApproval('h', 't', 'p', { approverUsers: ['alice'], [field]: [] }), /config/);
+    assert.throws(() => graph().humanApproval('h', 't', 'p', { approverRoles: ['OWNER'] }).config(field, []), /config/);
+  }
+  assert.equal(graph().parameterExtract('p', [], { modelInstanceId: 'm' }).toJSON().nodes[0].config.extractMode, 'expression');
+  assert.throws(() => graph().node('p', 'PARAMETER_EXTRACT', { instruction: 'extract' }), /extractMode/);
+  assert.throws(() => graph().parameterExtract('p', [], { extractMode: 'other' }), /extractMode/);
+  for (const field of ['parameters', 'mode', 'input']) {
+    assert.throws(() => graph().parameterExtract('p', [], { [field]: 'old' }), /config/);
+    assert.throws(() => graph().parameterExtract('p', []).config(field, 'old'), /config/);
+  }
+  assert.throws(() => graph().intentClassifier('i', [], { categories: [] }), /categories/);
+  const classifier = graph().intentClassifier('i', [], { inputExpression: 'params.question' });
+  assert.equal(classifier.toJSON().nodes[0].config.inputExpression, 'params.question');
+  assert.throws(() => classifier.config('input', 'old'), /config\.input\b/);
+  assert.throws(() => graph().intentClassifier('i', [], { input: null }), /config\.input\b/);
+  assert.throws(() => graph().node('i', 'INTENT_CLASSIFIER', { input: 'old' }), /config\.input\b/);
+  assert.throws(() => graph().template('t', 'ok', { content: 'old' }), /content/);
+  assert.throws(() => graph().ifElse('i', [], 'else', { cases: [] }), /cases/);
+  assert.throws(() => graph().variableAggregator('v', []).config('mode', 'text'), /mode/);
+  assert.throws(() => graph().code('c', 'x').config('language', 'py'), /language/);
+  assert.throws(() => graph().documentExtract('d', 'input').config('source', 'other'), /source/);
+  assert.throws(() => graph().retrieve('r', ['faq']).config('knowledgeBaseCodes', 'faq'), /knowledgeBaseCodes/);
+  assert.throws(() => graph().retrieve('r', ['faq'], 'q', { similarityThreshold: NaN }), /similarityThreshold/);
+});
+
+test('checkpoint and feedback lists require items even when empty', async () => {
+  let data = { items: [] };
+  const client = new ReachWorkflowClient({
+    registryUrl: 'https://control.example.com', projectCode: 'erp', appKey: 'example', appSecret: 'fixture',
+    fetch: async () => Response.json({ code: 200, data }),
+  });
+  assert.deepEqual(await client.listCheckpoints('exec_1'), []);
+  assert.deepEqual(await client.listFeedback('exec_1'), []);
+  for (data of [[], {}, { items: [null] }]) {
+    await assert.rejects(client.listCheckpoints('exec_1'), /workflow items/);
+    await assert.rejects(client.listFeedback('exec_1'), /workflow items/);
+  }
+});
+
+test('interaction default and PAGE_ACTION mapping stay independent of literal args', () => {
+  assert.throws(() => ReachGraph.workflow('page').pageAction('page', 'fill', { confirmRequired: true }), /confirm/);
+  assert.throws(() => ReachGraph.workflow('mcp').mcpCall('id', 'https://example.invalid', 'x', {}, { arguments: {} }), /inputMapping/);
+  assert.throws(() => ReachGraph.workflow('tool').tool('q', 'query', {}, { arguments: {} }), /inputMapping/);
+  const { nodes } = ReachGraph.workflow('page').interaction('input')
+    .pageAction('page', 'fill', { routePattern: '/new', inputMapping: { id: 'params.id' }, confirm: true })
+    .toJSON();
+  assert.equal(nodes[0].config.interactionType, 'COLLECT_INPUT');
+  assert.deepEqual(nodes[1].config, {
+    actionKey: 'fill', routePattern: '/new', inputMapping: { id: 'params.id' }, confirm: true,
+  });
 });

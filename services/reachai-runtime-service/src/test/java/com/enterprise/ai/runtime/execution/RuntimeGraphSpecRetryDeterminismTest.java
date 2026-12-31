@@ -36,7 +36,7 @@ class RuntimeGraphSpecRetryDeterminismTest {
             mock(RuntimeCapabilityCatalogClient.class),
             mock(RuntimeControlCatalogClient.class),
             null,
-            null);
+            null, null);
 
     @Test
     void knowledgeClientUnavailableIsNotRetried() {
@@ -44,16 +44,12 @@ class RuntimeGraphSpecRetryDeterminismTest {
                 {"entryNodeId":"kr","exitNodeIds":["kr"],"nodes":[
                   {"id":"kr","type":"KNOWLEDGE_RETRIEVAL",
                    "retry":{"enabled":true,"maxAttempts":3},
-                   "config":{"knowledgeBaseCodes":["kb1"],"query":"input"}}
+                   "config":{"evidencePolicy":"OPTIONAL","knowledgeBaseCodes":["kb1"],"query":"input"}}
                 ]}
-                """, Map.of("message", "q"), WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
+                """, Map.of("message", "q"), WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "u1"));
         assertFalse(result.success());
         assertEquals("RUNTIME_KNOWLEDGE_CLIENT_UNAVAILABLE", result.code());
-        Object attempts = result.metadata() == null ? null : result.metadata().get("attempt");
-        // Should fail on first attempt without consuming retry budget as transient.
-        if (attempts != null) {
-            assertEquals(1, ((Number) attempts).intValue());
-        }
+        assertEquals(1, result.metadata().get("attempt"));
     }
 
     @Test
@@ -64,14 +60,14 @@ class RuntimeGraphSpecRetryDeterminismTest {
                 mock(RuntimeCapabilityCatalogClient.class),
                 mock(RuntimeControlCatalogClient.class),
                 mock(RuntimeKnowledgeRetrievalClient.class),
-                null);
+                null, null);
         RuntimeGraphSpecExecutionResult result = withClient.execute("""
                 {"entryNodeId":"kr","exitNodeIds":["kr"],"nodes":[
                   {"id":"kr","type":"KNOWLEDGE_RETRIEVAL",
                    "retry":{"enabled":true,"maxAttempts":3},
-                   "config":{"knowledgeBaseCodes":[],"query":"input"}}
+                   "config":{"evidencePolicy":"OPTIONAL","knowledgeBaseCodes":[],"query":"input"}}
                 ]}
-                """, Map.of("message", "q"), WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
+                """, Map.of("message", "q"), WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "u1"));
         assertEquals("RUNTIME_KNOWLEDGE_BASE_REQUIRED", result.code());
     }
 
@@ -101,12 +97,12 @@ class RuntimeGraphSpecRetryDeterminismTest {
                 new ObjectMapper(),
                 flakyModel,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
         RuntimeGraphSpecExecutionResult result = withModel.execute("""
                 {"entryNodeId":"llm1","exitNodeIds":["llm1"],"nodes":[
                   {"id":"llm1","type":"LLM",
                    "retry":{"enabled":true,"maxAttempts":3,"backoffMs":0},
-                   "config":{"modelInstanceId":"m1","userPrompt":"hi"}}
+                   "config":{"modelInstanceId":"m1","messages":[{"role":"user","content":"hi"}]}}
                 ]}
                 """, Map.of("message", "hi"));
         assertTrue(result.success(), result.answer());
@@ -125,12 +121,12 @@ class RuntimeGraphSpecRetryDeterminismTest {
                 new ObjectMapper(),
                 authFailedModel,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
         RuntimeGraphSpecExecutionResult result = withModel.execute("""
                 {"entryNodeId":"llm1","exitNodeIds":["llm1"],"nodes":[
                   {"id":"llm1","type":"LLM",
                    "retry":{"enabled":true,"maxAttempts":3,"backoffMs":0},
-                   "config":{"modelInstanceId":"m1","userPrompt":"hi"}}
+                   "config":{"modelInstanceId":"m1","messages":[{"role":"user","content":"hi"}]}}
                 ]}
                 """, Map.of("message", "hi"));
         assertFalse(result.success());
@@ -144,7 +140,8 @@ class RuntimeGraphSpecRetryDeterminismTest {
         RuntimeModelStreamHttpClient partialFailStream = new RuntimeModelStreamHttpClient(new ObjectMapper(), "http://localhost:18601") {
             @Override
             public void streamChatEvents(RuntimeModelServiceClient.ModelChatRequest request,
-                                         java.util.function.Consumer<ModelStreamEventDto> onEvent) {
+                                         java.util.function.Consumer<ModelStreamEventDto> onEvent,
+                                             com.enterprise.ai.runtime.client.model.ModelStreamSubscription subscription) {
                 calls.incrementAndGet();
                 ModelStreamEventDto delta = new ModelStreamEventDto();
                 delta.type = "content.delta";
@@ -157,13 +154,13 @@ class RuntimeGraphSpecRetryDeterminismTest {
                 new ObjectMapper(),
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
         withStream.setModelStreamClient(partialFailStream);
         RuntimeGraphSpecExecutionResult result = withStream.execute("""
                 {"entryNodeId":"llm1","exitNodeIds":["llm1"],"nodes":[
                   {"id":"llm1","type":"LLM",
                    "retry":{"enabled":true,"maxAttempts":3,"backoffMs":0},
-                   "config":{"modelInstanceId":"m1","userPrompt":"hi"}}
+                   "config":{"modelInstanceId":"m1","messages":[{"role":"user","content":"hi"}]}}
                 ]}
                 """, Map.of("message", "hi"));
         assertFalse(result.success());
@@ -180,7 +177,7 @@ class RuntimeGraphSpecRetryDeterminismTest {
                 return new KnowledgeRetrievalResult(503, "Service Unavailable", null);
             }
             KnowledgeHit hit = new KnowledgeHit("h1", "c1", "kb1", "doc", "src", "matched", 0.9f, Map.of());
-            return new KnowledgeRetrievalResult(200, "ok", new KnowledgeRetrievalData("q", List.of(hit), 1));
+            return new KnowledgeRetrievalResult(200, "ok", new KnowledgeRetrievalData("q", List.of(hit), 1, "HIT", false, Map.of()));
         });
         RuntimeGraphSpecExecutor withFlaky = new RuntimeGraphSpecExecutor(
                 new ObjectMapper(),
@@ -188,14 +185,14 @@ class RuntimeGraphSpecRetryDeterminismTest {
                 mock(RuntimeCapabilityCatalogClient.class),
                 mock(RuntimeControlCatalogClient.class),
                 flakyKnowledge,
-                null);
+                null, null);
         RuntimeGraphSpecExecutionResult recovered = withFlaky.execute("""
                 {"entryNodeId":"kr","exitNodeIds":["kr"],"nodes":[
                   {"id":"kr","type":"KNOWLEDGE_RETRIEVAL",
                    "retry":{"enabled":true,"maxAttempts":3,"backoffMs":0},
-                   "config":{"knowledgeBaseCodes":["kb1"],"query":"input"}}
+                   "config":{"evidencePolicy":"OPTIONAL","knowledgeBaseCodes":["kb1"],"query":"input"}}
                 ]}
-                """, Map.of("message", "q"), WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
+                """, Map.of("message", "q"), WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "u1"));
         assertTrue(recovered.success(), recovered.answer());
         assertEquals(2, transientCalls.get());
 
@@ -211,14 +208,14 @@ class RuntimeGraphSpecRetryDeterminismTest {
                 mock(RuntimeCapabilityCatalogClient.class),
                 mock(RuntimeControlCatalogClient.class),
                 badReqKnowledge,
-                null);
+                null, null);
         RuntimeGraphSpecExecutionResult failed = withBadReq.execute("""
                 {"entryNodeId":"kr","exitNodeIds":["kr"],"nodes":[
                   {"id":"kr","type":"KNOWLEDGE_RETRIEVAL",
                    "retry":{"enabled":true,"maxAttempts":3,"backoffMs":0},
-                   "config":{"knowledgeBaseCodes":["kb1"],"query":"input"}}
+                   "config":{"evidencePolicy":"OPTIONAL","knowledgeBaseCodes":["kb1"],"query":"input"}}
                 ]}
-                """, Map.of("message", "q"), WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
+                """, Map.of("message", "q"), WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "u1"));
         assertFalse(failed.success());
         assertEquals("RUNTIME_KNOWLEDGE_FAILED", failed.code());
         assertEquals(1, badReqCalls.get());

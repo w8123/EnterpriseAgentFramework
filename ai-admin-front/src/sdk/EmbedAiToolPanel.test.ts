@@ -159,10 +159,10 @@ describe('EmbedAiToolPanel', () => {
     expect(items[1].text()).toContain('客户名不规范')
   })
 
-  it('still works against a ReachAI without write approval', async () => {
+  it.each(['/approvals', '/skills'])('reports a failed %s list without dropping the available connections', async path => {
     vi.stubGlobal('fetch', vi.fn((url: string) => {
       if (url.endsWith('/options')) return ok(options)
-      if (url.endsWith('/approvals')) return Promise.resolve(new Response('{}', { status: 404 }))
+      if (url.endsWith(path)) return Promise.resolve(new Response('{}', { status: 404 }))
       return ok([])
     }))
 
@@ -171,7 +171,7 @@ describe('EmbedAiToolPanel', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('.eaf-aitool__error').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="aux-load-error"]').text()).toBeTruthy()
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(2)
   })
 

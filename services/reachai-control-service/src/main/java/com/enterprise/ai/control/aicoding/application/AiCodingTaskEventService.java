@@ -16,7 +16,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -29,34 +28,6 @@ public class AiCodingTaskEventService {
     private final AiCodingHandoffApplicationService handoffService;
     private final AiCodingSensitiveJsonSanitizer sanitizer;
     private final AiCodingTaskJsonSupport json;
-
-    @Transactional
-    public int completeProjectOnboardingByWorkbench(
-            String projectCode,
-            String actor,
-            String summary,
-            LocalDateTime createdAtOrBefore) {
-        if (projectCode == null || projectCode.isBlank()) {
-            return 0;
-        }
-        String normalizedActor = AiCodingTaskValues.optionalText(
-                actor,
-                "actor",
-                AiCodingTaskValues.ACTOR_NAME_MAX_CHARACTERS);
-        String message = AiCodingTaskValues.firstText(
-                summary,
-                "项目接入工作台已确认开放，接入任务已完成");
-        List<AiCodingTaskEntity> activeTasks = stateChanges.findActiveProjectOnboardingTasks(
-                projectCode.trim(),
-                createdAtOrBefore);
-        int completed = 0;
-        for (AiCodingTaskEntity task : activeTasks) {
-            stateChanges.completeProjectOnboardingByWorkbench(task, normalizedActor, message);
-            handoffService.closeTaskHandoffs(task.getTaskId(), "PROJECT_ONBOARDING_OPENED");
-            completed++;
-        }
-        return completed;
-    }
 
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public AiCodingTaskEntity cancel(String taskId, String actor) {
@@ -95,10 +66,7 @@ public class AiCodingTaskEventService {
         String eventType = AiCodingTaskValues.requiredText(command.eventType(), "eventType")
                 .toUpperCase(Locale.ROOT);
         ActorType actorType = ActorType.AI_CODING;
-        String actorName = AiCodingTaskValues.normalizeClientProvider(
-                task.getExecutorProvider(),
-                command.reportedBy(),
-                "event.reportedBy");
+        String actorName = task.getExecutorProvider();
         String eventMessage = AiCodingTaskValues.requiredText(
                 sanitizer.sanitizeText(switch (eventType) {
                     case "STARTED" -> AiCodingTaskValues.firstText(

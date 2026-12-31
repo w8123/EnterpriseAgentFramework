@@ -23,7 +23,7 @@ class ControlSdkAccessReadinessCalculatorTest {
                 CONFIGURED_PROJECT,
                 Map.of("instanceExists", false, "online", false),
                 true,
-                "/api/sdk/embed-chat/package",
+                "/api/ai-assist/artifacts/embed-chat/1.0.0-SNAPSHOT.tgz",
                 EmbedConversationEvidence.pending(
                         "尚未观察到真实会话。"));
 
@@ -47,7 +47,7 @@ class ControlSdkAccessReadinessCalculatorTest {
                 CONFIGURED_PROJECT,
                 Map.of("instanceExists", true, "online", false),
                 true,
-                "/api/sdk/embed-chat/package",
+                "/api/ai-assist/artifacts/embed-chat/1.0.0-SNAPSHOT.tgz",
                 EmbedConversationEvidence.pending(
                         "尚未观察到真实会话。"));
 
@@ -73,7 +73,7 @@ class ControlSdkAccessReadinessCalculatorTest {
                         "sdkCallbackMessage", "已收到签名能力快照",
                         "sdkCallbackEvidence", "http://business/reachai/registry/capabilities/sync"),
                 true,
-                "/api/sdk/embed-chat/package",
+                "/api/ai-assist/artifacts/embed-chat/1.0.0-SNAPSHOT.tgz",
                 EmbedConversationEvidence.pending("尚未观察到真实会话。"));
 
         assertEquals(
@@ -93,7 +93,7 @@ class ControlSdkAccessReadinessCalculatorTest {
                         "sdkCallbackStatus", "PASS",
                         "sdkCallbackVerifiedAt", "2026-07-25T09:30:00",
                         "sdkCallbackEvidence", "https://business.invalid/?signature=secret"),
-                true, "/api/sdk/embed-chat/package",
+                true, "/api/ai-assist/artifacts/embed-chat/1.0.0-SNAPSHOT.tgz",
                 EmbedConversationEvidence.passed("已观察到会话。", "secret-session"));
 
         var runtime = readinessItem(result, "RUNTIME_READY");
@@ -114,7 +114,7 @@ class ControlSdkAccessReadinessCalculatorTest {
     void doesNotInventObservationTime() {
         var result = ControlSdkAccessReadinessCalculator.calculate(
                 CONFIGURED_PROJECT, Map.of("instanceExists", true, "online", false),
-                true, "/api/sdk/embed-chat/package", EmbedConversationEvidence.pending("等待会话"));
+                true, "/api/ai-assist/artifacts/embed-chat/1.0.0-SNAPSHOT.tgz", EmbedConversationEvidence.pending("等待会话"));
         assertEquals(Map.of("scope", "PROJECT"), readinessItem(result, "RUNTIME_READY").evidence());
         assertEquals(Map.of("scope", "PROJECT"), readinessItem(result, "SDK_CALLBACK_READY").evidence());
     }

@@ -1,12 +1,15 @@
 package com.enterprise.ai.capability.internal;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
+import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.enterprise.ai.agent.registry.RegistryCredentialEntity;
 import com.enterprise.ai.agent.registry.RegistryCredentialMapper;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -23,6 +26,12 @@ public class CapabilityEmbedCredentialPolicyInternalService {
     private final RegistryCredentialMapper credentialMapper;
     private final ObjectMapper objectMapper;
     private final RegistrySecurityService registrySecurityService;
+    private ScanProjectMapper scanProjectMapper;
+
+    @Autowired(required = false)
+    void setScanProjectMapper(ScanProjectMapper scanProjectMapper) {
+        this.scanProjectMapper = scanProjectMapper;
+    }
 
     public List<EmbedCredentialPolicyView> listPolicies(String projectCode, String status, int limit) {
         LambdaQueryWrapper<RegistryCredentialEntity> wrapper = new LambdaQueryWrapper<RegistryCredentialEntity>()
@@ -36,16 +45,40 @@ public class CapabilityEmbedCredentialPolicyInternalService {
                 .toList();
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public EmbedCredentialPolicyView updatePolicy(Long id, EmbedCredentialPolicyUpdate request) {
-        EmbedCredentialPolicyUpdate safeRequest = request == null
-                ? new EmbedCredentialPolicyUpdate(List.of(), List.of(), 600, null)
-                : request;
-        RegistryCredentialEntity entity = registrySecurityService.updateAdministrativePolicy(id,
-                safeRequest.allowedOrigins() == null ? List.of() : safeRequest.allowedOrigins(),
-                safeRequest.allowedAgentIds() == null ? List.of() : safeRequest.allowedAgentIds(),
-                safeTtl(safeRequest.tokenTtlSeconds()), safeRequest.status());
-        return toView(entity);
+        if (id == null || request == null) throw new IllegalArgumentException("Missing credential policy");
+        if (request.expected() == null) throw new PolicyConflict();
+        var row = credentialMapper.selectOne(new LambdaQueryWrapper<RegistryCredentialEntity>()
+                .eq(RegistryCredentialEntity::getId, id).last("FOR UPDATE"));
+        if (row == null) throw new IllegalArgumentException("Credential not found");
+        if (!toView(row).equals(request.expected())) throw new PolicyConflict();
+        var change = request.agentChange();
+        if (change != null) {
+            requireText(change.agentId(), "agentId");
+            var ids = new java.util.LinkedHashSet<>(readStringList(row.getAllowedAgentIdsJson()));
+            // Only the project editor can change between an explicit list and unrestricted embedding.
+            if (ids.isEmpty() || change.allow() == null || request.allowedOrigins() != null
+                    || request.allowedAgentIds() != null || request.tokenTtlSeconds() != null || request.status() != null)
+                throw new PolicyConflict();
+            if (change.allow()) {
+                ids.add(change.agentId());
+            } else {
+                ids.remove(change.agentId());
+                if (StringUtils.hasText(change.keySlug())) ids.remove(change.keySlug());
+                if (ids.isEmpty()) throw new PolicyConflict();
+            }
+            return toView(registrySecurityService.updateAgentAllowlist(id, List.copyOf(ids)));
+        }
+        if (request.allowedOrigins() == null || request.allowedAgentIds() == null || request.tokenTtlSeconds() == null)
+            throw new IllegalArgumentException("Incomplete credential policy");
+        return toView(registrySecurityService.updateAdministrativePolicy(id,
+                request.allowedOrigins(), request.allowedAgentIds(), safeTtl(request.tokenTtlSeconds()), request.status()));
     }
+
+    public record AgentChange(String agentId, String keySlug, Boolean allow) {}
+
+    static final class PolicyConflict extends RuntimeException {}
 
     public EmbedTokenExchangeVerificationView verifyTokenExchange(String appKey,
                                                                   String timestamp,
@@ -86,7 +119,7 @@ public class CapabilityEmbedCredentialPolicyInternalService {
     }
 
     private void ensureOriginAllowed(RegistryCredentialEntity credential, String origin) {
-        List<String> allowed = readStringList(credential.getAllowedOriginsJson());
+        List<String> allowed = readStringList(effectiveAllowedOriginsJson(credential));
         if (allowed.isEmpty()) {
             if (localDevelopmentOrigin(origin)) {
                 return;
@@ -167,10 +200,42 @@ public class CapabilityEmbedCredentialPolicyInternalService {
                 entity.getProjectId(),
                 entity.getProjectCode(),
                 entity.getAppKey(),
-                entity.getAllowedOriginsJson(),
+                effectiveAllowedOriginsJson(entity),
                 entity.getAllowedAgentIdsJson(),
                 entity.getTokenTtlSeconds(),
                 entity.getStatus());
+    }
+
+    private String effectiveAllowedOriginsJson(RegistryCredentialEntity entity) {
+        String raw = entity.getAllowedOriginsJson();
+        if (StringUtils.hasText(raw) && !"[]".equals(raw.trim())) {
+            return raw;
+        }
+        String derivedOrigin = resolveProjectBusinessOrigin(entity);
+        if (derivedOrigin == null) {
+            return raw;
+        }
+        try {
+            return objectMapper.writeValueAsString(List.of(derivedOrigin));
+        } catch (Exception ex) {
+            return raw;
+        }
+    }
+
+    private String resolveProjectBusinessOrigin(RegistryCredentialEntity entity) {
+        if (scanProjectMapper == null || entity == null) {
+            return null;
+        }
+        ScanProjectEntity project = null;
+        if (entity.getProjectId() != null) {
+            project = scanProjectMapper.selectById(entity.getProjectId());
+        }
+        if (project == null && StringUtils.hasText(entity.getProjectCode())) {
+            project = scanProjectMapper.selectOne(new LambdaQueryWrapper<ScanProjectEntity>()
+                    .eq(ScanProjectEntity::getProjectCode, entity.getProjectCode().trim())
+                    .last("limit 1"));
+        }
+        return project == null ? null : RegistrySecurityService.extractHttpOrigin(project.getBusinessPageUrl());
     }
 
     public record EmbedCredentialPolicyView(
@@ -189,7 +254,9 @@ public class CapabilityEmbedCredentialPolicyInternalService {
             List<String> allowedOrigins,
             List<String> allowedAgentIds,
             Integer tokenTtlSeconds,
-            String status
+            String status,
+            EmbedCredentialPolicyView expected,
+            AgentChange agentChange
     ) {
     }
 

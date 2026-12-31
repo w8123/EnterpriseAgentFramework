@@ -26,8 +26,7 @@ class ControlRuntimeAgentSkillPublishTest {
         RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
         AgentSkillBindingSnapshotAssembler assembler = mock(AgentSkillBindingSnapshotAssembler.class);
         HttpServletRequest request = mock(HttpServletRequest.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtime, null, null, null, null, null, assembler);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtime).skills(assembler).build();
 
         Map<String, Object> binding = Map.of("skillId", 11L, "skillVersionId", 21L);
         Map<String, Object> config = new LinkedHashMap<>();
@@ -55,8 +54,7 @@ class ControlRuntimeAgentSkillPublishTest {
         RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
         AgentSkillBindingSnapshotAssembler assembler = mock(AgentSkillBindingSnapshotAssembler.class);
         HttpServletRequest request = mock(HttpServletRequest.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtime, null, null, null, null, null, assembler);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtime).skills(assembler).build();
 
         Map<String, Object> persistedBinding = new LinkedHashMap<>();
         persistedBinding.put("skillId", 11L);
@@ -88,8 +86,7 @@ class ControlRuntimeAgentSkillPublishTest {
     void refusesToMoveAgentAfterProjectScopedSkillWasBound() {
         RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
         AgentSkillBindingSnapshotAssembler assembler = mock(AgentSkillBindingSnapshotAssembler.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtime, null, null, null, null, null, assembler);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtime).skills(assembler).build();
         when(runtime.getAgent("agent-1")).thenReturn(ResponseEntity.ok(Map.of(
                 "id", "agent-1", "projectId", 10L, "projectCode", "finance-core")));
         when(runtime.listAgentConfigVersions("agent-1")).thenReturn(ResponseEntity.ok(List.of(Map.of(
@@ -112,8 +109,7 @@ class ControlRuntimeAgentSkillPublishTest {
     void refusesProjectIdChangeEvenWhenCallerRepeatsTheOldProjectCode() {
         RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
         AgentSkillBindingSnapshotAssembler assembler = mock(AgentSkillBindingSnapshotAssembler.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtime, null, null, null, null, null, assembler);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtime).skills(assembler).build();
         when(runtime.getAgent("agent-1")).thenReturn(ResponseEntity.ok(Map.of(
                 "id", "agent-1", "projectId", 10L, "projectCode", "finance-core")));
         when(runtime.listAgentConfigVersions("agent-1")).thenReturn(ResponseEntity.ok(List.of(Map.of(

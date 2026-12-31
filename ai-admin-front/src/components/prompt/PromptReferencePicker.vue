@@ -8,7 +8,7 @@
   >
     <div class="prompt-ref-picker">
       <LiquidGlassEmptyState
-        v-if="!normalizedProjectCode"
+        v-if="!normalizedProjectCode && !independent"
         compact
         title="未选择归属项目"
         :description="missingProjectMessage"
@@ -16,24 +16,24 @@
 
       <template v-else>
         <div class="prompt-ref-toolbar">
-          <div class="prompt-ref-scope" aria-label="当前提示词项目范围">
-            <span>当前项目：</span>
-            <strong>{{ projectLabel || normalizedProjectCode }}</strong>
+          <div class="prompt-ref-scope" aria-label="当前提示词范围">
+            <span>引用范围</span>
+            <strong>{{ independent ? '独立授权' : projectLabel || normalizedProjectCode }}</strong>
             <code v-if="projectLabel && projectLabel !== normalizedProjectCode">{{ normalizedProjectCode }}</code>
-            <small>仅引用静态文本，变量请写在引用外</small>
+            <small v-if="independent">请选择静态文本，发布前请让模板负责人授予该应用使用权。</small><small v-else>仅引用静态文本，变量请写在引用外</small>
           </div>
           <div class="prompt-ref-search">
             <LiquidGlassInput
               v-model="keyword"
               clearable
               :prefix-icon="Search"
-              aria-label="搜索项目提示词"
+              :aria-label="independent ? '搜索独立提示词' : '搜索项目提示词'"
               placeholder="搜索名称、英文标识（promptKey）或说明"
             />
             <LiquidGlassButton
               :icon="Refresh"
               :loading="templatesLoading"
-              aria-label="刷新项目提示词列表"
+              :aria-label="independent ? '刷新独立提示词列表' : '刷新项目提示词列表'"
               @click="loadTemplates"
             >
               刷新
@@ -55,12 +55,12 @@
         </LiquidGlassNotice>
 
         <div v-else class="prompt-ref-workspace">
-          <aside class="prompt-ref-list-pane" v-loading="templatesLoading" aria-label="项目提示词列表">
+          <aside class="prompt-ref-list-pane" v-loading="templatesLoading" :aria-label="independent ? '独立提示词列表' : '项目提示词列表'">
             <LiquidGlassEmptyState
               v-if="!templatesLoading && templates.length === 0"
               compact
-              title="当前项目暂无提示词模板"
-              description="请先在左侧「提示词库」中为该项目创建并发布提示词版本。"
+              :title="independent ? '暂无获授权的独立提示词' : '当前项目暂无提示词模板'"
+              description="可在「提示词库」中创建并发布模板，或联系模板负责人申请访问。"
             />
             <LiquidGlassEmptyState
               v-else-if="!templatesLoading && filteredTemplates.length === 0"
@@ -70,21 +70,21 @@
             >
               <LiquidGlassButton size="small" @click="keyword = ''">清空搜索</LiquidGlassButton>
             </LiquidGlassEmptyState>
-            <div v-else class="prompt-ref-list" role="listbox" aria-label="可引用的项目提示词">
+            <div v-else class="prompt-ref-list" role="listbox" :aria-label="independent ? '可引用的独立提示词' : '可引用的项目提示词'">
               <button
                 v-for="item in filteredTemplates"
-                :key="item.promptKey"
+                :key="templateIdentity(item)"
                 type="button"
                 role="option"
-                :aria-selected="selectedPromptKey === item.promptKey"
-                :class="['prompt-ref-item', { 'is-active': selectedPromptKey === item.promptKey }]"
-                @click="selectTemplate(item.promptKey)"
+                :aria-selected="selectedPromptKey === templateIdentity(item)"
+                :class="['prompt-ref-item', { 'is-active': selectedPromptKey === templateIdentity(item) }]"
+                @click="selectTemplate(templateIdentity(item))"
               >
                 <div class="prompt-ref-item__head">
                   <strong>{{ item.name || item.promptKey }}</strong>
                   <span class="prompt-ref-item__ver">v{{ item.latestVersion }}</span>
                 </div>
-                <code class="prompt-ref-item__key">{{ item.promptKey }}</code>
+                <code class="prompt-ref-item__key">{{ item.promptKey }}{{ independent ? ' #' + item.templateId : '' }}</code>
                 <p v-if="item.description" class="prompt-ref-item__desc">{{ item.description }}</p>
                 <div v-if="item.labels?.production" class="prompt-ref-item__tags">
                   <el-tag type="success" size="small" effect="plain">
@@ -100,14 +100,15 @@
               v-if="!selectedTemplate"
               compact
               title="请选择提示词模板"
-              description="从左侧选择一个同项目模板，选择固定版本或跟随生产，并预览片段内容。"
+              description="从左侧选择一个模板，选择固定版本或跟随生产，并预览片段内容。"
             />
 
             <template v-else>
               <header class="prompt-ref-detail-head">
                 <div class="prompt-ref-detail-title">
                   <strong>{{ selectedTemplate.name || selectedTemplate.promptKey }}</strong>
-                  <code>{{ selectedTemplate.promptKey }}</code>
+                  <code>{{ selectedTemplate.promptKey }}{{ independent ? ' #' + selectedTemplate.templateId : '' }}</code>
+                  <el-input v-if="independent" v-model="localAlias" placeholder="引用别名" aria-label="引用别名" maxlength="96" />
                 </div>
                 <span v-if="targetHint" class="prompt-ref-target-hint">插入位置：{{ targetHint }}</span>
               </header>
@@ -119,7 +120,7 @@
                 source="backdrop"
               >
                 <template #actions>
-                  <LiquidGlassButton size="small" :loading="versionsLoading" @click="loadVersions(selectedTemplate.promptKey)">
+                  <LiquidGlassButton size="small" :loading="versionsLoading" @click="loadVersions(templateIdentity(selectedTemplate))">
                     重试
                   </LiquidGlassButton>
                 </template>
@@ -244,7 +245,7 @@ import {
   LiquidGlassInput,
   LiquidGlassNotice,
 } from '@/components/common/liquid-glass'
-import { listPromptTemplates, listPromptVersions } from '@/api/prompt'
+import { listPromptTemplates, listPromptVersions, listIndependentPromptTemplates } from '@/api/prompt'
 import type { PromptTemplateSummary, PromptVersionView } from '@/types/prompt'
 import {
   buildPromptReferenceToken,
@@ -252,7 +253,6 @@ import {
   isValidPromptReferenceKey,
   resolvePromptProductionVersion,
   sortPromptVersionsDesc,
-  unwrapPromptApiRows,
   type PromptReferenceMode,
   type PromptSnippetSource,
 } from '@/utils/promptReference'
@@ -267,6 +267,7 @@ export interface PromptReferenceSelection {
 }
 
 const props = withDefaults(defineProps<{
+  independent?: boolean
   allowCopy?: boolean
   projectCode?: string | null
   projectLabel?: string | null
@@ -295,6 +296,10 @@ const templatesError = ref('')
 const keyword = ref('')
 
 const selectedPromptKey = ref('')
+const localAlias = ref('')
+function templateIdentity(item: PromptTemplateSummary) {
+  return props.independent ? String(item.templateId) : item.promptKey
+}
 const versions = ref<PromptVersionView[]>([])
 const versionsLoading = ref(false)
 const versionsError = ref('')
@@ -316,10 +321,12 @@ const filteredTemplates = computed(() => {
 })
 
 const selectedTemplate = computed(() =>
-  filteredTemplates.value.find((item) => item.promptKey === selectedPromptKey.value) || null,
+  filteredTemplates.value.find((item) => templateIdentity(item) === selectedPromptKey.value) || null,
 )
 
-const keyValid = computed(() => Boolean(selectedTemplate.value && isValidPromptReferenceKey(selectedTemplate.value.promptKey)))
+const referenceKey = computed(() => props.independent ? localAlias.value.trim() : selectedTemplate.value?.promptKey || '')
+const referenceId = computed(() => props.independent ? selectedTemplate.value?.templateId : undefined)
+const keyValid = computed(() => Boolean(selectedTemplate.value && isValidPromptReferenceKey(referenceKey.value)))
 
 const productionVersionNumber = computed(() =>
   resolvePromptProductionVersion(selectedTemplate.value, versions.value),
@@ -359,17 +366,17 @@ const evaluation = computed(() =>
 const generatedToken = computed(() => {
   if (!selectedTemplate.value || !keyValid.value) return ''
   if (referenceMode.value === 'production') {
-    return buildPromptReferenceToken(selectedTemplate.value.promptKey, { mode: 'production' })
+    return buildPromptReferenceToken(referenceKey.value, { mode: 'production' }, referenceId.value)
   }
   if (selectedVersionNumber.value === undefined || selectedVersionNumber.value <= 0) return ''
-  return buildPromptReferenceToken(selectedTemplate.value.promptKey, {
+  return buildPromptReferenceToken(referenceKey.value, {
     mode: 'version',
     version: selectedVersionNumber.value,
-  })
+  }, referenceId.value)
 })
 
 const canConfirm = computed(() => Boolean(
-  normalizedProjectCode.value
+  (normalizedProjectCode.value || props.independent)
   && !templatesLoading.value
   && !versionsLoading.value
   && !templatesError.value
@@ -408,7 +415,7 @@ function formatVersionOptionLabel(version: PromptVersionView): string {
 
 async function loadTemplates() {
   const targetProject = normalizedProjectCode.value
-  if (!targetProject) {
+  if (!targetProject && !props.independent) {
     invalidateAllRequests()
     templates.value = []
     templatesError.value = ''
@@ -421,24 +428,27 @@ async function loadTemplates() {
   templatesLoading.value = true
   templatesError.value = ''
   try {
-    const res = await listPromptTemplates(targetProject)
+    const res = props.independent ? await listIndependentPromptTemplates() : await listPromptTemplates(targetProject)
     if (seq !== templatesReqSeq || !visible.value || normalizedProjectCode.value !== targetProject) return
-    const rows = unwrapPromptApiRows<PromptTemplateSummary>(res)
-    templates.value = rows.filter(row => row.projectCode === targetProject)
+    const rows = res.data
+    templates.value = rows.filter(row => props.independent
+      ? !row.projectCode && Number.isSafeInteger(row.templateId) && Number(row.templateId) > 0
+      : row.projectCode === targetProject)
     templatesLoading.value = false
     if (!templates.value.length) {
       resetSelectionState()
       return
     }
-    const preserved = templates.value.find((item) => item.promptKey === selectedPromptKey.value)
-    await selectTemplate(preserved ? preserved.promptKey : templates.value[0].promptKey)
+    const preserved = templates.value.find((item) => templateIdentity(item) === selectedPromptKey.value)
+    await selectTemplate(templateIdentity(preserved || templates.value[0]))
   } catch (err) {
     if (seq !== templatesReqSeq || !visible.value || normalizedProjectCode.value !== targetProject) return
     templates.value = []
     resetSelectionState()
+    const label = props.independent ? '独立提示词' : '项目提示词'
     templatesError.value = err instanceof Error && err.message.trim()
-      ? `项目提示词加载失败：${err.message.trim()}`
-      : '项目提示词加载失败，请稍后重试。'
+      ? `${label}加载失败：${err.message.trim()}`
+      : `${label}加载失败，请稍后重试。`
   } finally {
     if (seq === templatesReqSeq) {
       templatesLoading.value = false
@@ -448,6 +458,7 @@ async function loadTemplates() {
 
 async function selectTemplate(promptKey: string) {
   selectedPromptKey.value = promptKey
+  localAlias.value = selectedTemplate.value?.promptKey || ''
   referenceMode.value = 'version'
   selectedVersionNumber.value = undefined
   versions.value = []
@@ -458,7 +469,7 @@ async function selectTemplate(promptKey: string) {
 async function loadVersions(promptKey: string) {
   const targetProject = normalizedProjectCode.value
   const targetKey = promptKey.trim()
-  if (!targetProject || !targetKey) {
+  if ((!targetProject && !props.independent) || !targetKey) {
     versionsReqSeq += 1
     versionsLoading.value = false
     versions.value = []
@@ -469,7 +480,7 @@ async function loadVersions(promptKey: string) {
   versionsLoading.value = true
   versionsError.value = ''
   try {
-    const res = await listPromptVersions(targetProject, targetKey)
+    const res = await listPromptVersions(targetProject, props.independent ? Number(targetKey) : targetKey)
     if (
       seq !== versionsReqSeq
       || !visible.value
@@ -478,10 +489,12 @@ async function loadVersions(promptKey: string) {
     ) {
       return
     }
-    const sorted = sortPromptVersionsDesc(unwrapPromptApiRows<PromptVersionView>(res))
-    versions.value = sorted.filter(row => row.projectCode === targetProject && row.promptKey === targetKey)
+    const sorted = sortPromptVersionsDesc(res.data)
+    versions.value = sorted.filter(row => props.independent
+      ? !row.projectCode && row.promptKey === selectedTemplate.value?.promptKey && row.templateId === Number(targetKey)
+      : row.projectCode === targetProject && row.promptKey === targetKey)
     selectedVersionNumber.value = versions.value[0]?.version
-    if (!versions.value.length) versionsError.value = '未找到该项目下的提示词版本，请刷新后重试。'
+    if (!versions.value.length) versionsError.value = props.independent ? '未找到该模板的可用版本，请刷新后重试。' : '未找到该项目下的提示词版本，请刷新后重试。'
   } catch (err) {
     if (
       seq !== versionsReqSeq
@@ -504,7 +517,7 @@ async function loadVersions(promptKey: string) {
 }
 
 const copyText = computed(() => {
-  if (!props.allowCopy || templatesLoading.value || !activeVersion.value) return ''
+  if (props.independent || !props.allowCopy || templatesLoading.value || !activeVersion.value) return ''
   const version = activeVersion.value
   return version.systemTemplate || version.messagesTemplate?.filter(row => row.role === 'system')
     .map(row => row.content).join('\n') || evaluation.value?.content || ''
@@ -528,7 +541,7 @@ function handleConfirm() {
   }
   emit('select', {
     token: generatedToken.value,
-    promptKey: selectedTemplate.value.promptKey.trim(),
+    promptKey: referenceKey.value,
     mode: referenceMode.value,
     version: referenceMode.value === 'version' ? activeVersion.value.version : null,
     snippet: evaluation.value.content,
@@ -538,7 +551,7 @@ function handleConfirm() {
 }
 
 watch(
-  () => normalizedProjectCode.value,
+  [normalizedProjectCode, () => props.independent],
   () => {
     invalidateAllRequests()
     templates.value = []
@@ -556,7 +569,7 @@ watch(
       keyword.value = ''
       templatesError.value = ''
       resetSelectionState()
-      if (normalizedProjectCode.value) {
+      if (normalizedProjectCode.value || props.independent) {
         void loadTemplates()
       } else {
         invalidateAllRequests()

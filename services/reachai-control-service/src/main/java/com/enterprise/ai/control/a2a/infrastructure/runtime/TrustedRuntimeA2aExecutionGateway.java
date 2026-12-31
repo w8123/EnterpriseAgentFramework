@@ -127,10 +127,7 @@ public class TrustedRuntimeA2aExecutionGateway implements A2aRuntimeExecutionGat
         Map<String, Object> response = postJson(
                 path, new byte[0], command.tenantScope(), command.principalKey(),
                 Duration.ofSeconds(30), "A2A_RUNTIME_CANCEL");
-        return new CancelResult(
-                truth(response.get("accepted")),
-                truth(response.get("active")),
-                truth(response.get("queuedBeforeStart")));
+        return new CancelResult(truth(response.get("accepted")));
     }
 
     private Map<String, Object> postJson(

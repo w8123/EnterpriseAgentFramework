@@ -19,7 +19,7 @@ class OfficeInboxTest {
 
     @Test
     void shareReceivePersistenceAndIsolation() {
-        OfficeWorkspaceStore store = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.toString());
+        OfficeWorkspaceStore store = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.toString(), "local", java.util.Optional.empty());
         OfficeInbox inbox = new OfficeInbox(store);
         String payload = Base64.getEncoder().encodeToString("item,qty\nbook,3\n".getBytes(StandardCharsets.UTF_8));
         Scope aliceChat = new Scope("tenant1", "alice", "proj1", "agent1", "chat-1", 1L);
@@ -31,7 +31,7 @@ class OfficeInboxTest {
         assertTrue(shared.inputIds().isEmpty());
         store.delete(aliceChat, uploaded.id());
 
-        OfficeWorkspaceStore persistedStore = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.toString());
+        OfficeWorkspaceStore persistedStore = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.toString(), "local", java.util.Optional.empty());
         OfficeInbox persistedInbox = new OfficeInbox(persistedStore);
         Scope bobInbox = OfficeInbox.scope("tenant1", "bob.smith+1@example.com", "proj1", "agent1");
         assertEquals("@office-inbox", bobInbox.sessionId());
@@ -55,7 +55,7 @@ class OfficeInboxTest {
             assertThrows(IllegalArgumentException.class, () -> persistedInbox.share(aliceChat, secondFile.id(), badRecipient));
         }
 
-        OfficeWorkspaceStore reloaded = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.toString());
+        OfficeWorkspaceStore reloaded = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.toString(), "local", java.util.Optional.empty());
         assertEquals(payload, reloaded.download(bobChat, received.id()).contentBase64());
         assertEquals(1, reloaded.list(bobInbox).size());
         assertEquals(1, reloaded.list(OfficeInbox.scope("tenant1", "张三", "proj1", "agent1")).size());

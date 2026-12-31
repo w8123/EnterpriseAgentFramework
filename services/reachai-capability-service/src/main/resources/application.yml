@@ -16,8 +16,6 @@ spring:
 services:
   runtime-service:
     url: ${RUNTIME_SERVICE_URL:http://localhost:18604}
-  model-service:
-    url: ${MODEL_SERVICE_URL:http://localhost:18601}
 
 reachai:
   internal:

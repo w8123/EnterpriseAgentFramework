@@ -17,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PlatformControlRetiredSurfaceTest {
@@ -30,7 +31,8 @@ class PlatformControlRetiredSurfaceTest {
     @Test
     void keepsExternalPlatformControlContractsOnRealControllers() {
         assertHasRoute(McpEndpointController.class, "/mcp/manifest");
-        assertHasRoute(McpEndpointController.class, "/mcp/jsonrpc");
+        assertHasRoute(McpEndpointController.class, "/mcp");
+        assertFalse(routePaths(McpEndpointController.class).contains("/mcp/jsonrpc"));
         assertHasRoute(ControlRuntimePublicController.class, "/gateway/catalog");
         assertHasRoute(ControlRuntimePublicController.class, "/gateway/agents/{key}/chat");
         assertHasRoute(PlatformEmbedPublicController.class, "/api/embed/token/exchange");

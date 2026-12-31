@@ -46,8 +46,8 @@ final class RuntimeNodeValueResolver {
     PresentValue renderPresentInputValue(Object value, Map<String, Object> context) {
         if (value instanceof String expression) {
             if (expression.isBlank()) return PresentValue.missing(); // unconfigured author mapping
-            Matcher simpleToken = SIMPLE_PATH_TOKEN.matcher(expression);
-            if (simpleToken.matches()) return presentContextValue(simpleToken.group(1), context);
+            Matcher simpleToken = SIMPLE_PATH_TOKEN.matcher(expression.trim());
+            if (simpleToken.matches()) return resolvePresentToken(simpleToken.group(1), context);
             Matcher exprToken = TEMPLATE_EXPR_TOKEN.matcher(expression);
             if (exprToken.matches() && exprToken.group(1).contains("|")) {
                 return new PresentValue(true, evaluateExpression(exprToken.group(1), context, false));
@@ -56,9 +56,9 @@ final class RuntimeNodeValueResolver {
                 return presentContextValue(expression, context);
             }
             if (!expression.contains("{%")) {
-                Matcher scan = SIMPLE_PATH_TOKEN.matcher(expression);
+                Matcher scan = SIMPLE_PATH_TOKEN.matcher(expression.trim());
                 while (scan.find()) {
-                    if (!presentContextValue(scan.group(1), context).present()) {
+                    if (!resolvePresentToken(scan.group(1), context).present()) {
                         return PresentValue.missing();
                     }
                 }
@@ -84,22 +84,7 @@ final class RuntimeNodeValueResolver {
                 return new PresentValue(true, variables.get(key));
             }
         }
-        PresentValue direct = traverseSegments(context, segments);
-        if (direct.present()) {
-            return direct;
-        }
-        String first = segments.get(0);
-        if (segments.size() > 1 && !WorkflowVariableNamespaces.isReservedRoot(first)) {
-            Object varRootVal = context.get(WorkflowVariableNamespaces.VAR_ROOT + "." + first);
-            if (varRootVal == null && context.get(WorkflowVariableNamespaces.VAR_ROOT) instanceof Map<?, ?> variables
-                    && variables.containsKey(first)) {
-                varRootVal = variables.get(first);
-            }
-            if (varRootVal != null) {
-                return traverseSegments(varRootVal, segments.subList(1, segments.size()));
-            }
-        }
-        return PresentValue.missing();
+        return traverseFromContext(context, segments);
     }
 
     Object renderInputValue(Object value, Map<String, Object> context) {
@@ -183,6 +168,16 @@ final class RuntimeNodeValueResolver {
             return "";
         }
         return firstText(text(rawInput), "");
+    }
+
+    /** Query, classifier and extractor inputs share the same transport aliases and template semantics. */
+    String inputText(String expression, Map<String, Object> context) {
+        if (!StringUtils.hasText(expression)) return userInputText(context);
+        if (expression.contains("{{")) return firstText(renderTemplate(expression, context), "");
+        return switch (expression.trim()) {
+            case "input", "userInput", "query" -> userInputText(context);
+            default -> Objects.toString(resolveContextValue(expression, context), "");
+        };
     }
 
     Object resolveContextValue(String expression, Map<String, Object> context) {
@@ -345,18 +340,24 @@ final class RuntimeNodeValueResolver {
     }
 
     private Object resolveSingleToken(String token, Map<String, Object> context) {
+        return resolvePresentToken(token, context).value();
+    }
+
+    // Template transport tokens have their own semantics. Only ordinary paths require a key.
+    private PresentValue resolvePresentToken(String token, Map<String, Object> context) {
         return switch (token) {
             case "input" -> {
                 Object raw = context == null ? null : context.get("input");
-                yield raw != null && !isEmptyStructuredInput(raw) ? raw : userInputText(context);
+                yield new PresentValue(true, raw != null && !isEmptyStructuredInput(raw) ? raw : userInputText(context));
             }
-            case "userInput", "query" -> userInputText(context);
-            case "message" -> firstText(text(context == null ? null : context.get("message")), userInputText(context));
+            case "userInput", "query" -> new PresentValue(true, userInputText(context));
+            case "message" -> new PresentValue(true,
+                    firstText(text(context == null ? null : context.get("message")), userInputText(context)));
             case "lastOutput", "previousOutput" -> {
                 Object raw = context == null ? null : context.get(token);
-                yield raw != null ? raw : userInputText(context);
+                yield new PresentValue(true, raw != null ? raw : userInputText(context));
             }
-            default -> resolveContextValue(token, context);
+            default -> presentContextValue(token, context);
         };
     }
 
@@ -884,6 +885,7 @@ final class RuntimeNodeValueResolver {
         Object rootValue = context.get(root);
         return rootValue instanceof Map<?, ?>
                 || rootValue instanceof List<?>
+                || candidate.startsWith("input.")
                 || candidate.startsWith("params.")
                 || candidate.startsWith("nodeOutput.")
                 || candidate.startsWith("var.")

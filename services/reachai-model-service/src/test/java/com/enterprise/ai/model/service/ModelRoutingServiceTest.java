@@ -146,11 +146,37 @@ class ModelRoutingServiceTest {
     }
 
     @Test
+    void selectedChatModelCannotFailOverToInstanceOrRequestDefaults() {
+        var primary = stubRuntimeWithFallbacks("picked", ModelType.LLM, List.of("backup"));
+        var backup = stubRuntime("backup", ModelType.LLM);
+        var request = ChatRequest.builder().modelInstanceId("picked").disableFallback(true)
+                .fallbackModelInstanceIds(List.of("backup")).messages(List.of()).build();
+        when(client.chat(eq(primary), any())).thenThrow(new BizException(429, "busy"));
+        when(client.chatStreamEvents(streaming(primary), any())).thenReturn(Flux.error(new BizException(503, "offline")));
+        assertEquals(429, assertThrows(BizException.class, () -> routingService.chat(request)).getCode());
+        assertEquals(503, assertThrows(BizException.class,
+                () -> routingService.chatStreamEvents(request).collectList().block()).getCode());
+        verify(client, never()).chat(eq(backup), any());
+        verify(client, never()).chatStreamEvents(streaming(backup), any());
+    }
+
+    @Test
+    void aBackupMustDeclareTheRequiredStreamCapability() {
+        var backup = stubRuntime("unverified", ModelType.LLM);
+        var required = java.util.Set.of("stream");
+        org.junit.jupiter.api.Assertions.assertTrue(com.enterprise.ai.model.instance.ModelFeatures.accepts(backup, required, true));
+        backup.setCapabilities(null);
+        org.junit.jupiter.api.Assertions.assertFalse(com.enterprise.ai.model.instance.ModelFeatures.accepts(backup, required, true));
+        backup.setCapabilities(java.util.Set.of("chat"));
+        org.junit.jupiter.api.Assertions.assertFalse(com.enterprise.ai.model.instance.ModelFeatures.accepts(backup, required, true));
+    }
+
+    @Test
     void streamFailsOverBeforeFirstEventButDoesNotReplayMidStream() {
         ModelInstanceRuntime primary = stubRuntime("stream-p", ModelType.LLM);
         ModelInstanceRuntime backup = stubRuntime("stream-b", ModelType.LLM);
-        when(client.chatStreamEvents(eq(primary), any())).thenReturn(Flux.error(new BizException(503, "upstream down")));
-        when(client.chatStreamEvents(eq(backup), any())).thenReturn(Flux.just(
+        when(client.chatStreamEvents(streaming(primary), any())).thenReturn(Flux.error(new BizException(503, "upstream down")));
+        when(client.chatStreamEvents(streaming(backup), any())).thenReturn(Flux.just(
                 ModelStreamEvent.contentDelta("from-backup"), ModelStreamEvent.completed("stop")));
 
         List<ModelStreamEvent> recovered = routingService.chatStreamEvents(ChatRequest.builder()
@@ -163,7 +189,7 @@ class ModelRoutingServiceTest {
 
         // Mid-stream failure after first delta must NOT silently restart backup stream
         ModelInstanceRuntime midFail = stubRuntime("stream-mid", ModelType.LLM);
-        when(client.chatStreamEvents(eq(midFail), any())).thenReturn(
+        when(client.chatStreamEvents(streaming(midFail), any())).thenReturn(
                 Flux.concat(Flux.just(ModelStreamEvent.contentDelta("partial")),
                         Flux.error(new BizException(502, "mid-stream reset"))));
         assertThrows(BizException.class, () -> routingService.chatStreamEvents(ChatRequest.builder()
@@ -171,6 +197,11 @@ class ModelRoutingServiceTest {
                 .fallbackModelInstanceIds(List.of("stream-b"))
                 .messages(List.of(ChatRequest.ChatMessage.builder().role("user").content("hi").build()))
                 .build()).collectList().block());
+    }
+
+    private static ModelInstanceRuntime streaming(ModelInstanceRuntime original) {
+        return org.mockito.ArgumentMatchers.argThat(actual -> actual != null && actual.getCall() != null
+                && original.getId().equals(actual.getId()) && original.getRevision().equals(actual.getRevision()));
     }
 
     private ModelInstanceRuntime stubRuntimeWithFallbacks(String id, ModelType type, List<String> fallbacks) {
@@ -181,6 +212,8 @@ class ModelRoutingServiceTest {
         when(modelInstanceService.getActiveEntity(id)).thenReturn(entity);
         ModelInstanceRuntime runtime = ModelInstanceRuntime.builder()
                 .id(id)
+                .revision("revision-" + id)
+                .capabilities(java.util.Set.of("chat", "stream"))
                 .modelType(type.name())
                 .protocol("OPENAI_COMPATIBLE")
                 .connectionConfig(Map.of("baseUrl", "https://api.example.com"))
@@ -198,6 +231,8 @@ class ModelRoutingServiceTest {
         when(modelInstanceService.getActiveEntity(id)).thenReturn(entity);
         ModelInstanceRuntime runtime = ModelInstanceRuntime.builder()
                 .id(id)
+                .revision("revision-" + id)
+                .capabilities(java.util.Set.of("chat", "stream"))
                 .modelType(type.name())
                 .protocol("OPENAI_COMPATIBLE")
                 .connectionConfig(Map.of("baseUrl", "https://api.example.com"))

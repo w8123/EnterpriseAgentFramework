@@ -57,6 +57,15 @@ public class PlatformEmbedTokenService {
     }
 
     public PlatformEmbedTokenIssueResult issue(PlatformEmbedTokenIssueCommand command) {
+        return issue(command, false);
+    }
+
+    // The SDK may supply the same route name. Only the employee portal issuer can attest this entry.
+    PlatformEmbedTokenIssueResult issueEmployeeAssistant(PlatformEmbedTokenIssueCommand command) {
+        return issue(command, true);
+    }
+
+    private PlatformEmbedTokenIssueResult issue(PlatformEmbedTokenIssueCommand command, boolean employeePortal) {
         if (command == null) {
             throw new PlatformEmbedTokenException("embed token command is required");
         }
@@ -97,10 +106,25 @@ public class PlatformEmbedTokenService {
         Map<String, Object> header = Map.of("alg", "HS256", "typ", "JWT", "kid", keyId);
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("iss", properties.getIssuer());
-        claims.put("aud", properties.getAudience());
+        boolean hosted = command.getHostUserId() != null;
+        if (employeePortal && !hosted) claims.put("employeePortal", true);
+        if (hosted) {
+            if (command.getHostUserId() < 1 || command.getBusinessSessionId() == null
+                    || command.getBusinessSessionExpiresAt() == null || command.getAppId() == null
+                    || !command.getAppId().matches("hosted:[a-f0-9]{32}")
+                    || !("PORTAL".equals(command.getHostChannel()) || "EMBED".equals(command.getHostChannel()))) {
+                throw new PlatformEmbedTokenException("missing verified application entry");
+            }
+            claims.put("hostUserId", command.getHostUserId());
+            claims.put("hostChannel", command.getHostChannel());
+        }
+        claims.put("aud", properties.getAudience() + (hosted ? ".hosted" : ""));
         claims.put("tenantId", firstNonBlank(command.getTenantId(), "default"));
         claims.put("appId", firstNonBlank(command.getAppId(), command.getProjectCode()));
         claims.put("projectCode", command.getProjectCode());
+        if (!hosted && command.getSdkInstanceBinding() != null) {
+            claims.put("sdkInstanceBinding", command.getSdkInstanceBinding());
+        }
         claims.put("agentId", command.getAgentId());
         claims.put("externalUserId", principal.externalUserId());
         claims.put("globalUserId", firstNonBlank(principal.globalUserId(), principal.externalUserId()));
@@ -120,10 +144,19 @@ public class PlatformEmbedTokenService {
 
         String signingInput = base64UrlJson(header) + "." + base64UrlJson(claims);
         String token = signingInput + "." + sign(signingInput, signingSecret(keyId));
-        return new PlatformEmbedTokenIssueResult(token, ttl, expiresAt);
+        return new PlatformEmbedTokenIssueResult(hosted ? "hosted." + token : token, ttl, expiresAt);
     }
 
     public PlatformEmbedTokenClaims verify(String token) {
+        return verify(token, false);
+    }
+
+    public PlatformEmbedTokenClaims verifyHosted(String token) {
+        if (token == null || !token.startsWith("hosted.")) throw new PlatformEmbedTokenException("invalid application token");
+        return verify(token.substring("hosted.".length()), true);
+    }
+
+    private PlatformEmbedTokenClaims verify(String token, boolean hosted) {
         if (!StringUtils.hasText(token)) {
             throw new PlatformEmbedTokenException("embed token is required");
         }
@@ -143,7 +176,7 @@ public class PlatformEmbedTokenService {
         if (!properties.getIssuer().equals(asString(claims.get("iss")))) {
             throw new PlatformEmbedTokenException("embed token issuer is invalid");
         }
-        if (!properties.getAudience().equals(asString(claims.get("aud")))) {
+        if (!(properties.getAudience() + (hosted ? ".hosted" : "")).equals(asString(claims.get("aud")))) {
             throw new PlatformEmbedTokenException("embed token audience is invalid");
         }
         long exp = asLong(claims.get("exp"));
@@ -155,11 +188,17 @@ public class PlatformEmbedTokenService {
             requireActiveBusinessSession(asString(claims.get("projectCode")), businessSessionId);
         }
         PlatformEmbedTokenClaims result = new PlatformEmbedTokenClaims();
+        result.setEmployeePortal(!hosted && Boolean.TRUE.equals(claims.get("employeePortal")));
+        if (hosted) {
+            result.setHostUserId(asLong(claims.get("hostUserId")));
+            result.setHostChannel(asString(claims.get("hostChannel")));
+        }
         result.setIssuer(asString(claims.get("iss")));
         result.setAudience(asString(claims.get("aud")));
         result.setTenantId(asString(claims.get("tenantId")));
         result.setAppId(asString(claims.get("appId")));
         result.setProjectCode(asString(claims.get("projectCode")));
+        if (!hosted) result.setSdkInstanceBinding(asString(claims.get("sdkInstanceBinding")));
         result.setAgentId(asString(claims.get("agentId")));
         result.setExternalUserId(asString(claims.get("externalUserId")));
         result.setGlobalUserId(asString(claims.get("globalUserId")));

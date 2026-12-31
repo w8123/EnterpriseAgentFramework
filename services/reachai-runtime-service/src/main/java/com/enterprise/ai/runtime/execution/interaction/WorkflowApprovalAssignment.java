@@ -24,6 +24,7 @@ public record WorkflowApprovalAssignment(List<Approver> users, List<String> role
     /** uiRequest component shown to the runner while the approvers decide. */
     public static final String COMPONENT = "approval_pending";
     public static final String METADATA_KEY = "approvalAssignment";
+    public static final String POLICY_KEY = "approvalPolicy";
     public static final String DECISION_KEY = "approvalDecision";
     public static final String RUNNER_KEY = "approvalRunner";
     public static final int DEFAULT_TTL_SECONDS = 24 * 3600;
@@ -48,20 +49,13 @@ public record WorkflowApprovalAssignment(List<Approver> users, List<String> role
         roles = roles == null ? List.of() : List.copyOf(roles);
     }
 
-    /**
-     * Reads canonical ({@code approverMode/approverUsers/approverRoles/allowRunnerApprove}) and SDK alias
-     * ({@code assigneeMode/approverUserIds/approverRoleCodes}) fields from node config.
-     * Returns null for the default "runner confirms" mode.
-     */
+    /** Returns null for the default runner confirmation mode. */
     public static WorkflowApprovalAssignment fromNodeConfig(Map<String, Object> config) {
         if (config == null) return null;
         String mode = text(config.get("approverMode"));
-        if (mode == null) mode = text(config.get("assigneeMode"));
         if (mode == null || !"ASSIGNED".equalsIgnoreCase(mode)) return null;
-        Object rawUsers = config.get("approverUsers") != null ? config.get("approverUsers") : config.get("approverUserIds");
-        Object rawRoles = config.get("approverRoles") != null ? config.get("approverRoles") : config.get("approverRoleCodes");
-        return new WorkflowApprovalAssignment(approvers(rawUsers),
-                roleCodes(rawRoles), Boolean.TRUE.equals(config.get("allowRunnerApprove")));
+        return new WorkflowApprovalAssignment(approvers(config.get("approverUsers")),
+                roleCodes(config.get("approverRoles")), Boolean.TRUE.equals(config.get("allowRunnerApprove")));
     }
 
     /** Restores an assignment that Runtime itself persisted on the interaction session. */

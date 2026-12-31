@@ -29,11 +29,6 @@ public final class AgentScopeAnswerPhase {
         return phase.get() == Phase.PUBLIC_FINAL;
     }
 
-    public boolean isTerminal() {
-        Phase current = phase.get();
-        return current == Phase.COMPLETED || current == Phase.FAILED || current == Phase.CANCELLED;
-    }
-
     /**
      * 进入公开最终回答阶段。幂等：已在 PUBLIC_FINAL 或终态时不降级。
      */

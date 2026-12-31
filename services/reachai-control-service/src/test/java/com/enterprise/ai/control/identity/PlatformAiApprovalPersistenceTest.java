@@ -1,16 +1,14 @@
 package com.enterprise.ai.control.identity;
 
+import com.enterprise.ai.control.work.PlatformApprovalWorkSource;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolFixture;
 import com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolService;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformCapabilityInvocationPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformCapabilityReadPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgePort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformProjectCatalogPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformReadPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowAuthoringPort;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterEach;
@@ -78,13 +76,13 @@ class PlatformAiApprovalPersistenceTest {
         assertNull(jdbc.queryForObject("SELECT payload_ciphertext FROM control_platform_ai_approval WHERE id=?", String.class, prepared.id()));
     }
 
-    private JdbcTemplate jdbc;
+    JdbcTemplate jdbc;
     private SqlSessionFactory factory;
     private SqlSession session;
-    private PlatformAiApprovalService service;
+    PlatformAiApprovalService service;
     private final PlatformAiApprovalCipher cipher = new PlatformAiApprovalCipher(
             "test-key", Base64.getEncoder().encodeToString(new byte[32]));
-    private final PlatformAuthAuditService audit = mock(PlatformAuthAuditService.class);
+    final PlatformAuthAuditService audit = mock(PlatformAuthAuditService.class);
 
     @BeforeEach
     void setUp() throws Exception {
@@ -122,6 +120,180 @@ class PlatformAiApprovalPersistenceTest {
 
     @AfterEach void close() { if (session != null) session.close(); }
 
+    PlatformAiApprovalService.ApprovalView addition(long itemId, String sync, String action) {
+        var frozen = Map.<String, Object>of("projectCode", "orders", "contractVersion", 1,
+                "diffItemId", itemId, "action", action, "invocationId", UUID.randomUUID().toString(),
+                "change", Map.of("projectCode", "orders", "id", itemId, "changeType", "ADDED",
+                        "qualifiedName", "orders:add" + itemId, "snapshotId", 8, "syncId", sync, "reviewStatus", "PENDING"));
+        return service.prepare(identity(19L, 42L), PlatformAiApprovalService.CAPABILITY_CHANGE_REVIEW,
+                "CAPABILITY_CHANGE:orders:" + itemId, frozen);
+    }
+
+    private PlatformAiApprovalService.ReviewedItem reviewed(PlatformAiApprovalService.ApprovalView item) {
+        return new PlatformAiApprovalService.ReviewedItem(item.id(), item.requestDigest());
+    }
+
+    @Test void pendingAllowsPairingAndReviewButApprovalCannotExtendExecutionOrTheFrozenDeadline() {
+        var owner = actor(42L);
+        var early = addition(1, "sync", "APPLY");
+        assertEquals(early.createdAt().plusHours(1), early.expiresAt());
+        var approved = service.decide(owner, early.id(), early.requestDigest(), true);
+        assertEquals(approved.decidedAt().plusMinutes(30), approved.expiresAt());
+
+        var late = addition(2, "sync", "APPLY");
+        var originalEnd = LocalDateTime.now().withNano(0).plusMinutes(8);
+        jdbc.update("UPDATE control_platform_ai_approval SET expires_at=? WHERE id=?", originalEnd, late.id());
+        assertEquals(originalEnd, service.decide(owner, late.id(), late.requestDigest(), true).expiresAt());
+    }
+
+    @Test void onlyTheOwnerChoosesSpecificFrozenAdditionsAndTheSameConnectionExecutesOnce() {
+        var owner = actor(42L);
+        var connection = identity(19L, 42L);
+        var one = addition(1, "sync", "APPLY");
+        var two = addition(2, "sync", "APPLY");
+        var left = addition(3, "sync", "APPLY");
+        var ids = List.of(two.id(), one.id(), left.id());
+        var selected = List.of(reviewed(one), reviewed(two));
+        assertThrows(ResponseStatusException.class, () -> service.statuses(identity(20L, 42L), ids));
+        assertThrows(ResponseStatusException.class, () -> service.statuses(identity(19L, 43L), ids));
+        assertThrows(ResponseStatusException.class, () -> service.decideAdditions(actor(43L), selected, true));
+        var rows = service.statuses(connection, ids);
+        assertEquals(ids, rows.stream().map(PlatformAiApprovalService.ApprovalView::id).toList());
+        assertTrue(rows.stream().allMatch(row -> row.arguments() == null));
+        service.checkPendingAdditions(connection, rows);
+        service.decideAdditions(owner, selected, true);
+        assertEquals(List.of("APPROVED", "APPROVED", "PENDING"), service.statuses(connection, ids).stream()
+                .map(PlatformAiApprovalService.ApprovalView::status).toList());
+        assertThrows(ResponseStatusException.class, () -> service.decideAdditions(owner, selected, true));
+        assertThrows(ResponseStatusException.class, () -> service.claim(identity(20L, 42L), one.id(), one.action()));
+        assertEquals(one.id(), service.claim(connection, one.id(), one.action()).id());
+        assertThrows(ResponseStatusException.class, () -> service.claim(connection, one.id(), one.action()));
+        service.decideAdditions(owner, List.of(reviewed(left)), false);
+        assertEquals("REJECTED", service.status(connection, left.id()).status());
+    }
+
+    @Test void delegatedLoginCannotReviewOrDecideAndCardReviewIsBoundToTheOriginalConnection() {
+        var item = addition(1, "sync", "APPLY");
+        var owner = actor(42L);
+        for (var sessionId : List.of("pai_19", "review_20", "")) {
+            var invalid = new PlatformAuthenticatedSession(owner.user(), sessionId, owner.expiresAt(), null, null, null);
+            assertThrows(ResponseStatusException.class, () -> service.pendingCount(invalid));
+            assertThrows(ResponseStatusException.class, () -> service.list(invalid));
+            assertThrows(ResponseStatusException.class, () -> service.workQueue(invalid));
+            assertThrows(ResponseStatusException.class, () -> service.review(invalid, item.id()));
+            assertThrows(ResponseStatusException.class, () -> service.decide(invalid, item.id(), item.requestDigest(), true));
+            assertThrows(ResponseStatusException.class, () -> service.decideAdditions(invalid, List.of(reviewed(item)), false));
+        }
+        var reviewer = new PlatformAuthenticatedSession(owner.user(), "review_19", owner.expiresAt(), null, null, null);
+        assertNotNull(service.review(reviewer, item.id()).arguments());
+        assertEquals("APPROVED", service.decide(reviewer, item.id(), item.requestDigest(), true).status());
+        assertThrows(ResponseStatusException.class, () -> service.claim(new ConnectionIdentity(19L, "CODEX", reviewer),
+                item.id(), PlatformAiApprovalService.CAPABILITY_CHANGE_REVIEW));
+        assertEquals("APPROVED", service.status(identity(19L, 42L), item.id()).status());
+        verify(audit).record(eq(reviewer), eq("PLATFORM_AI_APPROVAL_APPROVED"), eq("PLATFORM_AI_APPROVAL"), eq(item.id()),
+                org.mockito.ArgumentMatchers.argThat(details -> "AI_CODING".equals(details.get("source"))));
+    }
+
+    @Test void previouslyApprovedItemsCannotBeMixedIntoAnotherSyncOrAction() {
+        var connection = identity(19L, 42L);
+        var pending = addition(1, "sync", "APPLY");
+        for (var unrelated : List.of(addition(2, "other", "APPLY"), addition(3, "sync", "IGNORE"))) {
+            service.decide(actor(42L), unrelated.id(), unrelated.requestDigest(), true);
+            var rows = service.statuses(connection, List.of(pending.id(), unrelated.id()));
+            assertThrows(ResponseStatusException.class, () -> service.checkPendingAdditions(connection, rows));
+        }
+    }
+
+    @Test void nineteenAdditionsRequireARealOwnerSessionAndEachSelectedDigest() throws Exception {
+        var rows = java.util.stream.LongStream.rangeClosed(1, 19)
+                .mapToObj(i -> addition(i, "same-sync", "APPLY")).toList();
+        var connection = identity(19L, 42L);
+        var ids = rows.stream().map(PlatformAiApprovalService.ApprovalView::id).toList();
+        service.checkPendingAdditions(connection, service.statuses(connection, ids));
+        var mvc = MockMvcBuilders.standaloneSetup(new PlatformAiApprovalController(service,
+                new PlatformRequestAuthorization(mock(PlatformAuthorizationService.class)))).build();
+        String path = "/api/me/ai-approvals/capability-additions/decide";
+        String attr = PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE;
+        String body = new ObjectMapper().writeValueAsString(Map.of("selected", rows.stream().map(this::reviewed).toList(), "approve", true));
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isUnauthorized());
+        mvc.perform(post(path).requestAttr(attr, actor(99L)).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound());
+        assertEquals(19, service.pendingCount(actor(42L)));
+        mvc.perform(post(path).requestAttr(attr, actor(42L)).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.length()").value(19)).andExpect(jsonPath("$[18].status").value("APPROVED"));
+        assertTrue(service.statuses(connection, ids).stream().allMatch(row -> "APPROVED".equals(row.status()) && row.arguments() == null));
+        mvc.perform(post(path).requestAttr(attr, actor(42L)).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict());
+    }
+
+    @Test void mixedBatchesStaleDigestsDuplicatesAndUnrelatedActionsFailBeforeAnyDecision() {
+        var one = addition(1, "sync", "APPLY");
+        var two = addition(2, "sync", "APPLY");
+        var mixed = addition(3, "other", "APPLY");
+        var ignore = addition(4, "sync", "IGNORE");
+        for (var invalid : List.of(reviewed(mixed), reviewed(ignore), reviewed(one),
+                new PlatformAiApprovalService.ReviewedItem(two.id(), "stale"))) {
+            assertThrows(ResponseStatusException.class, () ->
+                    service.decideAdditions(actor(42L), List.of(reviewed(one), invalid), true));
+        }
+        assertEquals(4L, service.pendingCount(actor(42L)));
+        jdbc.update("UPDATE control_platform_ai_approval SET expires_at=? WHERE id=?", LocalDateTime.now().minusMinutes(1), two.id());
+        session.clearCache();
+        assertThrows(ResponseStatusException.class, () ->
+                service.decideAdditions(actor(42L), List.of(reviewed(one), reviewed(two)), true));
+        assertEquals("PENDING", service.review(actor(42L), one.id()).status());
+    }
+
+    @Test void knowledgeDeleteAcceptsOnlyOneBaseOrAnExactBaseFilePair() {
+        var connection = identity(19L, 42L);
+        var owner = actor(42L);
+        var action = PlatformAiApprovalService.KNOWLEDGE_DELETE;
+        for (String subject : List.of("KNOWLEDGE_BASE:orders", "KNOWLEDGE_FILE:orders/a-01.pdf")) {
+            var command = Map.<String, Object>of("invocationId", UUID.randomUUID().toString(),
+                    "operation", subject.contains("/") ? "DELETE_FILE" : "DELETE_BASE");
+            var request = service.prepare(connection, action, subject, command);
+            assertEquals("APPROVED", service.decide(owner, request.id(), request.requestDigest(), true).status());
+            assertEquals(subject, service.claim(connection, request.id(), action).subject());
+        }
+        for (String subject : List.of("KNOWLEDGE_FILE:orders", "KNOWLEDGE_FILE:/doc", "KNOWLEDGE_FILE:orders/",
+                "KNOWLEDGE_FILE:orders/../doc", "KNOWLEDGE_FILE:orders/..", "KNOWLEDGE_FILE:orders/%2F",
+                "KNOWLEDGE_FILE:orders/" + "x".repeat(65), "KNOWLEDGE_BASE:orders/doc", "KNOWLEDGE_BASE:.",
+                "OTHER:orders/doc")) {
+            assertEquals(400, assertThrows(ResponseStatusException.class,
+                    () -> service.prepare(connection, action, subject,
+                            Map.of("invocationId", UUID.randomUUID().toString()))).getStatusCode().value());
+        }
+        assertEquals(400, assertThrows(ResponseStatusException.class, () -> service.prepare(connection,
+                PlatformAiApprovalService.HTTP_API_WRITE, "KNOWLEDGE_FILE:orders/file",
+                Map.of("invocationId", UUID.randomUUID().toString())))
+                .getStatusCode().value());
+    }
+
+    @Test void mappingApprovalRequiresCanonicalBusinessUserSubject() {
+        var connection = identity(19L, 42L);
+        var owner = actor(42L);
+        String action = PlatformAiApprovalService.IDENTITY_MAPPING_CHANGE;
+        var current = service.prepare(connection, action, "BUSINESS_USER:7",
+                Map.of("operation","BUSINESS_IDENTITY_SAVE","invocationId",UUID.randomUUID().toString()));
+        for (String subject : List.of("RUNTIME_USER_MAPPING:NEW:7", "BUSINESS_USER:", "BUSINESS_USER:0",
+                "BUSINESS_USER:-1", "BUSINESS_USER:07", "BUSINESS_USER:9223372036854775808", "OTHER:7")) {
+            var invalid = assertThrows(ResponseStatusException.class, () -> service.prepare(connection, action, subject,
+                    Map.of("operation", "BUSINESS_IDENTITY_SAVE", "invocationId", UUID.randomUUID().toString())));
+            assertEquals(400, invalid.getStatusCode().value());
+        }
+        assertEquals(1L, service.pendingCount(owner));
+        assertEquals("PENDING",service.review(owner,current.id()).status());
+        assertNotNull(service.review(owner,current.id()).arguments());
+        jdbc.update("update control_platform_ai_approval set subject='BUSINESS_USER:0' where id=?", current.id());
+        session.clearCache();
+        assertNull(service.review(owner, current.id()).arguments());
+        assertThrows(ResponseStatusException.class, () -> service.decide(owner, current.id(), current.requestDigest(), true));
+        jdbc.update("update control_platform_ai_approval set status='APPROVED' where id=?", current.id());
+        session.clearCache();
+        assertThrows(ResponseStatusException.class, () -> service.claim(connection, current.id(), action));
+    }
+
     @Test void badgeIncludesOnlyTheOwnersUnexpiredUndecidedRequests() {
         var connection = identity(19L, 42L);
         var request = service.prepare(connection, PlatformAiApprovalService.REGISTRY_ENROLLMENT,
@@ -134,6 +306,57 @@ class PlatformAiApprovalPersistenceTest {
         assertEquals(1L, service.pendingCount(actor(42L)));
         service.decide(actor(42L), request.id(), request.requestDigest(), true);
         assertEquals(0L, service.pendingCount(actor(42L)));
+    }
+
+    @Test void personalWorkIncludesOlderPendingApprovalsWithoutReadingFrozenPayloads() {
+        var request = service.prepare(identity(19L, 42L), PlatformAiApprovalService.REGISTRY_ENROLLMENT,
+                "REGISTRY_ENROLLMENT:demo", Map.of("projectCode", "demo", "invocationId", UUID.randomUUID().toString()));
+        jdbc.update("""
+                insert into control_platform_ai_approval
+                (id,connection_id,owner_user_id,action,subject,request_key,request_digest,status,expires_at,payload_ciphertext,created_at)
+                select concat('old-',series.seq),19,42,action,subject,concat('request-',series.seq),request_digest,'REJECTED',
+                       expires_at,'do-not-read',dateadd('SECOND', 1, created_at)
+                from control_platform_ai_approval cross join system_range(1, 105) as series(seq) where id=?
+                """, request.id());
+        var source = new PlatformApprovalWorkSource(service);
+        assertTrue(source.load(actor(43L)).isEmpty());
+        var items = source.load(actor(42L));
+        assertEquals(106, items.size());
+        assertTrue(items.stream().allMatch(i -> "demo".equals(i.projectCode())));
+        assertEquals(List.of(request.id()), items.stream().filter(i -> i.state().equals("todo")).map(i -> i.ref()).toList());
+        assertEquals(105L, items.stream().filter(i -> i.report() && i.status().equals("已驳回")).count());
+        assertFalse(items.toString().contains("do-not-read"));
+        assertFalse(items.toString().contains(request.requestDigest()));
+    }
+
+    @Test void personalWorkMatchesOnlyVerifiedActivitySubjectsEvenAfterCleanupOrKeyRotation() {
+        var connection = identity(19L, 42L);
+        var source = new PlatformApprovalWorkSource(service);
+        String action = PlatformAiApprovalService.ACTIVITY_INSIGHT_GENERATE;
+        String subject = "ACTIVITY_INSIGHT:orders";
+        var request = Map.<String, Object>of("projectCode", "orders", "invocationId", UUID.randomUUID().toString(),
+                "state", Map.of("projectCode", "orders"), "command", Map.of("days", 1));
+        assertThrows(ResponseStatusException.class, () -> service.prepare(connection, action, "ACTIVITY_INSIGHT:another", request));
+        assertThrows(ResponseStatusException.class, () -> service.prepare(connection, action, subject,
+                Map.of("projectCode", "orders", "state", Map.of("projectCode", "other"), "invocationId", UUID.randomUUID().toString())));
+        var pending = service.prepare(connection, action, subject, request);
+        var unrelated = service.prepare(connection, PlatformAiApprovalService.HTTP_API_WRITE, subject,
+                Map.of("projectCode", "orders", "invocationId", UUID.randomUUID().toString()));
+        jdbc.update("UPDATE control_platform_ai_approval SET payload_key_id='retired' WHERE id=?", pending.id());
+        session.clearCache();
+        assertThrows(ResponseStatusException.class, () -> service.review(actor(42L), pending.id()));
+        var rows = source.load(actor(42L));
+        assertEquals("orders", rows.stream().filter(i -> i.ref().equals(pending.id())).findFirst().orElseThrow().projectCode());
+        assertNull(rows.stream().filter(i -> i.ref().equals(unrelated.id())).findFirst().orElseThrow().projectCode());
+        service.decide(actor(42L), pending.id(), pending.requestDigest(), false);
+        var closed = source.load(actor(42L)).stream().filter(i -> i.ref().equals(pending.id())).findFirst().orElseThrow();
+        assertEquals("orders", closed.projectCode());
+        assertTrue(closed.report());
+        jdbc.update("UPDATE control_platform_ai_approval SET subject='ACTIVITY_INSIGHT:orders:other' WHERE id=?", pending.id());
+        session.clearCache(); // The test changed the historical subject outside MyBatis.
+        var degraded = source.load(actor(42L));
+        assertEquals(2, degraded.size());
+        assertTrue(degraded.stream().allMatch(i -> i.projectCode() == null));
     }
 
     @Test void workflowPublicationRequiresReviewAndConsumesOnlyOneApproval() {
@@ -334,31 +557,7 @@ class PlatformAiApprovalPersistenceTest {
     void humanReviewsFrozenWriteAndOnlyTheOriginatingConnectionExecutesOnce() throws Exception {
         var identity = identity(19L, 42L);
         var invocations = mock(McpPlatformCapabilityInvocationPort.class);
-        var protocol = new McpPlatformProtocolService(mock(PlatformAiConnectionService.class), mock(McpPlatformReadPort.class),
-                mock(McpPlatformProjectCatalogPort.class), mock(McpPlatformCapabilityReadPort.class), invocations,
-                mock(McpPlatformKnowledgePort.class), mock(McpPlatformWorkflowAuthoringPort.class),
-                mock(com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowTrialPort.class),
-                mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAgentAuthoringPort.class),
-                mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentReleaseService.class), service,
-                new ObjectMapper(), audit, org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowReleaseService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeSettingsApprovalService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageAssistantSyncService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowRollbackService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeImportService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSkillGovernanceService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillMarketPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformBusinessSystemReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.governance.ControlToolAclPlatformOperations.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformToolAclService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessSystemChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeChunkService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformUploadToolsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCapturePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPublicationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAutomationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAutomationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunOpsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessIndexService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformA2aReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentLifecycleService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpConnectionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIdentityMappingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeBaseService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCapabilityReviewService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformMemoryPort.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.identity.PlatformAiCallRecords.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformEmbedService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformApiMarketService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCatalogResourceService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformProjectPagesService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowCredentialService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformDebugSessionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpApiAcceptService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSystemStatusService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAiCodingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformMemoryErasureService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentWorkflowService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageWorkflowDeliveryService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunCandidateService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService.class));
+        var protocol = protocol(invocations);
         var context = Map.ofEntries(Map.entry("contractVersion", 1), Map.entry("name", "orders.create"),
                 Map.entry("qualifiedName", "orders.create"), Map.entry("assetType", "BUSINESS_METHOD"),
                 Map.entry("projectId", 3L), Map.entry("projectCode", "orders"),
@@ -410,31 +609,7 @@ class PlatformAiApprovalPersistenceTest {
     void httpApiApprovalPreservesRequestPartsAndCanOnlyExecuteThroughItsOwnAction() {
         var identity = identity(19L, 42L);
         var invocations = mock(McpPlatformCapabilityInvocationPort.class);
-        var protocol = new McpPlatformProtocolService(mock(PlatformAiConnectionService.class), mock(McpPlatformReadPort.class),
-                mock(McpPlatformProjectCatalogPort.class), mock(McpPlatformCapabilityReadPort.class), invocations,
-                mock(McpPlatformKnowledgePort.class), mock(McpPlatformWorkflowAuthoringPort.class),
-                mock(com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowTrialPort.class),
-                mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAgentAuthoringPort.class),
-                mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentReleaseService.class), service,
-                new ObjectMapper(), audit, org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowReleaseService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeSettingsApprovalService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageAssistantSyncService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowRollbackService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeImportService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSkillGovernanceService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillMarketPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformBusinessSystemReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.governance.ControlToolAclPlatformOperations.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformToolAclService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessSystemChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeChunkService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformUploadToolsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCapturePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPublicationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAutomationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAutomationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunOpsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessIndexService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformA2aReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentLifecycleService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpConnectionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIdentityMappingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeBaseService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCapabilityReviewService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformMemoryPort.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.identity.PlatformAiCallRecords.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformEmbedService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformApiMarketService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCatalogResourceService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformProjectPagesService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowCredentialService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformDebugSessionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpApiAcceptService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSystemStatusService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAiCodingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformMemoryErasureService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentWorkflowService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageWorkflowDeliveryService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunCandidateService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService.class));
+        var protocol = protocol(invocations);
         var context = Map.ofEntries(Map.entry("apiId", 9L), Map.entry("projectId", 3L), Map.entry("projectCode", "orders"),
                 Map.entry("qualifiedName", "orders.dev.POST./orders"), Map.entry("environment", "dev"),
                 Map.entry("sideEffect", "WRITE"), Map.entry("httpMethod", "POST"), Map.entry("routeTemplate", "/orders"),
@@ -483,8 +658,20 @@ class PlatformAiApprovalPersistenceTest {
                 sqlSession.getMapper(PlatformAiConnectionMapper.class), cipher, audit, new ObjectMapper());
     }
 
+    private McpPlatformProtocolService protocol(McpPlatformCapabilityInvocationPort invocations) {
+        return new McpPlatformProtocolFixture()
+                .invocations(invocations)
+                .approvals(service)
+                .objectMapper(new ObjectMapper())
+                .audit(audit)
+                .build();
+    }
+
     private static ConnectionIdentity identity(long connection, long user) {
-        return new ConnectionIdentity(connection, "CODEX", actor(user));
+        var owner = actor(user);
+        return new ConnectionIdentity(connection, "CODEX", new PlatformAuthenticatedSession(
+                owner.user(), "pai_" + connection, owner.expiresAt(), owner.roles(),
+                owner.permissions(), owner.permissionGrants()), false);
     }
 
     private static PlatformAuthenticatedSession actor(long user) {

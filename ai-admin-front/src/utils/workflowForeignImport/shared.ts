@@ -1,4 +1,4 @@
-import type { AgentForm, WorkflowConversationVariable } from '@/types/agent'
+import type { WorkflowConversationVariable } from '@/types/agent'
 import type {
   CanvasEdge,
   CanvasNode,
@@ -31,7 +31,7 @@ export interface ForeignImportReport {
   converted: number
   placeholders: number
   notes: ImportNote[]
-  /** Whole-workflow remarks (dropped nodes, serialized parallel branches, ...). */
+  /** Whole-workflow remarks about unconnected nodes and loops. */
   remarks: string[]
 }
 
@@ -59,20 +59,6 @@ export interface DraftEdge {
   /** always | else | error | route:<id> */
   condition: string
 }
-
-const BASE: AgentForm = {
-  keySlug: 'import',
-  name: 'import',
-  description: '',
-  intentType: '',
-  systemPrompt: '',
-  tools: [],
-  modelInstanceId: '',
-  maxSteps: 10,
-  type: 'workflow',
-  enabled: true,
-  extra: {},
-} as unknown as AgentForm
 
 /**
  * Collects converted nodes and edges, then lays them out and runs the same canvas → GraphSpec conversion the
@@ -118,45 +104,6 @@ export class DraftGraph {
     this.canvasNotes.push(note)
   }
 
-  /**
-   * The engine walks one path at a time (branching happens on condition routes). Plain fan-out from one node to
-   * several next nodes is rewritten so the branches run one after another; when that is not possible only the
-   * first branch is kept and the author is told.
-   */
-  serializeFanOut() {
-    for (let guard = 0; guard < 50; guard++) {
-      const source = this.nodes.find((node) => this.plainOut(node.id).length > 1)
-      if (!source) return
-      const branches = this.plainOut(source.id).map((edge) => edge.to)
-      const chains = branches.map((entry) => this.chainFrom(entry, branches))
-      const join = this.commonJoin(chains)
-      const ok = chains.every((chain) => chain !== null) && (join !== undefined)
-      if (!ok) {
-        const kept = branches[0]
-        this.edges.splice(0, this.edges.length, ...this.edges.filter((edge) => !(edge.from === source.id
-          && edge.condition === 'always' && edge.to !== kept)))
-        this.remarks.push(`「${source.label}」后面有多条同时执行的分支，结构太复杂，只保留了第一条，其余分支节点还在画布上，请手动接上。`)
-        continue
-      }
-      const list = chains as string[][]
-      // Drop the fan-out edges and the joins of every branch but the last, then link branch tails to the next head.
-      this.edges.splice(0, this.edges.length, ...this.edges.filter((edge) => {
-        if (edge.from === source.id && edge.condition === 'always' && branches.includes(edge.to) && edge.to !== branches[0]) return false
-        return true
-      }))
-      for (let index = 0; index < list.length - 1; index++) {
-        const tail = list[index][list[index].length - 1]
-        if (join) {
-          const at = this.edges.findIndex((edge) => edge.from === tail && edge.to === join && edge.condition === 'always')
-          if (at >= 0) this.edges.splice(at, 1)
-        }
-        this.connect(tail, list[index + 1][0])
-      }
-      const names = branches.map((id) => this.nodes.find((node) => node.id === id)?.label || id)
-      this.remarks.push(`「${source.label}」后的 ${branches.length} 条并行分支（${names.join('、')}）已改成依次执行，结果不变，只是不再同时跑。`)
-    }
-  }
-
   /** Drops edges that loop back to an earlier node (n8n "loop over items" wiring); loops use the LOOP node here. */
   breakCycles() {
     const state = new Map<string, number>()
@@ -179,45 +126,6 @@ export class DraftGraph {
     this.remarks.push(`去掉了 ${dropped.length} 条往回连的线（${dropped.map((edge) => `${label(edge.from)} → ${label(edge.to)}`).join('、')}）；需要重复执行的步骤请改用循环节点。`)
   }
 
-  private plainOut(id: string) {
-    return this.edges.filter((edge) => edge.from === id && edge.condition === 'always')
-  }
-
-  /** A branch that is a simple chain: each node has at most one outgoing edge, all plain. */
-  private chainFrom(entry: string, siblings: string[]): string[] | null {
-    const chain: string[] = []
-    let current: string | undefined = entry
-    while (current && chain.length < 40) {
-      if (chain.includes(current)) return null
-      chain.push(current)
-      const out = this.edges.filter((edge) => edge.from === current)
-      if (out.length === 0) return chain
-      if (out.length > 1 || out[0].condition !== 'always') return null
-      const next = out[0].to
-      const incoming = this.edges.filter((edge) => edge.to === next).length
-      if (incoming > 1 || siblings.includes(next)) {
-        chain.push(`→${next}`)
-        return chain
-      }
-      current = next
-    }
-    return null
-  }
-
-  /** The join node all branches lead into (`→id` marker), null when every branch just ends, undefined when mixed. */
-  private commonJoin(chains: Array<string[] | null>): string | null | undefined {
-    let join: string | null | undefined
-    for (const chain of chains) {
-      if (!chain) return undefined
-      const last = chain[chain.length - 1]
-      const target = last.startsWith('→') ? last.slice(1) : null
-      if (last.startsWith('→')) chain.pop()
-      if (join === undefined) join = target
-      else if (join !== target) return undefined
-    }
-    return join
-  }
-
   build(input: { name: string; keySlug: string; description: string; source: ForeignWorkflowSource; sourceLabel: string }): ForeignImportResult {
     const entryTargets = new Set(this.edges.map((edge) => edge.to))
     const minX = Math.min(...this.nodes.map((node) => node.x), 0)
@@ -227,6 +135,18 @@ export class DraftGraph {
     const loopBody = new Set<string>()
     for (const node of this.nodes) {
       for (const id of node.data.loopConfig?.bodyNodeIds || []) loopBody.add(id)
+    }
+    // Runtime executes non-routing fan-out directly. Never rewrite or discard an imported branch.
+    for (const node of this.nodes) {
+      const outgoing = this.edges.filter(edge => edge.from === node.id)
+      const branches = outgoing.filter(edge => edge.condition === 'always')
+      if (branches.length > 8 || (branches.length > 1 && loopBody.has(node.id))) {
+        throw new Error(`「${node.label}」的并行分支无法安全转换（循环体外最多 8 路）`)
+      }
+      const routes = outgoing.filter(edge => edge.condition !== 'always').map(edge => edge.condition)
+      if (new Set(routes).size !== routes.length) {
+        throw new Error(`「${node.label}」同一路由连接多个目标，无法安全转换`)
+      }
     }
     const roots = this.nodes.filter((node) => !entryTargets.has(node.id) && !loopBody.has(node.id))
     const exits = this.nodes.filter((node) => !loopBody.has(node.id) && !this.edges.some((edge) => edge.from === node.id))
@@ -245,7 +165,7 @@ export class DraftGraph {
         id: node.id,
         type: node.kind,
         position: { x: Math.round(node.x + offsetX), y: Math.round(node.y + offsetY) },
-        data: { ...createDefaultNodeData(node.kind, node.label, BASE), ...node.data, label: node.label } as CanvasNodeData,
+        data: { ...createDefaultNodeData(node.kind, node.label), ...node.data, label: node.label } as CanvasNodeData,
       })),
       { id: 'end', type: 'end', position: { x: lastX + 300, y: firstY }, data: { label: '结束', kind: 'end', configVersion: 2 } },
     ]
@@ -274,7 +194,7 @@ export class DraftGraph {
       edges: canvasEdges,
       ...(canvasNotes.length ? { notes: canvasNotes } : {}),
     }
-    const definition = canvasToDefinition(BASE, snapshot)
+    const definition = canvasToDefinition({}, snapshot)
     const graphSpec = definition.graphSpec as unknown as Record<string, unknown>
     if (Object.keys(this.env).length) {
       graphSpec.env = { ...this.env }
@@ -318,8 +238,7 @@ export function placeholderTool(note: string, inputs: Record<string, string> = {
 }
 
 export function llmData(
-  systemPrompt: string,
-  userPrompt: string,
+  prompts: Array<{ role: string; content: string }>,
   extra: {
     json?: boolean
     structuredOutput?: boolean
@@ -336,12 +255,12 @@ export function llmData(
   const structured = extra.structuredOutput === true || extra.json === true || (extra.outputSchema?.length || 0) > 0
   return {
     llmConfig: {
-      systemPrompt,
-      userPrompt,
-      messages: [
-        ...(systemPrompt ? [{ id: 'system', role: 'system' as const, content: systemPrompt, templateEngine: 'mustache' as const, enabled: true }] : []),
-        { id: 'user', role: 'user' as const, content: userPrompt || '{{ input }}', templateEngine: 'mustache' as const, enabled: true },
-      ],
+      messages: prompts.map(({ role, content }, index) => {
+        if (role !== 'system' && role !== 'assistant' && role !== 'user') {
+          throw new Error('提示词角色无法安全转换：' + role)
+        }
+        return { id: 'message_' + index, role, content, templateEngine: 'mustache', enabled: true }
+      }),
       ...(extra.contextVariables?.length ? { contextVariables: extra.contextVariables } : {}),
       ...(extra.visionEnabled ? { visionEnabled: true, visionInputs: extra.visionInputs?.length ? extra.visionInputs : ['input.files'] } : {}),
       outputFormat: structured ? 'json' : 'text',
@@ -364,8 +283,6 @@ export function answerData(
       ...(extra.continueAfterAnswer ? { continueAfterAnswer: true } : {}),
       ...(extra.directAnswer ? { directAnswer: true } : {}),
     },
-    template,
-    writeToAnswer: true,
   } as Partial<CanvasNodeData>
 }
 

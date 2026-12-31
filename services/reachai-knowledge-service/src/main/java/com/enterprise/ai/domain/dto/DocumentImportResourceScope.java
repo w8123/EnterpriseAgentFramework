@@ -12,6 +12,7 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class DocumentImportResourceScope {
 
+    private Long id;
     private String workspaceId;
     private String projectCode;
     private String scope;

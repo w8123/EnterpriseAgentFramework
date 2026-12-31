@@ -29,15 +29,8 @@ public interface McpRuntimeExecutionGateway {
             long publicationId,
             int revisionNo,
             String capabilityContractHash,
-            List<String> employeeRoles) {
-        public EmployeeToolExecutionCommand(String sourceKind, String sourceRef, Long workflowVersionId,
-                String toolName, Map<String, Object> arguments, long connectionId, String aiToolKind,
-                String externalUserId, Long projectId, String projectCode, String tenantId,
-                long publicationId, int revisionNo, String capabilityContractHash) {
-            this(sourceKind, sourceRef, workflowVersionId, toolName, arguments, connectionId, aiToolKind,
-                    externalUserId, projectId, projectCode, tenantId, publicationId, revisionNo,
-                    capabilityContractHash, List.of());
-        }
+            List<String> employeeRoles,
+            boolean personalApplicationRead) {
     }
 
     record ToolExecutionCommand(
@@ -55,13 +48,6 @@ public interface McpRuntimeExecutionGateway {
             long publicationId,
             int revisionNo,
             String capabilityContractHash) {
-        public ToolExecutionCommand(String sourceKind, String sourceRef, Long workflowVersionId,
-                String toolName, Map<String, Object> arguments, long mcpClientId, String mcpClientName,
-                Long projectId, String projectCode, String environment, String tenantId,
-                long publicationId, int revisionNo) {
-            this(sourceKind, sourceRef, workflowVersionId, toolName, arguments, mcpClientId, mcpClientName,
-                    projectId, projectCode, environment, tenantId, publicationId, revisionNo, null);
-        }
     }
 
     record ExecutionOutcome(

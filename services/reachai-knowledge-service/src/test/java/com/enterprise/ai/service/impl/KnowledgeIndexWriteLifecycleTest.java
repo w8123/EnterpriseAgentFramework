@@ -1,6 +1,5 @@
 package com.enterprise.ai.service.impl;
 
-import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
 import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.repository.*;
 import com.enterprise.ai.retrieval.KnowledgeRetrievalEngine;
@@ -17,6 +16,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.util.*;
 import java.util.concurrent.*;
+import static com.enterprise.ai.service.impl.KnowledgeIndexTestSupport.workflowText;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -62,15 +62,16 @@ class KnowledgeIndexWriteLifecycleTest {
     }
 
     @Test
-    void successiveDirectImportsMustNeverReuseRemoteVectorIdentities() {
-        var request=new KnowledgeImportRequest(); request.setKnowledgeBaseCode("kb"); request.setFileId("same_file");
-        request.setFileName("重复文件.txt"); request.setChunks(List.of("第一次正文"));
-        tx.executeWithoutResult(status->service.importChunks(request));
-        db.jdbc().update("DELETE FROM knowledge_chunk"); db.jdbc().update("DELETE FROM knowledge_file_info");
-        request.setChunks(List.of("第二次正文"));
-        tx.executeWithoutResult(status->service.importChunks(request));
+    void successiveWorkflowWritesMustNeverReuseRemoteVectorIdentities() {
+        tx.executeWithoutResult(status -> service.upsertWorkflowText(
+                workflowText("kb", "same_file", "重复文件.txt", "第一次正文")));
+        service.deleteFileById("same_file");
+        tx.executeWithoutResult(status -> service.upsertWorkflowText(
+                workflowText("kb", "same_file", "重复文件.txt", "第二次正文")));
         assertTrue(Collections.disjoint(writes.get(0),writes.get(1)),"Each external write must have a new vector identity after file recreation");
         assertEquals("第二次正文",db.jdbc().queryForObject("SELECT content FROM knowledge_chunk",String.class));
+        assertEquals("第二次正文".getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
+                db.jdbc().queryForObject("SELECT file_size FROM knowledge_file_info", Long.class));
     }
 
     @Test
@@ -112,7 +113,7 @@ class KnowledgeIndexWriteLifecycleTest {
 
     @Test
     void aRetiredVectorWithConfirmedPublishedSourceCanFinishReclamation() {
-        service.importChunks(request("file","原始正文"));
+        service.upsertWorkflowText(workflowText("kb", "file", "测试文件.txt", "原始正文"));
         Long id=db.jdbc().queryForObject("SELECT id FROM knowledge_chunk",Long.class);
         String old=vectorId(); service.reembedChunk(id); String current=vectorId();
         assertNotEquals(old,current);
@@ -186,12 +187,12 @@ class KnowledgeIndexWriteLifecycleTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings={"DIRECT","REEMBED"})
+    @ValueSource(strings={"WORKFLOW_UPSERT","REEMBED"})
     void aFailedPublicationRollsBackReferencesAndRetirementButPreservesTheCleanupJournal(String operation) {
         if(operation.equals("REEMBED"))seedChunk();
         db.addInterceptor(new FailPublication());
         assertThrows(RuntimeException.class,()-> {
-            if(operation.equals("REEMBED"))service.reembedChunk(11L);else service.importChunks(request("file","正文"));
+            if(operation.equals("REEMBED"))service.reembedChunk(11L);else service.upsertWorkflowText(workflowText("kb", "file", "测试文件.txt", "正文"));
         });
         assertEquals(0,db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_document_index_execution WHERE operation_type='RETIRED_VECTOR' OR state='PUBLISHED'",Integer.class));
         assertEquals(1,db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_document_index_execution WHERE state='RECLAIMING' AND write_acknowledged=1",Integer.class));
@@ -203,7 +204,7 @@ class KnowledgeIndexWriteLifecycleTest {
     @Test
     void anUnknownStandaloneWriteKeepsItsIdentityForFutureSweeps() {
         afterUpsert=()-> {throw new IllegalStateException("unknown remote result");};
-        assertThrows(IllegalStateException.class,()->service.importChunks(request("file","正文")));
+        assertThrows(IllegalStateException.class,()->service.upsertWorkflowText(workflowText("kb", "file", "测试文件.txt", "正文")));
         assertEquals(0,db.jdbc().queryForObject("SELECT write_acknowledged FROM knowledge_document_index_execution",Integer.class));
         reclaimer().reclaimPending(); assertTrue(remote.isEmpty());
         assertEquals("RECLAIMING",db.jdbc().queryForObject("SELECT state FROM knowledge_document_index_execution",String.class));
@@ -212,14 +213,42 @@ class KnowledgeIndexWriteLifecycleTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings={"DIRECT","PIPELINE"})
-    void standaloneWritesRemainPublishableUntilTheDatabaseDeadlineThenLosePublicationEligibility(String operation) {
+    @ValueSource(strings = {"DIRECT", "PIPELINE", "UNKNOWN"})
+    void unknownOperationsCannotRegisterPublishOrReclaim(String operation) {
+        var context = new PipelineContext();
+        context.setKnowledgeBaseId(7L); context.setKnowledgeBaseCode("kb");
+        context.setVectorCollectionName("physical_kb"); context.setFileId("file");
+        context.setIndexExecutionId("old"); context.setIndexOperation(operation);
+        context.setChunks(List.of("正文")); context.setVectors(List.of(List.of(1f, 0f)));
+        var store = KnowledgeIndexTestSupport.executions(db);
+        assertThrows(PipelineException.class, () -> new VectorStoreStep(vectors, store).process(context));
+        verifyNoInteractions(vectors);
+        var manifest = DocumentIndexVectorManifest.forExecution("file", "old", 1);
+        db.jdbc().update("""
+                INSERT INTO knowledge_document_index_execution(lease_owner, operation_type, publication_deadline,
+                    file_id, knowledge_base_id, collection_name, vector_prefix, vector_count, write_acknowledged)
+                VALUES ('old', ?, '2099-01-01 00:00:00', 'file', 7, 'physical_kb', ?, 1, 1)
+                """, operation, manifest.prefix());
+        assertEquals(0, db.mapper(DocumentIndexExecutionRepository.class).publish("old"));
+        remote.add(manifest.vectorId(0));
+        assertTrue(store.findReclaimable(8).isEmpty());
+        assertNull(store.claim(db.mapper(DocumentIndexExecutionRepository.class).selectById("old"), 60));
+        db.jdbc().update("UPDATE knowledge_document_index_execution SET state='RECLAIMING', publication_deadline='2000-01-01 00:00:00'");
+        assertTrue(store.findReclaimable(8).isEmpty());
+        assertNull(store.claim(db.mapper(DocumentIndexExecutionRepository.class).selectById("old"), 60));
+        reclaimer().reclaimPending();
+        assertEquals(Set.of(manifest.vectorId(0)), remote);
+        verifyNoInteractions(vectors);
+    }
+
+    @Test
+    void workflowWritesLosePublicationEligibilityAtTheDatabaseDeadline() {
         var context=new PipelineContext();context.setKnowledgeBaseId(7L);context.setKnowledgeBaseCode("kb");context.setVectorCollectionName("physical_kb");
         context.setFileId("file");context.setFileName("截止测试.txt");context.setChunks(List.of("正文"));context.setVectors(List.of(List.of(1f,0f)));
-        context.setIndexExecutionId(UUID.randomUUID().toString());context.setIndexOperation(operation);
+        context.setIndexExecutionId(UUID.randomUUID().toString());context.setIndexOperation("WORKFLOW_UPSERT");
         var store=KnowledgeIndexTestSupport.executions(db);var step=new VectorStoreStep(vectors,store);step.process(context);
         assertThrows(PipelineException.class,()->step.process(context)); assertEquals(1,writes.size());
-        assertTrue(db.mapper(DocumentIndexExecutionRepository.class).findReclaimable(8).isEmpty());
+        assertTrue(store.findReclaimable(8).isEmpty());
         db.jdbc().update("UPDATE knowledge_document_index_execution SET publication_deadline='2000-01-01 00:00:00'");
         var metadata=KnowledgeIndexTestSupport.metadata(db,store);
         assertThrows(PipelineException.class,()->tx.executeWithoutResult(status->metadata.process(context)));
@@ -231,8 +260,7 @@ class KnowledgeIndexWriteLifecycleTest {
     @Test
     void modelFailureNeverPublishesHalfAnEditAndSameTextCanRetry() {
         seedChunk();
-        var patch = new com.enterprise.ai.domain.dto.ChunkUpdateRequest();
-        patch.setExpectedVectorId("old_vector");
+        var patch = currentSnapshot();
         patch.setContent("北门候车");
         patch.setTitle("变更通知");
         when(embedding.embed("model", "北门候车")).thenThrow(new IllegalStateException("offline"))
@@ -246,17 +274,19 @@ class KnowledgeIndexWriteLifecycleTest {
         assertEquals("变更通知", saved.getTitle());
         assertEquals(vectorId(), saved.getVectorId());
         assertNotEquals("old_vector", vectorId());
-        assertThrows(IllegalStateException.class, () -> service.updateChunk(11L, patch));
+        assertThrows(org.springframework.dao.OptimisticLockingFailureException.class, () -> service.updateChunk(11L, patch));
         verify(embedding, times(2)).embed("model", "北门候车");
     }
 
     @Test
     void concurrentDisableSupersedesPendingEdit() {
         seedChunk();
-        var patch = new com.enterprise.ai.domain.dto.ChunkUpdateRequest();
+        var patch = currentSnapshot();
         patch.setContent("北门候车");
         patch.setEnabled(1);
-        afterUpsert = () -> service.toggleChunk(11L, 0);
+        var disable = currentSnapshot();
+        disable.setEnabled(0);
+        afterUpsert = () -> tx.executeWithoutResult(status -> service.updateChunk(11L, disable));
         assertThrows(IllegalStateException.class, () -> service.updateChunk(11L, patch));
         assertEquals(0, db.jdbc().queryForObject("SELECT enabled FROM knowledge_chunk", Integer.class));
         assertEquals("old_vector", vectorId());
@@ -269,42 +299,38 @@ class KnowledgeIndexWriteLifecycleTest {
     @ValueSource(booleans={false,true})
     void chunkEditsCannotRestoreAVectorReferenceObservedBeforeReplacement(boolean toggle) {
         seedChunk();
-        db.addInterceptor(new AfterChunkRead(()-> {
-            var executor=Executors.newSingleThreadExecutor();
-            try { executor.submit(()->service.reembedChunk(11L)).get(5,TimeUnit.SECONDS); }
-            catch(Exception e) {throw new IllegalStateException(e);}
-            finally {executor.shutdownNow();}
-        }));
-        tx.executeWithoutResult(status-> {
-            if(toggle) service.toggleChunk(11L,0);
-            else {
-                var request=new com.enterprise.ai.domain.dto.ChunkUpdateRequest();request.setTitle("人工标题");
-                service.updateChunk(11L,request);
-            }
-        });
-        assertEquals(writes.get(0).get(0),vectorId(),"A delayed editor must not restore the retired vector reference");
-        if(toggle)assertEquals(0,db.jdbc().queryForObject("SELECT enabled FROM knowledge_chunk",Integer.class));
-        else assertEquals("人工标题",db.jdbc().queryForObject("SELECT title FROM knowledge_chunk",String.class));
+        var patch = currentSnapshot();
+        if (toggle) patch.setEnabled(0);
+        else patch.setTitle("人工标题");
+        service.reembedChunk(11L);
+        assertThrows(org.springframework.dao.OptimisticLockingFailureException.class,
+                () -> tx.executeWithoutResult(status -> service.updateChunk(11L, patch)));
+        assertEquals(writes.get(0).get(0), vectorId());
+        assertEquals(1, db.jdbc().queryForObject("SELECT enabled FROM knowledge_chunk", Integer.class));
+        assertNull(db.jdbc().queryForObject("SELECT title FROM knowledge_chunk", String.class));
     }
 
-    @org.apache.ibatis.plugin.Intercepts(@org.apache.ibatis.plugin.Signature(type=org.apache.ibatis.executor.Executor.class,method="query",args={org.apache.ibatis.mapping.MappedStatement.class,Object.class,org.apache.ibatis.session.RowBounds.class,org.apache.ibatis.session.ResultHandler.class}))
-    static class AfterChunkRead implements org.apache.ibatis.plugin.Interceptor {
-        private final Runnable action;
-        private final java.util.concurrent.atomic.AtomicBoolean first=new java.util.concurrent.atomic.AtomicBoolean(true);
-        AfterChunkRead(Runnable action) {this.action=action;}
-        public Object intercept(org.apache.ibatis.plugin.Invocation invocation) throws Throwable {
-            Object result=invocation.proceed();
-            var statement=(org.apache.ibatis.mapping.MappedStatement)invocation.getArgs()[0];
-            if(statement.getId().endsWith("ChunkRepository.selectById") && first.getAndSet(false))action.run();
-            return result;
-        }
+    @Test
+    void missingVersionDoesNotStartAnEmbedding() {
+        seedChunk();
+        var patch = currentSnapshot();
+        patch.setContent("北门候车");
+        patch.setExpectedEnabled(null);
+        assertThrows(IllegalArgumentException.class, () -> service.updateChunk(11L, patch));
+        verify(embedding, never()).embed("model", "北门候车");
+        assertEquals("old_vector", vectorId());
     }
+
+    private com.enterprise.ai.domain.dto.ChunkUpdateRequest currentSnapshot() {
+        var patch = new com.enterprise.ai.domain.dto.ChunkUpdateRequest();
+        patch.setExpectedVectorId("old_vector");
+        patch.setExpectedTitle("");
+        patch.setExpectedEnabled(1);
+        return patch;
+    }
+
     private void makeDue() {db.jdbc().update("UPDATE knowledge_document_index_execution SET next_cleanup_at='2000-01-01 00:00:00' WHERE state='RECLAIMING'");}
     private DocumentIndexReclaimer reclaimer() {return new DocumentIndexReclaimer(db.mapper(DocumentIndexExecutionRepository.class),KnowledgeIndexTestSupport.executions(db),vectors,new DocumentImportJobProperties());}
-    private KnowledgeImportRequest request(String file,String text) {
-        var request=new KnowledgeImportRequest();request.setKnowledgeBaseCode("kb");request.setFileId(file);request.setFileName("测试文件.txt");request.setChunks(List.of(text));return request;
-    }
-
     @org.apache.ibatis.plugin.Intercepts(@org.apache.ibatis.plugin.Signature(type=org.apache.ibatis.executor.statement.StatementHandler.class,method="prepare",args={java.sql.Connection.class,Integer.class}))
     static class FailPublication implements org.apache.ibatis.plugin.Interceptor {
         public Object intercept(org.apache.ibatis.plugin.Invocation invocation) throws Throwable {

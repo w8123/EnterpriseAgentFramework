@@ -101,6 +101,12 @@ function openCreate() {
 }
 
 function openEdit(row: BusinessSsoProviderView) {
+  if (!['OAUTH', 'PASSWORD'].includes(row.mode) || !['JSON', 'FORM'].includes(row.loginContentType)
+      || !['OFF', 'PREFERRED', 'REQUIRED'].includes(row.employeeToken)) {
+    dialogOpen.value = false
+    ElMessage.warning('登录方式或调用身份配置不完整，请刷新后核对')
+    return
+  }
   isNew.value = false
   Object.assign(form, {
     code: row.code,
@@ -117,14 +123,14 @@ function openEdit(row: BusinessSsoProviderView) {
     userNamePath: row.userNamePath ?? '',
     headers: headerLines(row.extraHeaders),
     active: row.active,
-    mode: row.mode === 'PASSWORD' ? 'PASSWORD' : 'OAUTH',
-    loginContentType: row.loginContentType === 'FORM' ? 'FORM' : 'JSON',
+    mode: row.mode,
+    loginContentType: row.loginContentType,
     loginBody: row.loginBody ?? '',
     tokenPath: row.tokenPath ?? '',
     tokenHeader: row.tokenHeader ?? '',
     tokenPrefix: row.tokenPrefix ?? '',
     defaultRole: row.defaultRole ?? '',
-    employeeToken: row.employeeToken === 'REQUIRED' || row.employeeToken === 'PREFERRED' ? row.employeeToken : 'OFF',
+    employeeToken: row.employeeToken,
   })
   dialogOpen.value = true
 }
@@ -213,7 +219,7 @@ onMounted(reload)
         <h2 id="sso-panel-title">用业务系统账号登录</h2>
         <p>
           登录页会多一个「用 XX 账号登录」按钮。员工已经登录业务系统的话，点一下就进来，没有确认页，进的是「我的」个人页。
-          在「平台用户」里绑定了业务系统账号的人（经理、开发人员）会直接进管理端。
+          在「组织与人员」里开通了业务系统账号登录的人（经理、开发人员）会直接进管理端。
           业务系统没有统一登录也可以：选「只有登录接口」，员工在这里输入业务系统的账号密码，业务系统不用改。
         </p>
       </div>
@@ -282,7 +288,7 @@ onMounted(reload)
             </el-radio-group>
           </el-form-item>
           <el-form-item label="业务系统地址">
-            <el-input v-model="systemOrigin" placeholder="例如 https://yudao-test.w8123.com" @change="applyPreset" />
+            <el-input v-model="systemOrigin" placeholder="例如 https://sso.example.com" @change="applyPreset" />
             <div class="form-hint">{{ businessSsoPresets[preset].hint }}</div>
           </el-form-item>
         </template>

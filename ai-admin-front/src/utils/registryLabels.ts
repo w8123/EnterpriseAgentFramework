@@ -8,9 +8,7 @@ const INSTANCE_STATUS_LABELS: Record<string, string> = {
 
 /** Runtime 类型 / Adapter 标识 */
 const RUNTIME_TYPE_LABELS: Record<string, string> = {
-  SPRING_BOOT_EMBEDDED: 'Spring Boot 嵌入',
   SPRING_BOOT2_CAPABILITY_HOST: 'Spring Boot 2 接入侧',
-  EMBEDDED_RUNTIME: '嵌入运行时',
   LANGGRAPH4J: 'LangGraph4j 工作流',
   AGENTSCOPE: 'AgentScope',
   WORKFLOW: '工作流',

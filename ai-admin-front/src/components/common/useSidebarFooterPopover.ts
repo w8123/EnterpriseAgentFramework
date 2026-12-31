@@ -1,7 +1,7 @@
 import { getCurrentInstance, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import type { Router } from 'vue-router'
 import { logoutPlatform } from '@/api/platformAuth'
-import { findSidebarWorkspace, type SidebarWorkspaceKey } from './sidebarWorkspaces'
+import { findSidebarWorkspace, PLATFORM_AI_CONNECTIONS_PATH, type SidebarWorkspaceKey } from './sidebarWorkspaces'
 
 export type SidebarFooterPanel = 'profile' | 'settings' | null
 
@@ -29,8 +29,8 @@ export function useSidebarFooterPopover({
   const sidebarFooterRef = ref<HTMLElement>()
   const footerPopoverContentRef = ref<HTMLElement>()
 
-  function toggleFooterPanel(panel: 'profile' | 'settings') {
-    activeFooterPanel.value = activeFooterPanel.value ? null : panel
+  function toggleFooterPanel() {
+    activeFooterPanel.value = activeFooterPanel.value ? null : 'profile'
   }
 
   function openRoleSwitch() {
@@ -85,7 +85,7 @@ export function useSidebarFooterPopover({
 
   async function openMyAiConnections() {
     activeFooterPanel.value = null
-    await router.push('/me/ai-connections')
+    await router.push(PLATFORM_AI_CONNECTIONS_PATH)
   }
 
   async function handleLogout() {

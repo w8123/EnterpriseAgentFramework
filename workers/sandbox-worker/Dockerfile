@@ -40,9 +40,12 @@ ENTRYPOINT ["node", "/app/src/cli.mjs"]
 FROM sandbox AS sandbox-office
 USER root
 COPY office-requirements.txt /tmp/office-requirements.txt
+# GHSA-rr9w-vmjp-9cg9: omit the unused native ImageMath extension until Pillow is patched.
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/* \
  && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/office-requirements.txt \
+ && rm -f /usr/local/lib/python*/site-packages/PIL/_imagingmath*.so \
+ && python3 -I -c "from importlib.util import find_spec; from PIL import Image, ImageChops; assert find_spec('PIL._imagingmath') is None" \
  && python3 -c "import openpyxl, docx, pptx, matplotlib, pandas"
 ENV REACHAI_SANDBOX_PROFILE=office
 USER 65532:65532
@@ -66,7 +69,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && chromium --version >/dev/null \
  && tesseract --version >/dev/null \
  && dpkg-query -W fonts-noto-cjk >/dev/null \
- && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/full-requirements.txt
+ && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/full-requirements.txt \
+ && python3 -I -c "from importlib.util import find_spec; assert find_spec('PIL._imagingmath') is None"
 COPY --from=sandbox-full-node-deps /opt/reachai-node/node_modules /opt/reachai-node/node_modules
 RUN chmod -R a+rX /opt/reachai-node \
  && ln -sfn /opt/reachai-node/node_modules /node_modules

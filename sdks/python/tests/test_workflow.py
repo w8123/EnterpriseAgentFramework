@@ -18,6 +18,25 @@ from reachai_fastapi.protocol import body_signature
 
 
 @pytest.mark.asyncio
+async def test_reconnected_stream_waits_for_worker_cancellation():
+    states = iter(["CANCELLING", "CANCELLED"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/stream"):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  text='event: execution.snapshot\ndata: {"executionId":"wfe_retry","status":"CANCELLING"}\n\n')
+        assert request.url.path.endswith("/executions/wfe_retry")
+        return httpx.Response(200, json={"code": 200, "data": {"executionId": "wfe_retry", "status": next(states)}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = ReachWorkflowClient("https://control.example.com", "erp", "example", "fixture", http=http)
+        events = [ev async for ev in client.stream("order-flow", {}, WorkflowRunOptions(idempotency_key="same-key"))]
+        assert len(events) == 1 and events[0].event == "execution.snapshot" and events[0].result is None
+        final = await client.await_completion(events[0].data["executionId"], poll_interval_sec=0.02, timeout_sec=3)
+        assert final.status == "CANCELLED"
+
+
+@pytest.mark.asyncio
 async def test_workflow_client_run_stream_signal_query_trace_and_batch():
     seen: list[tuple[str, str, dict[str, str], bytes]] = []
     poll_count = 0
@@ -173,7 +192,7 @@ def test_python_reach_graph_builder_and_webhook_signature():
         .input_field("doc", "string", required=True)
         .document_extract("extract", "params.doc", format="markdown", fields=[{"name": "invoiceNo", "type": "string", "source": "INV-(\\d+)"}])
         .llm("audit", "审核 {{ nodeOutput.extract.invoiceNo }}", model_instance_id="m-1", vision_inputs=["params.photoUrl"])
-        .human_approval("approve", "财务审批", "确认通过？", assignees=["finance"])
+        .human_approval("approve", "财务审批", "确认通过？", approver_mode="ASSIGNED", approver_users=["finance"])
         .answer("done", "完成：{{ nodeOutput.audit }}")
         .edge("extract", "audit")
         .edge("audit", "approve")
@@ -234,7 +253,7 @@ def test_python_reach_graph_all_23_node_types_input_schema_and_conversation_vars
             metadata_filter_logic="OR",
         )
         # 4. KNOWLEDGE_WRITE
-        .knowledge_write("n_kbw", "kb_audit", title="Audit", content="lastOutput", mode="publish", tags=["v1"])
+        .knowledge_write("n_kbw", "kb_audit", title="Audit", content="lastOutput")
         # 5. TOOL
         .tool("n_tool", "orders.getOrder", input_mapping={"id": "params.orderId"}, credential_ref="erp-cred")
         # 6. HTTP_REQUEST
@@ -377,7 +396,13 @@ def test_python_reach_graph_all_23_node_types_input_schema_and_conversation_vars
     assert by_id["n_kb"]["config"]["knowledgeBaseCodes"] == ["kb_orders", "kb_policy"]
     assert by_id["n_kb"]["config"]["evidencePolicy"] == "REQUIRED"
     assert by_id["n_kb"]["config"]["metadataFilterLogic"] == "OR"
+    assert by_id["n_kbw"]["config"] == {
+        "knowledgeBaseCode": "kb_audit", "titleExpression": "Audit", "contentExpression": "lastOutput",
+    }
     assert by_id["n_tool"]["config"]["inputMapping"] == {"id": "params.orderId"}
+    assert by_id["n_tool"]["ref"]["name"] == "orders.getOrder"
+    assert by_id["n_tool"]["ref"]["qualifiedName"] == "orders.getOrder"
+    assert "qualifiedName" not in by_id["n_tool"]["config"]
     assert "arguments" not in by_id["n_tool"]["config"]
     assert by_id["n_code"]["config"]["language"] == "python"
     assert by_id["n_code"]["config"]["inputs"] == {"x": "params.orderId"}
@@ -392,23 +417,107 @@ def test_python_reach_graph_all_23_node_types_input_schema_and_conversation_vars
     assert by_id["n_llm"]["config"]["agentTools"] == ["orders.getOrder"]
     assert by_id["n_llm"]["config"]["maxToolIterations"] == 4
 
-    # Verify loop_while and legacy kwargs compatibility too
-    compat = (
-        ReachGraph.workflow("compat-py")
-        .tool("legacy_tool", "my_cap", arguments={"k": "v"})
-        .if_else("legacy_if", conditions=[{"left": "params.x", "operator": "eq", "right": 1, "route": "yes"}])
-        .code("legacy_code", "function main(i){return {};}", input_variables=["a", "b"])
-        .loop_while(
-            "w_loop",
-            "legacy_code",
-            break_conditions=[{"left": "var.done", "operator": "equals", "right": True}],
-            loop_variables=[{"name": "done", "value": False}],
-        )
+    loop = (
+        ReachGraph.workflow("while-py")
+        .code("body", "function main(inputs){return {};}")
+        .loop_while("w_loop", "body", break_conditions=[{"left": "var.done", "operator": "equals", "right": True}],
+                    loop_variables=[{"name": "done", "value": False}])
         .to_dict()
     )
-    compat_by_id = {n["id"]: n for n in compat["nodes"]}
-    assert compat_by_id["legacy_tool"]["config"]["inputMapping"] == {"k": "v"}
-    assert compat_by_id["legacy_if"]["config"]["conditionGroups"][0]["id"] == "yes"
-    assert compat_by_id["legacy_code"]["config"]["inputs"] == {"a": "a", "b": "b"}
-    assert compat_by_id["w_loop"]["config"]["mode"] == "WHILE"
-    assert compat["exitNodeIds"] == ["w_loop"]
+    assert next(n for n in loop["nodes"] if n["id"] == "w_loop")["config"]["mode"] == "WHILE"
+    assert loop["exitNodeIds"] == ["w_loop"]
+
+
+def test_reject_retired_builder_arguments_and_code_languages():
+    graph = ReachGraph.workflow("invalid")
+    with pytest.raises(TypeError):
+        graph.retrieve("r", knowledge_base_id="kb")
+    with pytest.raises(ValueError):
+        graph.retrieve("r", [])
+    for field in ("knowledgeBaseCode", "minScore"):
+        with pytest.raises(ValueError, match="similarity_threshold"):
+            ReachGraph.workflow("bad").retrieve("r", ["kb"]).config(field, "old")
+    with pytest.raises(TypeError):
+        graph.if_else("i", conditions=[])
+    with pytest.raises(ValueError):
+        graph.if_else("i", [{"left": "var.x", "operator": "eq", "right": 1}])
+    with pytest.raises(TypeError):
+        graph.code("c", "x", input_variables=["a"])
+    with pytest.raises(TypeError):
+        graph.human_approval("a", "t", "p", ["finance"])
+    with pytest.raises(TypeError):
+        graph.human_approval("a", "t", "p", assignees=[])
+    for lang in ("python3", "py", "js"):
+        with pytest.raises(ValueError, match="language"):
+            graph.code("c", "x", lang)
+    with pytest.raises(ValueError, match="source_expression"):
+        graph.document_extract("d", "")
+    for key, value in (("mode", "draft"), ("tags", [])):
+        with pytest.raises(TypeError):
+            graph.knowledge_write("w", "kb", **{key: value})
+        with pytest.raises(ValueError, match="config"):
+            graph.knowledge_write("w", "kb").config(key, value)
+    with pytest.raises(TypeError):
+        graph.human_approval("h", "t", "p", approvers=[])
+    for key in ("approvers", "approverRoleCodes"):
+        with pytest.raises(ValueError, match="config"):
+            graph.human_approval("h", "t", "p", approver_roles=["OWNER"]).config(key, [])
+    raw = ReachGraph.workflow("current").parameter_extract("p", model_instance_id="m").to_dict()
+    assert raw["nodes"][0]["config"]["extractMode"] == "expression"
+    with pytest.raises(ValueError, match="extractMode"):
+        graph.node("p", "PARAMETER_EXTRACT", {"instruction": "extract"})
+    with pytest.raises(ValueError, match="extractMode"):
+        graph.parameter_extract("p", extract_mode="auto")
+    for key in ("parameters", "mode", "input"):
+        with pytest.raises(ValueError, match="config"):
+            ReachGraph.workflow("bad").parameter_extract("p").config(key, "old")
+    with pytest.raises(ValueError, match="categories"):
+        graph.intent_classifier("i", []).config("categories", [])
+    classifier = ReachGraph.workflow("route").intent_classifier("i", [], input_expression="params.question")
+    assert classifier.to_dict()["nodes"][0]["config"]["inputExpression"] == "params.question"
+    with pytest.raises(ValueError, match=r"config\.input\b"):
+        classifier.config("input", "old")
+    with pytest.raises(ValueError, match=r"config\.input\b"):
+        ReachGraph.workflow("bad").node("i", "INTENT_CLASSIFIER", {"input": None})
+    with pytest.raises(ValueError, match="content"):
+        graph.template("t", "ok").config("content", "old")
+    with pytest.raises(ValueError, match="mode"):
+        graph.variable_aggregator("v", []).config("mode", "text")
+    with pytest.raises(ValueError, match="language"):
+        graph.code("c", "x").config("language", "py")
+    with pytest.raises(ValueError, match="source"):
+        graph.document_extract("d", "input").config("source", "other")
+    with pytest.raises(ValueError, match="knowledgeBaseCodes"):
+        graph.retrieve("r", ["faq"]).config("knowledgeBaseCodes", "faq")
+    with pytest.raises(ValueError, match="similarityThreshold"):
+        graph.retrieve("r", ["faq"], similarity_threshold=float("nan"))
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_feedback_lists_require_items():
+    data = {"items": []}
+
+    def handler(request):
+        return httpx.Response(200, json={"code": 200, "data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = ReachWorkflowClient("https://control.example.com", "erp", "example", "fixture", http=http)
+        assert await client.list_checkpoints("exec_1") == []
+        assert await client.list_feedback("exec_1") == []
+        for data in ([], {}, {"items": [None]}):
+            with pytest.raises(RuntimeError, match="workflow items"):
+                await client.list_checkpoints("exec_1")
+            with pytest.raises(RuntimeError, match="workflow items"):
+                await client.list_feedback("exec_1")
+
+
+def test_interaction_default_and_page_action_mapping_stay_independent_of_literal_args():
+    nodes = (
+        ReachGraph.workflow("page").interaction("input")
+        .page_action("page", "fill", route_pattern="/new", input_mapping={"id": "params.id"}, confirm=True)
+        .to_dict()["nodes"]
+    )
+    assert nodes[0]["config"]["interactionType"] == "COLLECT_INPUT"
+    assert nodes[1]["config"] == {
+        "actionKey": "fill", "routePattern": "/new", "inputMapping": {"id": "params.id"}, "confirm": True,
+    }

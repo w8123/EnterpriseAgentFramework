@@ -9,7 +9,6 @@ import com.enterprise.ai.control.a2a.domain.A2aDirection;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import com.enterprise.ai.control.a2a.domain.A2aPrincipalType;
 import com.enterprise.ai.control.a2a.domain.identity.A2aCredential;
-import com.enterprise.ai.control.a2a.domain.identity.A2aCredentialStatus;
 import com.enterprise.ai.control.a2a.domain.identity.A2aPrincipal;
 import com.enterprise.ai.control.a2a.domain.identity.A2aPrincipalStatus;
 import com.enterprise.ai.control.a2a.domain.trust.A2aTrustProfile;
@@ -17,6 +16,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.Set;
@@ -32,6 +33,7 @@ public class A2aPrincipalApplicationService {
     private static final String RUNTIME_AGENT_ID_ATTRIBUTE = "runtimeAgentId";
     private static final Pattern RUNTIME_AGENT_ID = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
 
+    private final Clock clock;
     private final A2aPrincipalRepository repository;
     private final A2aCredentialRepository credentialRepository;
     private final A2aTrustProfileRepository trustProfileRepository;
@@ -39,8 +41,8 @@ public class A2aPrincipalApplicationService {
     @Transactional(readOnly = true)
     public A2aPageView<View> list(
             String search, String requestedStatus, Integer requestedLimit, Integer requestedOffset) {
-        int limit = requestedLimit == null ? 20 : Math.max(1, Math.min(requestedLimit, 100));
-        int offset = requestedOffset == null ? 0 : Math.max(0, requestedOffset);
+        int limit = A2aPageView.limit(requestedLimit);
+        int offset = A2aPageView.offset(requestedOffset);
         String status = requestedStatus == null || requestedStatus.isBlank()
                 ? null : A2aPrincipalStatus.parse(requestedStatus).name();
         A2aPrincipalRepository.Page page = repository.findPage(search, status, limit, offset);
@@ -89,7 +91,7 @@ public class A2aPrincipalApplicationService {
                 ? "local-agent:" + attributes.get(RUNTIME_AGENT_ID_ATTRIBUTE)
                 : credential == null
                     ? "anonymous:" + request.principalKey()
-                    : "api-key:" + credential.fingerprint();
+                    : apiKeySubject(credential.fingerprint());
         A2aPrincipal principal = new A2aPrincipal(
                 null, request.principalKey(), principalType,
                 request.displayName(), tenant, subject, trust.id(),
@@ -97,6 +99,10 @@ public class A2aPrincipalApplicationService {
                 attributes,
                 A2aPrincipalStatus.ACTIVE, null, 0, actor, actor, null, null);
         return View.from(repository.save(principal));
+    }
+
+    static String apiKeySubject(String fingerprint) {
+        return "api-key:" + fingerprint;
     }
 
     @Transactional
@@ -125,9 +131,9 @@ public class A2aPrincipalApplicationService {
         A2aCredential credential = credentialRepository.findById(credentialId)
                 .orElseThrow(() -> new A2aDomainException("A2A_CREDENTIAL_NOT_FOUND",
                         "credential was not found"));
-        if (credential.status() != A2aCredentialStatus.ACTIVE) {
+        if (!credential.usableAt(LocalDateTime.now(clock))) {
             throw new A2aDomainException("A2A_CREDENTIAL_NOT_ACTIVE",
-                    "an active credential is required");
+                    "credential is revoked, not yet valid, or expired");
         }
         if (credential.direction() != A2aDirection.INBOUND
                 || credential.credentialType()

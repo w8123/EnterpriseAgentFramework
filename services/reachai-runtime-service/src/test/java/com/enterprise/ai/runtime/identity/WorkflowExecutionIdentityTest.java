@@ -96,9 +96,9 @@ class WorkflowExecutionIdentityTest {
         assertTrue(credentialService.resolve("cred_proj", identity).isEmpty());
         var retrieval = executor.execute("""
                 {"entryNodeId":"kr","exitNodeIds":["kr"],"nodes":[{"id":"kr","type":"KNOWLEDGE_RETRIEVAL","config":{
-                  "knowledgeBaseCodes":["kb1"],"query":"input"}}]}
+                  "knowledgeBaseCodes":["kb1"],"query":"input","evidencePolicy":"OPTIONAL"}}]}
                 """, Map.of("message", "q", "userId", "forged-user"), identity);
-        assertNotNull(retrieval);
+        assertTrue(retrieval.success(), retrieval::code);
         // The forged request userId never becomes the ACL user: Knowledge sees an identity-less, open-bases-only call.
         var request = org.mockito.ArgumentCaptor.forClass(RuntimeKnowledgeRetrievalClient.KnowledgeRetrievalRequest.class);
         org.mockito.Mockito.verify(knowledgeClient).retrieve(request.capture());
@@ -108,26 +108,28 @@ class WorkflowExecutionIdentityTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private RuntimeWorkflowCredentialMapper credentialMapper;
     private RuntimeWorkflowCredentialService credentialService;
+    private RuntimeWorkflowCredentialCipher cipher;
     private RuntimeKnowledgeRetrievalClient knowledgeClient;
     private RuntimeGraphSpecExecutor executor;
 
     @BeforeEach
     void setUp() {
         credentialMapper = mock(RuntimeWorkflowCredentialMapper.class);
+        cipher = new RuntimeWorkflowCredentialCipher("test-secret-for-identity-unit-tests");
         credentialService = new RuntimeWorkflowCredentialService(
                 credentialMapper,
-                new RuntimeWorkflowCredentialCipher("test-secret-for-identity-unit-tests"),
+                cipher,
                 objectMapper);
         knowledgeClient = mock(RuntimeKnowledgeRetrievalClient.class);
         when(knowledgeClient.retrieve(any())).thenReturn(new KnowledgeRetrievalResult(
-                0, "ok", new KnowledgeRetrievalData("q", java.util.List.of(), 0)));
+                200, "ok", new KnowledgeRetrievalData("q", java.util.List.of(), 0, "NO_EVIDENCE", true, java.util.Map.of())));
         executor = new RuntimeGraphSpecExecutor(
                 objectMapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
                 mock(RuntimeControlCatalogClient.class),
                 knowledgeClient,
-                new WorkflowHttpClient(objectMapper, WorkflowHttpEgressPolicy.permissiveForTests(), credentialService));
+                new WorkflowHttpClient(objectMapper, WorkflowHttpEgressPolicy.permissiveForTests(), credentialService), null);
     }
 
     @Test
@@ -173,16 +175,16 @@ class WorkflowExecutionIdentityTest {
 
     @Test
     void forgedUserIdDoesNotAffectKnowledgeAcl() {
-        WorkflowExecutionIdentity trusted = WorkflowExecutionIdentity.fromAgent(1L, "demo", "trusted-user");
+        WorkflowExecutionIdentity trusted = WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "trusted-user");
         RuntimeGraphSpecExecutionResult result = executor.execute("""
                 {"entryNodeId":"kr","exitNodeIds":["kr"],"nodes":[{"id":"kr","type":"KNOWLEDGE_RETRIEVAL","config":{
-                  "knowledgeBaseCodes":["kb1"],"query":"input"}}]}
+                  "knowledgeBaseCodes":["kb1"],"query":"input","evidencePolicy":"OPTIONAL"}}]}
                 """, Map.of("message", "q", "userId", "forged-user"), trusted);
 
         ArgumentCaptor<KnowledgeRetrievalRequest> captor = ArgumentCaptor.forClass(KnowledgeRetrievalRequest.class);
         verify(knowledgeClient).retrieve(captor.capture());
         assertEquals("trusted-user", captor.getValue().getUserId());
-        assertTrue(result.success() || !"RUNTIME_KNOWLEDGE_USER_IDENTITY_REQUIRED".equals(result.code()));
+        assertTrue(result.success(), result::code);
     }
 
     @Test
@@ -197,7 +199,7 @@ class WorkflowExecutionIdentityTest {
         global.setType("BEARER");
         global.setScope("GLOBAL");
         global.setStatus("ACTIVE");
-        global.setSecretJson("{\"token\":\"t\"}");
+        global.setSecretJson(cipher.encrypt("{\"token\":\"t\"}"));
         when(credentialMapper.selectOne(any())).thenReturn(global);
         assertTrue(credentialService.resolve("cred_global", WorkflowExecutionIdentity.untrustedDebug()).isPresent());
         assertTrue(credentialService.resolve("cred_global", WorkflowExecutionIdentity.untrustedDebug()).isPresent());
@@ -212,7 +214,7 @@ class WorkflowExecutionIdentityTest {
         entity.setStatus("ACTIVE");
         entity.setProjectId(projectId);
         entity.setProjectCode(projectCode);
-        entity.setSecretJson("{\"token\":\"t\"}");
+        entity.setSecretJson(cipher.encrypt("{\"token\":\"t\"}"));
         return entity;
     }
 }

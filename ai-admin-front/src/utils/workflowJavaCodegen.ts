@@ -1,3 +1,8 @@
+import { actionInputs } from './studio/values'
+import { variableAssignmentFields } from './studio/fromGraphNode'
+import { graphLoopConfig, graphParallelConfig } from './studio/defaults'
+import { workflowInputSchema, workflowMediaOptions, workflowSdkExport } from './workflowSdkExport'
+
 /**
  * Generates idiomatic, Java 8 compatible ReachAI SDK (`ReachGraph.workflow(...)`) source code
  * and a matching `ReachWorkflowClient` invocation snippet from any ReachAI GraphSpec v2 JSON.
@@ -93,6 +98,9 @@ function javaValue(value: unknown): string {
   if (typeof value === 'string') return javaString(value)
   if (typeof value === 'boolean') return value ? 'Boolean.TRUE' : 'Boolean.FALSE'
   if (typeof value === 'number') {
+    if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
+      throw new Error('Java 导出不支持非有限数或超出 JavaScript 安全整数范围的数值：' + value)
+    }
     if (Number.isInteger(value)) {
       return value > 2147483647 || value < -2147483648
         ? `Long.valueOf(${value}L)`
@@ -102,6 +110,7 @@ function javaValue(value: unknown): string {
   }
   if (Array.isArray(value)) {
     if (!value.length) return 'Collections.<Object>emptyList()'
+    if (value.length === 1 && value[0] == null) return 'Arrays.<Object>asList((Object) null)'
     return `Arrays.<Object>asList(${value.map((item) => javaValue(item)).join(', ')})`
   }
   if (typeof value === 'object') {
@@ -155,17 +164,6 @@ function hasMeaningfulInteractionBinding(raw: unknown): boolean {
   })
 }
 
-function mergedNodeConfig(rawConfig: Record<string, unknown>, nestedKey?: string): Record<string, unknown> {
-  if (!nestedKey) return rawConfig
-  const nested = asRecord(rawConfig[nestedKey])
-  if (!Object.keys(nested).length) return rawConfig
-  const merged: Record<string, unknown> = { ...nested }
-  for (const [k, v] of Object.entries(rawConfig)) {
-    if (k !== nestedKey && v !== undefined && v !== null) merged[k] = v
-  }
-  return merged
-}
-
 export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): JavaWorkflowCodegenResult {
   const warnings: string[] = []
   let spec: Record<string, unknown>
@@ -188,7 +186,8 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
     : `${baseClass}WorkflowConfiguration`
   const methodName = `${toCamelCase(workflowCode)}Workflow`
 
-  const nodes = asList(spec.nodes).map((item) => asRecord(item) as RawNode)
+  const resources = workflowSdkExport(asList(spec.nodes).map(asRecord), str(input.defaultModelInstanceId).trim(), warnings)
+  const nodes = resources.nodes as RawNode[]
   const edges = asList(spec.edges).map((item) => asRecord(item) as RawEdge)
   const env = asRecord(spec.env)
   const entryNodeId = str(spec.entryNodeId).trim()
@@ -217,14 +216,20 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
   const push = (line: string) => lines.push(line)
 
   push(`        return ReachGraph.workflow(${javaString(workflowCode)})`)
+  push('                .revision(1L) // 修改声明后请递增修订号')
   if (workflowName && workflowName !== workflowCode) {
     push(`                .name(${javaString(workflowName)})`)
   }
   if (workflowDescription) {
     push(`                .description(${javaString(workflowDescription)})`)
   }
-  if (str(input.defaultModelInstanceId).trim()) {
-    push(`                .modelInstanceId(${javaString(str(input.defaultModelInstanceId).trim())})`)
+  if (resources.defaultModel) {
+    push(`                .modelInstanceId(${javaString(resources.defaultModel)})`)
+  }
+  const inputSchema = workflowInputSchema(spec.inputSchema)
+  if (inputSchema) {
+    markJavaValueImports(inputSchema)
+    push(`                .inputSchema(${javaValue(inputSchema)})`)
   }
 
   for (const [k, v] of Object.entries(env)) {
@@ -267,41 +272,46 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
     const rawConfig = asRecord(node.config)
     const nodeName = str(node.name).trim()
     const nodeDesc = str(node.description).trim()
+    let alias = str(rawConfig.outputAlias).trim()
     let handledOutputAlias = false
+
+    function emitCustomNode() {
+      push('                .customNode(' + javaString(id) + ', ' + javaString(type) + ')')
+      for (const [key, value] of Object.entries(rawConfig)) {
+        if (INTERNAL_NODE_CONFIG_KEYS.has(key) || value == null) continue
+        markJavaValueImports(value)
+        push('                .config(' + javaString(key) + ', ' + javaValue(value) + ')')
+      }
+    }
 
     switch (type) {
       case 'USER_INPUT': {
-        const cfg = mergedNodeConfig(rawConfig, 'userInputConfig')
+        const cfg = rawConfig
         push(`                .userInput(${javaString(id)})`)
-        const fields = asList(cfg.fields).map(asRecord)
-        for (const field of fields) {
-          const fname = str(field.name).trim()
-          if (!fname) continue
-          const ftype = str(field.type).trim() || 'string'
-          const req = field.required === true
-          const fdesc = str(field.description).trim()
-          startFields.push({ name: fname, type: ftype })
-          if (field.defaultValue !== undefined && field.defaultValue !== null && field.defaultValue !== '') {
-            markJavaValueImports(field.defaultValue)
-            push(`                .inputField(${javaString(fname)}, ${javaString(ftype)}, ${req}, ${javaString(fdesc)}, ${javaValue(field.defaultValue)})`)
-          } else {
-            push(`                .inputField(${javaString(fname)}, ${javaString(ftype)}, ${req}, ${javaString(fdesc)})`)
-          }
+        const fields = asList(cfg.fields)
+        // inputField() synthesizes source and omits options. Preserve the full node contract.
+        if (fields.length) {
+          markJavaValueImports(fields)
+          push(`                .config("fields", ${javaValue(fields)})`)
+        }
+        for (const field of fields.map(asRecord)) {
+          const name = str(field.name || field.key).trim()
+          if (name) startFields.push({ name, type: str(field.type).trim() || 'string' })
         }
         handledOutputAlias = str(cfg.outputAlias).trim() === 'params'
         break
       }
       case 'LLM': {
-        const cfg = mergedNodeConfig(rawConfig, 'llmConfig')
+        const cfg = rawConfig
         push(`                .llm(${javaString(id)})`)
         const modelId = str(cfg.modelInstanceId).trim()
-        if (modelId && modelId !== str(input.defaultModelInstanceId).trim()) {
+        if (modelId && (modelId !== resources.defaultModel || cfg.modelOperation)) {
           push(`                .nodeModel(${javaString(modelId)})`)
         }
-        const systemPrompt = str(cfg.systemPrompt)
-        if (systemPrompt.trim()) push(`                .systemPrompt(${javaString(systemPrompt)})`)
-        const userPrompt = str(cfg.userPrompt)
-        if (userPrompt.trim()) push(`                .userPrompt(${javaString(userPrompt)})`)
+        for (const key of workflowMediaOptions(cfg)) {
+          markJavaValueImports(cfg[key])
+          push(`                .config(${javaString(key)}, ${javaValue(cfg[key])})`)
+        }
         const outputSchema = asList(cfg.outputSchema).map(asRecord)
         const structured = cfg.structuredOutput === true || str(cfg.outputFormat).toLowerCase() === 'json' || outputSchema.length > 0
         const hasNestedOutputSchema = outputSchema.some((field) => (
@@ -372,9 +382,9 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'KNOWLEDGE_RETRIEVAL': {
-        const cfg = mergedNodeConfig(rawConfig, 'knowledgeConfig')
+        const cfg = rawConfig
         const codes = asList(cfg.knowledgeBaseCodes).map((item) => str(item).trim()).filter(Boolean)
-        const firstKb = codes[0] || 'TODO_KB_CODE'
+        const firstKb = codes[0] || 'TODO_KB_ALIAS'
         const query = str(cfg.query).trim() || 'input.message'
         push(`                .retrieve(${javaString(id)}, ${javaString(firstKb)}, ${javaString(query)})`)
         for (const extraKb of codes.slice(1)) {
@@ -386,7 +396,7 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         if (threshold !== null) push(`                .similarityThreshold(${threshold})`)
         if (str(cfg.searchMode).trim()) push(`                .searchMode(${javaString(str(cfg.searchMode).trim())})`)
         if (typeof cfg.rerankEnabled === 'boolean') push(`                .rerankEnabled(${cfg.rerankEnabled})`)
-        if (str(cfg.evidencePolicy).trim()) push(`                .evidencePolicy(${javaString(str(cfg.evidencePolicy).trim())})`)
+        push(`                .evidencePolicy(${javaString(str(cfg.evidencePolicy).trim() || 'REQUIRED')})`)
         const metadataFilters = asList(cfg.metadataFilters).map(asRecord).filter((item) => str(item.field).trim())
         if (metadataFilters.length) {
           markJavaValueImports(metadataFilters)
@@ -415,20 +425,16 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'KNOWLEDGE_WRITE': {
-        const cfg = mergedNodeConfig(rawConfig, 'knowledgeWriteConfig')
-        const kbCode = str(cfg.knowledgeBaseCode || cfg.knowledgeBaseGroupId).trim() || 'TODO_KB_CODE'
-        const titleExpr = str(cfg.titleExpression || cfg.title)
-        const contentExpr = str(cfg.contentExpression || cfg.content) || 'lastOutput'
+        const cfg = rawConfig
+        const kbCode = str(cfg.knowledgeBaseCode).trim() || 'TODO_KB_CODE'
+        const titleExpr = str(cfg.titleExpression)
+        const contentExpr = str(cfg.contentExpression) || 'lastOutput'
         push(`                .knowledgeWrite(${javaString(id)}, ${javaString(kbCode)}, ${javaString(titleExpr)}, ${javaString(contentExpr)})`)
-        const tags = asList(cfg.tags).map((item) => str(item).trim()).filter(Boolean)
-        if (tags.length) push(`                .tags(${tags.map(javaString).join(', ')})`)
-        const writeMode = str(cfg.writeMode || cfg.mode).trim()
-        if (writeMode) push(`                .mode(${javaString(writeMode)})`)
         break
       }
       case 'TOOL': {
-        const cfg = mergedNodeConfig(rawConfig, 'toolConfig')
-        const qualifiedName = str(node.ref?.qualifiedName).trim() || str(cfg.qualifiedName).trim() || str(cfg.ref).trim()
+        const cfg = rawConfig
+        const qualifiedName = str(node.ref?.qualifiedName).trim()
         const methodNameRef = str(node.ref?.name).trim()
         if (qualifiedName) {
           push(`                .tool(${javaString(id)})`)
@@ -439,19 +445,15 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
           push(`                .tool(${javaString(id)})`)
           warnings.push(`节点 ${id}（TOOL）未绑定 qualifiedName，请补全业务方法或 API 引用。`)
         }
-        const mapping = Object.keys(asRecord(cfg.inputMapping)).length
-          ? asRecord(cfg.inputMapping)
-          : asRecord(cfg.args)
-        for (const [mk, mv] of Object.entries(mapping)) {
-          if (mv === undefined || mv === null || str(mv).trim() === '') continue
-          push(`                .input(${javaString(mk)}, ${javaString(str(mv))})`)
-        }
+        const mapping = actionInputs(cfg)
+        markJavaValueImports(mapping)
+        push('                .config("inputMapping", ' + javaValue(mapping) + ')')
         break
       }
       case 'IF_ELSE': {
-        const cfg = mergedNodeConfig(rawConfig, 'conditionConfig')
+        const cfg = rawConfig
         push(`                .ifElse(${javaString(id)})`)
-        const groups = asList(cfg.conditionGroups ?? cfg.groups).map(asRecord)
+        const groups = asList(cfg.conditionGroups).map(asRecord)
         for (const group of groups) {
           const gid = str(group.id).trim()
           if (!gid) continue
@@ -485,10 +487,10 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'INTENT_CLASSIFIER': {
-        const cfg = mergedNodeConfig(rawConfig, 'classifierConfig')
-        push(`                .intentClassifier(${javaString(id)}, ${javaString(str(cfg.strategy).trim() || 'HYBRID')}, ${javaString(str(cfg.inputExpression).trim() || 'input')})`)
+        const cfg = rawConfig
+        push(`                .intentClassifier(${javaString(id)}, ${javaString(str(cfg.strategy).trim() || 'KEYWORD')}, ${javaString(str(cfg.inputExpression).trim() || 'input')})`)
         const modelId = str(cfg.modelInstanceId).trim()
-        if (modelId && modelId !== str(input.defaultModelInstanceId).trim()) {
+        if (modelId && modelId !== resources.defaultModel) {
           push(`                .nodeModel(${javaString(modelId)})`)
         }
         for (const cls of asList(cfg.classes).map(asRecord)) {
@@ -506,8 +508,8 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'PARAMETER_EXTRACT': {
-        const cfg = mergedNodeConfig(rawConfig, 'parameterConfig')
-        const mode = str(cfg.extractMode || cfg.mode).trim() || 'expression'
+        const cfg = rawConfig
+        const mode = str(cfg.extractMode)
         push(`                .parameterExtract(${javaString(id)}, ${javaString(mode)}, ${javaString(str(cfg.inputExpression).trim() || 'input')})`)
         const paramModelId = str(cfg.modelInstanceId).trim()
         if (paramModelId) {
@@ -539,34 +541,30 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'VARIABLE_ASSIGN': {
+        const fields = variableAssignmentFields(rawConfig)
         push(`                .variableAssign(${javaString(id)})`)
-        const assignments = asRecord(rawConfig.assignments)
-        for (const [k, v] of Object.entries(assignments)) {
-          markJavaValueImports(v)
-          push(`                .assign(${javaString(k)}, ${javaValue(v)})`)
-        }
-        const ops = asList(rawConfig.operations).map(asRecord)
-        for (const op of ops) {
-          const target = str(op.target).trim()
-          const operator = str(op.operator).trim() || 'set'
-          if (!target) continue
-          if (operator === 'clear' || op.value === undefined) {
-            push(`                .assignOp(${javaString(target)}, ${javaString(operator)})`)
-          } else {
-            markJavaValueImports(op.value)
-            push(`                .assignOp(${javaString(target)}, ${javaString(operator)}, ${javaValue(op.value)})`)
+        if (fields.assignments) {
+          for (const [target, value] of Object.entries(fields.assignments)) {
+            markJavaValueImports(value)
+            push(`                .assign(${javaString(target)}, ${javaValue(value)})`)
           }
+          break
+        }
+        for (const { target, operator, value } of fields.operations) {
+          markJavaValueImports(value)
+          const operand = value === undefined ? '' : `, ${javaValue(value)}`
+          push(`                .assignOp(${javaString(target)}, ${javaString(operator)}${operand})`)
         }
         break
       }
       case 'TEMPLATE': {
-        const tpl = str(rawConfig.template || rawConfig.content) || '{{ lastOutput }}'
+        const tpl = str(rawConfig.template) || '{{ lastOutput }}'
         push(`                .template(${javaString(id)}, ${javaString(tpl)})`)
         break
       }
       case 'VARIABLE_AGGREGATOR': {
-        const cfg = mergedNodeConfig(rawConfig, 'aggregateConfig')
-        const mode = str(cfg.aggregateMode || cfg.mode).trim() || 'object'
+        const cfg = rawConfig
+        const mode = str(cfg.aggregateMode).trim() || 'object'
         push(`                .variableAggregator(${javaString(id)}, ${javaString(mode)})`)
         for (const item of asList(cfg.items).map(asRecord)) {
           const src = str(item.source || item.expression).trim()
@@ -577,7 +575,13 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'HTTP_REQUEST': {
-        const cfg = mergedNodeConfig(rawConfig, 'httpConfig')
+        const cfg = rawConfig
+        if (cfg.httpConfig) {
+          markJavaValueImports(cfg.httpConfig)
+          push(`                .customNode(${javaString(id)}, "HTTP_REQUEST")`)
+          push(`                .config("httpConfig", ${javaValue(cfg.httpConfig)})`)
+          break
+        }
         push(`                .httpRequest(${javaString(id)}, ${javaString(str(cfg.method).trim() || 'GET')}, ${javaString(str(cfg.url).trim() || 'https://example.com')})`)
         for (const [hk, hv] of Object.entries(asRecord(cfg.headers))) {
           push(`                .header(${javaString(hk)}, ${javaString(str(hv))})`)
@@ -596,7 +600,11 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'CODE': {
-        const cfg = mergedNodeConfig(rawConfig, 'codeConfig')
+        const cfg = rawConfig
+        if (cfg.executionMode === 'MANAGED' || cfg.executionMode === 'SANDBOX') {
+          emitCustomNode()
+          break
+        }
         const lang = str(cfg.language).trim().toLowerCase()
         const isPython = lang === 'python' || lang === 'python3' || lang === 'py'
         if (lang === 'expression') {
@@ -613,13 +621,15 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
           const timeout = num(cfg.timeoutMs)
           if (timeout !== null) push(`                .codeTimeoutMs(${Math.round(timeout)})`)
         }
+        if (cfg.executionMode === 'LIGHT') push('                .config("executionMode", "LIGHT")')
+        if (cfg.pluginProcess === true) push('                .config("pluginProcess", true)')
         for (const [ok, ov] of Object.entries(asRecord(cfg.outputs))) {
           push(`                .codeOutput(${javaString(ok)}, ${javaString(str(ov))})`)
         }
         break
       }
       case 'LIST_OPERATOR': {
-        const cfg = mergedNodeConfig(rawConfig, 'listConfig')
+        const cfg = rawConfig
         push(`                .listOperator(${javaString(id)}, ${javaString(str(cfg.source).trim() || 'lastOutput')})`)
         for (const op of asList(cfg.operations).map(asRecord)) {
           const opType = str(op.type).trim().toLowerCase()
@@ -653,7 +663,8 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'LOOP': {
-        const cfg = mergedNodeConfig(rawConfig, 'loopConfig')
+        const cfg = graphLoopConfig(rawConfig)
+        alias = cfg.outputAlias
         const mode = str(cfg.mode).trim().toUpperCase() || 'FOREACH'
         const bodyEntry = str(cfg.bodyEntry).trim() || 'body_entry'
         const bodyExit = str(cfg.bodyExit).trim() || bodyEntry
@@ -687,7 +698,7 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'PARALLEL': {
-        const cfg = mergedNodeConfig(rawConfig, 'parallelConfig')
+        const cfg = graphParallelConfig(rawConfig)
         if (str(cfg.mode).trim().toUpperCase() === 'DYNAMIC_MAP') {
           const itemsExpr = str(cfg.itemsExpression).trim() || 'params.items'
           const itemAlias = str(cfg.itemAlias).trim() || 'item'
@@ -705,34 +716,30 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'SUB_WORKFLOW': {
-        const cfg = mergedNodeConfig(rawConfig, 'subWorkflowConfig')
-        push(`                .subWorkflow(${javaString(id)}, ${javaString(str(cfg.workflowId).trim() || 'TODO_WORKFLOW_ID')}, ${Math.round(num(cfg.versionId) ?? 1)}L)`)
+        const cfg = rawConfig
+        push(`                .subWorkflow(${javaString(id)}, ${javaString(str(cfg.workflowId).trim())}, ${cfg.versionId}L)`)
         if (cfg.allowPause === true) {
           push('                .subWorkflowAllowPause(true)')
         }
-        for (const [ik, iv] of Object.entries(asRecord(cfg.inputs))) {
-          push(`                .input(${javaString(ik)}, ${javaString(str(iv))})`)
+        if (cfg.inputs) {
+          markJavaValueImports(cfg.inputs)
+          push('                .config("inputs", ' + javaValue(cfg.inputs) + ')')
         }
         break
       }
       case 'HUMAN_APPROVAL': {
         hasApproval = true
-        const cfg = mergedNodeConfig(rawConfig, 'approvalConfig')
+        const cfg = rawConfig
         push(`                .humanApproval(${javaString(id)}, ${javaString(str(cfg.title).trim() || nodeName || '人工确认')}, ${javaString(str(cfg.prompt).trim() || '请确认是否继续执行')})`)
         const timeoutSec = num(cfg.timeoutSeconds)
         if (timeoutSec !== null) push(`                .timeoutSeconds(${Math.round(timeoutSec)}L)`)
-        const rawUsers = asList(cfg.approverUsers).length ? asList(cfg.approverUsers) : asList(cfg.approverUserIds)
-        const usernames = rawUsers
+        const usernames = asList(cfg.approverUsers)
           .map((item) => (item && typeof item === 'object' ? str((item as Record<string, unknown>).username).trim() : str(item).trim()))
           .filter(Boolean)
-        const roleCodes = (asList(cfg.approverRoles).length ? asList(cfg.approverRoles) : asList(cfg.approverRoleCodes))
+        const roleCodes = asList(cfg.approverRoles)
           .map((item) => str(item).trim())
           .filter(Boolean)
-        const rawMode = str(cfg.approverMode || cfg.assigneeMode).trim().toUpperCase()
-        const approverMode = rawMode === 'ASSIGNED' || (!rawMode && (usernames.length > 0 || roleCodes.length > 0))
-          ? 'ASSIGNED'
-          : (rawMode === 'RUNNER' ? 'RUNNER' : '')
-        if (approverMode) push(`                .approverMode(${javaString(approverMode)})`)
+        push(`                .approverMode(${javaString(str(cfg.approverMode))})`)
         if (usernames.length) push(`                .approverUsers(${usernames.map(javaString).join(', ')})`)
         if (roleCodes.length) push(`                .approverRoles(${roleCodes.map(javaString).join(', ')})`)
         if (cfg.allowRunnerApprove === true) push(`                .allowRunnerApprove(true)`)
@@ -751,8 +758,8 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'INTERACTION': {
-        const cfg = mergedNodeConfig(rawConfig, 'interactionConfig')
-        push(`                .interaction(${javaString(id)}, ${javaString(str(cfg.interactionType).trim() || 'PRESENT_OUTPUT')}, ${javaString(str(cfg.title).trim() || nodeName || id)})`)
+        const cfg = rawConfig
+        push(`                .interaction(${javaString(id)}, ${javaString(str(cfg.interactionType).trim() || 'COLLECT_INPUT')}, ${javaString(str(cfg.title).trim() || nodeName || id)})`)
         if (str(cfg.message).trim()) push(`                .interactionMessage(${javaString(str(cfg.message))})`)
         if (str(cfg.dataExpression).trim()) push(`                .interactionData(${javaString(str(cfg.dataExpression).trim())})`)
         if (str(cfg.component).trim()) push(`                .interactionComponent(${javaString(str(cfg.component).trim())})`)
@@ -813,7 +820,7 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'MCP_CALL': {
-        const cfg = mergedNodeConfig(rawConfig, 'mcpConfig')
+        const cfg = rawConfig
         const serverUrl = str(cfg.serverUrl).trim() || str(cfg.serverRef).trim() || 'https://mcp.example.com/mcp'
         const toolName = str(cfg.toolName).trim() || 'TODO_MCP_TOOL'
         push(`                .mcpCall(${javaString(id)}, ${javaString(serverUrl)}, ${javaString(toolName)})`)
@@ -828,12 +835,9 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         for (const [hk, hv] of Object.entries(asRecord(cfg.headers))) {
           push(`                .header(${javaString(hk)}, ${javaString(str(hv))})`)
         }
-        const mapping = Object.keys(asRecord(cfg.inputMapping)).length
-          ? asRecord(cfg.inputMapping)
-          : asRecord(cfg.arguments)
-        for (const [mk, mv] of Object.entries(mapping)) {
-          if (mv === undefined || mv === null || str(mv).trim() === '') continue
-          push(`                .input(${javaString(mk)}, ${javaString(str(mv))})`)
+        for (const [key, value] of Object.entries(asRecord(cfg.inputMapping))) {
+          markJavaValueImports(value)
+          push('                .mcpInput(' + javaString(key) + ', ' + javaValue(value) + ')')
         }
         if (cfg.retryAllowNonIdempotent === true) {
           push(`                .retryAllowNonIdempotent(true)`)
@@ -841,7 +845,7 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'PAGE_ACTION': {
-        const cfg = mergedNodeConfig(rawConfig, 'pageActionConfig')
+        const cfg = rawConfig
         const pageKey = str(cfg.pageKey).trim()
         const actionKey = str(cfg.actionKey).trim() || 'TODO_ACTION_KEY'
         if (pageKey) {
@@ -850,35 +854,31 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
           push(`                .pageAction(${javaString(id)}, ${javaString(actionKey)})`)
         }
         if (str(cfg.projectCode).trim()) push(`                .projectCode(${javaString(str(cfg.projectCode).trim())})`)
-        if (str(cfg.routePattern || cfg.route).trim()) push(`                .routePattern(${javaString(str(cfg.routePattern || cfg.route).trim())})`)
+        if (str(cfg.routePattern).trim()) push(`                .routePattern(${javaString(str(cfg.routePattern).trim())})`)
         if (str(cfg.title).trim()) push(`                .actionTitle(${javaString(str(cfg.title).trim())})`)
         if (cfg.confirm !== undefined) push(`                .confirm(${cfg.confirm === true})`)
-        const argsMap = Object.keys(asRecord(cfg.args)).length ? asRecord(cfg.args) : asRecord(cfg.inputMapping)
-        for (const [ak, av] of Object.entries(argsMap)) {
-          if (av === undefined || av === null || str(av).trim() === '') continue
-          push(`                .arg(${javaString(ak)}, ${javaString(str(av))})`)
-        }
+        const mapping = actionInputs(cfg)
+        markJavaValueImports(mapping)
+        push('                .config("inputMapping", ' + javaValue(mapping) + ')')
         break
       }
       case 'ANSWER': {
-        const cfg = mergedNodeConfig(rawConfig, 'answerConfig')
-        const tpl = str(cfg.template) || '{{ lastOutput }}'
+        const cfg = rawConfig
+        const tpl = str(cfg.template)
         push(`                .answer(${javaString(id)}, ${javaString(tpl)})`)
         if (cfg.directAnswer === true) push(`                .directAnswer(true)`)
         if (cfg.continueAfterAnswer === true) push(`                .continueAfterAnswer(true)`)
         break
       }
       case 'FILE_INPUT': {
-        const cfg = mergedNodeConfig(rawConfig, 'fileConfig')
-        const sourceExpr = str(cfg.sourceExpression || cfg.source || cfg.fileRef).trim() || 'params.file'
+        const cfg = rawConfig
+        const sourceExpr = str(cfg.sourceExpression).trim() || 'params.file'
         push(`                .fileInput(${javaString(id)}, ${javaString(sourceExpr)})`)
         for (const [ek, ev] of Object.entries(cfg)) {
           if (
             INTERNAL_NODE_CONFIG_KEYS.has(ek)
             || ek === 'fileConfig'
             || ek === 'sourceExpression'
-            || ek === 'source'
-            || ek === 'fileRef'
             || ev === undefined
             || ev === null
           ) {
@@ -890,19 +890,16 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'FILE_OUTPUT': {
-        const cfg = mergedNodeConfig(rawConfig, 'fileConfig')
-        const fileName = str(cfg.fileName || cfg.fileNameExpression).trim() || 'report.txt'
-        const sourceExpr = str(cfg.sourceExpression || cfg.contentExpression || cfg.source).trim() || 'lastOutput'
+        const cfg = rawConfig
+        const fileName = str(cfg.fileName).trim() || 'report.txt'
+        const sourceExpr = str(cfg.sourceExpression).trim() || 'lastOutput'
         push(`                .fileOutput(${javaString(id)}, ${javaString(fileName)}, ${javaString(sourceExpr)})`)
         for (const [ek, ev] of Object.entries(cfg)) {
           if (
             INTERNAL_NODE_CONFIG_KEYS.has(ek)
             || ek === 'fileConfig'
             || ek === 'fileName'
-            || ek === 'fileNameExpression'
             || ek === 'sourceExpression'
-            || ek === 'contentExpression'
-            || ek === 'source'
             || ev === undefined
             || ev === null
           ) {
@@ -914,7 +911,7 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         break
       }
       case 'DOCUMENT_EXTRACT': {
-        const cfg = mergedNodeConfig(rawConfig, 'documentExtractConfig')
+        const cfg = rawConfig
         push(`                .documentExtract(${javaString(id)}, ${javaString(str(cfg.sourceExpression).trim() || 'lastOutput')}, ${javaString(str(cfg.format).trim() || 'text')})`)
         for (const field of asList(cfg.fields).map(asRecord)) {
           const fname = str(field.name).trim()
@@ -927,21 +924,18 @@ export function generateJavaReachGraphCode(input: JavaWorkflowCodegenInput): Jav
         }
         break
       }
+      case 'SKILL':
+        emitCustomNode()
+        break
       default: {
         warnings.push(`节点 ${id}（${type}）暂无专用 DSL 方法，已通过 customNode 保留节点与配置语义。`)
-        push(`                .customNode(${javaString(id)}, ${javaString(type)})`)
-        for (const [ek, ev] of Object.entries(rawConfig)) {
-          if (INTERNAL_NODE_CONFIG_KEYS.has(ek) || ev === undefined || ev === null) continue
-          markJavaValueImports(ev)
-          push(`                .config(${javaString(ek)}, ${javaValue(ev)})`)
-        }
+        emitCustomNode()
         break
       }
     }
 
     if (nodeName && nodeName !== id) push(`                .nodeName(${javaString(nodeName)})`)
     if (nodeDesc) push(`                .nodeDescription(${javaString(nodeDesc)})`)
-    const alias = str(rawConfig.outputAlias).trim()
     if (alias && !handledOutputAlias && !(type === 'LOOP' && alias === `${id}_results`)) {
       push(`                .outputAlias(${javaString(alias)})`)
     }
@@ -1039,12 +1033,7 @@ ${lines.join('\n')}
     : `inputs.put("message", "请执行工作流");`
 
   const approvalSnippet = hasApproval
-    ? `
-// 如流程停在人工确认（HUMAN_APPROVAL），在业务审批回调中恢复执行：
-if (result.isWaiting()) {
-    ReachWorkflowClient.WorkflowExecutionResult resumed = reachWorkflowClient.approve(
-            result.getExecutionId(), "业务审核通过", "approve-" + result.getExecutionId());
-}`
+    ? '// 等待状态可能需要用户输入。仅在授权审批人明确作出决定后，才在审批回调中恢复对应的人工确认任务。'
     : ''
 
   const clientSnippet = `// 在业务 Service 中直接注入 Spring Boot Starter 自动装配的 ReachWorkflowClient：
@@ -1053,18 +1042,12 @@ if (result.isWaiting()) {
 Map<String, Object> inputs = new LinkedHashMap<String, Object>();
 ${sampleInputs}
 
-// 1) 同步运行（自动走项目级 HMAC 签名与治理）
+// 同步运行（自动走项目级 HMAC 签名与治理）
 ReachWorkflowClient.WorkflowExecutionResult result = reachWorkflowClient.run(${javaString(workflowCode)}, inputs);
 String answer = result.getAnswer();
 ${approvalSnippet}
 
-// 2) 或按真实 Token 流式消费 SSE 事件
-reachWorkflowClient.stream(${javaString(workflowCode)}, inputs, new ReachWorkflowClient.StreamListener() {
-    @Override
-    public void onDelta(String text) {
-        System.out.print(text);
-    }
-});
+// 如需流式事件，改用 ReachWorkflowClient.stream 发起这一次执行。
 `
 
   return {

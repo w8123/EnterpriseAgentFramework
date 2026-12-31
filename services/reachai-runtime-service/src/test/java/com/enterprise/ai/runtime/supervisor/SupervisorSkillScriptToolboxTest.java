@@ -9,7 +9,6 @@ import com.enterprise.ai.runtime.sandbox.OfficeWorkspaceStore;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor;
 import com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult;
-import com.enterprise.ai.runtime.sandbox.SkillSandboxProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentscope.core.message.TextBlock;
@@ -31,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SupervisorSkillScriptToolboxTest {
     private static final SupervisorSandboxConfig REVIEWED_SCRIPTS =
-            new SupervisorSandboxConfig(true, "", false, false, true, true, true);
+            new SupervisorSandboxConfig(true, "", false, false, false, true, true, true);
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -70,13 +69,9 @@ class SupervisorSkillScriptToolboxTest {
                 List.of(), List.of(deniedBinding, reviewedBinding), "", List.of(),
                 Map.of("company/denied-skill", skillDir, "company/order-audit", skillDir));
 
-        SkillSandboxProperties propsNoShell = new SkillSandboxProperties(
-                "sidecar", "http://127.0.0.1:18608", "secret", 5_000, 15_000, 65_536, 2,
-                "python,node", "", "", "python:3.12-slim", 120);
 
         // 1. Disabled backend never exposes tool
-        SupervisorSkillScriptToolbox disabledToolbox = new SupervisorSkillScriptToolbox(
-                new DisabledSkillSandboxExecutor(), propsNoShell, objectMapper);
+        SupervisorSkillScriptToolbox disabledToolbox = SandboxTestConsumer.toolbox(new DisabledSkillSandboxExecutor(), objectMapper, 2);
         assertNull(disabledToolbox.open(withReviewed, REVIEWED_SCRIPTS, "agent/test", false, com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.untrustedDebug(), noopHost()));
 
         // 2. Enabled backend still returns null when all skills have scriptPolicy=DENY or during evaluation
@@ -97,9 +92,7 @@ class SupervisorSkillScriptToolboxTest {
             }
         };
 
-        SupervisorSkillScriptToolbox toolbox = new SupervisorSkillScriptToolbox(
-                stubBackend, propsNoShell, objectMapper);
-        SandboxTestConsumer.enable(toolbox, 2);
+        SupervisorSkillScriptToolbox toolbox = SandboxTestConsumer.toolbox(stubBackend, objectMapper, 2);
         assertNull(toolbox.open(onlyDenied, REVIEWED_SCRIPTS, "agent/test", false, com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.untrustedDebug(), noopHost()));
         assertNull(toolbox.open(withReviewed, REVIEWED_SCRIPTS, "agent/test", true, com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.untrustedDebug(), noopHost()));
 
@@ -153,7 +146,9 @@ class SupervisorSkillScriptToolboxTest {
         ToolResultBlock ok2 = session.invoke(Map.of(
                 "skill", "order-audit",
                 "scriptPath", "scripts/check.py"));
-        assertTrue(SupervisorPromptSupport.isSuccessfulToolResult(ok2));
+        assertEquals(ToolResultState.ERROR, ok2.getState());
+        assertTrue(SupervisorPromptSupport.isSuccessfulToolResult(session.invoke(Map.of(
+                "skill", "company/order-audit", "scriptPath", "scripts/check.py"))));
 
         // 3rd call exceeds maxCallsPerTurn=2
         ToolResultBlock limitExceeded = session.invoke(Map.of(
@@ -164,7 +159,7 @@ class SupervisorSkillScriptToolboxTest {
         assertEquals(List.of("company/order-audit:scripts/check.py", "company/order-audit:scripts/check.py"),
                 tracedScripts);
 
-        var store = new OfficeWorkspaceStore(objectMapper, skillDir.resolve("office").toString());
+        var store = new OfficeWorkspaceStore(objectMapper, skillDir.resolve("office").toString(), "local", java.util.Optional.empty());
         toolbox.setWorkspaceStore(store);
         var scope = new OfficeWorkspaceStore.Scope("acme", "user", "erp", "reports", "chat", 2L);
         String fileId = store.upload(scope, "orders.csv", "b3JkZXJz").id();
@@ -174,7 +169,7 @@ class SupervisorSkillScriptToolboxTest {
                 toolbox.bindOffice(office, input, WorkflowExecutionIdentity.fromAgent(1L, "erp"), "reports", "trace"));
         toolbox.bindOffice(office, input, WorkflowExecutionIdentity.fromEmbedSession("acme", 1L, "erp", "user"),
                 "reports", "trace");
-        assertTrue(SupervisorSkillScriptToolbox.systemPrompt(office).contains("orders.csv"));
+        assertTrue(SupervisorSkillScriptToolbox.systemPrompt(office, name -> true).contains("orders.csv"));
         assertEquals("", SupervisorSkillScriptToolbox.systemPrompt(office, name -> false));
         ToolResultBlock generated = office.invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/check.py"));
         String response = ((TextBlock) generated.getOutput().get(0)).getText();

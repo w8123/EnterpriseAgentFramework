@@ -94,6 +94,7 @@ public class PlatformAiConnectionService {
                 .set(PlatformAiConnectionEntity::getStatus, "REVOKED")
                 .set(PlatformAiConnectionEntity::getRevokedAt, now));
         if (changed > 0) {
+            connectionMapper.deleteReviewSession(owner, id);
             entity.setStatus("REVOKED");
             entity.setRevokedAt(now);
             auditService.record(actor, "PLATFORM_AI_CONNECTION_REVOKED", "PLATFORM_AI_CONNECTION",
@@ -244,6 +245,7 @@ public class PlatformAiConnectionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "active AI connection must be revoked before deletion");
         }
+        connectionMapper.deleteReviewSession(owner, id);
         auditService.record(actor, "PLATFORM_AI_CONNECTION_DELETED", "PLATFORM_AI_CONNECTION",
                 String.valueOf(id), Map.of());
     }
@@ -257,6 +259,30 @@ public class PlatformAiConnectionService {
                 .eq(PlatformAiConnectionEntity::getTokenHash, tokenCodec.digest(token))
                 .last("limit 1"));
         LocalDateTime now = LocalDateTime.now();
+        return identity(entity, now, true);
+    }
+
+    /** Revalidate a pending change with the intersection of current and delegated grants. */
+    public boolean permitsMemoryChange(long id, Long owner, String project) {
+        if (owner == null) return false;
+        var entity = connectionMapper.selectById(id);
+        if (entity == null || !owner.equals(entity.getUserId())) return false;
+        return identity(entity, LocalDateTime.now(), false).filter(active -> project == null
+                || active.session().hasResourcePermission(PlatformPermissions.PLATFORM_READ, "PROJECT", null, project)
+                || active.session().hasResourcePermission(PlatformPermissions.AGENT_READ, "PROJECT", null, project)).isPresent();
+    }
+
+    /** A paired review credential carries no console grants. Check both current and delegated project writes. */
+    boolean permitsManagedReview(long id, Long owner, String project) {
+        if (owner == null || !StringUtils.hasText(project)) return false;
+        var entity = connectionMapper.selectById(id);
+        if (entity == null || !owner.equals(entity.getUserId())) return false;
+        return identity(entity, LocalDateTime.now(), false).filter(active ->
+                active.session().hasResourcePermission(PlatformPermissions.PLATFORM_WRITE, "PROJECT", null, project)
+                || active.session().hasResourcePermission(PlatformPermissions.WORKFLOW_WRITE, "PROJECT", null, project)).isPresent();
+    }
+
+    private Optional<ConnectionIdentity> identity(PlatformAiConnectionEntity entity, LocalDateTime now, boolean touch) {
         if (!usable(entity, now)) return Optional.empty();
         PlatformUserEntity user = userMapper.selectById(entity.getUserId());
         if (user == null || !"ACTIVE".equalsIgnoreCase(user.getStatus())) return Optional.empty();
@@ -282,6 +308,7 @@ public class PlatformAiConnectionService {
                 grants.stream().map(PlatformPermissionGrant::permissionCode).distinct().toList(), grants);
         boolean permissionsOutdated = PlatformAiDelegationGrants.hasUncoveredPermissions(
                 originalRoles, originalGrants, current.roles(), current.permissionGrants());
+        if (!touch) return Optional.of(new ConnectionIdentity(entity.getId(), entity.getToolKind(), delegated, permissionsOutdated));
         int touched = connectionMapper.update(null, new LambdaUpdateWrapper<PlatformAiConnectionEntity>()
                 .eq(PlatformAiConnectionEntity::getId, entity.getId())
                 .eq(PlatformAiConnectionEntity::getStatus, "ACTIVE")
@@ -294,13 +321,16 @@ public class PlatformAiConnectionService {
     }
 
     /** Used together with platform-session revocation for an account. */
+    @Transactional
     public int revokeForUser(Long userId) {
         if (userId == null) return 0;
-        return connectionMapper.update(null, new LambdaUpdateWrapper<PlatformAiConnectionEntity>()
+        int changed = connectionMapper.update(null, new LambdaUpdateWrapper<PlatformAiConnectionEntity>()
                 .eq(PlatformAiConnectionEntity::getUserId, userId)
                 .eq(PlatformAiConnectionEntity::getStatus, "ACTIVE")
                 .set(PlatformAiConnectionEntity::getStatus, "REVOKED")
                 .set(PlatformAiConnectionEntity::getRevokedAt, LocalDateTime.now()));
+        connectionMapper.deleteUserReviewSessions(userId);
+        return changed;
     }
 
     private boolean usable(PlatformAiConnectionEntity entity, LocalDateTime now) {
@@ -369,11 +399,6 @@ public class PlatformAiConnectionService {
     public record ConnectionView(Long id, String label, String toolKind, String tokenHint, String status,
                                  LocalDateTime createdAt, LocalDateTime expiresAt, LocalDateTime lastUsedAt,
                                  LocalDateTime revokedAt, boolean permissionsOutdated) {
-        public ConnectionView(Long id, String label, String toolKind, String tokenHint, String status,
-                              LocalDateTime createdAt, LocalDateTime expiresAt, LocalDateTime lastUsedAt,
-                              LocalDateTime revokedAt) {
-            this(id, label, toolKind, tokenHint, status, createdAt, expiresAt, lastUsedAt, revokedAt, false);
-        }
     }
     public record CreatedConnection(ConnectionView connection, String token) { }
     public record ConnectionIdentity(Long connectionId, String toolKind, PlatformAuthenticatedSession session,

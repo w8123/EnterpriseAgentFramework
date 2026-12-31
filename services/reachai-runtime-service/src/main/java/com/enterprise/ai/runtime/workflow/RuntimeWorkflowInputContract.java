@@ -27,7 +27,7 @@ public final class RuntimeWorkflowInputContract {
     public static final String DEFAULT_FIELD_SOURCE = "input.message";
 
     private static final Set<String> SUPPORTED_FIELD_TYPES = Set.of(
-            "string", "text", "number", "integer", "boolean", "bool", "object", "array", "file");
+            "string", "number", "integer", "boolean", "object", "array", "file");
 
     private RuntimeWorkflowInputContract() {
     }
@@ -49,15 +49,7 @@ public final class RuntimeWorkflowInputContract {
                         "type", "string",
                         "required", true,
                         "description", "用户问题",
-                        "source", DEFAULT_FIELD_SOURCE)),
-                "userInputConfig", Map.of(
-                        "outputAlias", PAGE_ASSISTANT_OUTPUT_ALIAS,
-                        "fields", List.of(Map.of(
-                                "name", DEFAULT_FIELD_NAME,
-                                "type", "string",
-                                "required", true,
-                                "description", "用户问题",
-                                "source", DEFAULT_FIELD_SOURCE)))));
+                        "source", DEFAULT_FIELD_SOURCE))));
 
         GraphSpec graph = new GraphSpec();
         graph.setSchemaVersion(2);

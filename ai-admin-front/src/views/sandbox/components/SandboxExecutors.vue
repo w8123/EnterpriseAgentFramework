@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { controlRequest } from '@/api/request'
 import LiquidGlassButton from '@/components/common/LiquidGlassButton.vue'
+import LiquidGlassCard from '@/components/common/LiquidGlassCard.vue'
 type ActionType = 'INSTALL' | 'TEST' | 'ACTIVATE' | 'ROLLBACK' | 'DISABLE'
 interface EnvOption {
   id: string
@@ -121,10 +122,8 @@ watch(selectedRow, (row) => {
 watch([selectedVersion, selectedEnvId], () => {
   pendingConfirm.value = null
 })
-function unwrapSnapshot(res: unknown): ExecutorSnapshot {
-  const raw = (
-    res && typeof res === 'object' && 'data' in res ? (res as { data: unknown }).data : res
-  ) as Partial<ExecutorSnapshot> | null
+function unwrapSnapshot(res: { data: unknown }): ExecutorSnapshot {
+  const raw = res.data as Partial<ExecutorSnapshot> | null
   if (!raw || typeof raw.revision !== 'number' || !Array.isArray(raw.executors))
     throw new Error('执行器快照格式无效')
   return raw as ExecutorSnapshot
@@ -255,7 +254,7 @@ async function executeConfirmed() {
   panelError.value = ''
   panelNotice.value = ''
   try {
-    let res: unknown
+    let res: { data: unknown }
     if (req.action === 'IMPORT') {
       if (!req.file || req.file.size <= 0 || req.file.size > MAX_BYTES || !req.version)
         throw new Error('离线包参数无效')
@@ -326,7 +325,22 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section class="executors-console" data-testid="sandbox-executors">
+  <LiquidGlassCard as="section" source="wallpaper" class="executors-console" data-testid="sandbox-executors">
+    <div class="executors-head">
+      <div>
+        <h2>托管执行器版本目录</h2>
+        <p class="sub">
+          管理托管任务委派（Managed Executor）使用的可信单文件 CLI 版本；仅在托管后端启用 OpenSandbox 时按已激活版本调度，与本页的 Skill 脚本沙箱相互独立。
+        </p>
+      </div>
+      <LiquidGlassButton
+        size="small"
+        :disabled="loading || mutating"
+        data-testid="executors-refresh"
+        @click="fetchSnapshot"
+        >{{ loading ? '扫描中…' : '检查更新' }}</LiquidGlassButton
+      >
+    </div>
     <div class="status-bar" data-testid="executors-status-bar">
       <div class="status-meta">
         <span class="pill" :class="snapshot?.enabled ? 'ok' : 'muted'"
@@ -338,13 +352,6 @@ onBeforeUnmount(() => {
         <span class="meta-item">离线导入：{{ snapshot ? (snapshot.canImport ? '允许' : '关闭') : '-' }}</span>
         <span class="meta-item mono">修订 #{{ snapshot?.revision ?? '-' }}</span>
       </div>
-      <LiquidGlassButton
-        size="small"
-        :disabled="loading || mutating"
-        data-testid="executors-refresh"
-        @click="fetchSnapshot"
-        >{{ loading ? '扫描中…' : '检查更新' }}</LiquidGlassButton
-      >
     </div>
     <p v-if="loadError" class="msg error" role="alert" data-testid="executors-error">{{ loadError }}</p>
     <div class="table-wrap">
@@ -400,8 +407,7 @@ onBeforeUnmount(() => {
               <td colspan="4">
                 <div class="panel" data-testid="executor-panel">
                   <div v-if="!row.versions.length" class="empty-guide" data-testid="empty-catalog-guide">
-                    暂时没有 {{ row.name }} 版本。请运维先在 releases.json 登记版本和文件的
-                    SHA-256，再点击“检查更新”。
+                    当前尚未登记可用的 {{ row.name }} 执行器版本。请由平台运维导入已校验 SHA-256 的安装包清单后，再点击「检查更新」。
                   </div>
                   <div v-else class="panel-grid">
                     <label class="field"
@@ -555,16 +561,38 @@ onBeforeUnmount(() => {
         </tbody>
       </table>
     </div>
-  </section>
+  </LiquidGlassCard>
 </template>
-<style scoped>
+<style scoped lang="scss">
 .executors-console {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 13.5px;
 }
+
+.executors-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+
+  h2 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1.35;
+  }
+
+  .sub {
+    margin: 4px 0 0;
+    line-height: 1.55;
+  }
+}
+
 .status-bar,
 .confirm-bar {
   display: flex;
@@ -572,12 +600,12 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 10px 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--surface-reading-header);
-  backdrop-filter: blur(12px);
+  border-radius: var(--radius-md);
+  background: var(--surface-glass-inset);
 }
+
 .status-meta,
 .badges,
 .actions,
@@ -585,44 +613,57 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
+
 .meta-item,
 .sub {
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 12.5px;
 }
+
 .table-wrap {
   overflow-x: auto;
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--surface-reading-header);
-  backdrop-filter: blur(12px);
+  border-radius: var(--radius-lg);
+  background: var(--surface-glass-inset);
 }
+
 .exec-table {
   width: 100%;
   border-collapse: collapse;
   min-width: 640px;
 }
+
 .exec-table th,
 .exec-table td {
-  padding: 9px 12px;
+  padding: 11px 14px;
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
   border-bottom: 1px solid var(--border-divider);
 }
+
 .exec-table th {
+  padding-block: 9px;
+  background: var(--surface-reading-header);
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
 }
+
 .exec-table tbody tr:last-child td {
   border-bottom: none;
 }
+
+.exec-table tbody tr:not(.panel-row):hover {
+  background: var(--surface-reading-hover);
+}
+
 .col-act {
   text-align: right;
   white-space: nowrap;
 }
+
 .name {
   font-weight: 600;
   display: flex;
@@ -630,80 +671,138 @@ onBeforeUnmount(() => {
   gap: 6px;
   flex-wrap: wrap;
 }
-.code-tag,
-.pill {
+
+.code-tag {
+  font-family: var(--font-family-mono);
   font-size: 11px;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
+  background: var(--surface-solid-control);
+  color: var(--text-secondary);
 }
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-secondary);
+}
+
 .pill.ok {
-  color: #16a34a;
-  border-color: rgba(22, 163, 74, 0.35);
+  color: var(--status-success);
+  background: var(--status-success-soft);
+  border-color: color-mix(in srgb, var(--status-success) 28%, transparent);
 }
-.pill.warn,
+
+.pill.warn {
+  color: var(--status-warning);
+  background: var(--status-warning-soft);
+  border-color: color-mix(in srgb, var(--status-warning) 28%, transparent);
+}
+
 .warn-text {
-  color: #d97706;
-  border-color: rgba(217, 119, 6, 0.35);
+  margin-top: 3px;
+  color: var(--status-warning);
 }
+
 .pill.muted {
   color: var(--text-secondary);
 }
+
 .panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 12px;
+  padding: 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface-solid-control) 60%, var(--surface-glass-inset));
 }
+
 .panel-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
 }
+
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--text-secondary);
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-primary);
 }
+
 .field select,
 .field input {
-  padding: 5px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--surface-reading-header);
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-readable);
+  border-radius: var(--radius-md);
+  background: var(--surface-solid-control);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 12.5px;
+  transition: border-color var(--motion-duration-fast) ease;
+
+  &:hover:not(:disabled) {
+    border-color: var(--border-focus);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
 }
+
 .ver-meta,
 .empty-guide {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-divider);
-  font-size: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-glass-inset);
+  font-size: 12.5px;
 }
+
 .sha {
   word-break: break-all;
   color: var(--text-secondary);
 }
+
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-family-mono);
   font-variant-numeric: tabular-nums;
 }
+
 .msg {
   margin: 0;
-  font-size: 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
 }
+
 .msg.error {
-  color: #dc2626;
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
 }
+
 .msg.ok-msg {
-  color: #16a34a;
+  background: var(--status-success-soft);
+  color: var(--status-success);
 }
 </style>

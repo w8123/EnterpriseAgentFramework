@@ -22,7 +22,7 @@ class OpenAiCompatibleRuntimeClientOptionsTest {
 
     @BeforeEach
     void setUp() {
-        client = new OpenAiCompatibleRuntimeClient(new ObjectMapper());
+        client = ModelRuntimeTestSupport.client(new ObjectMapper());
     }
 
     @Test

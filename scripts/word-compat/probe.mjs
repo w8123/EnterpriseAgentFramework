@@ -76,7 +76,7 @@ async function setup(family, theme) {
   }, fonts)
   return { page, errors, hashes }
 }
-async function measure(base64) {
+async function measure({ base64, includeLayers }) {
   window.editor?.destroy()
   const container = document.getElementById('root')
   container.replaceChildren()
@@ -131,13 +131,13 @@ async function measure(base64) {
     l.classList.contains('docx-list-marker')
       ? (l.querySelector('[data-docx-marker-text]')?.dataset.docxMarkerText ?? l.textContent)
       : l.textContent
-  const decorations = nodes.map((p) => ({
+  const decorations = includeLayers ? nodes.map((p) => ({
     markers: [...p.querySelectorAll('.docx-page-content .docx-list-marker')].map(decoratedText),
     labelled: [
       ...p.querySelectorAll('.docx-page-content .docx-line,.docx-page-content .docx-list-marker'),
     ].map(decoratedText),
     furniture: [...p.querySelectorAll('.docx-hf')].map((l) => l.textContent),
-  }))
+  })) : undefined
   const lines = nodes.map((p) =>
     [...p.querySelectorAll('.docx-page-content .docx-line')].map((l) => l.textContent),
   )
@@ -180,11 +180,14 @@ try {
     const row = { name, variant, sha256: sha(bytes), fonts: hashes, chrome: browser.version() }
     try {
       ++loads
-      const { saved, lines, decorations, info } = await page.evaluate(measure, bytes.toString('base64'))
+      const includeLayers = name === 'mix' || name === 'case-numbering'
+      const { saved, lines, decorations, info } = await page.evaluate(measure, {
+        base64: bytes.toString('base64'), includeLayers,
+      })
       const out = Buffer.from(saved, 'base64')
       writeFileSync(join(folder, name + '.docx'), out)
       writeFileSync(join(folder, name + '.json'), JSON.stringify(lines))
-      if (name === 'mix' || name === 'case-numbering')
+      if (includeLayers)
         writeFileSync(join(folder, name + '-layers.json'), JSON.stringify(decorations))
       if (['long600cn', 'rows100cn', 'mix', 'case-punctuation'].includes(name)) {
         await page.screenshot({ path: join(folder, name + '.png') })

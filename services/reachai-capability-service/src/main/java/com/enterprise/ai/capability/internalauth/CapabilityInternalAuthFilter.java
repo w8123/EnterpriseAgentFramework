@@ -26,8 +26,7 @@ public class CapabilityInternalAuthFilter extends OncePerRequestFilter {
             "/internal/capability/registry/project-requests/verify";
     static final String PROJECTS_PREFIX = "/internal/capability/projects/";
     static final String PROJECT_LOOKUP_PREFIX = "/internal/capability/projects/by-id/";
-    static final String TOOL_EXECUTION_PREFIX = "/internal/capability/tools/";
-    static final String TOOL_EXECUTION_SUFFIX = "/execute";
+    static final String TOOL_LOOKUP_PREFIX = "/internal/capability/tools/";
     static final String CAPABILITY_INVOCATION_PATH = "/internal/capability/invocations";
     static final String CAPABILITY_CATALOG_PATH = "/api/tools";
     static final String CAPABILITY_CATALOG_ITEM_PREFIX = "/api/tools/";
@@ -59,7 +58,6 @@ public class CapabilityInternalAuthFilter extends OncePerRequestFilter {
             return false;
         }
         return !isCapabilityCatalogReadPath(path)
-                && !isApiMarketPath(path)
                 && !isCapabilityReviewManagementPath(path);
     }
 
@@ -93,7 +91,6 @@ public class CapabilityInternalAuthFilter extends OncePerRequestFilter {
                     cached.getHeader(InternalServiceAuthHeaders.SIGNATURE), body,
                     System.currentTimeMillis()).orElse(null);
         } else if (CAPABILITY_INVOCATION_PATH.equals(path)
-                || isToolExecutionPath(path)
                 || isHttpApiExecutionPath(path)
                 || isBusinessMethodExecutionPath(path)) {
             verified = verifier.verifyToolExecution(cached.getMethod(), path,
@@ -118,7 +115,8 @@ public class CapabilityInternalAuthFilter extends OncePerRequestFilter {
                     cached.getHeader(InternalServiceAuthHeaders.BODY_SHA256),
                     cached.getHeader(InternalServiceAuthHeaders.SIGNATURE), body,
                     System.currentTimeMillis()).orElse(null);
-        } else if (isCapabilityCatalogReadPath(path) || isCapabilityProjectLookupPath(path)) {
+        } else if ("GET".equalsIgnoreCase(cached.getMethod())
+                && (isCapabilityCatalogReadPath(path) || isCapabilityProjectLookupPath(path))) {
             verified = verifier.verifyCatalogRead(cached.getMethod(), path,
                     cached.getHeader(InternalServiceAuthHeaders.CALLER),
                     cached.getHeader(InternalServiceAuthHeaders.IDENTITY_SOURCE),
@@ -158,26 +156,8 @@ public class CapabilityInternalAuthFilter extends OncePerRequestFilter {
                 && (INTERNAL_CAPABILITY_ROOT.equals(path) || path.startsWith(INTERNAL_CAPABILITY_ROOT + "/"));
     }
 
-    static boolean isCatalogResourcePath(String path) {
-        return path != null && path.startsWith("/internal/capability/business-capabilities/projects/");
-    }
-
     static String normalizePath(HttpServletRequest request) {
         return InternalHttpPathCanonicalizer.canonicalize(request);
-    }
-
-    static String canonicalizeMappedPath(String value) {
-        return InternalHttpPathCanonicalizer.canonicalizePath(value);
-    }
-
-    static boolean isToolExecutionPath(String path) {
-        if (path == null || !path.startsWith(TOOL_EXECUTION_PREFIX)
-                || !path.endsWith(TOOL_EXECUTION_SUFFIX)) {
-            return false;
-        }
-        String qualifiedName = path.substring(
-                TOOL_EXECUTION_PREFIX.length(), path.length() - TOOL_EXECUTION_SUFFIX.length());
-        return !qualifiedName.isBlank() && qualifiedName.indexOf('/') < 0;
     }
 
     static boolean isCapabilityCatalogReadPath(String path) {
@@ -188,7 +168,7 @@ public class CapabilityInternalAuthFilter extends OncePerRequestFilter {
         if (path == null) {
             return false;
         }
-        if (path.matches("^/internal/capability/http-apis/[^/]+(/identity)?$")) return true;
+        if (path.matches("^/internal/capability/http-apis/[0-9]+(/identity)?$")) return true;
         String prefix = path.startsWith(CAPABILITY_CATALOG_ITEM_PREFIX)
                 ? CAPABILITY_CATALOG_ITEM_PREFIX
                 : path.startsWith(BUSINESS_METHOD_CATALOG_ITEM_PREFIX)
@@ -206,17 +186,9 @@ public class CapabilityInternalAuthFilter extends OncePerRequestFilter {
                 && name.matches("[^/]+/invocation-context");
     }
 
-    static boolean isHttpApiAcceptancePath(String path) {
-        return path != null && path.matches("^/internal/capability/http-apis/[0-9]+/accept$");
-    }
-
-    static boolean isApiMarketPath(String path) {
-        return path != null && (path.equals("/internal/capability/api-market") || path.startsWith("/internal/capability/api-market/")
-                || path.equals("/api/api-market") || path.startsWith("/api/api-market/"));
-    }
-
     static boolean isHttpApiExecutionPath(String path) {
-        return path != null && path.matches("^/internal/capability/http-apis/[0-9]+/execution-context$");
+        return path != null && ("/internal/capability/http-apis/execution-context".equals(path)
+                || path.matches("^/internal/capability/http-apis/[0-9]+/execution-context$"));
     }
 
     static boolean isBusinessMethodExecutionPath(String path) {
@@ -232,6 +204,7 @@ public class CapabilityInternalAuthFilter extends OncePerRequestFilter {
         if (path == null) {
             return false;
         }
+        if (path.matches("^/internal/capability/api-market/operations/[1-9][0-9]*/execution-context$")) return true;
         if (path.startsWith(PROJECT_LOOKUP_PREFIX)) {
             String rest = path.substring(PROJECT_LOOKUP_PREFIX.length());
             if (rest.isBlank()) {
@@ -244,14 +217,15 @@ public class CapabilityInternalAuthFilter extends OncePerRequestFilter {
             String projectId = rest.substring(0, slash);
             String subPath = rest.substring(slash);
             return !projectId.isBlank()
-                    && ("/tools".equals(subPath) || "/readiness-facts".equals(subPath));
+                    && ("/tools".equals(subPath) || "/readiness-facts".equals(subPath)
+                        || "/modules/active-keys".equals(subPath));
         }
         if (path.startsWith(PROJECTS_PREFIX)) {
             String projectCode = path.substring(PROJECTS_PREFIX.length());
             return !projectCode.isBlank() && projectCode.indexOf('/') < 0 && !"by-id".equals(projectCode);
         }
-        if (path.startsWith(TOOL_EXECUTION_PREFIX)) {
-            String qualifiedName = path.substring(TOOL_EXECUTION_PREFIX.length());
+        if (path.startsWith(TOOL_LOOKUP_PREFIX)) {
+            String qualifiedName = path.substring(TOOL_LOOKUP_PREFIX.length());
             return !qualifiedName.isBlank() && qualifiedName.indexOf('/') < 0;
         }
         return false;

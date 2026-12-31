@@ -8,6 +8,14 @@ const owned: ScanProjectBlockers = { blocked: true, tools: [], agents: [], asset
 ] }
 const conflict = (data: unknown) => ({ response: { status: 409, data } })
 
+it('identifies project prompts in the preview and when removal is rejected on refresh', () => {
+  const body = { blocked: true, tools: [], agents: [], assets: [], counts: { PROJECT_PROMPT: 2 } }
+  const message = formatScanProjectBlockersMessage(body)
+  expect(message).toContain('项目提示词 2 项')
+  expect(message).toContain('提示词库')
+  expect(formatScanProjectBlockersMessage(parseScanProjectBlockersFromError(conflict(body))!)).toBe(message)
+})
+
 it('shows the exact owner assets instead of claiming the project has an Agent reference', () => {
   const message = formatScanProjectBlockersMessage(owned)
   expect(message).toContain('无法删除')

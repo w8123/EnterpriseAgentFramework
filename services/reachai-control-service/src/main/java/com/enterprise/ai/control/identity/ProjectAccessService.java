@@ -15,7 +15,6 @@ import static com.enterprise.ai.control.identity.PersonnelDirectory.*;
 public class ProjectAccessService {
     private final JdbcTemplate db;
 
-    static final String MANAGE = "project:member:manage";
     static final Set<String> DELEGABLE = Set.of("PROJECT_EDITOR","PROJECT_VIEWER");
     static final Set<String> PROJECT_ONLY = Set.of("PROJECT_ADMIN","PROJECT_EDITOR","PROJECT_VIEWER");
 

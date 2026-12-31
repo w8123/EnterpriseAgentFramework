@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -31,14 +32,16 @@ class RuntimeInteractionResumeServiceTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final RuntimeGraphSpecExecutor graphSpecExecutor = new RuntimeGraphSpecExecutor(
             objectMapper,
-            request -> new RuntimeModelServiceClient.ModelChatResult(0, "ok",
+            request -> new RuntimeModelServiceClient.ModelChatResult(200, "ok",
                     new RuntimeModelServiceClient.ModelChatData("model answer", "model-1", "openai", null, null, null,
                             "stop")),
             mock(RuntimeCapabilityCatalogClient.class),
-            mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class));
+            mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class), null, null, null);
     private RuntimeWorkflowInteractionSessionService sessionService;
     private RuntimeInteractionExpiryProcessor expiryProcessor;
     private RuntimeInteractionResumeService service;
+    private final RuntimeInteractionResumeService.SupervisorPlanValidator planValidator =
+            mock(RuntimeInteractionResumeService.SupervisorPlanValidator.class);
 
     @BeforeEach
     void setUp() {
@@ -50,6 +53,22 @@ class RuntimeInteractionResumeServiceTest {
                 graphSpecExecutor,
                 objectMapper,
                 expiryProcessor);
+        service.setSupervisorPlanValidator(planValidator);
+    }
+
+    @Test
+    void cancellationGivesUserFacingAnswerAndPreservesProtocolStatus() {
+        var session = waitingSession();
+        session.setContinuationJson("{\"continuationSchemaVersion\":3}");
+        when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
+        when(sessionMapper.update(any(), any())).thenReturn(1);
+        Map<String, Object> result = service.resume("wfi_session1", Map.of(
+                "action", "cancel", "idempotencyKey", "cancel-1"), owner());
+        assertEquals(true, result.get("success"));
+        assertEquals("CANCELLED", result.get("status"));
+        assertEquals("RUNTIME_GRAPH_CANCELLED", result.get("code"));
+        assertEquals("已取消本次操作。", result.get("answer"));
+        org.mockito.Mockito.verifyNoInteractions(planValidator);
     }
 
     @Test
@@ -72,6 +91,32 @@ class RuntimeInteractionResumeServiceTest {
         assertFalse(result.containsKey("resumeCheckpoint"));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "{\"sopSequence\":{\"steps\":[]}}",
+            "{\"engine\":\"AGENTSCOPE\",\"plannedWorkflowToolNames\":[\"gate\",\"next\"],\"plannedWorkflowCursor\":0}"
+    })
+    void rejectedApprovalMayFinishItsOwnGraphButCannotReleaseTheNextSop(String continuation) {
+        RuntimeInteractionSessionEntity session = waitingSession();
+        session.setInteractionType("CONFIRM_ACTION");
+        session.setContinuationJson(continuation);
+        session.setGraphSpecSnapshotJson("""
+                {"schemaVersion":2,"entryNodeId":"form","exitNodeIds":["accepted","declined"],
+                 "nodes":[{"id":"form","type":"HUMAN_APPROVAL","config":{"title":"请核实"}},
+                   {"id":"accepted","type":"ANSWER","config":{"template":"同意"}},
+                   {"id":"declined","type":"ANSWER","config":{"template":"拒绝"}}],
+                 "edges":[{"from":"form","to":"accepted","condition":"route:approved"},
+                          {"from":"form","to":"declined","condition":"route:rejected"}]}
+                """);
+        checkpoint(session, Map.of());
+        when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
+        when(sessionMapper.update(any(), any())).thenReturn(1);
+        var result = service.resume(session.getId(), Map.of("action","reject","idempotencyKey","deny"), owner());
+        assertEquals(true, result.get("success"));
+        assertEquals("拒绝", result.get("answer"));
+        assertEquals(true, ((Map<?,?>)result.get("continuation")).get("sopStopped"));
+    }
+
     @Test
     void rejectsNullOwnershipForWorkflow() {
         RuntimeInteractionSessionEntity session = waitingSession();
@@ -82,6 +127,44 @@ class RuntimeInteractionResumeServiceTest {
         assertEquals(false, result.get("success"));
         assertEquals("RUNTIME_INTERACTION_FORBIDDEN", result.get("code"));
         verify(sessionMapper, never()).update(any(), any());
+    }
+
+    @Test
+    void invalidSupervisorPlanFailsBeforeClaimOrCheckpointExecution() {
+        var session = waitingSession();
+        session.setContinuationJson("{\"continuationSchemaVersion\":3,\"waitingToolName\":\"old\"}");
+        when(sessionMapper.selectById(session.getId())).thenReturn(session);
+        var executor = mock(RuntimeGraphSpecExecutor.class);
+        var resume = new RuntimeInteractionResumeService(sessionService, executor, objectMapper, expiryProcessor);
+        resume.setSupervisorPlanValidator(planValidator);
+        var saved = sessionService.readMap(session.getContinuationJson());
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("unsupported version"))
+                .when(planValidator).validate(saved, "wf-1", 9L, "trace-1");
+        var result = resume.resume(session.getId(), Map.of("values", Map.of("q","x"),
+                "continuationSchemaVersion",4,"idempotencyKey","bad-plan"), owner());
+        assertEquals("RUNTIME_INTERACTION_CONTINUATION_INVALID", result.get("code"));
+        verify(planValidator).validate(saved, "wf-1", 9L, "trace-1");
+        verify(sessionMapper, never()).update(any(), any());
+        org.mockito.Mockito.verifyNoInteractions(executor, eventMapper);
+    }
+
+    @Test
+    void revokedEngineIsRejectedBeforeClaimingTheSavedWorkflow() {
+        var session = waitingSession();
+        session.setContinuationJson("""
+                {"agentId":"agent-1","agentConfigVersionId":7,"engine":"CODEX_CLI","engineBinding":"saved"}
+                """);
+        when(sessionMapper.selectById(session.getId())).thenReturn(session);
+        var validator = mock(RuntimeAgentResumeValidationPort.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"agentResumeValidation",validator);
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("profile revoked")).when(validator)
+                .requireEngine("agent-1",7L,"wf-1",9L,"CODEX_CLI","saved",session.getAppId());
+        var result = service.resume(session.getId(), Map.of("values", Map.of("q","x"),
+                "engine","AGENTSCOPE","engineBinding","forged","idempotencyKey","revoked-1"),owner());
+        assertEquals("AGENT_RESOURCE_ACCESS_DENIED",result.get("code"));
+        verify(validator).requireEngine("agent-1",7L,"wf-1",9L,"CODEX_CLI","saved",session.getAppId());
+        verify(sessionMapper, never()).update(any(),any());
+        verify(eventMapper, never()).insert(any(RuntimeInteractionEventEntity.class));
     }
 
     @Test
@@ -103,7 +186,6 @@ class RuntimeInteractionResumeServiceTest {
     @Test
     void ownershipMatrixRejectsWrongSessionAppTenantUser() {
         RuntimeInteractionSessionEntity session = waitingSession();
-        session.setTenantId("tenant-a");
         when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
 
         assertForbidden(service.resume("wfi_session1", Map.of("values", Map.of("q", "x")),
@@ -117,17 +199,50 @@ class RuntimeInteractionResumeServiceTest {
     }
 
     @Test
+    void missingTenantOnEitherSideCannotAuthorizeResumeOrReplay() {
+        var session = waitingSession();
+        when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
+        var request = Map.<String, Object>of("values", Map.of("q", "x"), "idempotencyKey", "same");
+        var missingTenant = owner("app-1", null, "chat-1", "user-1");
+        assertForbidden(service.resume("wfi_session1", request, missingTenant));
+        session.setStatus("COMPLETED");
+        session.setIdempotencyKey("same");
+        session.setSubmittedPayloadJson(sessionService.writeJson(Map.of("submissionSchemaVersion", 1,
+                "action", "submit", "values", Map.of("q", "x"))));
+        session.setResultJson(sessionService.writeJson(Map.of("resumeResultSchemaVersion", 1, "response",
+                Map.of("success", true, "code", "OK", "status", "COMPLETED", "waiting", false))));
+        assertForbidden(service.resume("wfi_session1", request, missingTenant));
+        session.setTenantId(null);
+        assertForbidden(service.resume("wfi_session1", request, owner()));
+        assertForbidden(service.resume("wfi_session1", request, missingTenant));
+        verify(sessionMapper, never()).update(any(), any());
+    }
+
+    @Test
     void rejectsOwnershipMismatch() {
         RuntimeInteractionSessionEntity session = waitingSession();
         when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
 
         Map<String, Object> result = service.resume("wfi_session1",
                 Map.of("values", Map.of("q", "x")),
-                owner("app-b", null, "chat-1", "user-1"));
+                owner("app-b", "tenant-a", "chat-1", "user-1"));
 
         assertEquals(false, result.get("success"));
         assertEquals("RUNTIME_INTERACTION_FORBIDDEN", result.get("code"));
         verify(sessionMapper, never()).update(any(), any());
+    }
+
+    @Test
+    void rejectsMissingPayloadEvenWhenCheckpointMetadataIsCurrent() {
+        RuntimeInteractionSessionEntity session = waitingSession();
+        session.setResumeCheckpointJson("");
+        when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
+        when(sessionMapper.update(any(), any())).thenReturn(1);
+
+        var result = service.resume("wfi_session1", Map.of("values", Map.of("q", "x")), owner());
+
+        assertEquals(false, result.get("success"));
+        assertEquals("RUNTIME_CHECKPOINT_INVALID", result.get("code"));
     }
 
     @Test
@@ -156,8 +271,9 @@ class RuntimeInteractionResumeServiceTest {
         RuntimeInteractionSessionEntity latest = waitingSession();
         latest.setStatus("COMPLETED");
         latest.setIdempotencyKey("k1");
-        latest.setSubmittedPayloadJson("{\"q\":\"a\"}");
-        latest.setResultJson("{\"code\":\"RUNTIME_GRAPH_EXECUTED\",\"answer\":\"got:a\"}");
+        latest.setSubmittedPayloadJson(sessionService.writeJson(Map.of(
+                "submissionSchemaVersion", 1, "action", "submit", "values", Map.of("q", "a"))));
+        latest.setResultJson(sessionService.writeJson(Map.of("resumeResultSchemaVersion", 1, "response", first)));
         when(sessionMapper.selectById("wfi_session1")).thenReturn(latest);
         Map<String, Object> second = service.resume("wfi_session1", Map.of(
                 "values", Map.of("q", "a"),
@@ -174,10 +290,35 @@ class RuntimeInteractionResumeServiceTest {
     }
 
     @Test
+    void missingOrDamagedEnvelopesNeverBecomeASuccessfulReplay() {
+        var row = waitingSession();
+        row.setStatus("COMPLETED");
+        row.setIdempotencyKey("same");
+        when(sessionMapper.selectById(row.getId())).thenReturn(row);
+        var request = Map.<String, Object>of("values", Map.of("q", "a"), "idempotencyKey", "same");
+        row.setResultJson(sessionService.writeJson(Map.of("resumeResultSchemaVersion", 1, "response",
+                Map.of("success", true, "code", "OK", "status", "COMPLETED", "waiting", false))));
+        row.setSubmittedPayloadJson("{\"q\":\"a\"}");
+        assertEquals("RUNTIME_INTERACTION_CONFLICT", service.resume(row.getId(), request, owner()).get("code"));
+        row.setSubmittedPayloadJson(sessionService.writeJson(Map.of("submissionSchemaVersion", 1,
+                "action", "submit", "values", Map.of("q", "a"))));
+        for (String receipt : List.of("null", "{", "{}", "{\"success\":true}",
+                "{\"resumeResultSchemaVersion\":1,\"response\":{\"success\":true}}",
+                "{\"resumeResultSchemaVersion\":2,\"response\":{}}")) {
+            row.setResultJson(receipt);
+            var response = service.resume(row.getId(), request, owner());
+            assertEquals(false, response.get("success"));
+            assertEquals("RUNTIME_INTERACTION_CONFLICT", response.get("code"));
+        }
+        verify(sessionMapper, never()).update(any(), any());
+    }
+
+    @Test
     void differentPayloadSameIdempotencyKeyConflicts() {
         RuntimeInteractionSessionEntity session = waitingSession();
         session.setIdempotencyKey("k1");
-        session.setSubmittedPayloadJson("{\"q\":\"a\"}");
+        session.setSubmittedPayloadJson(sessionService.writeJson(Map.of(
+                "submissionSchemaVersion", 1, "action", "submit", "values", Map.of("q", "a"))));
         when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
         when(sessionMapper.update(any(), any())).thenReturn(0);
 
@@ -195,7 +336,8 @@ class RuntimeInteractionResumeServiceTest {
         session.setStatus("RESUMING");
         session.setRevision(1);
         session.setIdempotencyKey("k1");
-        session.setSubmittedPayloadJson("{\"q\":\"a\"}");
+        session.setSubmittedPayloadJson(sessionService.writeJson(Map.of(
+                "submissionSchemaVersion", 1, "action", "submit", "values", Map.of("q", "a"))));
         session.setResultJson(null);
         when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
 
@@ -218,6 +360,7 @@ class RuntimeInteractionResumeServiceTest {
                   "fields":[{"key":"q","required":true}]
                 }}]}
                 """);
+        checkpoint(session, Map.of());
         when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
         when(sessionMapper.update(any(), any())).thenReturn(1);
 
@@ -236,16 +379,6 @@ class RuntimeInteractionResumeServiceTest {
     @Test
     void preservesSnapshotOutputsAcrossResume() {
         RuntimeInteractionSessionEntity session = waitingSession();
-        session.setResumeCheckpointJson("""
-                {
-                  "traceId":"trace-1",
-                  "runId":"run-1",
-                  "lastOutput":{"echo":"tool-once"},
-                  "nodeOutput":{"tool":{"echo":"tool-once"}},
-                  "__pendingInteractionId":"wfi_session1",
-                  "__pendingInteractionNodeId":"form"
-                }
-                """);
         session.setGraphSpecSnapshotJson("""
                 {
                   "schemaVersion":2,
@@ -261,6 +394,7 @@ class RuntimeInteractionResumeServiceTest {
                   "edges":[{"from":"form","to":"answer"}]
                 }
                 """);
+        checkpoint(session, Map.of("lastOutput", Map.of("echo","tool-once"), "nodeOutput", Map.of("tool", Map.of("echo","tool-once")), "__pendingInteractionId","wfi_session1", "__pendingInteractionNodeId","form"));
         when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
         when(sessionMapper.update(any(), any())).thenReturn(1);
 
@@ -276,17 +410,23 @@ class RuntimeInteractionResumeServiceTest {
 
     @Test
     void returnsContinuationOnCompletedWorkflowResume() {
+        var validator = mock(RuntimeAgentResumeValidationPort.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "agentResumeValidation", validator);
         RuntimeInteractionSessionEntity session = waitingSession();
         session.setContinuationJson("""
                 {
                   "agentId":"agent-1",
                   "agentConfigVersionId":12,
-                  "toolName":"wf_tool",
+                  "workflowId":"wf-1", "workflowVersionId":9, "engine":"AGENTSCOPE",
                   "waitingToolName":"wf_tool",
                   "traceId":"trace-1",
                   "runId":"run-1",
                   "completedWorkflowToolNames":[],
-                  "recordedPlan":{"steps":["call wf_tool"]}
+                  "continuationSchemaVersion":4,
+                  "plannedWorkflowToolNames":["wf_tool"],"plannedWorkflowCursor":0,"planNo":1,
+                  "completedPlanPositions":[],"blockedWorkflowToolNames":[],
+                  "executionCallCounts":{"workflow":1,"a2a":0,"managed":0,"handoff":0},
+                  "recordedPlan":{"steps":["call wf_tool"],"workflowToolNames":["wf_tool"],"planNo":1,"kind":"PLAN"}
                 }
                 """);
         when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
@@ -302,6 +442,7 @@ class RuntimeInteractionResumeServiceTest {
         Map<String, Object> continuation = (Map<String, Object>) result.get("continuation");
         assertEquals("agent-1", continuation.get("agentId"));
         assertEquals("trace-1", continuation.get("traceId"));
+        verify(validator).requireEngine("agent-1", 12L, "wf-1", 9L, "AGENTSCOPE", null, session.getAppId());
     }
 
     @Test
@@ -328,9 +469,7 @@ class RuntimeInteractionResumeServiceTest {
         RuntimeInteractionSessionEntity session = waitingSession();
         session.setGraphSpecSnapshotJson(session.getGraphSpecSnapshotJson()
                 .replace("got:{{ q }}", "{{ savedValue }}:{{ q }}"));
-        sessionService.applyCheckpoint(session, sessionService.encodeCheckpoint(
-                Map.of("traceId", "trace-1", "runId", "run-1", "savedValue", "before-pause"),
-                session.getGraphSpecSnapshotJson(), session.getNodeId()));
+        checkpoint(session, Map.of("savedValue", "before-pause"));
         when(sessionMapper.selectById("wfi_session1")).thenReturn(session);
         when(sessionMapper.update(any(), any())).thenReturn(1);
 
@@ -349,7 +488,7 @@ class RuntimeInteractionResumeServiceTest {
     }
 
     private static RuntimeInteractionResumeService.Ownership owner() {
-        return owner("app-1", null, "chat-1", "user-1");
+        return owner("app-1", "tenant-a", "chat-1", "user-1");
     }
 
     private static RuntimeInteractionResumeService.Ownership owner(String appId, String tenantId,
@@ -370,10 +509,10 @@ class RuntimeInteractionResumeServiceTest {
         session.setInteractionType("COLLECT_INPUT");
         session.setStatus("WAITING_USER");
         session.setRevision(0);
-        session.setResumeCheckpointJson("{\"traceId\":\"trace-1\",\"runId\":\"run-1\"}");
         session.setUiRequestJson("{\"interactionId\":\"wfi_session1\",\"component\":\"form\",\"nodeId\":\"form\"}");
         session.setSessionId("chat-1");
         session.setAppId("app-1");
+        session.setTenantId("tenant-a");
         session.setUserId("user-1");
         session.setCreateTime(LocalDateTime.now());
         session.setUpdateTime(LocalDateTime.now());
@@ -393,6 +532,16 @@ class RuntimeInteractionResumeServiceTest {
                   "edges":[{"from":"form","to":"answer"}]
                 }
                 """);
+        checkpoint(session, Map.of());
         return session;
+    }
+
+    private void checkpoint(RuntimeInteractionSessionEntity session, Map<String, Object> values) {
+        var state = new java.util.LinkedHashMap<String, Object>(values);
+        state.put("__workflowInvocationScope", Map.of("runId", "00000000-0000-0000-0000-000000000001", "path", ""));
+        state.put("runId", "run-1");
+        state.put("traceId", "trace-1");
+        sessionService.applyCheckpoint(session, sessionService.encodeCheckpoint(
+                state, session.getGraphSpecSnapshotJson(), session.getNodeId()));
     }
 }

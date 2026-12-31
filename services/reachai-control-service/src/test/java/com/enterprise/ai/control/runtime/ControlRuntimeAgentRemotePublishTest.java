@@ -85,14 +85,13 @@ class ControlRuntimeAgentRemotePublishTest {
         final A2aRemoteBindingSnapshotAssembler assembler = mock(A2aRemoteBindingSnapshotAssembler.class);
         final HttpServletRequest request = mock(HttpServletRequest.class);
         final Map<String, Object> config = new LinkedHashMap<>();
-        final ControlRuntimePublicController controller = new ControlRuntimePublicController(runtime);
+        final ControlRuntimePublicController controller = new RuntimeControllerFixture(runtime).remote(assembler).build();
 
         Fixture(Object remoteAgents) {
             config.put("id", 31L);
         config.put("agentId", "agent-1");
             config.put("status", "DRAFT");
             config.put("remoteAgents", remoteAgents);
-            controller.setA2aRemoteBindingSnapshotAssembler(assembler);
             gateway = AgentDraftPublishTestAccess.configure(controller, runtime, "orders");
             when(runtime.agentVersion("agent-1", 31L)).thenReturn(ResponseEntity.ok(config));
         }

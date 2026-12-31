@@ -15,14 +15,10 @@ export function normalizeActiveModelInstances(
   payload: unknown,
   modelType?: ModelType,
 ): ModelInstance[] {
-  let candidate = payload
-  if (!Array.isArray(candidate) && candidate !== null && typeof candidate === 'object') {
-    candidate = (candidate as { data?: unknown }).data
-  }
-  if (!Array.isArray(candidate)) return []
-
-  return (candidate as ModelInstance[]).filter((item) => (
+  if (!Array.isArray(payload)) return []
+  return (payload as ModelInstance[]).filter((item) => (
     item?.status === 'ACTIVE'
+    && item.capabilityMode !== 'DECISION'
     && (!modelType || item.modelType === modelType)
   ))
 }

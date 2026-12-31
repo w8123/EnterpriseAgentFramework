@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.mcp.application.schema;
 
+import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -40,7 +41,11 @@ public final class McpDottedArgumentShape {
             ObjectNode nested = parentSchema.has("properties") && parentSchema.get("properties").isObject()
                     ? (ObjectNode) parentSchema.get("properties")
                     : parentSchema.putObject("properties");
-            nested.set(name.substring(parent.length() + 1), properties.get(name));
+            String child = name.substring(parent.length() + 1);
+            if (nested.has(child)) {
+                throw new McpDomainException("MCP_PUBLICATION_REVISION_INVALID", "duplicate nested property in frozen schema");
+            }
+            nested.set(child, properties.get(name));
             properties.remove(name);
         }
         if (!dotted.isEmpty() && copy.path("required").isArray()) {
@@ -77,11 +82,17 @@ public final class McpDottedArgumentShape {
             if (parent == null) {
                 continue;
             }
+            String child = entry.getKey().substring(parent.length() + 1);
             Object existing = shaped.get(parent);
+            if ((!properties.has(entry.getKey()) && !properties.get(parent).path("properties").has(child))
+                    || shaped.containsKey(parent) && !(existing instanceof Map<?, ?>)
+                    || existing instanceof Map<?, ?> map && map.containsKey(child)) {
+                throw new McpDomainException("MCP_TOOL_ARGUMENTS_INVALID", "undeclared or ambiguous nested tool argument");
+            }
             Map<String, Object> target = existing instanceof Map<?, ?> map
                     ? new LinkedHashMap<>((Map<String, Object>) map)
                     : new LinkedHashMap<>();
-            target.putIfAbsent(entry.getKey().substring(parent.length() + 1), entry.getValue());
+            target.put(child, entry.getValue());
             shaped.put(parent, target);
             shaped.remove(entry.getKey());
             changed = true;

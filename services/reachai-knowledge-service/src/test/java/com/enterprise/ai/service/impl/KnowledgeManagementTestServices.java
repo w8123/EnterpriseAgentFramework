@@ -10,7 +10,7 @@ final class KnowledgeManagementTestServices {
     static KnowledgeServiceImpl create(FileInfoRepository files, ChunkRepository chunks, KnowledgeOperationsQuery operations, KnowledgeIndexWriteService indexWrites,
             KnowledgeBaseLookup lookup, KnowledgeRetrievalEngine retrieval, KnowledgeFileDeletionService deletion,
             KnowledgeBaseLifecycleService bases) {
-        return new KnowledgeServiceImpl(operations, indexWrites, lookup, retrieval, deletion, bases,
+        return new KnowledgeServiceImpl(operations, indexWrites, retrieval, deletion, bases,
                 new KnowledgeContentQuery(files, chunks, lookup), new KnowledgeChunkEditingService(chunks));
     }
 }

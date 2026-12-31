@@ -61,7 +61,7 @@
             @click="emit('focus-runtime', item.target)"
           >
             <span>{{ item.level === 'error' ? '发布阻断' : '运行提醒' }}</span>
-            <em>{{ formatRuntimeMessage(item) }}</em>
+            <em>{{ item.message }}</em>
             <el-icon class="inspector-item-arrow"><ArrowRight /></el-icon>
           </button>
           <button
@@ -297,29 +297,6 @@ export interface StudioRuntimeValidationItem {
 
 const LINT_COLLAPSE_LIMIT = 5
 const VAR_COLLAPSE_LIMIT = 12
-
-const NODE_TYPE_ZH: Record<string, string> = {
-  KNOWLEDGE_RETRIEVAL: '知识检索',
-  KNOWLEDGE_WRITE: '知识写入',
-  HTTP_REQUEST: 'HTTP 请求',
-  HUMAN_APPROVAL: '人工确认',
-  LOOP: '循环控制',
-  PARALLEL: '并行分支',
-  SUB_WORKFLOW: '子流程',
-  LIST_OPERATOR: '列表处理',
-  CODE: '代码',
-  INTERACTION: '交互',
-  PAGE_ACTION: '页面动作',
-  PARAMETER_EXTRACT: '参数提取',
-  INTENT_CLASSIFIER: '意图分类',
-  VARIABLE_AGGREGATOR: '变量聚合',
-  VARIABLE_ASSIGN: '变量赋值',
-  TEMPLATE: '文本模板',
-  LLM: '大模型',
-  TOOL: '业务方法 / API',
-  ANSWER: '回复',
-  USER_INPUT: '用户输入',
-}
 
 /** Floating panel above the canvas status bar: draft checks or the variables later nodes can reference. */
 const props = defineProps<{
@@ -558,18 +535,6 @@ const visibleRuntimeItems = computed(() =>
 const visibleVariables = computed(() =>
   showAllVars.value ? props.graphVariables : props.graphVariables.slice(0, VAR_COLLAPSE_LIMIT),
 )
-
-function formatRuntimeMessage(item: StudioRuntimeValidationItem): string {
-  const msg = item.message || ''
-  if (item.code === 'GRAPH_NODE_BETA' || /^Node type ([A-Z0-9_]+) is BETA/i.test(msg)) {
-    const match = msg.match(/Node type ([A-Z0-9_]+)/i)
-    const rawType = match?.[1] || ''
-    const label = NODE_TYPE_ZH[rawType] || rawType || '该'
-    const targetPrefix = item.target ? `节点 ${item.target}（${label}）` : `${label}节点`
-    return `${targetPrefix}处于 Beta 阶段，发布前建议通过完整调试与回归验证。`
-  }
-  return msg
-}
 </script>
 
 <style scoped lang="scss">
@@ -656,15 +621,6 @@ function formatRuntimeMessage(item: StudioRuntimeValidationItem): string {
 .inspector-head-actions {
   flex: 0 0 auto;
   gap: 8px;
-}
-
-.inspector-count {
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: var(--el-color-primary-light-9);
-  color: var(--el-color-primary);
-  font-size: 12px;
-  font-weight: 700;
 }
 
 .inspector-close {

@@ -20,19 +20,9 @@ public class ControlWorkflowApiAccessEntity {
 
     private Boolean enabled;
 
-    private String secretHash;
-
-    private String secretHint;
-
-    private Integer secretVersion;
-
     private Long createdByUserId;
 
     private Long updatedByUserId;
-
-    private LocalDateTime secretRotatedAt;
-
-    private LocalDateTime lastUsedAt;
 
     private LocalDateTime createdAt;
 

@@ -46,6 +46,8 @@ const RUN_ERROR_HINTS: Record<string, string> = {
   TIMED_OUT: '运行超时',
   SUPERVISOR_WORKFLOW_TIMEOUT: '调用的 Workflow 超时',
   SUPERVISOR_PLAN_INCOMPLETE: 'Agent 没有执行完计划里的全部步骤',
+  SUPERVISOR_PAGE_ACTION_NOT_EXECUTED: '页面操作未执行，请核对操作条件和页面状态',
+  RUNTIME_INTERACTION_EXPIRED: '等待用户操作超时，交互已失效',
   SUPERVISOR_PLAN_REQUIRED: 'Agent 没能完成规划，未执行业务操作',
   SUPERVISOR_FINAL_ANSWER_REQUIRED: 'Agent 没有给出最终回答',
   SUPERVISOR_ACTION_REJECTED: '操作被拒绝',

@@ -210,11 +210,17 @@ class RuntimeWorkflowWaitingPersistenceTest {
     }
 
     @Test
-    void legacyMissingTenantBelongsOnlyToTheDefaultTenant() {
+    void missingTenantCannotBePromotedToDefaultOnResume() {
         create(null);
-        var response = submit(identity("default", "user-a"), Map.of());
-        assertEquals(true, response.get("success"), response.toString());
-        assertEquals("COMPLETED", row().getStatus());
+        assertForbidden(submit(identity("default", "user-a"), Map.of()));
+        assertForbidden(submit(identity(null, "user-a"), Map.of()));
+    }
+
+    @Test
+    void explicitDefaultTenantRequiresAnExplicitTrustedTenant() {
+        create("default");
+        assertForbidden(submit(identity(null, "user-a"), Map.of()));
+        assertEquals(true, submit(identity("default", "user-a"), Map.of()).get("success"));
     }
 
     @ParameterizedTest
@@ -344,7 +350,7 @@ class RuntimeWorkflowWaitingPersistenceTest {
                         .keySlug("collect_input").name("收集申请").status("ACTIVE")
                         .inputSchemaJson("{\"type\":\"object\",\"additionalProperties\":true}").build(),
                 RuntimeWorkflowPublishedVersionView.builder().id(23L).workflowId("wf-a").version("1.0.0")
-                        .status("ACTIVE").snapshotJson("{\"defaultModelInstanceId\":null}")
+                        .status("ACTIVE").snapshotJson("{\"id\":\"wf-a\",\"defaultModelInstanceId\":null}")
                         .graphSpecSnapshotJson(GRAPH).build()));
         RuntimeAgentWorkflowToolSnapshot tool = RuntimeAgentWorkflowToolSnapshot.builder().agentId("agent-a")
                 .agentConfigVersionId(11L).workflowId("wf-a").workflowVersionId(23L).toolName("collect_input")
@@ -364,10 +370,9 @@ class RuntimeWorkflowWaitingPersistenceTest {
             return new RuntimeModelServiceClient.ModelChatResult(200, "ok", data);
         };
         var trace = mock(SupervisorExecutionTraceService.class);
-        when(trace.beginOrResume(any(), any(), any(), any())).thenReturn(
-                new SupervisorExecutionTraceService.TraceHandle("trace-a", "span-a", 1L, LocalDateTime.now()));
         when(trace.beginOrResume(any(), any(), any(), any(), any())).thenReturn(
-                new SupervisorExecutionTraceService.TraceHandle("trace-a", "span-a", 1L, LocalDateTime.now()));
+                new SupervisorExecutionTraceService.TraceHandle("trace-a", "span-a", 1L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("orders", "tenant-a", "orders", "AGENTSCOPE")));
         when(executor.execute(any(), any(), any(), any(), any(), any())).thenReturn(
                 new RuntimeGraphSpecExecutionResult(false, WorkflowInteractionCodes.WAITING, "请填写表单",
                         "form", "INTERACTION", List.of(), Map.of("interactionId", ID,
@@ -375,7 +380,9 @@ class RuntimeWorkflowWaitingPersistenceTest {
         var policy = new SupervisorToolPolicyService(mock(RuntimeGuardDecisionWriter.class),
                 mock(SupervisorApprovalInteractionService.class), json);
         var adapter = new AgentScopeSupervisorRuntimeAdapter(model, null, null, query, executor, waits,
-                RuntimeSessionMemoryService.transientOnly(), policy, trace, json, null, null);
+                RuntimeSessionMemoryService.transientOnly(), policy, trace, json, null, null,
+            new com.enterprise.ai.runtime.supervisor.SupervisorMiddlewarePipeline(json, null),
+            new com.enterprise.ai.runtime.supervisor.SupervisorWorkspaceToolbox(json));
         adapter.setBusinessMethodRiskGuard(mock(com.enterprise.ai.runtime.supervisor.SupervisorBusinessMethodRiskGuard.class));
         var agent = new RuntimeAgentView("agent-a", 7L, "orders", "orders-agent", "申请助手", null,
                 "PROJECT", null, true, 11L, 11L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null, null, null, null, null, null);
@@ -389,7 +396,8 @@ class RuntimeWorkflowWaitingPersistenceTest {
                 "projectCode", "orders", "tenantId", "tenant-a", "sessionId", "chat-a", "userId", "user-a"));
         input.putAll(overrides);
         return adapter.execute(new SupervisorRuntimeAdapter.SupervisorRequest(agent, config, List.of(tool), input,
-                null, null, null, identity));
+                null, null, null, identity,
+                List.of(), null, List.of(), List.of(), null, null, null, null));
     }
 
     private WorkflowExecutionIdentity identity(String tenant, String user) {

@@ -61,7 +61,17 @@ public class SandboxAdminController {
                                 break;
                             }
                         }
-                        if (components == null) languages.clear();
+                        if (components == null) {
+                            if (!image.isBlank()
+                                    && image.equals(env.path("verifiedImage").asText(""))
+                                    && env.path("verifiedComponents").isArray()
+                                    && !env.path("verifiedComponents").isEmpty()) {
+                                installed.addAll(strings(env.path("verifiedComponents")));
+                                languages.retainAll(installed);
+                            } else {
+                                languages.clear();
+                            }
+                        }
                     }
                     if (components != null) for (var c : components) {
                         if (c.path("available").asBoolean()) installed.add(c.path("id").asText());
@@ -134,7 +144,9 @@ public class SandboxAdminController {
     private ResponseEntity<ApiResult<JsonNode>> execute(HttpServletRequest request, Action action, Object payload) {
         var session = authorization.requireGlobalPermission(request, PlatformPermissions.PLATFORM_ADMIN);
         try {
-            var result = gateway.execute(action, session.user().getId().toString(), payload);
+            String actorId = session.user().getId().toString();
+            String actorName = session.user().getUsername();
+            var result = gateway.execute(action, actorId, actorName, payload);
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(result));
         } catch (ResponseStatusException failure) {
             var status = failure.getStatusCode();

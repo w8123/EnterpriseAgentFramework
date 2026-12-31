@@ -1,3 +1,4 @@
+import { defaultLlmMessages, editableLlmMessage } from '@/utils/studio/defaults'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h, nextTick, reactive } from 'vue'
 import ElementPlus, { ElDropdown, ElForm } from 'element-plus'
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LlmConfigPanel from './LlmConfigPanel.vue'
 import { buildJsonSchemaPreview, inferSchemaFromSampleJson } from './llmSchemaUtils'
 import { canvasToDefinition, definitionToCanvas } from '@/utils/studio'
-import type { AgentForm } from '@/types/agent'
+import type { WorkflowCanvasSource } from '@/types/agent'
 import type { CanvasNodeData, LlmNodeConfig } from '@/types/studio'
 import type { PromptTemplateSummary, PromptVersionView } from '@/types/prompt'
 
@@ -86,7 +87,7 @@ function makePromptFixtures() {
 function render(config: Partial<LlmNodeConfig> = {}, disabled = false, projectCode: string | null = 'erp') {
   const data = reactive<CanvasNodeData>({
     label: '整理回答', kind: 'llm', configVersion: 2,
-    llmConfig: { modelInstanceId: '', systemPrompt: '规则', userPrompt: '问题', ...config },
+    llmConfig: { modelInstanceId: '', messages: defaultLlmMessages('规则', '问题'), ...config },
   })
   const wrapper = mount({
     setup: () => () => h(ElForm, { disabled, labelPosition: 'top' }, () => h(LlmConfigPanel, {
@@ -151,19 +152,19 @@ describe('LLM prompt editing', () => {
     ;(input.element as HTMLTextAreaElement).setSelectionRange(2, 4)
     await insertQuestionVariable(wrapper)
     expect(data.llmConfig!.messages!.map((message) => message.content)).toEqual(['规则', '查询{{ params.question }}状态'])
-    expect(data.llmConfig!.userPrompt).toBe('查询{{ params.question }}状态')
+    expect(editableLlmMessage(data.llmConfig!.messages!, 'user')?.content).toBe('查询{{ params.question }}状态')
     expect(data.llmConfig!.contextVariables).toContain('params.question')
   })
 
   it('inserts into the focused simple system prompt and synchronizes executable messages', async () => {
-    const { wrapper, data } = render({ promptTemplateMode: 'simple', systemPrompt: '请核对', userPrompt: '原始问题' })
+    const { wrapper, data } = render({ promptTemplateMode: 'simple', messages: defaultLlmMessages('请核对', '原始问题') })
     const input = wrapper.get('textarea[placeholder="定义角色、任务和回答约束"]')
     await input.trigger('focus')
     ;(input.element as HTMLTextAreaElement).setSelectionRange(1, 1)
     await insertQuestionVariable(wrapper)
-    expect(data.llmConfig!.systemPrompt).toBe('请{{ params.question }}核对')
+    expect(editableLlmMessage(data.llmConfig!.messages!, 'system')?.content).toBe('请{{ params.question }}核对')
     expect(data.llmConfig!.messages!.find((message) => message.role === 'system')!.content).toBe('请{{ params.question }}核对')
-    expect(data.llmConfig!.userPrompt).toBe('原始问题')
+    expect(editableLlmMessage(data.llmConfig!.messages!, 'user')?.content).toBe('原始问题')
   })
 
   it.each([
@@ -188,9 +189,9 @@ describe('LLM prompt editing', () => {
     ] })
     await wrapper.get('button[aria-label="下移消息"]').trigger('click')
     expect(data.llmConfig!.messages!.map((message) => message.id)).toEqual(['u2', 'u1'])
-    expect(data.llmConfig!.userPrompt).toBe('第一条')
+    expect(editableLlmMessage(data.llmConfig!.messages!, 'user')?.content).toBe('第一条')
     await wrapper.findAll('input[role="switch"]')[1].setValue(false)
-    expect(data.llmConfig!.userPrompt).toBe('第二条')
+    expect(editableLlmMessage(data.llmConfig!.messages!, 'user')?.content).toBe('第二条')
   })
 
   it('disables node editing under the read-only inspector form', async () => {
@@ -224,7 +225,7 @@ describe('LLM prompt editing', () => {
       '基础规则',
       '查询{{prompt:refund_policy@v2}}状态',
     ])
-    expect(data.llmConfig!.userPrompt).toBe('查询{{prompt:refund_policy@v2}}状态')
+    expect(editableLlmMessage(data.llmConfig!.messages!, 'user')?.content).toBe('查询{{prompt:refund_policy@v2}}状态')
     expect(data.llmConfig!.contextVariables).toEqual(['input'])
 
     // Newly added message becomes current message target for prompt reference insertion
@@ -239,8 +240,7 @@ describe('LLM prompt editing', () => {
     makePromptFixtures()
     const { wrapper, data } = render({
       promptTemplateMode: 'simple',
-      systemPrompt: '请核对',
-      userPrompt: '处理 {{ params.question }}',
+      messages: defaultLlmMessages('请核对', '处理 {{ params.question }}'),
       contextVariables: ['params.question'],
     })
 
@@ -249,7 +249,7 @@ describe('LLM prompt editing', () => {
     ;(systemInput.element as HTMLTextAreaElement).setSelectionRange(1, 1)
     await pickPromptFromDialog(wrapper, 'version')
 
-    expect(data.llmConfig!.systemPrompt).toBe('请{{prompt:refund_policy@v2}}核对')
+    expect(editableLlmMessage(data.llmConfig!.messages!, 'system')?.content).toBe('请{{prompt:refund_policy@v2}}核对')
     expect(data.llmConfig!.messages!.find((m) => m.role === 'system')!.content)
       .toBe('请{{prompt:refund_policy@v2}}核对')
 
@@ -258,7 +258,7 @@ describe('LLM prompt editing', () => {
     ;(userInput.element as HTMLTextAreaElement).setSelectionRange(0, 0)
     await pickPromptFromDialog(wrapper, 'production')
 
-    expect(data.llmConfig!.userPrompt).toBe('{{prompt:refund_policy@production}}处理 {{ params.question }}')
+    expect(editableLlmMessage(data.llmConfig!.messages!, 'user')?.content).toBe('{{prompt:refund_policy@production}}处理 {{ params.question }}')
     expect(data.llmConfig!.messages!.find((m) => m.role === 'user')!.content)
       .toBe('{{prompt:refund_policy@production}}处理 {{ params.question }}')
     expect(data.llmConfig!.contextVariables).toEqual(['params.question'])
@@ -277,11 +277,10 @@ describe('LLM prompt editing', () => {
 
   it('preserves prompt references and existing variables across GraphSpec serialization round-trip', () => {
     const base = {
-      name: 'Refund Flow',
       keySlug: 'refund-flow',
       modelInstanceId: 'llm-1',
       systemPrompt: '',
-    } as AgentForm
+    } satisfies WorkflowCanvasSource
     const definition = canvasToDefinition(base, {
       version: 2,
       nodes: [
@@ -296,8 +295,6 @@ describe('LLM prompt editing', () => {
             llmConfig: {
               modelInstanceId: 'llm-1',
               promptTemplateMode: 'messages',
-              systemPrompt: '{{prompt:refund_policy@v2}}',
-              userPrompt: '{{prompt:refund_policy@production}} {{prompt:refund_policy}} {{ params.question }}',
               messages: [
                 { id: 'system', role: 'system', content: '{{prompt:refund_policy@v2}}', templateEngine: 'mustache', enabled: true },
                 { id: 'user', role: 'user', content: '{{prompt:refund_policy@production}} {{prompt:refund_policy}} {{ params.question }}', templateEngine: 'mustache', enabled: true },
@@ -311,9 +308,6 @@ describe('LLM prompt editing', () => {
     })
     const restored = definitionToCanvas(definition)
     const llmNode = restored.nodes.find((node) => node.id === 'llm-1')
-    expect(llmNode?.data.llmConfig?.systemPrompt).toBe('{{prompt:refund_policy@v2}}')
-    expect(llmNode?.data.llmConfig?.userPrompt)
-      .toBe('{{prompt:refund_policy@production}} {{prompt:refund_policy}} {{ params.question }}')
     expect(llmNode?.data.llmConfig?.messages?.map((m) => m.content)).toEqual([
       '{{prompt:refund_policy@v2}}',
       '{{prompt:refund_policy@production}} {{prompt:refund_policy}} {{ params.question }}',

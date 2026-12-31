@@ -4,7 +4,6 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -13,8 +12,7 @@ import java.time.LocalDateTime;
 
 /** Publishes aggregate-only canonical-to-Knowledge outbox health without identity or payload labels. */
 @Component
-@ConditionalOnProperty(prefix = "reachai.context.personal-memory", name = "outbox-enabled",
-        havingValue = "true", matchIfMissing = true)
+// Erasure deliveries remain active when new index projections are disabled.
 public class PersonalMemoryOutboxObservability {
 
     private static final Logger log = LoggerFactory.getLogger(PersonalMemoryOutboxObservability.class);

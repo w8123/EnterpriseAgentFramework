@@ -1,13 +1,9 @@
 package com.enterprise.ai.service.impl;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.document.job.DocumentImportPublicationGuard;
 import com.enterprise.ai.pipeline.document.job.DocumentIndexVectorManifest;
 import com.enterprise.ai.repository.DocumentImportJobRepository;
-import com.enterprise.ai.repository.DocumentIndexExecutionRepository;
-import org.mybatis.spring.SqlSessionTemplate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,11 +20,8 @@ class KnowledgePublicationMysqlIT {
             var jdbc = new JdbcTemplate(source);
             jdbc.update("INSERT INTO knowledge_base(id,name,code,vector_collection_name) VALUES (7,'lease target','kb','kb')");
             jdbc.update("INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,file_name,file_type,source_object_key,provider_type,status,stage,lease_owner,lease_until,vector_collection_name) VALUES ('job','file',7,'kb','a.pdf','pdf','source','DOCLING','INDEXING','INDEXING','current','2099-01-01 00:00:00','kb')");
-            var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
-            config.addMapper(DocumentImportJobRepository.class); config.addMapper(DocumentIndexExecutionRepository.class);
-            var observer = new LockReadObserver(); config.addInterceptor(observer);
-            var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(source); factory.setConfiguration(config);
-            var session = new SqlSessionTemplate(factory.getObject());
+            var observer = new LockReadObserver();
+            var session = KnowledgeIndexTestSupport.session(source, observer);
             var manager = new DataSourceTransactionManager(source);
             var store = KnowledgeIndexTestSupport.executions(session, manager);
             var context = new PipelineContext(); context.setImportJobId("job"); context.setImportLeaseOwner("current");
@@ -84,16 +77,7 @@ class KnowledgePublicationMysqlIT {
             var jdbc = new JdbcTemplate(source);
             jdbc.update("INSERT INTO knowledge_base(id,name,code,vector_collection_name) VALUES (7,'测试知识库','kb','kb')");
             jdbc.update("INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,file_name,file_type,source_object_key,provider_type,status,stage,lease_owner,lease_until,vector_collection_name) VALUES ('job','file',7,'kb','a.pdf','pdf','source','DOCLING','INDEXING','INDEXING','current','2099-01-01 00:00:00','kb')");
-            var configuration = new MybatisConfiguration();
-            configuration.setMapUnderscoreToCamelCase(true);
-            configuration.addMapper(DocumentImportJobRepository.class);
-            configuration.addMapper(DocumentIndexExecutionRepository.class);
-            configuration.addMapper(com.enterprise.ai.repository.KnowledgeBaseRepository.class);
-            configuration.addMapper(com.enterprise.ai.repository.FileInfoRepository.class);
-            configuration.addMapper(com.enterprise.ai.repository.ChunkRepository.class);
-            var factory = new MybatisSqlSessionFactoryBean();
-            factory.setDataSource(source); factory.setConfiguration(configuration);
-            var session = new SqlSessionTemplate(factory.getObject());
+            var session = KnowledgeIndexTestSupport.session(source);
             var jobs = session.getMapper(DocumentImportJobRepository.class);
             var transactionManager = new DataSourceTransactionManager(source);
             var executions = KnowledgeIndexTestSupport.executions(session, transactionManager);

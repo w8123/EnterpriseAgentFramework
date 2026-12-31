@@ -152,6 +152,10 @@ export function aiCodingExecutionIsTerminal(
   )
 }
 
+export function preferredOnboardingTask(tasks: AiCodingTask[]) {
+  return tasks.find(task => !aiCodingExecutionIsTerminal(task.executionStatus)) ?? tasks[0] ?? null
+}
+
 export function aiCodingExecutionAcceptsClientAccess(
   status?: AiCodingExecutionStatus | string,
 ) {

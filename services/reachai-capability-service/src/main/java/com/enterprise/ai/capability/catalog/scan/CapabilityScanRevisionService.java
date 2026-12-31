@@ -30,12 +30,11 @@ public class CapabilityScanRevisionService {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             add(digest, project.getId(), project.getProjectCode(), project.getEnvironment(), project.getName(),
                     project.getProjectKind(), project.getBaseUrl(), project.getContextPath(),
-                    project.getSpecFile(), project.getOpenapiDocumentSha256(), project.getScanSettings(), project.getStatus(),
-                    project.getLastScannedAt(), project.getUpdateTime(), project.getAuthType(), project.getAuthApiKeyIn(),
-                    project.getAuthApiKeyName(), project.getAuthApiKeyValue());
+                    project.getSpecFile(), project.getOpenapiDocumentSha256(), project.getStatus(),
+                    project.getLastScannedAt(), project.getUpdateTime());
             for (var row : observations.selectList(Wrappers.<ScanProjectToolEntity>lambdaQuery()
                     .eq(ScanProjectToolEntity::getProjectId, project.getId()).orderByAsc(ScanProjectToolEntity::getId))) {
-                add(digest, row.getId(), row.getModuleId(), row.getName(), row.getTitle(), row.getDescription(),
+                add(digest, row.getId(), row.getName(), row.getTitle(), row.getDescription(),
                         row.getParametersJson(), row.getSource(), row.getSourceLocation(), row.getSourceQualifiedName(),
                         row.getAssetType(), row.getHttpMethod(), row.getBaseUrl(), row.getContextPath(), row.getEndpointPath(),
                         row.getRequestBodyType(), row.getResponseType(), row.getCapabilityMetadataJson(), row.getEnabled(),

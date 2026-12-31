@@ -4,46 +4,24 @@ import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import { controlRequest } from '@/api/request'
 import { getModelInstances } from '@/api/model'
-import { listAgents, getAgentConfigVersion, listWorkflows } from '@/api/workflow'
 import { getKnowledgeList } from '@/api/knowledge'
 import type { ModelInstance } from '@/types/model'
-import { featureLabels, instanceFeatures, normalizeListPayload } from '../modelCenterUi'
+import { modelReferenceNotice, referenceScope } from '../modelReferences'
+import { normalizeListPayload } from '../modelCenterUi'
+import { checks, featureLabels, featureDetail, instanceFeatures, modeNotice } from '@/utils/modelCapabilities'
 
 const props = defineProps<{ instance: ModelInstance }>()
 const loading = ref(false)
 const scanned = ref(false)
 const missing = ref<string[]>([])
-const references = ref<{ kind: string; name: string }[]>([])
+const references = ref<{ kind: string; name: string; id: string }[]>([])
+const notice = ref('')
 const capabilities = computed(() => {
-  const tests = props.instance.capabilityTests || {}
-  const flags = new Set(instanceFeatures(props.instance))
-  if (tests['vision-check']) flags.add('vision')
-  return [...flags].map((key) => {
-    const test =
-      tests[
-        ({ vision: 'vision-check', embedding: 'embed', reranker: 'rerank' } as Record<string, string>)[key] ||
-          key
-      ]
-    const status =
-      test === 'OK' ? '验证通过' : test === 'FAILED' ? '验证失败' : test === 'RUNNING' ? '测试中' : '已声明'
-    return { key, label: featureLabels[key] || key, status }
-  })
+  const item = props.instance
+  const keys = item.modelType === 'LLM' && item.capabilityMode !== 'DECISION' ? checks : instanceFeatures(item)
+  return keys.map(key => ({ key, label: featureLabels[key], status: featureDetail(item, key) }))
 })
-
-function usesModel(value: unknown, id: string): boolean {
-  if (!value || typeof value !== 'object') return false
-  return Object.entries(value).some(
-    ([key, entry]) =>
-      ([
-        'modelInstanceId',
-        'defaultModelInstanceId',
-        'embeddingModelInstanceId',
-        'rerankModelInstanceId',
-      ].includes(key) &&
-        entry === id) ||
-      usesModel(entry, id),
-  )
-}
+const limits: Record<string,string> = { contextWindow: '上下文窗口', maxInputTokens: '最大输入', maxOutputTokens: '最大输出' }
 
 async function scan() {
   if (loading.value) return
@@ -51,7 +29,8 @@ async function scan() {
   missing.value = []
   references.value = []
   const id = props.instance.id
-  const add = (kind: string, name: string) => references.value.push({ kind, name })
+  notice.value = ''
+  const add = (kind: string, name: string, id = name) => references.value.push({ kind, name, id })
   async function check(scope: string, run: () => Promise<void>) {
     try {
       await run()
@@ -60,53 +39,33 @@ async function scan() {
     }
   }
   await Promise.all([
-    check('项目授权', async () => {
-      const { data } = await controlRequest.get<{ projectCode: string; alias: string }[]>(
+    check('SDK 资源授权', async () => {
+      const { data } = await controlRequest.get<{ projectCode: string; alias: string; definitions: boolean; direct: boolean }[]>(
         '/api/platform/project-resource-grants/references/model/' + encodeURIComponent(id),
         { errorFeedback: 'local' },
       )
-      for (const row of data) add('项目别名', row.projectCode + ' / ' + row.alias)
+      for (const row of data) {
+        const usage = [row.definitions && '代码定义的 Agent / Workflow', row.direct && '业务代码直调'].filter(Boolean)
+        add('SDK 资源授权', row.projectCode + ' / ' + row.alias + ' · ' + (usage.join('、') || '用途未确认'))
+      }
     }),
-    check('备用模型', async () => {
-      const models = normalizeListPayload<ModelInstance>((await getModelInstances()).data)
+    check('模型与配置引用', async () => {
+      const { data } = await getModelInstances({ includeArchived: true, includeReferences: true })
+      const models = normalizeListPayload<ModelInstance>(data)
+      const refs = models.find((item) => item.id === id)?.references
+      notice.value = modelReferenceNotice(refs)
+      for (const item of refs?.agents ?? []) add('Agent', item.name, item.id)
+      for (const item of refs?.workflows ?? []) add('工作流', item.name, item.id)
       for (const item of models) {
         const fallbacks = item.defaultOptions?.fallbackInstanceIds
-        if (Array.isArray(fallbacks) && fallbacks.includes(id)) add('备用模型', item.name)
+        if (item.status !== 'ARCHIVED' && Array.isArray(fallbacks) && fallbacks.includes(id))
+          add('备用模型', item.name, item.id)
       }
     }),
     check('知识库', async () => {
       for (const item of (await getKnowledgeList()).data) {
         if (item.embeddingModelInstanceId === id || item.rerankModelInstanceId === id)
-          add('知识库', item.name)
-      }
-    }),
-    check('工作流', async () => {
-      for (const wf of (await listWorkflows()).data) {
-        if (
-          wf.defaultModelInstanceId === id ||
-          usesModel(JSON.parse(wf.graphSpecJson || '{}'), id) ||
-          usesModel(JSON.parse(wf.defaultResourceConfigJson || '{}'), id)
-        )
-          add('工作流', wf.name)
-      }
-    }),
-    check('Agent', async () => {
-      if (props.instance.modelType !== 'LLM') return
-      const agents = (await listAgents()).data
-      for (let i = 0; i < agents.length; i += 4) {
-        await Promise.all(
-          agents.slice(i, i + 4).map(async (agent) => {
-            const versions = new Set([agent.activeConfigVersionId, agent.displayConfigVersionId])
-            for (const version of versions) {
-              if (!version) continue
-              const config = (await getAgentConfigVersion(agent.id, version)).data
-              if (config.modelInstanceId === id) {
-                add('Agent', agent.name)
-                break
-              }
-            }
-          }),
-        )
+          add('知识库', item.name, String(item.id))
       }
     }),
   ])
@@ -122,13 +81,17 @@ async function scan() {
     density="comfortable"
   >
     <div class="impact">
+      <p v-if="modeNotice(instance)">{{ modeNotice(instance) }}</p>
+      <div v-for="(count,key) in instance.capabilityLimits" :key="key" class="line">
+        <span>{{ limits[key] }}</span><strong>{{ count.toLocaleString() }} Token</strong>
+      </div>
       <div v-for="item in capabilities" :key="item.key" class="line">
         <span>{{ item.label }}</span
         ><strong>{{ item.status }}</strong>
       </div>
       <div class="impact-actions">
         <LiquidGlassButton
-          v-if="instance.status === 'ACTIVE'"
+          v-if="instance.status === 'ACTIVE' && instance.capabilityMode !== 'DECISION'"
           @click="$router.push({ name: 'ModelPlayground', query: { instance: instance.id, mode: 'probe' } })"
           >去调试</LiquidGlassButton
         >
@@ -137,14 +100,14 @@ async function scan() {
         }}</LiquidGlassButton>
       </div>
       <p>
-        按当前权限检查项目别名、备用模型、知识库、工作流工作副本和 Agent
-        当前配置。历史发布版本仍可能引用此模型。
+        {{ referenceScope }} 同时检查 SDK 资源授权、备用模型和知识库。其他历史版本仍可能引用此模型。
       </p>
-      <div v-for="item in references" :key="item.kind + item.name" class="line">
+      <div v-for="item in references" :key="item.kind + item.id" class="line">
         <span>{{ item.kind }}</span
         ><strong>{{ item.name }}</strong>
       </div>
-      <p v-if="scanned && !loading && !references.length">已检查的范围内未找到引用。</p>
+      <p v-if="scanned && !loading && !references.length && !missing.length && !notice">已检查的范围内未找到引用。</p>
+      <p v-if="notice">{{ notice }}</p>
       <p v-if="missing.length">未能核对{{ missing.join('、') }}，请检查权限或服务状态。</p>
     </div>
   </WorkbenchPanel>

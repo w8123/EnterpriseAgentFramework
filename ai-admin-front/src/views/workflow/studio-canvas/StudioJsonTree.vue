@@ -189,9 +189,7 @@ const rawCopyText = computed(() => {
 
 async function copyToClipboard(text: string, label: string) {
   try {
-    if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-    }
+    await navigator.clipboard.writeText(text)
     ElMessage.success(`已复制${label}`)
   } catch {
     ElMessage.warning(`无法复制${label}`)

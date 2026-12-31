@@ -48,7 +48,7 @@ class McpToolExecutionInternalControllerTest {
         service = mock(RuntimeMcpToolExecutionService.class);
         McpToolExecutionInternalController controller = new McpToolExecutionInternalController(service);
         InternalServiceAuthProperties properties = new InternalServiceAuthProperties(
-                SECRET, 300, 600, 1000, 1_048_576);
+                SECRET, "", 300, 600, 1000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
         InternalServiceAuthFilter filter = new InternalServiceAuthFilter(
                 new InternalServiceAuthVerifier(properties, new InMemoryInternalAuthNonceStore()), properties);
         mockMvc = MockMvcBuilders.standaloneSetup(controller).addFilters(filter).build();
@@ -189,6 +189,11 @@ class McpToolExecutionInternalControllerTest {
     void employeeRolesAreBoundByTheSignedBodyAndMustBeAStringList() throws Exception {
         var request = employeeRequest("1");
         request.put("metadata", Map.of("tenantId", "tenant-a", "externalUserId", "1", "connectionId", 5,
+                "projectCode", "yudao-erp"));
+        byte[] missingRoles = body(request);
+        mockMvc.perform(signed(missingRoles, missingRoles, InternalServiceAuthHeaders.IDENTITY_SOURCE_MCP_EMPLOYEE, "1"))
+                .andExpect(status().isUnauthorized());
+        request.put("metadata", Map.of("tenantId", "tenant-a", "externalUserId", "1", "connectionId", 5,
                 "projectCode", "yudao-erp", "employeeRoles", java.util.List.of("sales")));
         byte[] signed = body(request);
         request.put("metadata", Map.of("tenantId", "tenant-a", "externalUserId", "1", "connectionId", 5,
@@ -222,13 +227,14 @@ class McpToolExecutionInternalControllerTest {
         Map<String, Object> request = request("erp.stock.page");
         request.put("metadata", Map.of(
                 "tenantId", "tenant-a", "externalUserId", externalUserId, "connectionId", 5,
-                "aiToolKind", "CLAUDE_CODE", "projectCode", "yudao-erp"));
+                "aiToolKind", "CLAUDE_CODE", "projectCode", "yudao-erp", "employeeRoles", java.util.List.of()));
         return request;
     }
 
     private Map<String, Object> request(String sourceRef) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("sourceKind", "CAPABILITY");
+        request.put("capabilityContractHash", "a".repeat(64));
         request.put("sourceRef", sourceRef);
         request.put("toolName", "lookup");
         request.put("arguments", Map.of("id", 42));

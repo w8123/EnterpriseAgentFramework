@@ -56,11 +56,6 @@
             </div>
             <el-icon class="menu-icon"><component :is="entry.icon" /></el-icon>
             <span class="menu-label">{{ entry.label }}</span>
-            <span
-              v-if="entry.index === AI_APPROVALS_PATH && sidebarCount > 0"
-              class="menu-badge"
-              :aria-label="`${sidebarCount} 条待审批`"
-            >{{ sidebarCount > 99 ? '99+' : sidebarCount }}</span>
           </el-menu-item>
 
           <el-sub-menu
@@ -109,9 +104,11 @@
           </el-sub-menu>
         </template>
       </el-menu>
+      <SystemShortcuts v-if="currentWorkspace.key === 'my' && !collapsed" />
     </el-scrollbar>
 
     <footer ref="sidebarFooterRef" class="sidebar-footer">
+      <WorkBell :collapsed="collapsed" />
       <el-popover
         :visible="Boolean(activeFooterPanel)"
         :virtual-ref="sidebarFooterRef"
@@ -162,12 +159,13 @@
                 </div>
               </section>
               <button
+                v-if="(platformSessionUser?.permissions?.length ?? 0) > 0"
                 class="profile-link"
                 type="button"
                 @click="openMyAiConnections"
               >
                 <el-icon><Monitor /></el-icon>
-                <span>AI 工具接入</span>
+                <span>平台 AI 接入</span>
               </button>
               <button
                 class="profile-link"
@@ -220,7 +218,7 @@
               </section>
 
               <section class="appearance-section appearance-preferences" aria-label="显示设置">
-                <div v-if="darkThemeEntryReady" class="appearance-field">
+                <div class="appearance-field">
                   <h3>明暗模式</h3>
                   <div class="appearance-segment" role="radiogroup" aria-label="明暗模式">
                     <button
@@ -323,7 +321,7 @@
         :title="collapsed ? `个人中心 · ${profileName}` : undefined"
         aria-haspopup="dialog"
         :aria-expanded="Boolean(activeFooterPanel)"
-        @click="toggleFooterPanel('profile')"
+        @click="toggleFooterPanel()"
       >
         <el-icon aria-hidden="true"><User /></el-icon>
         <span v-if="!collapsed" class="footer-entry-text">
@@ -377,20 +375,19 @@ import {
   User,
 } from '@element-plus/icons-vue'
 import { platformSessionUser } from '@/auth/platformSession'
-import { DARK_THEME_ENTRY_READY, useTheme } from '@/composables/useTheme'
+import { useTheme } from '@/composables/useTheme'
 import { supportsLiquidGlassRefraction } from '@/composables/liquidGlass'
 import LiquidGlassLayer from './LiquidGlassLayer.vue'
 import { LiquidGlassButton } from './liquid-glass'
 import { resolveActiveMenu, resolveOpenGroups } from './sidebarMenu'
 import RoleSwitchDialog from './RoleSwitchDialog.vue'
-import { AI_APPROVALS_PATH } from './sidebarWorkspaces'
+import WorkBell from '@/components/personal-work/WorkBell.vue'
+import SystemShortcuts from '@/components/personal-work/SystemShortcuts.vue'
 import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
-import { useWorkflowApprovalCount } from '@/composables/useWorkflowApprovalCount'
 import { useSidebarKeyboardNavigation } from './useSidebarKeyboardNavigation'
 import { useSidebarMenuGroups } from './useSidebarMenuGroups'
 import { useSidebarFooterPopover } from './useSidebarFooterPopover'
 
-const { sidebarCount } = useWorkflowApprovalCount()
 
 const props = withDefaults(defineProps<{
   collapsed?: boolean
@@ -421,7 +418,6 @@ const {
 } = useTheme()
 // 正向开关复用现有材质偏好，让全站表面与首屏外观保持一致。
 const glassTextureEnabled = computed(() => !reduceTransparency.value)
-const darkThemeEntryReady = DARK_THEME_ENTRY_READY
 const themeModeIcons = { light: Sunny, dark: Moon, system: Monitor }
 const refractionSupported = supportsLiquidGlassRefraction()
 const collapsed = computed(() => props.collapsed)
@@ -474,19 +470,6 @@ function toggleSidebarCollapse() {
 </script>
 
 <style scoped lang="scss">
-.menu-badge {
-  min-width: 18px;
-  height: 18px;
-  margin-left: auto;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--color-danger, #f56c6c);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 18px;
-  text-align: center;
-}
 
 /*
  * Glass Workbench v2 玻璃侧栏（对齐 Figma：浮动玻璃卡 + 分组标题 + 精致激活态）。
@@ -496,19 +479,15 @@ function toggleSidebarCollapse() {
 .app-sidebar {
   --sb-radius: var(--radius-lg);
   --sb-title: var(--text-primary);
-  --sb-subtitle: var(--text-muted);
   --sb-caption: var(--text-muted);
   --sb-text: var(--text-secondary);
   --sb-child: var(--text-muted);
   --sb-icon: var(--text-muted);
   --sb-divider: var(--border-divider);
   --sb-hover-bg: rgb(var(--brand-primary-rgb) / 0.08);
-  --sb-parent-active-bg: rgb(var(--brand-primary-rgb) / 0.1);
   --sb-parent-active-text: var(--brand-on-surface);
-  --sb-child-active-bg: rgb(var(--brand-primary-rgb) / 0.12);
   --sb-child-active-text: var(--brand-on-surface);
   --sb-active-icon: var(--brand-on-surface);
-  --sb-rail: var(--brand-primary);
 
   height: 100%;
   display: flex;

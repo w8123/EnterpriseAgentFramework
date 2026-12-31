@@ -303,20 +303,6 @@ const busyId = ref<number | null>(null)
 const openingPortal = ref(false)
 const portalUrl = ref('')
 
-class EmbedApiError extends Error {
-  status: number
-
-  constructor(message: string, status: number) {
-    super(message)
-    this.status = status
-  }
-}
-
-function isNotFoundError(err: unknown): boolean {
-  const candidate = err as { status?: unknown; code?: unknown; response?: { status?: unknown } } | null | undefined
-  return Number(candidate?.status) === 404 || Number(candidate?.code) === 404 || Number(candidate?.response?.status) === 404
-}
-
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await props.getToken()
   const response = await fetch(`${props.apiBase}/ai-tool-connections${path}`, {
@@ -327,9 +313,8 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     },
   })
   const payload = await response.json().catch(() => ({}))
-  const status = response.status || (typeof payload.code === 'number' ? payload.code : 0)
-  if (!response.ok || (payload.code && payload.code !== 200 && payload.code !== 0)) {
-    throw new EmbedApiError(payload.message || t.value.failed, status)
+  if (!response.ok || payload?.code !== 200) {
+    throw new Error(payload?.message || t.value.failed)
   }
   return payload.data as T
 }
@@ -346,12 +331,9 @@ async function guarded(action: () => Promise<void>) {
 async function loadOptionalList<T>(path: string, failures: string[]): Promise<T[]> {
   try {
     const result = await call<T[]>(path)
-    return Array.isArray(result) ? result : []
+    if (!Array.isArray(result)) throw new Error(t.value.auxFailed)
+    return result
   } catch (failure) {
-    // Older ReachAI backends that do not expose /approvals or /skills return 404 and quietly degrade.
-    if (isNotFoundError(failure)) {
-      return []
-    }
     const detail = failure instanceof Error && failure.message ? failure.message : t.value.auxFailed
     failures.push(detail)
     return []
@@ -554,28 +536,30 @@ defineExpose({ reload })
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px 20px 14px;
+  padding: 13px 16px 11px;
   border-bottom: 1px solid var(--reachai-chat-border);
-  background: var(--reachai-chat-glass-card);
+  background: var(--reachai-chat-surface-muted);
 }
 .eaf-aitool__eyebrow {
   display: block;
-  margin-bottom: 3px;
+  margin-bottom: 2px;
   color: var(--reachai-chat-text-secondary);
   font-size: 11px;
   font-weight: 500;
 }
-.eaf-aitool__head h3 { margin: 0; color: inherit; font: 650 17px/1.4 var(--reachai-chat-font-family); }
+.eaf-aitool__head h3 { margin: 0; color: inherit; font: 650 15px/1.35 var(--reachai-chat-font-family); }
 .eaf-aitool__close {
-  flex: 0 0 30px;
-  width: 30px;
-  height: 30px;
+  display: grid;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
   padding: 0;
+  place-items: center;
   border: 1px solid var(--reachai-chat-border);
-  border-radius: 9px;
+  border-radius: 8px;
   color: var(--reachai-chat-text-secondary);
-  background: var(--reachai-chat-glass-control);
-  font-size: 22px;
+  background: var(--reachai-chat-surface);
+  font-size: 18px;
   line-height: 1;
 }
 .eaf-aitool__close:hover { color: var(--reachai-chat-primary); background: var(--reachai-chat-surface-muted); }

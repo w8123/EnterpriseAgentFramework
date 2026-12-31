@@ -41,6 +41,10 @@ import static org.mockito.Mockito.when;
 
 class RuntimeExternalWorkflowExecutionTest {
 
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final WorkflowPersistenceFixture persistence = new WorkflowPersistenceFixture();
+
+
     private RuntimeWorkflowDefinitionMapper workflowMapper;
     private RuntimeWorkflowVersionMapper versionMapper;
     private RuntimePublishedWorkflowSnapshotQuery snapshotQuery;
@@ -63,7 +67,10 @@ class RuntimeExternalWorkflowExecutionTest {
                 graphSpecExecutor,
                 interactionSessions,
                 interactionResume,
-                new ObjectMapper());
+                new ObjectMapper(),
+                persistence.executionStore(new ObjectMapper()),
+                new RuntimeWorkflowWebhookDispatcher(new ObjectMapper()),
+                new RuntimeWorkflowOtelTraceExporter(new ObjectMapper(), "", ""));
         controller = new RuntimeExternalWorkflowExecutionInternalController(service);
     }
 
@@ -78,7 +85,7 @@ class RuntimeExternalWorkflowExecutionTest {
                         Map.of("structuredOutput", Map.of("qty", 120))));
 
         var view = service.runExternal("wf_erp_1", new RuntimeProjectWorkflowExecutionService.ExternalRunRequest(
-                42L, "查库存", Map.of("sku", "SKU-1"), 10_000L, "idem-1", "biz-1", null, null, null));
+                42L, "查库存", Map.of("sku", "SKU-1"), 10_000L, "idem-1", "biz-1", null, null, null, null));
 
         assertEquals("COMPLETED", view.status());
         assertTrue(view.success());
@@ -129,7 +136,7 @@ class RuntimeExternalWorkflowExecutionTest {
                                 "latencyMs", 45)))));
 
         var view = service.runExternal("wf_erp_obs", new RuntimeProjectWorkflowExecutionService.ExternalRunRequest(
-                null, "查库存", Map.of(), null, null, "ORD-99", null, null, null));
+                null, "查库存", Map.of(), null, null, "ORD-99", null, null, null, null));
 
         assertEquals("COMPLETED", view.status());
         ArgumentCaptor<RuntimeRunSnapshots.PublishedWorkflow> publishedCaptor =
@@ -166,9 +173,9 @@ class RuntimeExternalWorkflowExecutionTest {
                 new RuntimeGraphSpecExecutionResult(true, "OK", "ok", "end", "END", List.of(), Map.of()));
 
         var viewA = service.runExternal("wf_global_a", new RuntimeProjectWorkflowExecutionService.ExternalRunRequest(
-                null, "hello A", Map.of(), null, "shared-idem-key", null, null, null, null));
+                null, "hello A", Map.of(), null, "shared-idem-key", null, null, null, null, null));
         var viewB = service.runExternal("wf_global_b", new RuntimeProjectWorkflowExecutionService.ExternalRunRequest(
-                null, "hello B", Map.of(), null, "shared-idem-key", null, null, null, null));
+                null, "hello B", Map.of(), null, "shared-idem-key", null, null, null, null, null));
 
         assertNull(viewA.projectCode());
         assertEquals("COMPLETED", viewA.status());
@@ -294,7 +301,7 @@ class RuntimeExternalWorkflowExecutionTest {
                 }
                 """;
         when(snapshotQuery.resolve("wf_meta_1", 55L)).thenReturn(new RuntimePublishedWorkflowSnapshot(
-                "wf_meta_1", 55L, graphWithInputs, "STANDARD", 10L, "erp-demo", null, null));
+                "wf_meta_1", 55L, graphWithInputs, "GENERAL", 10L, "erp-demo", null, null, null));
         stubExternalExecution(
                 new RuntimeGraphSpecExecutionResult(true, "OK", "审阅完成", "end", "ANSWER", List.of(), Map.of()));
 
@@ -321,7 +328,7 @@ class RuntimeExternalWorkflowExecutionTest {
         assertNotNull(paramsBody.get("inputSchema"));
 
         var execView = service.runExternal("wf_meta_1", new RuntimeProjectWorkflowExecutionService.ExternalRunRequest(
-                null, "开始", Map.of("contract", "https://example.com/a.pdf"), null, null, null, null, null, null));
+                null, "开始", Map.of("contract", "https://example.com/a.pdf"), null, null, null, null, null, null, null));
         var traceResp = controller.trace(authReq, "wf_meta_1", execView.executionId());
         assertEquals(HttpStatus.OK, traceResp.getStatusCode());
         @SuppressWarnings("unchecked")
@@ -351,10 +358,10 @@ class RuntimeExternalWorkflowExecutionTest {
                 wfId,
                 versionId,
                 "{\"schemaVersion\":2,\"nodes\":[],\"edges\":[]}",
-                "STANDARD",
+                "GENERAL",
                 projectId,
                 projectCode,
                 null,
-                null);
+                null, null);
     }
 }

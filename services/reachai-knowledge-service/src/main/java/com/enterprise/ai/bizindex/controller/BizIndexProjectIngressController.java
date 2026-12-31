@@ -1,71 +1,83 @@
 package com.enterprise.ai.bizindex.controller;
 
-import com.enterprise.ai.bizindex.domain.dto.BizBatchUpsertRequest;
-import com.enterprise.ai.bizindex.domain.dto.BizUpsertRequest;
-import com.enterprise.ai.bizindex.service.BizIndexDataService;
+import com.enterprise.ai.bizindex.domain.dto.*;
+import com.enterprise.ai.bizindex.service.*;
+import com.enterprise.ai.bizindex.service.BizIndexAccess.Project;
+import com.enterprise.ai.bizindex.template.BizSchema;
 import com.enterprise.ai.common.dto.ApiResult;
 import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.validation.Valid;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.*;
 
-/** Internal endpoint reached only after Capability has verified the project credential. */
+import java.util.List;
+
+/** Control authenticates the project credential and overwrites projectId before signing the internal body. */
 @RestController
 @RequestMapping("/internal/knowledge/project-ingress/projects/{projectCode}/biz-index/{indexCode}")
+@RequiredArgsConstructor
 public class BizIndexProjectIngressController {
-
-    private final BizIndexDataService dataService;
-
-    public BizIndexProjectIngressController(BizIndexDataService dataService) {
-        this.dataService = dataService;
-    }
+    private final BizIndexDataService data;
+    private final BizIndexService indexes;
+    private final BizIndexSearchService searches;
 
     @PostMapping("/upsert")
-    public ApiResult<Void> upsert(HttpServletRequest servletRequest,
-                                  @PathVariable String projectCode,
-                                  @PathVariable String indexCode,
-                                  @Valid @RequestBody BizUpsertRequest request) {
-        requireVerifiedProject(servletRequest, projectCode);
-        dataService.upsertForProject(projectCode, indexCode, request);
-        return ApiResult.ok();
-    }
-
-    @PostMapping("/batch")
-    public ApiResult<Void> batch(HttpServletRequest servletRequest,
-                                 @PathVariable String projectCode,
-                                 @PathVariable String indexCode,
-                                 @Valid @RequestBody BizBatchUpsertRequest request) {
-        requireVerifiedProject(servletRequest, projectCode);
-        dataService.batchUpsertForProject(projectCode, indexCode, request.getItems());
-        return ApiResult.ok();
+    public ApiResult<BizReceipts.Write> upsert(HttpServletRequest req, @PathVariable String projectCode,
+                                               @PathVariable String indexCode, @RequestBody byte[] body) {
+        return write(req, projectCode, indexCode, BizSchema.request(body, ObjectNode.class), false);
     }
 
     @PostMapping("/delete")
-    public ApiResult<Void> delete(HttpServletRequest servletRequest,
-                                  @PathVariable String projectCode,
-                                  @PathVariable String indexCode,
-                                  @Valid @RequestBody DeleteRequest request) {
-        requireVerifiedProject(servletRequest, projectCode);
-        dataService.deleteRecordForProject(projectCode, indexCode, request.bizId());
-        return ApiResult.ok();
+    public ApiResult<BizReceipts.Write> delete(HttpServletRequest req, @PathVariable String projectCode,
+                                               @PathVariable String indexCode, @RequestBody byte[] body) {
+        return write(req, projectCode, indexCode, BizSchema.request(body, ObjectNode.class), true);
     }
 
-    private static void requireVerifiedProject(HttpServletRequest request, String projectCode) {
-        Object verified = request == null ? null
-                : request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE);
-        if (!(verified instanceof String value) || !value.equals(projectCode)) {
-            throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.FORBIDDEN,
-                    "verified project identity does not match request path");
-        }
+    private ApiResult<BizReceipts.Write> write(HttpServletRequest req, String projectCode, String indexCode,
+                                                ObjectNode body, boolean delete) {
+        var id = body.remove("projectId");
+        if (id == null || !id.isIntegralNumber() || !id.canConvertToLong()) throw BizIndexAccess.denied();
+        return ApiResult.ok(data.write(project(req, projectCode, id.longValue()), indexCode, List.of(body), delete));
     }
 
-    public record DeleteRequest(
-            @jakarta.validation.constraints.NotBlank(message = "业务主键不能为空") String bizId
-    ) {
+    @PostMapping("/batch")
+    public ApiResult<BizReceipts.Write> batch(HttpServletRequest req, @PathVariable String projectCode,
+                                              @PathVariable String indexCode, @RequestBody byte[] bytes) {
+        var body = BizSchema.request(bytes, BizBatchUpsertRequest.class);
+        return ApiResult.ok(data.write(project(req, projectCode, body.projectId()), indexCode, body.items(), false));
     }
+
+    @PostMapping("/status")
+    public ApiResult<BizReceipts.Status> status(HttpServletRequest req, @PathVariable String projectCode,
+                                                @PathVariable String indexCode, @RequestBody byte[] bytes) {
+        var body = BizSchema.request(bytes, StatusRequest.class);
+        return ApiResult.ok(data.status(project(req, projectCode, body.projectId()), indexCode, body.bizIds()));
+    }
+
+    @PostMapping("/search")
+    public ApiResult<BizReceipts.Candidates> search(HttpServletRequest req, @PathVariable String projectCode,
+                                                    @PathVariable String indexCode, @RequestBody byte[] bytes) {
+        var body = BizSchema.request(bytes, BizSearchRequest.class);
+        return ApiResult.ok(searches.candidates(project(req, projectCode, body.getProjectId()), indexCode, body));
+    }
+
+    @PostMapping("/declare")
+    public ApiResult<BizReceipts.Declaration> declare(HttpServletRequest req, @PathVariable String projectCode,
+                                                      @PathVariable String indexCode, @RequestBody byte[] bytes) {
+        var body = BizSchema.request(bytes, DeclareRequest.class);
+        return ApiResult.ok(indexes.declare(body.consoleTenantId(), project(req, projectCode, body.projectId()),
+                indexCode, body.indexName(), body.sourceSystem(), body.fieldSchema(), body.textTemplate()));
+    }
+
+    private static Project project(HttpServletRequest request, String projectCode, Long id) {
+        if (id == null || !projectCode.equals(request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE))
+                || !(request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_CREDENTIAL_ATTRIBUTE) instanceof String actor)
+                || actor.isBlank()) throw BizIndexAccess.denied();
+        return new Project(id, projectCode);
+    }
+
+    public record StatusRequest(Long projectId, List<String> bizIds) {}
+    public record DeclareRequest(Long projectId, String consoleTenantId, String indexName, String sourceSystem,
+                                 String fieldSchema, String textTemplate) {}
 }

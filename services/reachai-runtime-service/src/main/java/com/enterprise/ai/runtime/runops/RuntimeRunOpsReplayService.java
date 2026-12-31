@@ -18,17 +18,20 @@ public class RuntimeRunOpsReplayService {
     private final RuntimeRunOpsQueryService runOpsQueryService;
     private final RuntimeRunReplayExecutionPort agentExecutionService;
 
-    public ReplayResult replay(String traceId, ReplayRequest request) {
-        return replay(traceId, request, null);
-    }
-
     /** Identity comes only from the verified internal entry; source users never grant replay authority. */
     public ReplayResult replay(String traceId, ReplayRequest request, WorkflowExecutionIdentity identity) {
+        if (identity == null || identity.source() != WorkflowExecutionIdentity.Source.AGENT || identity.isPersonal()
+                || !identity.isUserTrusted() || !StringUtils.hasText(identity.tenantId())) {
+            throw new IllegalArgumentException("Replay requires a verified platform operator");
+        }
         String originalTraceId = requiredText(traceId, "traceId is required");
         RuntimeRunOpsDetailView detail = runOpsQueryService.detail(originalTraceId);
         RuntimeRunOpsSummaryView source = detail == null ? null : detail.summary();
         if (source == null) {
             throw new IllegalArgumentException("RunOps trace detail is empty: " + originalTraceId);
+        }
+        if ("PERSONAL_APP".equals(source.entryType()) || "HOSTED_APP".equals(source.entryType())) {
+            throw new IllegalArgumentException("个人应用需要由当前员工重新发起，不能从运行记录重放");
         }
         if (!StringUtils.hasText(source.agentId())) {
             throw new IllegalArgumentException("Replay requires an Agent root run: " + originalTraceId);
@@ -48,10 +51,8 @@ public class RuntimeRunOpsReplayService {
                     "Replay input is not persisted; provide messageOverride to replay this run");
         }
         String sessionId = firstText(request == null ? null : request.sessionId(), replaySessionId());
-        String userId = identity == null
-                ? firstText(request == null ? null : request.userId(), source.userId(), "runops-replay")
-                : identity.userId();
-        String tenantId = identity == null ? source.tenantId() : identity.tenantId();
+        String userId = identity.userId();
+        String tenantId = identity.tenantId();
 
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("replay", true);
@@ -75,13 +76,12 @@ public class RuntimeRunOpsReplayService {
             executionRequest.put("roles", List.copyOf(request.roles()));
         }
 
-        Map<String, Object> execution = identity == null
-                ? agentExecutionService.executePublishedAgent(source.agentId(), source.agentConfigVersionId(), executionRequest)
-                : agentExecutionService.executePublishedAgent(source.agentId(), source.agentConfigVersionId(), executionRequest, identity);
+        Map<String, Object> execution = agentExecutionService.executePublishedAgent(
+                source.agentId(), source.agentConfigVersionId(), executionRequest, identity);
         Map<String, Object> resultMetadata = mapValue(execution == null ? null : execution.get("metadata"));
         return new ReplayResult(
                 originalTraceId,
-                firstText(text(resultMetadata.get("traceId")), text(resultMetadata.get("replayTraceId"))),
+                text(resultMetadata.get("traceId")),
                 sessionId,
                 userId,
                 source.agentId(),
@@ -135,7 +135,6 @@ public class RuntimeRunOpsReplayService {
 
     public record ReplayRequest(String messageOverride,
                                 String sessionId,
-                                String userId,
                                 List<String> roles) {
     }
 

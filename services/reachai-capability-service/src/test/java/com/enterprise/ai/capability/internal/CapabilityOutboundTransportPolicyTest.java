@@ -15,7 +15,6 @@ class CapabilityOutboundTransportPolicyTest {
         CapabilityOutboundTransportPolicy policy = new CapabilityOutboundTransportPolicy(
                 "DIRECT_TLS",
                 "https://runtime.internal",
-                "https://model.internal",
                 production);
 
         assertDoesNotThrow(() -> policy.requireAllowed(
@@ -27,7 +26,7 @@ class CapabilityOutboundTransportPolicyTest {
     @Test
     void rejectsMetadataAndPlatformPortsWhileAllowingRegisteredBusinessNetworks() {
         var policy = new CapabilityOutboundTransportPolicy("DEVELOPMENT_PLAINTEXT",
-                "http://runtime:18604", "http://model:18601", new MockEnvironment());
+                "http://runtime:18604", new MockEnvironment());
         assertDoesNotThrow(() -> policy.requireAllowed("http://192.168.1.20:8080/sdk"));
         assertThrows(IllegalStateException.class, () -> policy.requireAllowed("http://metadata.google.internal/"));
         assertThrows(IllegalStateException.class, () -> policy.requireAllowed("http://127.0.0.1:18604/service"));
@@ -43,7 +42,6 @@ class CapabilityOutboundTransportPolicyTest {
         assertThrows(IllegalStateException.class, () -> new CapabilityOutboundTransportPolicy(
                 "",
                 "http://runtime:18604",
-                "http://model:18601",
                 production));
     }
 }

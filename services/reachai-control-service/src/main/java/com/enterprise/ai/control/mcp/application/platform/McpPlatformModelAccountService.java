@@ -224,9 +224,8 @@ public class McpPlatformModelAccountService {
 
     private boolean confirmed(ResponseEntity<?> response, Operation operation, String accountId, Map<String, Object> after) {
         if (response == null || !response.getStatusCode().is2xxSuccessful()) return false;
-        if (operation == Operation.DELETE) return true;
         JsonNode result = json.valueToTree(response.getBody());
-        if (result == null) return false;
+        if (operation != Operation.DELETE && (result == null || !result.isObject())) return false;
         return switch (operation) {
             case CREATE -> result.path("id").isTextual() && String.valueOf(after.get("name")).trim().equals(result.path("name").asText());
             case UPDATE -> accountId.equals(result.path("id").asText());

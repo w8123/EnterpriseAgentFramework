@@ -9,7 +9,10 @@
  * Real Control Skill zip path + SHA consistency is covered by
  * ControlAiAssistSkillControllerTest (Maven).
  */
+import { deepStrictEqual } from 'node:assert'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { runInNewContext } from 'node:vm'
 import {
   mkdtemp,
   mkdir,
@@ -22,6 +25,7 @@ import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { generateEmbedChatTypes } from './generate-embed-chat-dts.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = resolve(root, '..')
@@ -85,9 +89,17 @@ const requiredFields = [
   'fallbackPolicy',
 ]
 for (const field of requiredFields) {
-  if (!artifactManifest[field]) {
+  if (typeof artifactManifest[field] !== 'string' || !artifactManifest[field].trim()) {
     throw new Error(`manifest-artifact.json missing ${field}`)
   }
+}
+
+if (Object.hasOwn(artifactManifest, 'installCommand')) {
+  throw new Error('manifest-artifact.json must use installCommandTemplate alone')
+}
+const expectedTemplate = `node "{skillExtractDir}/${artifactManifest.installScriptWithinSkill}" --business-frontend-dir "."`
+if (artifactManifest.installCommandTemplate !== expectedTemplate) {
+  throw new Error('installCommandTemplate must invoke the Skill-bundled installer at the package root')
 }
 
 const expectedSha = String(artifactManifest.integritySha256).trim()
@@ -160,11 +172,6 @@ print('ok')
     throw new Error(`Unexpected installWorkingDirectory: ${artifactManifest.installWorkingDirectory}`)
   }
 
-  const installTemplate = artifactManifest.installCommandTemplate || artifactManifest.installCommand || ''
-  if (!installTemplate.includes('{skillExtractDir}')
-      || !installTemplate.includes(artifactManifest.installScriptWithinSkill)) {
-    throw new Error('installCommandTemplate must invoke the Skill-bundled installer')
-  }
   const normalizedInstallTarget = resolve(
     businessFrontendDir,
     artifactManifest.vendoredArtifactPath,
@@ -241,17 +248,27 @@ print('ok')
   await writeFile(
     resolve(businessFrontendDir, 'smoke-import.ts'),
     `import {
+  EAF_CHAT_THEME_PRESETS,
+  EAF_PAGE_NAVIGATE_ACTION,
   buildEafChatSessionPayload,
   createEafChat,
   createEafPageBridge,
   resolveEafChatEmbedApiRoot,
   resolveEafChatPlatformBase,
   type EafChatOptions,
+  type EafChatThemePreset,
   type EafPageBridge,
   type EafPageDescriptor,
   type EafChatTokenProviderContext,
+  type PageActionStatus,
 } from '@reachai/embed-chat'
 import '@reachai/embed-chat/style.css'
+
+const navigationAction: '__reachai.navigate' = EAF_PAGE_NAVIGATE_ACTION
+const preset: EafChatThemePreset = 'tech-purple'
+const primary: string = EAF_CHAT_THEME_PRESETS[preset].primary
+const status: PageActionStatus = 'USER_CANCELLED'
+void [navigationAction, primary, status]
 
 const bridge: EafPageBridge = createEafPageBridge({
   pageInstanceId: 'page-1',
@@ -485,6 +502,10 @@ bridge.destroy()
 
   // Acceptance object: installed tarball index.d.ts (not repo src/sdk).
   const installedDts = await readFile(resolve(pkgRoot, 'index.d.ts'), 'utf8')
+  const expected = generateEmbedChatTypes()
+  if (installedDts.replace(/\r\n/g, '\n') !== expected.body) {
+    throw new Error('Installed index.d.ts differs from the public SDK entry. Rebuild the embed-chat package.')
+  }
   for (const token of [
     'readonly pageInstanceId',
     'registerAction(',
@@ -526,6 +547,18 @@ bridge.destroy()
   if (tscResult.stdout) console.log(tscResult.stdout.trim())
 
   const mod = await import(pathToFileURL(resolve(pkgRoot, 'index.mjs')).href)
+  const commonjs = createRequire(import.meta.url)(resolve(pkgRoot, 'index.cjs'))
+  const browser = {}
+  runInNewContext(await readFile(resolve(pkgRoot, 'reachai-chat-embed.umd.js'), 'utf8'), browser, {
+    filename: 'reachai-chat-embed.umd.js',
+    timeout: 5000,
+  })
+  for (const [format, api] of Object.entries({ ESM: mod, CJS: commonjs, UMD: browser.ReachAI })) {
+    deepStrictEqual(Object.keys(api ?? {}).sort(), expected.values, `${format} public exports differ from index.d.ts`)
+    if (api.EAF_PAGE_NAVIGATE_ACTION !== '__reachai.navigate') {
+      throw new Error(`${format} EAF_PAGE_NAVIGATE_ACTION does not match the page navigation protocol`)
+    }
+  }
   if (typeof mod.createEafChat !== 'function') {
     throw new Error('createEafChat export missing after install')
   }

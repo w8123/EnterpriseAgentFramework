@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Filter, Search } from '@element-plus/icons-vue'
+import { formatToolKind } from '@/components/personal-work/mcpApproval'
 import AppDialog from '@/components/common/AppDialog.vue'
 import MetricStrip from '@/components/common/MetricStrip.vue'
 import {
@@ -35,9 +36,9 @@ const total = ref(0)
 const publications = ref<McpPublication[]>([])
 const clients = ref<McpClientView[]>([])
 const route = useRoute()
+const router = useRouter()
 const routeConnectionId = Number(route?.query?.connectionId)
 const query = reactive({
-  direction: '',
   publicationId: undefined as number | undefined,
   clientId: undefined as number | undefined,
   connectionId: (Number.isFinite(routeConnectionId) && routeConnectionId > 0 ? routeConnectionId : undefined) as number | undefined,
@@ -100,7 +101,7 @@ const metricItems = computed<MetricStripItem[]>(() => [
 ])
 
 const hasAdvancedFilters = computed(() => Boolean(
-  query.direction || query.clientId || query.method || query.errorCategory,
+  query.clientId || query.method || query.errorCategory,
 ))
 const hasRecordFilters = computed(() => Boolean(
   hasAdvancedFilters.value || query.publicationId || query.connectionId || query.toolName || query.success,
@@ -121,12 +122,6 @@ function formatJson(value?: string | null): string {
   }
 }
 
-function directionLabel(direction?: string | null) {
-  return direction === 'INBOUND' ? '入向' : '出向'
-}
-
-const aiToolLabels: Record<string, string> = { WORKBUDDY: 'WorkBuddy', CLAUDE_CODE: 'Claude Code', CODEX: 'Codex', OTHER: '其他 AI 工具' }
-
 function callerTitle(row: McpCallLogEntry) {
   if (row.connectionId != null) return row.clientName || `员工 ${row.externalUserId ?? ''}`.trim()
   return row.clientName || (row.clientId != null ? `Client #${row.clientId}` : '未绑定凭证')
@@ -134,8 +129,13 @@ function callerTitle(row: McpCallLogEntry) {
 
 function callerDetail(row: McpCallLogEntry) {
   if (row.connectionId == null) return row.projectCode || ''
-  const tool = row.toolClientName ? (aiToolLabels[row.toolClientName] ?? row.toolClientName) : 'AI 工具'
+  const tool = row.toolClientName?.trim() ? formatToolKind(row.toolClientName) : 'AI 工具'
   return [`员工 · ${tool}`, row.projectCode].filter(Boolean).join(' · ')
+}
+
+function openRun(targetId: string) {
+  detailOpen.value = false
+  router.push(`/runops/${encodeURIComponent(targetId)}`)
 }
 
 function clearConnectionFilter() {
@@ -185,7 +185,6 @@ async function reload() {
   loadError.value = ''
   try {
     const { data } = await listMcpCallLogs({
-      direction: query.direction || undefined,
       publicationId: query.publicationId,
       clientId: query.clientId,
       connectionId: query.connectionId,
@@ -220,7 +219,6 @@ function changePage(page: number, size: number) {
 }
 
 function resetFilters() {
-  query.direction = ''
   query.publicationId = undefined
   query.clientId = undefined
   query.connectionId = undefined
@@ -501,7 +499,7 @@ onMounted(() => {
         <template v-if="detailEntry">
           <el-descriptions :column="2" border size="small">
             <el-descriptions-item label="时间">{{ formatDateTime(detailEntry.createdAt) }}</el-descriptions-item>
-            <el-descriptions-item label="方向">{{ directionLabel(detailEntry.direction) }}</el-descriptions-item>
+            <el-descriptions-item label="业务系统">{{ detailEntry.projectCode || '-' }}</el-descriptions-item>
             <el-descriptions-item label="发布单元">#{{ detailEntry.publicationId ?? '-' }}</el-descriptions-item>
             <el-descriptions-item label="凭证">{{ detailEntry.clientName || `#${detailEntry.clientId ?? '-'}` }}</el-descriptions-item>
             <el-descriptions-item label="方法">{{ detailEntry.method || '-' }}</el-descriptions-item>
@@ -512,8 +510,14 @@ onMounted(() => {
             <el-descriptions-item label="延迟">{{ detailEntry.latencyMs == null ? '-' : `${detailEntry.latencyMs} ms` }}</el-descriptions-item>
             <el-descriptions-item label="错误分层">{{ detailEntry.errorCategory || '-' }}</el-descriptions-item>
             <el-descriptions-item label="来源 IP">{{ detailEntry.remoteIp || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="TraceId">{{ detailEntry.traceId || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="RunId">{{ detailEntry.runId || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="TraceId">
+              <el-button v-if="detailEntry.traceId" link type="primary" @click="openRun(detailEntry.traceId)">{{ detailEntry.traceId }}</el-button>
+              <template v-else>-</template>
+            </el-descriptions-item>
+            <el-descriptions-item label="RunId">
+              <el-button v-if="detailEntry.runId" link type="primary" @click="openRun(detailEntry.traceId || detailEntry.runId)">{{ detailEntry.runId }}</el-button>
+              <template v-else>-</template>
+            </el-descriptions-item>
           </el-descriptions>
 
           <LiquidGlassNotice
@@ -623,11 +627,8 @@ onMounted(() => {
 
 .stacked-cell span,
 .result-cell small { font-size: 11px; }
-.call-target-cell strong,
-.evidence-cell strong { font-family: Consolas, 'JetBrains Mono', monospace; }
-.evidence-cell strong { color: var(--text-secondary); font-size: 11px; }
+.call-target-cell strong { font-family: Consolas, 'JetBrains Mono', monospace; }
 
-.direction-pill,
 .result-pill {
   display: inline-flex;
   align-items: center;
@@ -637,7 +638,6 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.direction-pill i,
 .result-pill i {
   width: 7px;
   height: 7px;
@@ -646,13 +646,9 @@ onMounted(() => {
   background: currentColor;
 }
 
-.direction-pill.is-outbound { color: var(--brand-active); }
-.direction-pill.is-inbound { color: var(--status-info); }
 .result-pill.is-success { color: var(--status-success); }
-.result-pill.is-failed,
-.error-category { color: var(--status-danger); }
+.result-pill.is-failed { color: var(--status-danger); }
 .result-pill.is-unknown { color: var(--status-neutral); }
-.error-category { font-size: 12px; font-weight: 700; }
 
 .call-log-table :deep(.el-table__empty-block) { min-height: 152px; }
 .call-log-empty { margin-block: 20px; }

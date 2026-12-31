@@ -4,11 +4,18 @@ import com.enterprise.ai.control.a2a.application.port.A2aTaskManagementReader;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskManagementReader.EventRow;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskManagementReader.TaskRow;
 import com.enterprise.ai.control.a2a.application.outbound.A2aOutboundDelegationService;
+import com.enterprise.ai.control.a2a.application.port.A2aContentCipher;
+import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository;
+import com.enterprise.ai.control.a2a.domain.A2aDirection;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.Optional;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -118,11 +125,39 @@ class A2aTaskManagementServiceTest {
                 now, now, null, now.plusMinutes(2), now.plusDays(30), now);
     }
 
+    @Test
+    void deletedExpiredOrMissingPayloadNeverReachesTheCipher() {
+        var now = LocalDateTime.of(2026, 8, 24, 0, 0);
+        var cipher = mock(A2aContentCipher.class);
+        var tasks = mock(A2aTaskRepository.class);
+        var payloads = new A2aTaskPayloadService(service, tasks, cipher, new ObjectMapper(),
+                Clock.fixed(now.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+        when(reader.findByTaskId("task-1", "INBOUND")).thenReturn(List.of(task("task-1", "INBOUND", 1)));
+        var message = mock(A2aTaskRepository.MessageRecord.class);
+        when(message.taskRefId()).thenReturn(11L);
+        when(message.payloadCiphertext()).thenReturn("ciphertext");
+        when(message.retentionExpiresAt()).thenReturn(now);
+        when(tasks.findMessage(A2aDirection.INBOUND, 41L, "tenant-a", "msg")).thenReturn(Optional.of(message));
+        assertEquals("A2A_PAYLOAD_EXPIRED", assertThrows(A2aDomainException.class,
+                () -> payloads.message("task-1", "INBOUND", "msg")).code());
+        var artifact = mock(A2aTaskRepository.ArtifactRecord.class);
+        when(artifact.artifactId()).thenReturn("output");
+        when(tasks.findArtifacts(A2aDirection.INBOUND, 41L, "tenant-a", 11L)).thenReturn(List.of(artifact));
+        when(artifact.payloadCiphertext()).thenReturn(" ");
+        assertEquals("A2A_PAYLOAD_UNAVAILABLE", assertThrows(A2aDomainException.class,
+                () -> payloads.artifact("task-1", "INBOUND", "output")).code());
+        when(artifact.payloadCiphertext()).thenReturn("ciphertext");
+        when(artifact.contentDeletedAt()).thenReturn(now.minusMinutes(1));
+        assertEquals("A2A_PAYLOAD_EXPIRED", assertThrows(A2aDomainException.class,
+                () -> payloads.artifact("task-1", "INBOUND", "output")).code());
+        org.mockito.Mockito.verifyNoInteractions(cipher);
+    }
+
     private EventRow event(long sequence) {
         return new EventRow(
-                sequence, "event-" + sequence, "TASK_STATE_CHANGED",
-                sequence == 1 ? null : "TASK_STATE_SUBMITTED", "TASK_STATE_WORKING",
-                "SYSTEM", "a2a-hub", "TASK", "task-1", "state changed",
-                sequence, "trace-1", LocalDateTime.of(2026, 8, 24, 0, 0).plusSeconds(sequence));
+                sequence, "event-" + sequence, sequence == 1 ? "TASK_CREATED" : "EXECUTION_DISPATCH_STARTED",
+                sequence == 1 ? null : "TASK_STATE_SUBMITTED", sequence == 1 ? "TASK_STATE_SUBMITTED" : "TASK_STATE_WORKING",
+                sequence == 1 ? "PRINCIPAL" : "SYSTEM", sequence == 1 ? "principal-a" : null, "TASK", "task-1",
+                sequence == 1 ? "Task created" : "Runtime dispatch started", "trace-1", LocalDateTime.of(2026, 8, 24, 0, 0).plusSeconds(sequence));
     }
 }

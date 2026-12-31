@@ -3,11 +3,12 @@ package com.enterprise.ai.control.mcp.api.protocol;
 import com.enterprise.ai.control.mcp.api.protocol.McpProtocolRequestGuard.ProtocolMode;
 import com.enterprise.ai.control.mcp.application.employee.AiToolSetupInstructions;
 import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeAuditRequest;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeCallResult;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeSession;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.SystemSession;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeAuditRequest;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeCallResult;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeSession;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.SystemSession;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
+import com.enterprise.ai.control.identity.PlatformAiManagedCardService;
 import com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolService;
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService;
 import com.enterprise.ai.control.mcp.application.protocol.McpWorkflowBinding;
@@ -25,7 +26,9 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +47,8 @@ public class McpEndpointController {
     private final McpAuditPayloadSanitizer auditPayloadSanitizer;
     private final McpEmployeeProtocolService employeeService;
     private final McpPlatformProtocolService platformService;
+    private final McpApprovalApp approvalApp;
+    private final PlatformAiManagedCardService managedCards;
 
     public McpEndpointController(McpProtocolRequestGuard guard,
                                  McpProtocolApplicationService service,
@@ -51,7 +56,9 @@ public class McpEndpointController {
                                  ObjectMapper objectMapper,
                                  McpAuditPayloadSanitizer auditPayloadSanitizer,
                                  McpEmployeeProtocolService employeeService,
-                                 McpPlatformProtocolService platformService) {
+                                 McpPlatformProtocolService platformService,
+                                 McpApprovalApp approvalApp,
+                                 PlatformAiManagedCardService managedCards) {
         this.guard = guard;
         this.service = service;
         this.properties = properties;
@@ -59,6 +66,8 @@ public class McpEndpointController {
         this.auditPayloadSanitizer = auditPayloadSanitizer;
         this.employeeService = employeeService;
         this.platformService = platformService;
+        this.approvalApp = approvalApp;
+        this.managedCards = managedCards;
     }
 
     @GetMapping("/mcp/manifest")
@@ -68,12 +77,12 @@ public class McpEndpointController {
         body.put("name", properties.getServerName());
         body.put("supportedProtocolVersions", properties.supportedProtocolVersions());
         body.put("transport", Map.of("type", "streamable-http", "url", "/mcp"));
-        body.put("capabilities", capabilities());
+        body.put("capabilities", capabilities(false));
         return ResponseEntity.ok(body);
     }
 
     /** No resumable SSE stream is offered; POST remains the single endpoint. */
-    @GetMapping({"/mcp", "/mcp/jsonrpc", AiToolSetupInstructions.EMPLOYEE_ENDPOINT_PATH, "/mcp/platform"})
+    @GetMapping({"/mcp", AiToolSetupInstructions.EMPLOYEE_ENDPOINT_PATH, "/mcp/platform"})
     public ResponseEntity<Map<String, Object>> streamNotSupported() {
         if (!properties.isEnabled()) return ResponseEntity.notFound().build();
         return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
@@ -81,7 +90,7 @@ public class McpEndpointController {
                 .body(Map.of("code", "MCP_SSE_NOT_SUPPORTED"));
     }
 
-    @PostMapping({"/mcp", "/mcp/jsonrpc"})
+    @PostMapping("/mcp")
     public ResponseEntity<?> jsonRpc(HttpServletRequest httpRequest,
                                      @RequestBody(required = false) Map<String, Object> body) {
         return handle(httpRequest, body, token -> new ClientCaller(service.authenticate(token)),
@@ -113,7 +122,8 @@ public class McpEndpointController {
         String toolName = bodyToolName(body);
         try {
             guard.open(httpRequest);
-            McpProtocolRequestGuard.ValidatedRequest request = guard.validate(httpRequest, body);
+            McpProtocolRequestGuard.ValidatedRequest request = guard.validate(httpRequest, body,
+                    anonymous instanceof PlatformCaller && approvalApp.enabled());
             caller = authenticate.apply(guard.bearerToken(httpRequest));
             method = request.method();
             toolName = text(request.params().get("name"));
@@ -155,10 +165,17 @@ public class McpEndpointController {
 
     private DispatchResult dispatch(Caller caller,
                                     McpProtocolRequestGuard.ValidatedRequest request) {
+        boolean review = caller instanceof PlatformCaller && approvalApp.enabled();
         return switch (request.method()) {
-            case "initialize" -> ok(success(request.id(), initializeResult(caller.instructions())), request);
+            case "initialize" -> ok(success(request.id(), initializeResult(caller.instructions(), review)), request);
             case "notifications/initialized" -> DispatchResult.notificationResult();
-            case "server/discover" -> ok(success(request.id(), discoveryResult()), request);
+            case "server/discover" -> ok(success(request.id(), discoveryResult(review)), request);
+            case "resources/list", "resources/templates/list", "resources/read" -> {
+                if (!review) throw new McpDomainException("MCP_METHOD_NOT_FOUND", "method not found");
+                Map<String, Object> result = new LinkedHashMap<>(approvalApp.resourceResult(request.method(), request.params()));
+                addModernMeta(result, request.mode());
+                yield ok(success(request.id(), result), request);
+            }
             case "tools/list" -> {
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("tools", caller.visibleTools());
@@ -241,28 +258,30 @@ public class McpEndpointController {
                 result.traceId(), result.runId(), result.publishedName());
     }
 
-    private Map<String, Object> initializeResult(String instructions) {
+    private Map<String, Object> initializeResult(String instructions, boolean review) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("protocolVersion", properties.getLegacyProtocolVersion());
-        result.put("capabilities", capabilities());
+        result.put("capabilities", capabilities(review));
         result.put("serverInfo", serverInfo());
         if (instructions != null && !instructions.isBlank()) result.put("instructions", instructions);
         return result;
     }
 
-    private Map<String, Object> discoveryResult() {
+    private Map<String, Object> discoveryResult(boolean review) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("resultType", "complete");
         result.put("supportedVersions", List.of(properties.getModernProtocolVersion()));
-        result.put("capabilities", capabilities());
+        result.put("capabilities", capabilities(review));
         result.put("ttlMs", 300_000);
         result.put("cacheScope", "private");
         result.put("_meta", Map.of(SERVER_INFO_META, serverInfo()));
         return result;
     }
 
-    private Map<String, Object> capabilities() {
-        return Map.of("tools", Map.of("listChanged", false));
+    private Map<String, Object> capabilities(boolean review) {
+        var tools = Map.of("listChanged", false);
+        return review ? Map.of("tools", tools, "resources", Map.of("subscribe", false, "listChanged", false))
+                : Map.of("tools", tools);
     }
 
     private Map<String, Object> serverInfo() {
@@ -412,19 +431,46 @@ public class McpEndpointController {
 
         @Override
         public List<Map<String, Object>> visibleTools() {
-            return platformService.protocolTools(identity);
+            var gateways = platformService.protocolTools(identity);
+            if (!approvalApp.enabled()) return gateways;
+            var tools = new ArrayList<>(gateways);
+            tools.add(approvalApp.descriptor());
+            tools.add(approvalApp.managedDescriptor());
+            return tools;
         }
 
         @Override
         public String instructions() {
-            return platformService.instructions(identity);
+            String base = platformService.instructions(identity);
+            if (!approvalApp.enabled()) return base;
+            return (base == null ? "" : base + "\n") +
+                    "客户端支持 MCP Apps 且有 decision.card 时，用独立只读工具 reachai_review 传 approvalIds 展示审批卡片。"
+                    + "只能传原申请编号，不能提交决定、代点或索要登录凭据。卡片不可用时交给本人打开 decision.reviewPath。"
+                    + "按原连接回读实际状态，仅在已批准后按 approvedTool 执行。\n"
+                    + "本人发起的托管任务用 reachai_managed_review 传 taskId 展示卡片并回读进度。"
+                    + "托管命令由原执行器接收决定后处理。不要代签、代执行或重新启动任务。";
         }
 
         @Override
         public McpToolCallResult callTool(String toolName, Map<String, Object> arguments) {
+            if (approvalApp.enabled() && McpApprovalApp.MANAGED_TOOL.equals(toolName)) {
+                effectiveToolName = toolName;
+                String taskId = approvalApp.managedTaskId(arguments);
+                try {
+                    return approvalApp.managedResult(identity.connectionId(), taskId, managedCards.status(identity, taskId));
+                } catch (ResponseStatusException unavailable) {
+                    return new McpToolCallResult(false, Map.of("message", "无法查看此托管执行。请由发起人在工作台核对原任务和权限。"),
+                            null, null, "MCP_AI_CODING_MANAGED_REVIEW_UNAVAILABLE");
+                }
+            }
+            boolean openingCard = approvalApp.enabled() && McpApprovalApp.TOOL.equals(toolName);
+            if (openingCard) {
+                arguments = approvalApp.readArguments(arguments);
+                toolName = "reachai_read";
+            }
             effectiveToolName = platformService.effectiveAuditToolName(toolName, arguments);
             attemptId = platformService.recordWriteIntent(identity, effectiveToolName);
-            return platformService.callTool(identity, toolName, arguments);
+            return approvalApp.present(platformService.callTool(identity, toolName, arguments), openingCard);
         }
 
         @Override

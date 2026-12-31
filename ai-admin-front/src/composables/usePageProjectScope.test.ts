@@ -19,7 +19,6 @@ import {
 } from '@/auth/platformAccess'
 import { useProjectStore } from '@/store/project'
 import type { ScanProject } from '@/types/scanProject'
-import { BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS } from '@/views/capability/businessCapabilityRoutes'
 import {
   providePageProjectScope,
   type PageProjectScopeController,
@@ -41,7 +40,7 @@ function createProject(id: number, projectCode: string): ScanProject {
     projectCode,
     baseUrl: '',
     contextPath: '',
-    toolCount: 0,
+    apiCount: 0,
     status: 'created',
   }
 }
@@ -290,8 +289,10 @@ describe('page project scope controller', () => {
   it('clears only opted-in document selection keys when actively changing projects', async () => {
     authenticate([projectGrant('project-a'), projectGrant('project-b')])
     mocks.getScanProjects.mockResolvedValue({ data: [createProject(36, 'project-a'), createProject(37, 'project-b')] })
-    const router = createScopeRouter({ resetQueryKeysOnScopeChange: BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS })
-    await router.push('/agent?projectId=36&projectCode=project-a&subjectType=BUSINESS_METHOD&subjectId=102&subjectKey=read&methodGroupId=71&apiGroupId=71&methodPage=2&apiPage=3&methodDetail=read&methodAssetId=102&methodKeyword=kept&reviewState=PROCESSED#document')
+    const router = createScopeRouter({
+      resetQueryKeysOnScopeChange: ['subjectType', 'subjectId', 'subjectKey', 'methodPage', 'apiPage', 'methodDetail', 'methodAssetId'],
+    })
+    await router.push('/agent?projectId=36&projectCode=project-a&subjectType=BUSINESS_METHOD&subjectId=102&subjectKey=read&methodPage=2&apiPage=3&methodDetail=read&methodAssetId=102&methodKeyword=kept&reviewState=PROCESSED#document')
     await router.isReady()
     const mounted = mountScopeHost(router)
     wrapper = mounted.wrapper

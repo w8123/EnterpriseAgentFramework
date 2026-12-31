@@ -29,13 +29,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Real Agent config/resolver/Guard/approval/resume/GraphSpec host; only model responses are controlled. */
+/** Real Agent config/resolver/Guard/approval/resume/GraphSpec host; controlled HTTP Workflow scenario. */
 final class WriteWorkflowAgentFixture {
     private final ObjectMapper json;
     private final DataSource dataSource;
     private final ArrayDeque<ModelChatData> responses = new ArrayDeque<>();
     private final AtomicInteger modelCalls = new AtomicInteger();
     final RuntimeAgentController identities;
+    final com.enterprise.ai.runtime.agent.RuntimeAgentTargetInternalController targets;
     final RuntimeAgentConfigController configurations;
     final RuntimeAgentDraftEditController drafts;
     final RuntimeAgentExecutionInternalController executions;
@@ -43,7 +44,8 @@ final class WriteWorkflowAgentFixture {
     WriteWorkflowAgentFixture(SqlSessionTemplate session, DataSource dataSource, ObjectMapper json,
                               RuntimeGraphSpecExecutor graphExecutor, RuntimeTraceEvidenceWriter evidence,
                               RuntimeTraceRootService roots, RuntimeTraceSpanTerminationService termination,
-                              RuntimeRunLifecycleService runs, RuntimeWorkflowHttpApiService apiProjection) {
+                              RuntimeRunLifecycleService runs, RuntimeWorkflowHttpApiService apiProjection,
+                              RuntimeCapabilityContractPins pins) {
         this.json = json;
         this.dataSource = dataSource;
         var agents = session.getMapper(RuntimeAgentMapper.class);
@@ -63,7 +65,9 @@ final class WriteWorkflowAgentFixture {
                     constructor.newInstance(json, "fixture-agent-revision-secret-at-least-32bytes"));
         } catch (ReflectiveOperationException failure) { throw new IllegalStateException("Agent revision fixture wiring failed", failure); }
         var configService = transactional(configTarget);
-        identities = new RuntimeAgentController(transactional(new RuntimeAgentService(agents, configService)), null);
+        var agentService = transactional(new RuntimeAgentService(agents, configService));
+        identities = new RuntimeAgentController(agentService, null);
+        targets = new com.enterprise.ai.runtime.agent.RuntimeAgentTargetInternalController(agentService);
         configurations = new RuntimeAgentConfigController(configService);
         drafts = new RuntimeAgentDraftEditController(configService);
         var workflowQuery = transactional(new RuntimeWorkflowExecutionReader(workflows, versions));
@@ -88,8 +92,10 @@ final class WriteWorkflowAgentFixture {
             return new ModelChatResult(200, "success", response);
         };
         var supervisor = new AgentScopeSupervisorRuntimeAdapter(model, null, null, workflowQuery, graphExecutor,
-                interactions, RuntimeSessionMemoryService.transientOnly(), guard, trace, json, null, null);
-        supervisor.setBusinessMethodRiskGuard(org.mockito.Mockito.mock(com.enterprise.ai.runtime.supervisor.SupervisorBusinessMethodRiskGuard.class));
+                interactions, RuntimeSessionMemoryService.transientOnly(), guard, trace, json, null, null,
+                new com.enterprise.ai.runtime.supervisor.SupervisorMiddlewarePipeline(json, null),
+                new com.enterprise.ai.runtime.supervisor.SupervisorWorkspaceToolbox(json));
+        supervisor.setBusinessMethodRiskGuard(new com.enterprise.ai.runtime.supervisor.SupervisorBusinessMethodRiskGuard(pins));
         supervisor.setWorkflowInputProtection(inputProtection);
         var execution = new RuntimeAgentExecutionService(resolver, supervisor, approvals,
                 new RuntimeInteractionResumeService(interactions, graphExecutor, json, null),

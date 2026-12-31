@@ -19,7 +19,7 @@ import { getModelInstances } from '@/api/model'
 import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 import type { ActivityInsight, ActivityInsightStatus } from '@/types/mcp'
 import type { ModelInstance } from '@/types/model'
-import { insightEvidence, insightStatusLabels, pickDefaultModel } from './activityView'
+import { insightEvidence, insightStatusLabels } from './activityView'
 import { formatCount } from './aiUsageView'
 import { usageError as message } from './useUsageReport'
 import { PLATFORM_PERMISSION_MODEL_READ } from '@/auth/platformAccess'
@@ -83,7 +83,6 @@ async function loadModels() {
         (!model.projectCode || model.projectCode === props.projectCode) &&
         canUseProjectPermission(PLATFORM_PERMISSION_MODEL_READ, model.projectCode),
     )
-    if (!modelId.value) modelId.value = pickDefaultModel(models.value)?.id ?? ''
   } catch {
     models.value = []
   }
@@ -106,6 +105,11 @@ function hasTextEdits(item: ActivityInsight) {
 
 async function generate() {
   if (!props.canManage || busy.value || dirty.value || disposed) return
+  if (modelId.value && !models.value.some(model => model.id === modelId.value
+      && canUseProjectPermission(PLATFORM_PERMISSION_MODEL_READ, model.projectCode))) {
+    insightError.value = '所选模型已不可用，请重新选择或清空选择'
+    return
+  }
   const current = ++insightSequence
   generating.value = true
   generationNotice.value = ''
@@ -262,7 +266,7 @@ onBeforeUnmount(() => {
       compact
       :icon="MagicStick"
       title="还没有归纳结果"
-      description="有了一段时间的操作记录后，点「开始归纳」。程序先找出员工反复做的几步操作和经常失败的操作，再由模型写成好懂的说明。"
+      description="程序会统计重复流程和常见失败。选择模型后，还会用它生成说明。"
     />
     <div v-else-if="insights.length" class="insight-groups">
       <section

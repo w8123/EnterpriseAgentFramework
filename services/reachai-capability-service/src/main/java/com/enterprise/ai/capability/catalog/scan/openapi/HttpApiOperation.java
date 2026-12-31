@@ -6,10 +6,7 @@ import java.util.List;
 
 /**
  * Secret-free HTTP operation fact discovered from an OpenAPI source scanner.
- *
- * <p>This is deliberately separate from {@link ToolDefinition}: the scanner keeps its legacy
- * Tool view for compatibility, while the HTTP API inventory retains route variants and mapping
- * predicates without using a Tool name as identity.</p>
+ * Route variants and mapping predicates are part of the contract, independent of tool names.
  */
 public record HttpApiOperation(
         String sourceKey,
@@ -30,27 +27,6 @@ public record HttpApiOperation(
         String sideEffect,
         List<String> businessGroups
 ) {
-    public HttpApiOperation(String sourceKey,
-                            String sourceLocation,
-                            String sourceRevision,
-                            String httpMethod,
-                            String contextPath,
-                            String endpointPath,
-                            List<String> consumes,
-                            List<String> produces,
-                            List<MappingCondition> mappingConditions,
-                            List<Parameter> parameters,
-                            RequestBody requestBody,
-                            List<Response> responses,
-                            String authenticationState,
-                            List<String> authenticationSchemes,
-                            List<String> requiredHeaderNames,
-                            String sideEffect) {
-        this(sourceKey, sourceLocation, sourceRevision, httpMethod, contextPath, endpointPath, consumes, produces,
-                mappingConditions, parameters, requestBody, responses, authenticationState, authenticationSchemes,
-                requiredHeaderNames, sideEffect, List.of());
-    }
-
     public HttpApiOperation {
         businessGroups = immutableList(businessGroups);
         consumes = immutableList(consumes);

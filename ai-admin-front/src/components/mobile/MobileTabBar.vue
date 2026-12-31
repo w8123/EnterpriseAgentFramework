@@ -21,7 +21,7 @@ const iconMap: Record<MobileNavItem['key'], Component> = {
 }
 
 function isActive(item: MobileNavItem): boolean {
-  if (item.path === '/me') return route.path === '/me'
+  if (item.path === '/me') return ['/me','/me/apps','/me/conversations'].includes(route.path)
   return route.path === item.path || route.path.startsWith(`${item.path}/`)
 }
 </script>

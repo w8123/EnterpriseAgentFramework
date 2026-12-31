@@ -34,6 +34,7 @@
 | --- | --- |
 | 注册地址（RegistryUrl） | ReachAI 地址 |
 | 项目编码（ProjectCode） | 和平台上一致，全小写 |
+| 项目环境（Environment） | 和平台项目一致，例如 `test`。接入后不能更换环境 |
 | 业务地址（BaseUrl） | ReachAI 能访问到的业务系统地址 |
 | 接入令牌（EnrollmentToken） | 只有第一次注册时需要 |
 | 凭据存储 | 注册成功后长期凭据保存在哪里。SDK 自带加密文件存储，密钥要和文件分开保管 |
@@ -100,7 +101,7 @@ $reach->capability('order.query', [$orders, 'find'], [
 
 | 函数 | 什么时候被调用 | 你要做的 |
 | --- | --- | --- |
-| 身份解析（PrincipalResolver） | 业务页面上的助手换令牌时 | 从业务系统**服务端已验证**的登录态里取出用户、租户、角色 |
+| 身份解析（PrincipalResolver） | 业务页面上的助手换令牌时 | 从业务系统**服务端已验证**的登录态里取出项目内唯一的外部用户标识和角色。平台 `attributes.tenantId` 只能省略或填 `default`，业务租户由后端按可信映射还原 |
 | 身份桥（SecurityBridge） | AI 调用业务方法时 | 把平台传来的员工身份还原成业务系统的登录上下文，再执行方法 |
 
 这两个函数是安全的关键，原则见 [业务身份桥](business-identity.md)。SDK 示例里它们都是抛异常的占位，**必须**换成你系统的真实实现。
@@ -108,28 +109,33 @@ $reach->capability('order.query', [$orders, 'find'], [
 ### 4. 挂载路由，启动注册
 
 - C#：`app.MapReachAI()`
-- Python：`reach.mount(app)`
+- Python：`reach.mount(app)`。首次接入且尚未选择模块时，可先用 [工作台接入模式](../../sdks/python/README.md#工作台首次接入) 注册和验证嵌入。
 - Node.js：`app.use(createReachRouter(reach))`，监听后调用 `reach.start()`
 - Go：`mux.Handle("/reachai/", sdk.Handler())`
 - PHP：Laravel / ThinkPHP 自动注册路由；原生 PHP 在入口文件调用 `$reach->handleGlobals()`。PHP-FPM 没有后台线程，注册和心跳用命令行（`php artisan reachai heartbeat`、`php think reachai heartbeat` 或 `vendor/bin/reachai heartbeat`），配到 cron 每分钟执行
 
-挂载的 `/reachai/**` 路径由 SDK 验签保护，业务系统的登录中间件要放行它。
+仅对 SDK 验签的服务端回调放行业务登录拦截。浏览器换票 `POST /reachai/embed/token` 必须核验业务登录态，见[业务身份桥](business-identity.md#放行-reachai-路径)。
 
 Python（`reachai-fastapi`）与 Node.js（`@reachai/node-sdk`）除上述服务端接入能力外，还提供与 Java 对齐的统一门面 **`ReachAiClient`**（含 `ReachAiResources` 多轮 `chat` 与 `fallbackAliases` 容灾降级、独立提示词库 `get_prompt`/`render_prompt`、项目隔离跨会话实体存储 `ReachStore` `store_put`/`storePut` / `store_get`/`storeGet` / `store_delete`/`storeDelete` / `store_search`/`storeSearch` / `store_namespaces`/`storeNamespaces`、Pydantic/JSON Schema 强类型结构化输出与自愈重试、SSE `stream_chat`/`streamChat`、`embed`、`rerank`、支持多查询 RRF 与相邻段落父上下文扩展的 `search_knowledge`/`searchKnowledge`，以及 `ReachWorkflowClient` 断点/检查点/Time-Travel/崩溃续跑/反馈与客户端 Span、`ReachAgent.define(...)` 同项目移交与钩子管线、`ReachGraph.workflow(...)` 含受控回边/状态归约/动态扇出/知识检索多查询改写与上下文窗口/`review_edit` 构建器与代码资产同步）、进程内单测运行器 **`LocalGraphRunner`**（含断点与 `fork_and_replay`）以及 CI 评测与链路埋点工具 **`ReachEvalRunner`** / **`ReachTracer`**。C#（`ReachAI.AspNetCore`）、Go（`reachai-go`）与 PHP（`reachai/php-sdk`）同样内置项目签名消费客户端 **`ReachAiResources`**（Go 为 `client.Resources()`，PHP 为 `$reach->resources()`）与 **`ReachWorkflowClient`**（Go 为 `client.Workflows()`，PHP 为 `$reach->workflows()`），覆盖模型生成/对话/向量/重排、高级知识检索、提示词中心、`ReachStore` 及工作流运行/检查点/时间旅行/反馈上报。用法见各自目录下的 README。
 
+## 工作流流式请求如何续查
+
+用相同幂等键重连，原执行仍在运行或取消中时，Python 与 Node.js 的 `stream` 会返回一个 `execution.snapshot` 事件。读取 `event.data["executionId"]`，交给 Python 的 `await_completion` 或 Node.js 的 `awaitCompletion` 继续查询。快照的 `event.result` 为空。遇到 `CANCELLING` 仍需等待执行方确认，已发出的写入需要回到业务系统核对。详见[工作流执行规则](../workflow.md)。
+
 ## 多实例部署要注意
 
+- Python、Node.js、Go、PHP 的嵌入验收要核对同一项目唯一在线实例的语言、签名换票和真实问答。多个实例导致来源不唯一时，请在隔离的单实例验收环境中重新登录验证。只接入 SDK 时核对注册和心跳，不要求业务资源快照。
 - 一次性令牌只能用一次。多个进程或副本时，先让**一个**实例完成注册，其他实例共用同一份受保护的凭据。
 - 签名回调的防重放默认只在单进程内有效。多进程、多副本时，按各 SDK 文档注入共享的 nonce 存储。
 - 业务系统用户退出时，调用 SDK 的「撤销业务会话」接口，失败要可靠重试。
 
 ## 文字识别和语音
 
-1.1.0 起各语言 SDK 均可直调已授权服务，调用顺序和临时文件约束见[示例](java-resources.md#调用文字识别和语音服务)。Node 和 PHP 使用 `listAvailableModels`、`uploadModelFile`、`ocr`、`synthesizeSpeech`、`transcribe`。Python 使用相应的蛇形异步方法。Go 在 Resources 上调用，C# 使用 Async 方法。
+各语言 SDK 均可直调已授权服务，调用顺序和临时文件约束见[示例](java-resources.md#调用文字识别和语音服务)。Node 和 PHP 使用 `listAvailableModels`、`uploadModelFile`、`ocr`、`synthesizeSpeech`、`transcribe`。Python 使用相应的蛇形异步方法。Go 在 Resources 上调用，C# 使用 Async 方法。
 
 ## 核对结果
 
-启动后回 ReachAI，项目接入工作台里的 **平台接入检查** 与 **业务服务心跳**（手动接入模式下为 **后端 SDK** 与 **启动、同步与自检**）变绿，「业务能力」里出现你声明的方法。见 [核对业务能力](capabilities.md)。
+启动后回 ReachAI，在[项目详情](connect-project.md#检查运行状态)核对 **平台接入检查** 与 **业务服务心跳**。手动接入时也可在 **启动、同步与自检** 核对。再到[业务能力](capabilities.md)确认你声明的方法已同步。
 
 ## 遇到问题
 

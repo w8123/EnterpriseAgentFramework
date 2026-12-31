@@ -42,7 +42,8 @@ class ManagedSandboxPolicyRegistryTest {
         });
 
         List<ManagedSandboxPolicyRegistry.AcceptanceCommand> fallback =
-                registry.requireAcceptanceProfile("project_default");
+                new ObjectMapper().readerForListOf(ManagedSandboxPolicyRegistry.AcceptanceCommand.class)
+                        .readValue(registry.acceptanceCommandsJson("OTHER_PROJECT", "project_default"));
         assertThat(fallback).singleElement().extracting(
                 ManagedSandboxPolicyRegistry.AcceptanceCommand::argv)
                 .isEqualTo(List.of("mvn", "test"));
@@ -83,7 +84,7 @@ class ManagedSandboxPolicyRegistryTest {
                 .isInstanceOfSatisfying(ManagedExecutionException.class,
                         failure -> assertThat(failure.code())
                                 .isEqualTo("MANAGED_WORKSPACE_SOURCE_UNAVAILABLE"));
-        assertThatThrownBy(() -> registry.requireAcceptanceProfile("PROJECT_DEFAULT"))
+        assertThatThrownBy(() -> registry.acceptanceCommandsJson("PROJECT_A", "PROJECT_DEFAULT"))
                 .isInstanceOfSatisfying(ManagedExecutionException.class,
                         failure -> assertThat(failure.code())
                                 .isEqualTo("MANAGED_ACCEPTANCE_PROFILE_UNAVAILABLE"));

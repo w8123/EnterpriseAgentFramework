@@ -52,8 +52,9 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
             context.register(RuntimeAgentSupervisorWorkflowAttachmentService.class);
             context.refresh();
             var port = context.getBean(RuntimeWorkflowAgentAttachmentPort.class);
-            var result = port.attach(7L, new RuntimeWorkflowAgentAttachmentPort.AttachRequest(
-                    "wf-chat", null, "orders-page-copilot", "model-1", "tester"));
+            var result = port.attachInKnownProject(7L, "orders", new RuntimeWorkflowAgentAttachmentPort.AttachRequest(
+                    "wf-chat", null, "orders-page-copilot", "model-1", "tester",
+                        null, null, null, null, null, null, null, null, null, null));
             assertEquals("agent-1", result.agent().id());
             assertEquals("wf-chat", result.workflow().id());
             assertEquals("ACTIVE", result.activeConfig().status());
@@ -63,9 +64,9 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
 
     @Test
     void attachesGeneralWorkflowViaAgentKeySlugAndForwardsToolOverrides() {
-        var result = service.attach(7L, new RuntimeWorkflowAgentAttachmentPort.AttachRequest(
+        var result = service.attachInKnownProject(7L, "orders", new RuntimeWorkflowAgentAttachmentPort.AttachRequest(
                 "wf-chat", null, "orders-page-copilot", "model-1", "Cursor", "disable_team", "停用班组",
-                Map.of("type", "object"), null, "WRITE", "workflow:disable-team", false, 5));
+                Map.of("type", "object"), null, "WRITE", "workflow:disable-team", false, 5, null, null));
         var command = command();
         assertEquals("orders-page-copilot", command.agentKeySlug());
         assertEquals("disable_team", command.tool().toolName());
@@ -90,7 +91,7 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
 
     @Test
     void normalizesWorkflowKeySlugWhenDefaultingToolName() {
-        service.attach(7L, request());
+        service.attachInKnownProject(7L, "orders", request());
         var command = command();
         assertEquals("chat_flow", command.tool().toolName());
         assertTrue(command.preserveToolConfiguration());
@@ -100,7 +101,7 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
     @Test
     void explicitlyReplacesAnAttachedWorkflowAndReportsTheReplacedId() {
         when(workflows.findById("old-flow")).thenReturn(Optional.of(workflow("old-flow", "GENERAL")));
-        var result = service.attach(7L, replacement());
+        var result = service.attachInKnownProject(7L, "orders", replacement());
         var command = command();
         assertEquals("old-flow", command.replaceWorkflowId());
         assertFalse(command.preserveToolConfiguration());
@@ -114,7 +115,7 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
         when(workflows.listResourceBindings("wf-chat")).thenReturn(List.of(binding("wf-chat", "page-a")));
         when(workflows.listResourceBindings("old-flow")).thenReturn(List.of(binding("old-flow", "page-b")));
         assertEquals("WORKFLOW_REPLACEMENT_INVALID", assertThrows(AiCodingAttachmentException.class,
-                () -> service.attach(7L, replacement())).code());
+                () -> service.attachInKnownProject(7L, "orders", replacement())).code());
         verifyNoInteractions(agents);
     }
 
@@ -122,7 +123,7 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
     void exposesTheOwnerReuseDecisionWithoutSavingADraft() {
         when(agents.attach(any(), any())).thenReturn(new RuntimeAgentWorkflowAttachmentService.Result(
                 "agent-1", "orders-page-copilot", config(), true));
-        var result = service.attach(7L, request());
+        var result = service.attachInKnownProject(7L, "orders", request());
         assertTrue(result.reused());
         assertFalse(result.created());
     }
@@ -130,7 +131,7 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
     @Test
     void rejectsGeneralOnPageAssistantOnlyPath() {
         var error = assertThrows(AiCodingAttachmentException.class, () -> service.attachPageAssistantOnly("wf-chat",
-                new RuntimeWorkflowAgentAttachmentPort.PageAssistantAttachRequest(7L, null, "agent-1", "model-1", "Cursor")));
+                new RuntimeWorkflowAgentAttachmentPort.PageAssistantAttachRequest(7L, null, "agent-1", "model-1", "Cursor", null, null, false)));
         assertEquals("WORKFLOW_KIND_NOT_SUPPORTED", error.code());
         verifyNoInteractions(agents);
     }
@@ -174,7 +175,7 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
         when(workflows.findById("wf-page")).thenReturn(Optional.of(workflow("wf-page", "PAGE_ASSISTANT")));
         when(versions.listVersions("wf-page")).thenReturn(List.of());
         var draft = new com.enterprise.ai.runtime.agent.RuntimeAgentConfigViews.AgentDraftEditView(
-                "agent-1", 7L, "orders", "b".repeat(64), config(), config(), null);
+                "agent-1", 7L, "orders", "b".repeat(64), config(), config(), null, List.of(), List.of());
         when(agents.pageCopilotContext(any())).thenReturn(Optional.of(
                 new RuntimeAgentWorkflowAttachmentService.PageCopilot("orders-page-copilot", draft)));
 
@@ -198,14 +199,14 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
     void preservesTheModelCatalogErrorCode() {
         when(agents.attach(any(), any())).thenThrow(new RuntimeAgentWorkflowAttachmentService.Failure("NO_ACTIVE_LLM", "missing model"));
         assertEquals("NO_ACTIVE_LLM", assertThrows(AiCodingAttachmentException.class,
-                () -> service.attach(7L, request())).code());
+                () -> service.attachInKnownProject(7L, "orders", request())).code());
     }
 
     @Test
     void preservesDependencyFailureStatus() {
         when(agents.attach(any(), any())).thenThrow(new RuntimeAgentWorkflowAttachmentService.Failure(
                 "RUNTIME_DEPENDENCY_UNAVAILABLE", "model unavailable", HttpStatus.BAD_GATEWAY));
-        var error = assertThrows(AiCodingAttachmentException.class, () -> service.attach(7L, request()));
+        var error = assertThrows(AiCodingAttachmentException.class, () -> service.attachInKnownProject(7L, "orders", request()));
         assertEquals("RUNTIME_DEPENDENCY_UNAVAILABLE", error.code());
         assertEquals(HttpStatus.BAD_GATEWAY, error.status());
     }
@@ -214,14 +215,15 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
     void rejectsCrossProjectWorkflowBeforeAgentPublication() {
         var foreign = workflow("wf-chat", "GENERAL"); foreign.setProjectId(99L);
         when(workflows.findById("wf-chat")).thenReturn(Optional.of(foreign));
-        assertThrows(AiCodingAttachmentException.class, () -> service.attach(7L, request()));
+        assertThrows(AiCodingAttachmentException.class, () -> service.attachInKnownProject(7L, "orders", request()));
         verifyNoInteractions(agents);
     }
 
     @Test
     void rejectsConflictingAgentIdentifiers() {
-        assertThrows(AiCodingAttachmentException.class, () -> service.attach(7L,
-                new RuntimeWorkflowAgentAttachmentPort.AttachRequest("wf-chat", "agent-1", "slug", "model-1", "Cursor")));
+        assertThrows(AiCodingAttachmentException.class, () -> service.attachInKnownProject(7L, "orders",
+                new RuntimeWorkflowAgentAttachmentPort.AttachRequest("wf-chat", "agent-1", "slug", "model-1", "Cursor",
+                        null, null, null, null, null, null, null, null, null, null)));
         verifyNoInteractions(agents);
     }
 
@@ -232,12 +234,13 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
     }
 
     private RuntimeWorkflowAgentAttachmentPort.AttachRequest request() {
-        return new RuntimeWorkflowAgentAttachmentPort.AttachRequest("wf-chat", null, "orders-page-copilot", "model-1", "Cursor");
+        return new RuntimeWorkflowAgentAttachmentPort.AttachRequest("wf-chat", null, "orders-page-copilot", "model-1", "Cursor",
+                        null, null, null, null, null, null, null, null, null, null);
     }
 
     private RuntimeWorkflowAgentAttachmentPort.AttachRequest replacement() {
         return new RuntimeWorkflowAgentAttachmentPort.AttachRequest("wf-chat", "agent-1", null,
-                "model-1", "Cursor", null, null, null, null, null, null, null, null, "old-flow");
+                "model-1", "Cursor", null, null, null, null, null, null, null, null, "old-flow", null);
     }
 
     private RuntimeWorkflowDefinitionEntity workflow(String id, String kind) {

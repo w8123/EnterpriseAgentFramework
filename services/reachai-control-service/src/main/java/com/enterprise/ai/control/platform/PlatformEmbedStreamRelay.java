@@ -1,7 +1,6 @@
 package com.enterprise.ai.control.platform;
 
 import com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway;
-import com.enterprise.ai.control.runtime.RuntimeAgentStreamProxy;
 import com.enterprise.ai.control.runtime.SseStreamRelay;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -23,9 +22,7 @@ public class PlatformEmbedStreamRelay {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
 
-    private final RuntimeAgentStreamProxy runtimeStreamProxy;
     private final RuntimeTrustedAgentExecutionGateway trustedExecutionGateway;
-    private final PlatformEmbedChatEventService chatEventService;
     private final ObjectMapper objectMapper;
 
     public void streamMessage(PlatformEmbedSessionEntity session,
@@ -35,23 +32,16 @@ public class PlatformEmbedStreamRelay {
                               PlatformEmbedTurnLeaseService leases) throws IOException {
         java.util.concurrent.atomic.AtomicReference<String> pendingUi = new java.util.concurrent.atomic.AtomicReference<>();
         try {
-        String trustedUserId = firstText(session.getExternalUserId(), session.getGlobalUserId());
-        if (StringUtils.hasText(trustedUserId) && trustedExecutionGateway != null) {
-            trustedExecutionGateway.streamTrusted(
-                    runtimeBody,
-                    "EMBED_SESSION",
-                    firstText(session.getTenantId(), "default"),
-                    trustedUserId.trim(),
+            String user = session.getExternalUserId();
+            if (!StringUtils.hasText(user) || !StringUtils.hasText(session.getTenantId())
+                    || !StringUtils.hasText(session.getProjectCode())) {
+                throw new PlatformEmbedTokenException("embed session identity is incomplete");
+            }
+            trustedExecutionGateway.streamTrusted(runtimeBody, "EMBED_SESSION", session.getTenantId(), user.trim(),
                     com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal.business(
-                            session.getTenantId(), trustedUserId, session.getProjectCode()),
+                            session.getTenantId(), user, session.getProjectCode()),
                     outputStream,
                     (eventName, data, downstream) -> relayRuntimeEvent(session, eventName, data, downstream, admission, leases, pendingUi));
-            return;
-        }
-        // Fail closed without verified Embed claims userId: public stream stays userTrusted=false.
-        runtimeStreamProxy.streamAgentExecute(runtimeBody, outputStream, (eventName, data, downstream) -> {
-            relayRuntimeEvent(session, eventName, data, downstream, admission, leases, pendingUi);
-        });
         } finally {
             // No-op after a committed completion; an interrupted or ambiguous run remains non-idle.
             leases.unknown(session, admission);
@@ -89,6 +79,7 @@ public class PlatformEmbedStreamRelay {
             if (code == null || !code.matches("[A-Z0-9_]{1,80}")) {
                 code = "AGENT_EXECUTION_FAILED";
             }
+            if (code.startsWith("AGENT_INPUT_")) leases.agentInputRejected(session, admission, code);
             SseStreamRelay.writeFrame(downstream, "error", toJson(Map.of(
                     "code", code,
                     "message", PlatformEmbedPublicController.safeRuntimeFailureMessage(code))));
@@ -162,8 +153,7 @@ public class PlatformEmbedStreamRelay {
         long auditStart = System.nanoTime();
         Map<String, Object> uiRequest = mapValue(payload.get("uiRequest"));
         String code = text(metadata.get("code"));
-        boolean waiting = "RUNTIME_GRAPH_INTERACTION_WAITING".equals(code)
-                || "SUPERVISOR_CONFIRMATION_REQUIRED".equals(code);
+        boolean waiting = PlatformEmbedTurnLeaseService.isWaiting(code, uiRequest);
         boolean recorded;
         if (waiting) {
             String interactionId = text(uiRequest.get("interactionId"));

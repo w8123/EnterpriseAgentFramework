@@ -25,6 +25,37 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class PlatformAiConnectionControllerTest {
+    @Test void reviewPairingRequiresAnInteractiveSessionAndCsrfProof() throws Exception {
+        var pairing = mock(PlatformAiReviewSessionService.class);
+        var bearer = mock(PlatformBearerAuthService.class);
+        var actor = PlatformAiReviewSessionPersistenceTest.actor(42);
+        var delegated = new PlatformAuthenticatedSession(actor.user(), "pai_19", actor.expiresAt(), null, null, null);
+        when(bearer.resolveSessionToken("console")).thenReturn(Optional.of(actor));
+        when(bearer.resolveBearerSession("Bearer simulated-delegate")).thenReturn(Optional.of(delegated));
+        when(pairing.issue(actor, 19)).thenReturn(new PlatformAiReviewSessionService.Pairing(
+                "rpc_fixture", LocalDateTime.now().plusMinutes(2)));
+        var mvc = MockMvcBuilders.standaloneSetup(new PlatformAiConnectionController(mock(PlatformAiConnectionService.class),
+                new PlatformRequestAuthorization(mock(PlatformAuthorizationService.class)), pairing))
+                .addInterceptors(new PlatformConsoleAuthInterceptor(bearer,
+                        new PlatformSessionCookieService(new PlatformAuthProperties()))).build();
+        var cookie = new Cookie(PlatformSessionCookieService.SESSION_COOKIE_NAME, "console");
+        var url = "/api/me/ai-connections/19/review-session";
+        var csrf = PlatformConsoleAuthInterceptor.CSRF_HEADER;
+        mvc.perform(post(url)).andExpect(status().isUnauthorized());
+        mvc.perform(post(url).cookie(cookie)).andExpect(status().isForbidden());
+        mvc.perform(delete(url).cookie(cookie)).andExpect(status().isForbidden());
+        mvc.perform(post(url).header("Authorization", "Bearer simulated-delegate")).andExpect(status().isForbidden());
+        mvc.perform(delete(url).header("Authorization", "Bearer simulated-delegate")).andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoInteractions(pairing);
+        mvc.perform(post(url).cookie(cookie).header(csrf, actor.sessionId()))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value("rpc_fixture")).andExpect(jsonPath("$.expiresAt").exists())
+                .andExpect(jsonPath("$.ttlSeconds").isNumber()).andExpect(jsonPath("$.token").doesNotExist());
+        mvc.perform(delete(url).cookie(cookie).header(csrf, actor.sessionId()))
+                .andExpect(status().isNoContent()).andExpect(header().string("Cache-Control", "no-store"));
+        verify(pairing).revoke(actor, 19L);
+    }
+
     @Test
     void connectionCreationRequiresTheOwnersLoginAndCsrfProof() throws Exception {
         PlatformAiConnectionService connections = mock(PlatformAiConnectionService.class);
@@ -35,11 +66,11 @@ class PlatformAiConnectionControllerTest {
                 "pls_7", LocalDateTime.now().plusHours(1), List.of(), List.of(), List.of());
         when(bearer.resolveSessionToken("browser-session")).thenReturn(Optional.of(actor));
         PlatformAiConnectionService.ConnectionView view = new PlatformAiConnectionService.ConnectionView(
-                19L, "Codex", "CODEX", "rpi_hint", "ACTIVE", null, null, null, null);
+                19L, "Codex", "CODEX", "rpi_hint", "ACTIVE", null, null, null, null, false);
         when(connections.create(eq(actor), any())).thenReturn(
                 new PlatformAiConnectionService.CreatedConnection(view, "rpi_once"));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new PlatformAiConnectionController(connections,
-                        new PlatformRequestAuthorization(mock(PlatformAuthorizationService.class))))
+                        new PlatformRequestAuthorization(mock(PlatformAuthorizationService.class)), mock(PlatformAiReviewSessionService.class)))
                 .addInterceptors(new PlatformConsoleAuthInterceptor(bearer,
                         new PlatformSessionCookieService(new PlatformAuthProperties())))
                 .build();
@@ -71,12 +102,12 @@ class PlatformAiConnectionControllerTest {
                 "pls_7", LocalDateTime.now().plusHours(1), List.of(), List.of(), List.of());
         when(bearer.resolveSessionToken("browser-session")).thenReturn(Optional.of(actor));
         PlatformAiConnectionService.ConnectionView view = new PlatformAiConnectionService.ConnectionView(
-                19L, "已续期 Codex", "CODEX", "rpi_hint", "ACTIVE", null, null, null, null);
+                19L, "已续期 Codex", "CODEX", "rpi_hint", "ACTIVE", null, null, null, null, false);
         when(connections.enable(actor, 19L)).thenReturn(view);
         when(connections.update(eq(actor), eq(19L), any())).thenReturn(view);
         when(connections.syncPermissions(actor, 19L)).thenReturn(view);
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new PlatformAiConnectionController(connections,
-                        new PlatformRequestAuthorization(mock(PlatformAuthorizationService.class))))
+                        new PlatformRequestAuthorization(mock(PlatformAuthorizationService.class)), mock(PlatformAiReviewSessionService.class)))
                 .addInterceptors(new PlatformConsoleAuthInterceptor(bearer,
                         new PlatformSessionCookieService(new PlatformAuthProperties())))
                 .build();

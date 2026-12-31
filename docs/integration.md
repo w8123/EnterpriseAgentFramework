@@ -20,6 +20,12 @@
 
 回调超时时核对平台到业务服务的网络。出现 401 或 403 时区分业务登录拦截、CSRF 和 SDK 签名拒绝。出现 404 或 405 时检查 Context Path、转发规则和 POST 方法。Starter 的平台注册地址应直接指向目标服务，不能依靠 HTTP 重定向。带项目签名的请求遇到重定向时会失败，避免将请求凭据发送到其他地址。Starter 接收的单次响应上限为 8 MiB。HTTP 错误只保留状态码，不记录上游错误正文。
 
+### 分工和验收
+
+SDK 负责收集标准声明。特殊框架、动态路由、业务字典和隐藏副作用由开发者或其 AI 编程工具在本地结合源码核实。给出方法标识、业务用途、参数和返回字段含义、读写依据及尚未核实的原因。平台按上报的契约、版本、开放范围与权限做校验，无需把业务源码传给平台模型。
+
+逐项区分已登记、待审核、已开放和真实调用结果。即使请求使用 GET，也要排查写入浏览记录、修改缓存或触发下游操作等行为。无法判断时保留原条目与原因，先不授权。不要用返回固定成功值或只校验参数的测试工具替代原方法，也不要把它们计入员工可用数量。员工需要办理业务时使用已授权的原操作，遵守确认、审批和业务系统权限。离线参数测试不产生业务回执。
+
 ## 选择 SDK
 
 | 技术栈 | 接入要点 |
@@ -35,7 +41,11 @@
 
 [Starter 配置](../sdks/java/reachai-spring-boot2-starter/src/main/java/com/enterprise/ai/reach/spring/ReachAiRegistryProperties.java)中，能力扫描默认 `ALL_CONTROLLERS`。没有显式设置 `syncOnStartup` 时，只有 `ANNOTATED_ONLY` 默认在启动时同步能力。扫描范围和可执行范围分开判断。
 
-同一业务进程中的 `@ReachCapability` 名称必须唯一，包括省略 `name` 时使用的方法名。发现重名时 SDK 会拒绝同步与调用，修正声明后再重新同步，避免将一个名称绑定到错误的实现。
+首次注册前确定项目环境和服务模式。每个环境使用独立项目，所有服务的 `reachai.project.environment` 与平台项目一致。多服务共用项目编码时，每个服务配置唯一的 `reachai.project.service-code`，同一服务的副本使用相同的服务编码和不同的实例标识。首次注册、心跳或签名同步成功后，项目不能切换服务模式。子服务部署在根路径时，将 `reachai.project.context-path` 显式设为空串。业务方法声明省略路径时会继承项目路径。
+
+`@ReachCapability` 名称在项目内必须唯一，包括省略 `name` 时使用的方法名。同一进程发现重名时，Starter 拒绝同步与调用。不同服务上报重名方法时，平台拒绝冲突的清单。
+
+设置 `reachai.capability.scan-beans=false` 会关闭启动扫描和手动扫描。扫描关闭、扫描器不可用或扫描失败时，不会上报空清单。成功扫描后上报的空清单会撤回对应服务此前的来源。
 
 业务方法与 HTTP API 是两种契约，不能按是否走 HTTP 或 `source=sdk` 猜测类型。同一 Java 实现同时声明两种入口时保留各自来源和身份。响应 schema 保留实际业务包装，例如 `{success,data:{count}}` 的字段路径是 `data.count`。
 
@@ -63,7 +73,7 @@ Starter 验证调用签名与令牌，再通过 `ReachAiSecurityContextBridge` �
 3. 前端按平台生成的接入代码使用 `createEafChat()`。令牌由后端 broker 提供，不能在前端签发。
 4. 在公共布局设置 `pageAwareness: true` 即可启用[页面与操作感知](developer/embed-chat.md#在全局布局启用页面感知)。执行页面动作另需用 `createEafPageBridge()` 注册允许的读取、筛选、导航和表单动作。业务数据写入仍走业务方法或 API。
 
-Embed Token、会话、项目、用户与 Origin 必须一致。Starter 用项目凭据签名完整换票正文并防重放，Control、Capability 和 Starter 需要配套升级。仅签名项目标识的换票请求会被拒绝。`attributes.tenantId` 由业务后端从已验证登录态提供，缺省为 `default`。页面用 Embed Token 注册，浏览器不能指定可信身份。
+Embed Token、会话、项目、用户与 Origin 必须一致。Starter 用项目凭据签名完整换票正文并防重放，Control、Capability 和 Starter 使用同一签名契约。仅签名项目标识的换票请求会被拒绝。`attributes.tenantId` 只接受 `default` 或省略，其他值会被拒绝。业务后端按项目内跨租户唯一的外部身份还原业务租户并复核权限。页面用 Embed Token 注册，浏览器不能指定可信身份。
 
 ### 页面上下文与单次分享
 
@@ -74,6 +84,10 @@ Embed Token、会话、项目、用户与 Origin 必须一致。Starter 用项�
 ### 动作授权与结果
 
 跨页面动作按 `NAVIGATE → TARGET_READY → PAGE_ACTION` 执行。需要确认时，跳转与目标动作分别确认，取消或超时即停止后续阶段。
+
+页面动作回执必须填写 `status`。只有 `SUCCESS` 表示动作成功。`NO_DATA`、`PRECONDITION_FAILED` 和 `USER_CANCELLED` 表示无数据、业务前提未满足或用户取消。`FAILED`、`ACTION_NOT_FOUND`、`FORBIDDEN` 和 `TIMEOUT` 表示执行故障。SDK 将状态非法的显式回执记为 `FAILED`，直接提交缺失或未知状态的回执会收到 HTTP 400。业务记录自带状态字段时，处理函数可返回 `{ status: 'SUCCESS', data: record }`，避免将业务状态当成回执。
+
+启用 `documentNavigation` 后，整页跳转请求从发起时起保留 30 分钟。请在这段时间内确认跳转、打开目标页并续接原流程。刷新令牌或重新绑定页面不会重置计时。目标动作仍按自身的权限、确认规则和超时执行。
 
 Control 在动作入队时固定服务端页面及动作目录声明的摘要，并在跨页恢复、动作认领前复核。目录发生变更时需要重新发起请求。写入、不可逆以及 SDK 或扫描自动登记的动作至少需要确认，风险缺失或无法识别时拒绝执行。升级前已入队且缺少摘要的动作不能继续执行。摘要只证明目录声明未变，不能证明业务页面回调的实际行为。宿主负责审查回调及其可能触发的自动保存。
 

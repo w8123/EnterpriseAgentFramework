@@ -4,11 +4,11 @@ import com.enterprise.ai.domain.entity.*;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.PipelineException;
 import com.enterprise.ai.pipeline.document.artifact.DocumentArtifactStore;
+import com.enterprise.ai.pipeline.document.job.DocumentIndexVectorManifest;
 import com.enterprise.ai.pipeline.step.MetadataPersistStep;
 import com.enterprise.ai.repository.*;
 import com.enterprise.ai.retrieval.KnowledgeRetrievalEngine;
 import com.enterprise.ai.support.KnowledgeQueryTestDatabase;
-import com.enterprise.ai.vector.VectorService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 import org.springframework.aop.framework.ProxyFactory;
@@ -28,8 +28,8 @@ class KnowledgeFileOwnershipPersistenceTest {
     private FileInfoRepository files;
     private ChunkRepository chunks;
     private KnowledgeServiceImpl service;
+    private KnowledgeFileDeletionService deletion;
     private MetadataPersistStep persist;
-    private VectorService vectors;
     private DocumentArtifactStore artifacts;
 
     @BeforeEach
@@ -39,8 +39,9 @@ class KnowledgeFileOwnershipPersistenceTest {
         var bases = db.mapper(KnowledgeBaseRepository.class);
         files = db.mapper(FileInfoRepository.class); chunks = db.mapper(ChunkRepository.class);
         db.jdbc().update("INSERT INTO knowledge_base(id,name,code,vector_collection_name) VALUES (7,'target','target','target'),(8,'other','other','other')");
-        vectors = mock(VectorService.class); artifacts = mock(DocumentArtifactStore.class);
-        service = transactional(KnowledgeManagementTestServices.create(files, chunks, mock(KnowledgeOperationsQuery.class), mock(KnowledgeIndexWriteService.class), new KnowledgeBaseLookup(bases), mock(KnowledgeRetrievalEngine.class), KnowledgeIndexTestSupport.deletion(db), org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeBaseLifecycleService.class)));
+        artifacts = mock(DocumentArtifactStore.class);
+        deletion = KnowledgeIndexTestSupport.deletion(db, artifacts);
+        service = transactional(KnowledgeManagementTestServices.create(files, chunks, mock(KnowledgeOperationsQuery.class), mock(KnowledgeIndexWriteService.class), new KnowledgeBaseLookup(bases), mock(KnowledgeRetrievalEngine.class), deletion, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeBaseLifecycleService.class)));
         persist = transactional(new MetadataPersistStep(bases, files, chunks, new ObjectMapper(), mock(com.enterprise.ai.pipeline.document.job.DocumentImportPublicationGuard.class)));
     }
 
@@ -48,13 +49,20 @@ class KnowledgeFileOwnershipPersistenceTest {
     void close() { if (db != null) db.close(); }
 
     @Test
-    void foreignMetadataSurvivesWriteCompensationAndExplicitDeletion() {
+    void foreignMetadataSurvivesWriteCompensationAndReplacementRetirement() {
         seed(8);
         assertThrows(PipelineException.class, () -> persist.process(context(List.of("replacement"))));
-        assertThrows(IllegalArgumentException.class, () -> service.deleteByFileId("target", "file-1"));
+        var file = files.selectOne(null);
+        var job = new DocumentImportJob();
+        job.setJobId("replacement"); job.setFileId("new-file");
+        job.setKnowledgeBaseId(7L); job.setKnowledgeBaseCode("target"); job.setVectorCollectionName("target");
+        job.setReplaceFileId(file.getFileId()); job.setReplaceFileRowId(file.getId());
+        job.setReplaceFileGeneration(file.requireRecordGeneration());
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(db.jdbc().getDataSource()));
+        assertThrows(IllegalArgumentException.class, () -> tx.executeWithoutResult(status -> deletion.retireReplacement(job)));
         assertEquals(8L, files.selectOne(null).getKnowledgeBaseId());
         assertEquals("original", chunks.selectOne(null).getContent());
-        verifyNoInteractions(vectors, artifacts);
+        verifyNoInteractions(artifacts);
     }
 
     @Test
@@ -84,15 +92,15 @@ class KnowledgeFileOwnershipPersistenceTest {
     void deletionRemovesOnlyOwnedRowsEvenIfAnotherCollectionHasOrphanChunks() {
         seed(7);
         db.jdbc().update("INSERT INTO knowledge_chunk(file_id,knowledge_base_id,content,chunk_index) VALUES ('file-1',8,'foreign orphan',9)");
-        service.deleteByFileId("target", "file-1");
+        service.deleteFileById("file-1");
         assertEquals(0L, files.selectCount(null));
         assertEquals(1L, chunks.selectCount(null));
         assertEquals(8L, chunks.selectOne(null).getKnowledgeBaseId());
-        verifyNoInteractions(vectors);
+        verifyNoInteractions(artifacts);
     }
 
     private void seed(long owner) {
-        db.jdbc().update("INSERT INTO knowledge_file_info(file_id,knowledge_base_id,file_name,import_job_id) VALUES ('file-1',?,'original.txt','job-1')", owner);
+        db.jdbc().update("INSERT INTO knowledge_file_info(file_id,knowledge_base_id,file_name,import_job_id,record_generation) VALUES ('file-1',?,'original.txt','job-1',REPEAT('a',32))", owner);
         db.jdbc().update("INSERT INTO knowledge_chunk(file_id,knowledge_base_id,content,chunk_index) VALUES ('file-1',?,'original',0)", owner);
     }
 
@@ -116,7 +124,11 @@ class KnowledgeFileOwnershipPersistenceTest {
     private PipelineContext context(List<String> content) {
         var context = new PipelineContext(); context.setFileId("file-1"); context.setKnowledgeBaseCode("target"); context.setKnowledgeBaseId(7L); context.setVectorCollectionName("target");
         context.setImportJobId("job-1"); context.setFileName("replacement.txt"); context.setRawText("replacement");
-        context.setChunks(content); context.setVectorIds(List.of()); return context;
+        context.setImportLeaseOwner("lease");
+        context.setChunks(content);
+        context.setVectors(content.stream().map(ignored -> List.of(1f, 0f)).toList());
+        context.setVectorIds(DocumentIndexVectorManifest.forExecution("file-1", "lease", content.size()).batch(0, content.size()));
+        return context;
     }
 
     @SuppressWarnings("unchecked")

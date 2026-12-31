@@ -1,4 +1,4 @@
-import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
+import { getCurrentScope, onScopeDispose, ref } from 'vue'
 import type { ModelChatRequest, ModelStreamState } from '@/types/model'
 import { platformCsrfHeaders } from '@/utils/platformAuth'
 import {
@@ -13,7 +13,6 @@ import {
 export interface ModelStreamOptions {
   onEvent?: (state: ModelStreamState) => void
   onTerminal?: (state: ModelStreamState) => void
-  onError?: (error: Error, state: ModelStreamState) => void
 }
 
 const STREAM_EVENTS_URL = '/model/chat/stream/events'
@@ -25,14 +24,9 @@ const STREAM_EVENTS_URL = '/model/chat/stream/events'
 export function useModelStream() {
   const state = ref<ModelStreamState>(createEmptyModelStreamState())
   const isStreaming = ref(false)
-  const error = ref<Error | null>(null)
   let abortController: AbortController | null = null
   let scopeDisposed = false
 
-  const content = computed(() => state.value.content)
-  const reasoningContent = computed(() => state.value.reasoningContent)
-  const toolCalls = computed(() => state.value.toolCalls)
-  const usage = computed(() => state.value.usage)
 
   async function start(body: ModelChatRequest, options?: ModelStreamOptions) {
     // Abort any unfinished previous stream before starting a new one.
@@ -57,7 +51,6 @@ export function useModelStream() {
 
     // Clear previous round (including usage) before any network I/O.
     state.value = createEmptyModelStreamState()
-    error.value = null
     isStreaming.value = true
 
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
@@ -84,9 +77,6 @@ export function useModelStream() {
           message,
         })
         state.value = next
-        const err = new Error(message)
-        error.value = err
-        options?.onError?.(err, next)
         notifyLocalTerminal(next)
         return
       }
@@ -94,9 +84,6 @@ export function useModelStream() {
       if (!response.body) {
         const next = markStreamInterrupted(state.value)
         state.value = next
-        const err = new Error(next.errorMessage || '模型流中断')
-        error.value = err
-        options?.onError?.(err, next)
         notifyLocalTerminal(next)
         return
       }
@@ -164,9 +151,6 @@ export function useModelStream() {
         if (scopeDisposed || !isCurrent()) return
         const next = markStreamInterrupted(state.value)
         state.value = next
-        const err = new Error(next.errorMessage || '模型流中断')
-        error.value = err
-        options?.onError?.(err, next)
         notifyLocalTerminal(next)
       }
     } catch (e) {
@@ -176,14 +160,12 @@ export function useModelStream() {
       }
       if (scopeDisposed || !isCurrent()) return
       const err = e instanceof Error ? e : new Error(String(e))
-      error.value = err
       const next = reduceModelStreamEvent(state.value, {
         type: 'error',
         code: 'MODEL_STREAM_NETWORK_ERROR',
         message: err.message,
       })
       state.value = next
-      options?.onError?.(err, next)
       notifyLocalTerminal(next)
     } finally {
       await releaseReader(reader)
@@ -231,12 +213,7 @@ export function useModelStream() {
 
   return {
     state,
-    content,
-    reasoningContent,
-    toolCalls,
-    usage,
     isStreaming,
-    error,
     start,
     stop,
   }

@@ -10,9 +10,8 @@
     <UnifiedInteractionRenderer
       :request="normalized"
       state="waiting"
-      @submit="forwardSubmit"
-      @cancel="forwardCancel"
-      @action="forwardAction"
+      @submit="(action, values) => emit('submit', action, values)"
+      @cancel="emit('cancel')"
     />
   </div>
 </template>
@@ -28,23 +27,11 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** action + 表单值，由父组件组装 uiSubmit 调后端 */
-  action: [action: string, values: Record<string, unknown>]
+  submit: [action: string, values: Record<string, unknown>]
+  cancel: []
 }>()
 
 const normalized = computed(() => normalizeUiRequest(props.payload))
-
-function forwardAction(action: string, values: Record<string, unknown>) {
-  emit('action', action, values)
-}
-
-function forwardSubmit(action: string, values: Record<string, unknown>) {
-  emit('action', action, values)
-}
-
-function forwardCancel() {
-  emit('action', 'cancel', {})
-}
 </script>
 
 <style scoped>

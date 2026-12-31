@@ -86,11 +86,6 @@ public class RuntimeCapabilityCatalogGateway implements RuntimeCapabilityCatalog
     }
 
     @Override
-    public Map<String, Object> executeTool(String qualifiedName, Map<String, Object> request) {
-        return invokeTool(qualifiedName, request).toLegacyMap();
-    }
-
-    @Override
     public CapabilityInvocationResponse invokeTool(String qualifiedName, Map<String, Object> request) {
         Map<String, Object> outbound = request == null
                 ? new LinkedHashMap<>() : new LinkedHashMap<>(request);
@@ -174,9 +169,7 @@ public class RuntimeCapabilityCatalogGateway implements RuntimeCapabilityCatalog
                         "CAPABILITY_TOOL_NOT_FOUND", "业务方法不存在或尚未接纳", CapabilityInvocationFailureCategory.NOT_FOUND,
                         false, null, null, null, Map.of());
             }
-            if (definition != null && WorkflowReadOnlyTrialPolicy.BUSINESS_METHOD.equals(definition.get("assetType"))) {
-                throw new IllegalStateException("BUSINESS_METHOD_DEBUG_IDENTITY_DENIED: 请使用显式只读真实试运行");
-            }
+            throw new IllegalStateException("BUSINESS_METHOD_DEBUG_IDENTITY_DENIED: 请使用显式只读真实试运行");
         }
         // A caller-controlled map must never be able to forge or weaken a signed Eval policy.
         outbound.remove(SIGNED_EVAL_POLICY_FIELD);
@@ -342,6 +335,38 @@ public class RuntimeCapabilityCatalogGateway implements RuntimeCapabilityCatalog
         if (context == null || context.contractVersion() != HttpApiConsoleContracts.VERSION
                 || !apiId.equals(context.apiId()) || !projectCode.trim().equals(context.projectCode())) {
             throw new IllegalStateException("HTTP API owner response is invalid");
+        }
+        return context;
+    }
+
+    @Override
+    public HttpApiConsoleContracts.McpExecutionContext getHttpApiMcpExecutionContext(
+            String qualifiedName, String projectCode) {
+        if (!StringUtils.hasText(qualifiedName) || !StringUtils.hasText(projectCode)) {
+            throw new IllegalArgumentException("HTTP API MCP owner scope is required");
+        }
+        String targetName = qualifiedName.trim();
+        String targetProject = projectCode.trim();
+        byte[] body;
+        try {
+            body = objectMapper.writeValueAsBytes(Map.of("qualifiedName", targetName,
+                    "context", Map.of("tenantId", targetProject)));
+        } catch (Exception failure) {
+            throw new IllegalStateException("HTTP API MCP owner request cannot be serialized", failure);
+        }
+        HttpApiConsoleContracts.McpExecutionContext context;
+        try {
+            context = transport.httpApiMcpExecutionContext(
+                    signer.signHttpApiMcpExecution(targetProject, body), body);
+        } catch (feign.FeignException missing) {
+            if (missing.status() == 404) return null;
+            throw missing;
+        }
+        if (context == null || context.owner() == null
+                || context.owner().contractVersion() != HttpApiConsoleContracts.VERSION
+                || !targetName.equals(context.owner().qualifiedName())
+                || !targetProject.equals(context.owner().projectCode())) {
+            throw new IllegalStateException("HTTP API MCP owner response is invalid");
         }
         return context;
     }

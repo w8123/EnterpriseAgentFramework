@@ -14,7 +14,7 @@
     {
       "stepKey": "STARTER",
       "status": "PASS",
-      "message": "已接入 starter 并声明真实业务能力。",
+      "message": "已配置 SDK 首次注册和业务服务心跳。",
       "files": [
         "pom.xml",
         "src/main/resources/application.yml"
@@ -32,17 +32,6 @@
       ],
       "evidence": {
         "authorizationPreserved": true
-      }
-    },
-    {
-      "stepKey": "BUSINESS_API",
-      "status": "PASS",
-      "message": "真实业务能力已保留领域权限并可注册。",
-      "files": [
-        "service/src/main/java/example/OrderCapability.java"
-      ],
-      "evidence": {
-        "domainAuthorizationPreserved": true
       }
     },
     {

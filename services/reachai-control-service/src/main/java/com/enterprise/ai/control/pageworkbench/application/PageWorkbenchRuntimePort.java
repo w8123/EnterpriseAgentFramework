@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.pageworkbench.application;
 
+import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageActionReferenceView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PublishedWorkflowView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.WorkflowDeliveryView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.WorkflowEngineeringDraftView;
@@ -28,6 +29,11 @@ public interface PageWorkbenchRuntimePort {
     ResponseEntity<List<PublishedWorkflowView>> pageWorkbenchPublished(
             String projectCode,
             String pageKey);
+
+    ResponseEntity<List<PageActionReferenceView>> pageWorkbenchActionReferences(
+            String projectCode,
+            String pageKey,
+            String actionKey);
 
     ResponseEntity<WorkflowReleaseReadinessView> pageWorkbenchReleaseReadiness(
             String projectCode,

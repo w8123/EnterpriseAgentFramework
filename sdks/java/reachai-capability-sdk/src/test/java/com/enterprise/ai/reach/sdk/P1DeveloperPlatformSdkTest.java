@@ -25,11 +25,42 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class P1DeveloperPlatformSdkTest {
 
     private final ObjectMapper json = new ObjectMapper();
+
+    @Test
+    void agentDependenciesAreOptionalImmutableAndSeparateFromGrants() {
+        var builder = ReachAgent.define("buy").instructions("Purchase").model("primary");
+        JsonNode unbound = json.valueToTree(builder.build());
+        assertFalse(unbound.has("businessDiscovery"));
+        assertFalse(unbound.has("marketTools"));
+        var revision = "a".repeat(64);
+        var agent = builder.linkedProject(8, "erp", "CAPABILITY:erp.inventory")
+                .requestWrite(8, "erp", "HTTP_API", "http-api:erp:create")
+                .marketTool(11, 2, 3, revision).build();
+        JsonNode config = json.valueToTree(agent);
+        assertEquals(2, config.at("/businessDiscovery/sourceVersion").asInt());
+        assertEquals("false", config.at("/businessDiscovery/ownerEnabled").asText());
+        assertEquals("CUSTOM", config.at("/businessDiscovery/systems/0/scope/mode").asText());
+        assertEquals("READ", config.at("/businessDiscovery/systems/0/scope/follow").asText());
+        assertEquals("CAPABILITY:erp.inventory", config.at("/businessDiscovery/systems/0/scope/include/0").asText());
+        assertEquals("HTTP_API", config.at("/businessDiscovery/writeRequests/0/sourceKind").asText());
+        assertEquals(revision, config.at("/marketTools/0/sourceRevision").asText());
+        assertThrows(IllegalArgumentException.class, () -> builder.linkedProject(8, "erp"));
+        assertThrows(IllegalArgumentException.class, () -> builder.linkedProject(9, "fin", "PAGE:admin"));
+        assertThrows(IllegalArgumentException.class, () -> builder.requestWrite(8, "erp", "HTTP_API", "http-api:erp:create"));
+        assertThrows(IllegalArgumentException.class, () -> builder.requestWrite(8, "erp", "PAGE", "admin"));
+        assertThrows(IllegalArgumentException.class, () -> builder.marketTool(11, 3, 4, revision));
+        assertThrows(IllegalArgumentException.class, () -> builder.marketTool(12, 3, 4, "stale"));
+        assertThrows(UnsupportedOperationException.class, () -> agent.getMarketTools().get(0).clear());
+        var newer = builder.ownerProject("orders").linkedProject(9, "fin").build();
+        assertEquals(Boolean.TRUE, newer.getBusinessDiscovery().get("ownerEnabled"));
+        assertEquals(config, json.valueToTree(agent));
+    }
 
     @Test
     void graphAndAgentBuildersEmitP1ContractFields() {
@@ -110,7 +141,7 @@ class P1DeveloperPlatformSdkTest {
                         return "{\"code\":200,\"data\":{\"checkpointId\":\"cp_1\",\"stepIndex\":1,\"nodeId\":\"n1\",\"phase\":\"AFTER\",\"nextNodeId\":\"n2\",\"variables\":{\"x\":1},\"params\":{\"orderId\":\"o1\"},\"conversationVariables\":{\"turn\":2},\"nodeOutputs\":{\"n1\":{\"ok\":true}}}}";
                     }
                     if (url.endsWith("/state")) {
-                        return "{\"code\":200,\"data\":{\"checkpoint\":{\"id\":\"cp_2\",\"stepIndex\":2,\"nodeId\":\"n1\",\"phase\":\"PATCH\"},\"forkedExecution\":{\"executionId\":\"exec_fork\",\"status\":\"COMPLETED\",\"success\":true,\"answer\":\"patched\"}}}";
+                        return "{\"code\":200,\"data\":{\"checkpoint\":{\"checkpointId\":\"cp_2\",\"stepIndex\":2,\"nodeId\":\"n1\",\"phase\":\"PATCH\"},\"forkedExecution\":{\"executionId\":\"exec_fork\",\"status\":\"COMPLETED\",\"success\":true,\"answer\":\"patched\"}}}";
                     }
                     if (url.endsWith("/recover")) {
                         return "{\"code\":200,\"data\":{\"executionId\":\"exec_1\",\"status\":\"COMPLETED\",\"success\":true,\"answer\":\"recovered\"}}";
@@ -122,6 +153,9 @@ class P1DeveloperPlatformSdkTest {
                         return "{\"code\":200,\"data\":{\"items\":[{\"feedbackId\":\"fb_1\",\"executionId\":\"exec_1\",\"key\":\"ci_eval\",\"score\":1.0}]}}";
                     }
                     if (url.endsWith("/spans")) {
+                        assertFalse(bodyStr.contains("\"durationMs\""));
+                        assertFalse(bodyStr.contains("\"error\":"));
+                        assertTrue(bodyStr.contains("\"exception.message\":\"boom\""));
                         return "{\"code\":200,\"data\":{\"accepted\":2}}";
                     }
                     return "{\"code\":200,\"data\":{\"executionId\":\"exec_1\",\"status\":\"WAITING_INPUT\",\"waiting\":true,\"nodeId\":\"n2\"}}";
@@ -140,7 +174,7 @@ class P1DeveloperPlatformSdkTest {
                         if (bodyStr.contains("\"multi\"")) {
                             return "{\"code\":200,\"data\":{\"promptKey\":\"order_reply\",\"version\":3,\"resolvedLabel\":\"canary\",\"contentDigest\":\"dig_2\",\"systemPrompt\":\"Sys\",\"userPrompt\":\"Fallback\",\"messages\":[{\"role\":\"system\",\"content\":\"Sys\"},{\"role\":\"user\",\"content\":\"Turn 1\"},{\"role\":\"assistant\",\"content\":\"Ack\"},{\"role\":\"user\",\"content\":\"Hi Multi\"}],\"resolvedVariables\":{\"name\":\"Multi\"}}}";
                         }
-                        return "{\"code\":200,\"data\":{\"promptKey\":\"order_reply\",\"versionNo\":2,\"label\":\"production\",\"modelAlias\":\"primary_llm\",\"systemPrompt\":\"Sys\",\"userPrompt\":\"Hi Alice\",\"digest\":\"dig_legacy\"}}";
+                        return "{\"code\":200,\"data\":{\"promptKey\":\"order_reply\",\"version\":2,\"resolvedLabel\":\"production\",\"modelAlias\":\"primary_llm\",\"systemPrompt\":\"Sys\",\"userPrompt\":\"Hi Alice\",\"contentDigest\":\"dig_3\",\"messages\":[{\"role\":\"system\",\"content\":\"Sys\"},{\"role\":\"user\",\"content\":\"Hi Alice\"}]}}";
                     }
                     if (url.endsWith("/model/chat")) {
                         return "{\"code\":200,\"data\":{\"content\":\"ok\",\"model\":\"backup-model\"}}";
@@ -161,21 +195,18 @@ class P1DeveloperPlatformSdkTest {
 
         List<ReachWorkflowClient.CheckpointSummary> cps = client.workflows().listCheckpoints("exec_1");
         assertEquals(1, cps.size());
-        assertEquals("cp_1", cps.get(0).getId());
         assertEquals("cp_1", cps.get(0).getCheckpointId());
         ReachWorkflowClient.CheckpointDetail cpDetail = client.workflows().getCheckpoint("exec_1", "cp_1");
-        assertEquals("cp_1", cpDetail.getId());
         assertEquals("cp_1", cpDetail.getCheckpointId());
         assertEquals(Integer.valueOf(1), cpDetail.getVariables().get("x"));
         assertEquals("o1", cpDetail.getParams().get("orderId"));
-        assertNotNull(cpDetail.getContext());
-        assertNotNull(cpDetail.getContext().get("variables"));
 
         ReachWorkflowClient.StateUpdateResult patched = client.workflows().updateState("exec_1",
                 ReachWorkflowClient.StateUpdateOptions.create()
                         .checkpointId("cp_1")
                         .values(Collections.<String, Object>singletonMap("x", Integer.valueOf(99)))
                         .forkAndRun(true));
+        assertEquals("cp_2", patched.getCheckpoint().getCheckpointId());
         assertEquals("exec_fork", patched.getForkedExecution().getExecutionId());
 
         assertEquals("recovered", client.workflows().recover("exec_1",
@@ -186,7 +217,7 @@ class P1DeveloperPlatformSdkTest {
         assertEquals(2, rendered.toChatMessages().size());
         assertEquals("Hi Alice", rendered.toChatMessages().get(1).getContent());
         assertEquals(Integer.valueOf(2), rendered.getVersion());
-        assertEquals("dig_legacy", rendered.getContentDigest());
+        assertEquals("dig_3", rendered.getContentDigest());
 
         ReachAiResources.RenderedPrompt multiRendered = client.renderPrompt("order_reply",
                 Collections.<String, Object>singletonMap("mode", "multi"), null, "canary");
@@ -194,19 +225,13 @@ class P1DeveloperPlatformSdkTest {
         assertEquals("assistant", multiRendered.toChatMessages().get(2).getRole());
         assertEquals("Hi Multi", multiRendered.toChatMessages().get(3).getContent());
         assertEquals("canary", multiRendered.getResolvedLabel());
-        assertEquals("canary", multiRendered.getLabel());
 
         ReachAiResources.PromptTemplateView tplView = client.getPrompt("order_reply", null, "production");
         assertEquals(Integer.valueOf(2), tplView.getVersion());
-        assertEquals(Integer.valueOf(2), tplView.getVersionNo());
         assertEquals("production", tplView.getResolvedLabel());
-        assertEquals("production", tplView.getLabel());
         assertEquals("Sys", tplView.getSystemTemplate());
-        assertEquals("Sys", tplView.getSystemPrompt());
         assertEquals("Hi {{name}}", tplView.getUserTemplate());
-        assertEquals("Hi {{name}}", tplView.getUserPrompt());
         assertEquals("dig_1", tplView.getContentDigest());
-        assertEquals("dig_1", tplView.getDigest());
 
         client.chat("primary_llm", rendered.toChatMessages(),
                 ReachAiResources.ChatOptions.defaults().fallbackAliases("backup_llm"));
@@ -238,7 +263,6 @@ class P1DeveloperPlatformSdkTest {
         report.assertPassRateAtLeast(1.0);
         List<ReachWorkflowClient.FeedbackRecord> feedbacks = client.workflows().listFeedback("exec_1");
         assertEquals(1, feedbacks.size());
-        assertEquals("fb_1", feedbacks.get(0).getId());
         assertEquals("fb_1", feedbacks.get(0).getFeedbackId());
 
         // ReachTracer nested spans + error attribute + flush
@@ -260,7 +284,8 @@ class P1DeveloperPlatformSdkTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> errAttrs = (Map<String, Object>) snap.get(2).get("attributes");
         assertEquals("boom", errAttrs.get("exception.message"));
-        assertEquals("boom", snap.get(2).get("error"));
+        assertFalse(snap.get(2).containsKey("error"));
+        assertFalse(snap.get(2).containsKey("durationMs"));
         tracer.flushToExecution(client.workflows(), "exec_1");
         assertTrue(tracer.snapshotSpans().isEmpty());
         assertFalse(seenRequests.isEmpty());

@@ -25,12 +25,12 @@
 
 <script setup lang="ts">
 import { computed, type Component } from 'vue'
-import { Connection, Cpu, Share, User } from '@element-plus/icons-vue'
+import { Connection, Cpu, Files, Share, User } from '@element-plus/icons-vue'
 import deepseekLogo from '@/assets/model-providers/deepseek.png'
 import qianfanLogo from '@/assets/model-providers/qianfan.png'
 import kimiLogo from '@/assets/model-providers/kimi.png'
 import openaiLogo from '@/assets/model-providers/openai.png'
-import workbuddyLogo from '@/assets/getting-started/workbuddy-color.svg'
+import workbuddyLogo from '@/assets/ai-coding-providers/workbuddy-color.svg'
 import codexLogo from '@/assets/ai-coding-providers/codex.svg'
 import businessPageIcon from '@/assets/getting-started/entry-page.svg'
 import portalIcon from '@/assets/getting-started/entry-portal.svg'
@@ -54,13 +54,24 @@ const VISUALS: Record<GettingStartedStepKey, VisualContent> = {
   },
   system: {
     icon: Connection,
-    caption: '让已有系统拥有 AI 入口',
-    label: '通过 Java SDK 或 OpenAPI 接入已有业务系统',
+    caption: '建立业务系统与平台的连接',
+    label: '在项目中注册 SDK，核对业务身份，按需嵌入对话框',
     nodes: [
-      { name: 'Java SDK', glyph: 'SDK' },
-      { name: 'OpenAPI', glyph: 'API' },
+      { name: '多语言 SDK', glyph: 'SDK' },
+      { name: '项目注册', glyph: 'ID' },
+      { name: '业务身份', src: portalIcon },
+      { name: '嵌入对话', src: businessPageIcon },
+    ],
+  },
+  resources: {
+    icon: Files,
+    caption: '按业务模块接入并核对资源',
+    label: '管理业务页面、业务方法、HTTP API 和业务语义',
+    nodes: [
+      { name: '业务页面', src: businessPageIcon },
       { name: '业务方法', glyph: '{ }' },
       { name: 'HTTP API', glyph: '↗' },
+      { name: '业务语义', glyph: 'Aa' },
     ],
   },
   publish: {

@@ -79,24 +79,6 @@ public class ImIdentityBindingService {
         return trimmed;
     }
 
-    public void assertPlatformImIdsUnique(Long excludeUserId, String wecomUserId, String feishuUserId) {
-        if (StringUtils.hasText(wecomUserId) && existsPlatformUserWithImId(ImSsoProvider.WECOM, wecomUserId, excludeUserId)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "该企业微信 ID 已绑定其他平台账号");
-        }
-        if (StringUtils.hasText(feishuUserId) && existsPlatformUserWithImId(ImSsoProvider.FEISHU, feishuUserId, excludeUserId)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "该飞书 ID 已绑定其他平台账号");
-        }
-    }
-
-    public void assertBusinessImIdsUnique(Long excludeBusinessUserId, String wecomUserId, String feishuUserId) {
-        if (StringUtils.hasText(wecomUserId) && existsBusinessUserWithImId(ImSsoProvider.WECOM, wecomUserId, excludeBusinessUserId)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "该企业微信 ID 已绑定其他业务用户");
-        }
-        if (StringUtils.hasText(feishuUserId) && existsBusinessUserWithImId(ImSsoProvider.FEISHU, feishuUserId, excludeBusinessUserId)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "该飞书 ID 已绑定其他业务用户");
-        }
-    }
-
     public ImLoginResolution resolveImLogin(
             String rawProvider,
             List<String> candidateImIds,
@@ -250,7 +232,7 @@ public class ImIdentityBindingService {
                 String.valueOf(user.getId()), auditDetails == null ? Map.of("provider", provider) : auditDetails);
         return new ImLoginResolution.PlatformSession(
                 user.getId(),
-                List.of(cookieService.issueCookie(request, rawToken), cookieService.expireLegacyCookie(request)));
+                List.of(cookieService.issueCookie(request, rawToken)));
     }
 
     private ImLoginResolution resolveBusinessEmployee(
@@ -262,6 +244,8 @@ public class ImIdentityBindingService {
                                 .eq(ExternalUserBindingEntity::getBusinessUserId, bizUser.getId()))
                 .stream()
                 .filter(b -> "ACTIVE".equalsIgnoreCase(b.getStatus())
+                        && StringUtils.hasText(bizUser.getTenantId())
+                        && bizUser.getTenantId().equals(b.getTenantId())
                         && StringUtils.hasText(b.getAppId())
                         && StringUtils.hasText(b.getExternalUserId()))
                 .sorted(Comparator
@@ -273,8 +257,7 @@ public class ImIdentityBindingService {
             return new ImLoginResolution.Unbound("该业务用户尚未关联具体业务系统账号，请先用业务系统账号登录一次");
         }
         ExternalUserBindingEntity primary = bindings.get(0);
-        String tenantId = StringUtils.hasText(primary.getTenantId()) ? primary.getTenantId()
-                : (StringUtils.hasText(bizUser.getTenantId()) ? bizUser.getTenantId() : "default");
+        String tenantId = primary.getTenantId();
         List<String> roles = externalRoleBindingMapper.selectList(
                         new LambdaQueryWrapper<ExternalUserRoleBindingEntity>()
                                 .eq(ExternalUserRoleBindingEntity::getTenantId, tenantId)

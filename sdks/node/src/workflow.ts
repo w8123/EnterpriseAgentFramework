@@ -1,17 +1,12 @@
-import { withoutTrailingSlashes } from './url';
+import { validateNodeFields } from './graph-config';
+import { readEvents, validateProjectOptions, type WorkflowClientOptions } from './project-client';
+import { validateVariableAssign } from './variable-assign';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { bodySignature, secureEqual } from './protocol';
 
-const PROJECT_CODE_RE = /^[a-z0-9][a-z0-9_-]{0,95}$/;
 const EXECUTION_ID_RE = /^[A-Za-z0-9_-]{4,96}$/;
 
-export interface WorkflowClientOptions {
-  registryUrl: string;
-  projectCode: string;
-  appKey: string;
-  appSecret: string;
-  fetch?: typeof fetch;
-}
+export type { WorkflowClientOptions } from './project-client';
 
 export interface WorkflowRunOptions {
   versionId?: number;
@@ -135,17 +130,7 @@ export class ReachWorkflowClient {
   private readonly fetcher: typeof fetch;
 
   constructor(options: WorkflowClientOptions) {
-    const u = new URL(options.registryUrl);
-    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) {
-      throw new Error('registryUrl must be a valid HTTP(S) URL without credentials');
-    }
-    if (!PROJECT_CODE_RE.test(options.projectCode)) {
-      throw new Error('projectCode must be lowercase alphanumeric with _ or -');
-    }
-    if (!options.appKey || !options.appSecret) {
-      throw new Error('appKey and appSecret are required');
-    }
-    this.registryUrl = withoutTrailingSlashes(options.registryUrl);
+    this.registryUrl = validateProjectOptions(options);
     this.projectCode = options.projectCode;
     this.appKey = options.appKey;
     this.appSecret = options.appSecret;
@@ -250,12 +235,6 @@ export class ReachWorkflowClient {
     if (!response.ok || !response.body) {
       throw new Error(`ReachAI workflow stream returned HTTP ${response.status}`);
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-    let eventName = 'message';
-    let dataLines: string[] = [];
-
     const parseEvent = (name: string, joined: string): WorkflowStreamEvent => {
       const parsed = joined.trim() ? (JSON.parse(joined) as Record<string, unknown>) : {};
       const text =
@@ -271,36 +250,7 @@ export class ReachWorkflowClient {
       return { event: name, data: parsed, text, reasoning, progress, result };
     };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        if (line === '') {
-          if (dataLines.length > 0) {
-            yield parseEvent(eventName, dataLines.join('\n'));
-            dataLines = [];
-          }
-          eventName = 'message';
-        } else if (line.startsWith(':')) {
-          continue;
-        } else if (line.startsWith('event:')) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          const piece = line.slice(5);
-          dataLines.push(piece.startsWith(' ') ? piece.slice(1) : piece);
-        }
-      }
-    }
-    if (buffer.startsWith('data:')) {
-      const piece = buffer.slice(5);
-      dataLines.push(piece.startsWith(' ') ? piece.slice(1) : piece);
-    }
-    if (dataLines.length > 0) {
-      yield parseEvent(eventName, dataLines.join('\n'));
-    }
+    yield* readEvents(response.body, parseEvent);
   }
 
   async get(executionId: string): Promise<WorkflowExecutionResult> {
@@ -324,12 +274,14 @@ export class ReachWorkflowClient {
 
   async listCheckpoints(executionId: string): Promise<Array<Record<string, unknown>>> {
     if (!EXECUTION_ID_RE.test(executionId)) throw new Error('Invalid executionId');
-    const data = await this.requestJson<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
+    const data = await this.requestJson<{ items: Array<Record<string, unknown>> }>(
       'GET',
       `/executions/${executionId}/checkpoints`,
     );
-    if (Array.isArray(data)) return data;
-    return Array.isArray(data?.items) ? data.items : [];
+    if (!Array.isArray(data?.items) || data.items.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+      throw new Error('Expected workflow items');
+    }
+    return data.items;
   }
 
   async getCheckpoint(executionId: string, checkpointId: string): Promise<Record<string, unknown>> {
@@ -389,12 +341,14 @@ export class ReachWorkflowClient {
 
   async listFeedback(executionId: string): Promise<Array<Record<string, unknown>>> {
     if (!EXECUTION_ID_RE.test(executionId)) throw new Error('Invalid executionId');
-    const data = await this.requestJson<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
+    const data = await this.requestJson<{ items: Array<Record<string, unknown>> }>(
       'GET',
       `/executions/${executionId}/feedback`,
     );
-    if (Array.isArray(data)) return data;
-    return Array.isArray(data?.items) ? data.items : [];
+    if (!Array.isArray(data?.items) || data.items.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+      throw new Error('Expected workflow items');
+    }
+    return data.items;
   }
 
   async appendClientSpans(
@@ -542,7 +496,6 @@ export interface GraphLlmOptions extends GraphCommonNodeOptions {
 }
 
 export interface GraphRetrieveOptions extends GraphCommonNodeOptions {
-  knowledgeBaseCodes?: string[];
   topK?: number;
   similarityThreshold?: number;
   searchMode?: string;
@@ -556,14 +509,8 @@ export interface GraphRetrieveOptions extends GraphCommonNodeOptions {
   queryRewriteModelInstanceId?: string;
 }
 
-export interface GraphKnowledgeWriteOptions extends GraphCommonNodeOptions {
-  mode?: string;
-  tags?: string[];
-}
-
 export interface GraphToolOptions extends GraphCommonNodeOptions {
   credentialRef?: string;
-  arguments?: Record<string, unknown>;
 }
 
 export interface GraphHttpRequestOptions extends GraphCommonNodeOptions {
@@ -582,7 +529,6 @@ export interface GraphMcpCallOptions extends GraphCommonNodeOptions {
   timeoutMs?: number;
   credentialRef?: string;
   retryAllowNonIdempotent?: boolean;
-  arguments?: Record<string, unknown>;
 }
 
 export interface GraphDocumentExtractOptions extends GraphCommonNodeOptions {
@@ -609,7 +555,6 @@ export interface GraphIntentClassifierOptions extends GraphCommonNodeOptions {
 
 export interface GraphVariableAggregatorOptions extends GraphCommonNodeOptions {
   aggregateMode?: string;
-  mode?: string;
   template?: string;
 }
 
@@ -690,6 +635,7 @@ export interface GraphPageActionOptions extends GraphCommonNodeOptions {
   title?: string;
   confirm?: boolean;
   args?: Record<string, unknown>;
+  inputMapping?: Record<string, unknown>;
 }
 
 export interface GraphAnswerOptions extends GraphCommonNodeOptions {
@@ -726,36 +672,18 @@ function normalizeCommonOptions(optionsOrName?: GraphCommonNodeOptions | string)
 }
 
 function normalizeConditionGroups(rawItems: Array<Record<string, unknown>> | undefined): Array<Record<string, unknown>> {
-  if (!Array.isArray(rawItems) || !rawItems.length) return [];
+  if (!Array.isArray(rawItems)) throw new TypeError('Expected conditionGroups');
   const groups: Array<Record<string, unknown>> = [];
   for (let i = 0; i < rawItems.length; i++) {
     const item = rawItems[i];
-    if (!item || typeof item !== 'object') continue;
-    if (Array.isArray(item.conditions)) {
-      const gid = String(item.id || `branch_${i + 1}`).trim();
-      groups.push({
-        id: gid,
-        label: String(item.label || gid).trim(),
-        logic: String(item.logic || 'AND').trim().toUpperCase(),
-        conditions: [...item.conditions],
-      });
-    } else {
-      const route = String(item.route || item.id || (i === 0 ? 'true' : `branch_${i + 1}`)).trim();
-      const cond: Record<string, unknown> = {
-        left: item.left ?? item.variable ?? item.field ?? '',
-        operator: item.operator ?? 'equals',
-      };
-      const right = item.right !== undefined ? item.right : item.value;
-      if (right !== undefined && right !== null) {
-        cond.right = right;
-      }
-      groups.push({
-        id: route,
-        label: route,
-        logic: 'AND',
-        conditions: [cond],
-      });
-    }
+    if (!item || !Array.isArray(item.conditions)) throw new TypeError('Expected conditionGroups');
+    const gid = String(item.id || 'branch_' + (i + 1)).trim();
+    groups.push({
+      id: gid,
+      label: String(item.label || gid).trim(),
+      logic: String(item.logic || 'AND').trim().toUpperCase(),
+      conditions: [...item.conditions],
+    });
   }
   return groups;
 }
@@ -764,6 +692,7 @@ export class ReachGraph {
   readonly workflowCode: string;
   readonly name: string;
   readonly description: string;
+  private sourceRevision = 1;
   private entryNodeId?: string;
   private exitNodeIds: string[] = [];
   private readonly inputFields: Array<{
@@ -788,6 +717,12 @@ export class ReachGraph {
 
   static workflow(code: string, name?: string, description?: string): ReachGraph {
     return new ReachGraph(code, name, description);
+  }
+
+  revision(value: number): this {
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error('sourceRevision must be a positive integer');
+    this.sourceRevision = value;
+    return this;
   }
 
   entry(nodeId: string): this {
@@ -859,6 +794,7 @@ export class ReachGraph {
     ref?: Record<string, unknown>,
     common?: GraphCommonNodeOptions,
   ): this {
+    validateNodeFields(type, config, common);
     if (!this.entryNodeId) this.entryNodeId = id;
     const node: Record<string, unknown> = { id, type, name: name || common?.name || id, config };
     if (common?.description && common.description.trim()) {
@@ -917,6 +853,7 @@ export class ReachGraph {
     if (!key || !key.trim()) throw new Error('config key is required');
     const node = this.requireCurrentNode();
     const cfg = (node.config as Record<string, unknown>) || {};
+    validateNodeFields(String(node.type), { ...cfg, [key.trim()]: value });
     cfg[key.trim()] = value;
     node.config = cfg;
     return this;
@@ -1009,8 +946,10 @@ export class ReachGraph {
   }
 
   llm(id: string, userPrompt = '{{ input }}', options: GraphLlmOptions = {}): this {
-    const cfg: Record<string, unknown> = { userPrompt };
-    if (options.systemPrompt) cfg.systemPrompt = options.systemPrompt;
+    const cfg: Record<string, unknown> = { messages: [
+      ...(options.systemPrompt ? [{ role: 'system', content: options.systemPrompt }] : []),
+      { role: 'user', content: userPrompt },
+    ] };
     if (options.modelInstanceId) cfg.modelInstanceId = options.modelInstanceId;
     if (options.visionInputs?.length) {
       cfg.visionEnabled = true;
@@ -1063,22 +1002,25 @@ export class ReachGraph {
     id: string,
     knowledgeBaseCodes: string | string[],
     query = '{{ input }}',
-    optionsOrTopK: GraphRetrieveOptions | number = {},
-    name?: string,
+    opts: GraphRetrieveOptions = {},
   ): this {
-    const opts: GraphRetrieveOptions =
-      typeof optionsOrTopK === 'number' ? { topK: optionsOrTopK, name } : optionsOrTopK || {};
-    const codes = Array.isArray(knowledgeBaseCodes)
-      ? knowledgeBaseCodes.map((c) => String(c).trim()).filter(Boolean)
-      : knowledgeBaseCodes && String(knowledgeBaseCodes).trim()
-        ? [String(knowledgeBaseCodes).trim()]
-        : opts.knowledgeBaseCodes?.map((c) => String(c).trim()).filter(Boolean) || [];
+    if (arguments.length > 4 || !opts || typeof opts !== 'object' || Array.isArray(opts) || 'knowledgeBaseCodes' in opts
+        || 'knowledgeBaseCode' in opts || 'minScore' in opts) {
+      throw new TypeError('Expected retrieve options');
+    }
+    const requested = Array.isArray(knowledgeBaseCodes) ? knowledgeBaseCodes : [knowledgeBaseCodes];
+    if (!requested.length || requested.some((c) => typeof c !== 'string' || !c.trim())) {
+      throw new TypeError('Expected knowledgeBaseCodes');
+    }
+    const codes = requested.map((c) => c.trim());
     const cfg: Record<string, unknown> = { knowledgeBaseCodes: codes, query };
     if (opts.topK !== undefined) cfg.topK = opts.topK;
     if (opts.similarityThreshold !== undefined) cfg.similarityThreshold = opts.similarityThreshold;
     if (opts.searchMode) cfg.searchMode = opts.searchMode;
     if (opts.rerankEnabled !== undefined) cfg.rerankEnabled = opts.rerankEnabled;
-    if (opts.evidencePolicy) cfg.evidencePolicy = opts.evidencePolicy.toUpperCase();
+    const policy = (opts.evidencePolicy ?? 'REQUIRED').toUpperCase();
+    if (!['REQUIRED', 'OPTIONAL'].includes(policy)) throw new Error('evidencePolicy must be REQUIRED or OPTIONAL');
+    cfg.evidencePolicy = policy;
     if (opts.metadataFilters?.length) {
       cfg.metadataFilters = [...opts.metadataFilters];
       if (opts.metadataFilterLogic) cfg.metadataFilterLogic = opts.metadataFilterLogic.toUpperCase();
@@ -1104,7 +1046,7 @@ export class ReachGraph {
       cfg.queryRewriteModelInstanceId = opts.queryRewriteModelInstanceId.trim();
     }
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'KNOWLEDGE_RETRIEVAL', cfg, opts.name ?? name, undefined, opts);
+    return this.addNode(id, 'KNOWLEDGE_RETRIEVAL', cfg, opts.name, undefined, opts);
   }
 
   knowledgeWrite(
@@ -1112,15 +1054,16 @@ export class ReachGraph {
     knowledgeBaseCode: string,
     titleExpression = '工作流写入',
     contentExpression = 'lastOutput',
-    options: GraphKnowledgeWriteOptions = {},
+    options: GraphCommonNodeOptions = {},
   ): this {
+    if (arguments.length > 5 || !options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('Expected common KNOWLEDGE_WRITE options');
+    }
     const cfg: Record<string, unknown> = {
       knowledgeBaseCode,
       titleExpression,
       contentExpression,
-      mode: options.mode || 'draft',
     };
-    if (options.tags?.length) cfg.tags = [...options.tags];
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
     return this.addNode(id, 'KNOWLEDGE_WRITE', cfg, options.name, undefined, options);
   }
@@ -1132,67 +1075,32 @@ export class ReachGraph {
     optionsOrName?: GraphToolOptions | string,
   ): this {
     const opts: GraphToolOptions = typeof optionsOrName === 'string' ? { name: optionsOrName } : optionsOrName || {};
-    const resolvedMap = Object.keys(inputMapping).length ? inputMapping : opts.arguments || {};
-    const cfg: Record<string, unknown> = { inputMapping: { ...resolvedMap } };
+    if ('arguments' in opts) throw new TypeError('TOOL requires inputMapping instead of arguments');
+    const cfg: Record<string, unknown> = { inputMapping: { ...inputMapping } };
     const cap = capabilityName.trim();
-    const ref: Record<string, unknown> = { kind: 'TOOL' };
-    if (cap.includes('.') || cap.includes(':')) {
-      ref.qualifiedName = cap;
-      ref.name = cap.split('.').pop() || cap;
-      cfg.qualifiedName = cap;
-    } else {
-      ref.name = cap;
-    }
+    const ref: Record<string, unknown> = { kind: 'TOOL', name: cap };
+    if (cap.includes('.') || cap.includes(':')) ref.qualifiedName = cap;
     if (opts.credentialRef) cfg.credentialRef = opts.credentialRef;
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
     return this.addNode(id, 'TOOL', cfg, opts.name, ref, opts);
   }
 
-  httpRequest(id: string, method: string, url: string, options?: GraphHttpRequestOptions): this;
-  httpRequest(
-    id: string,
-    method: string,
-    url: string,
-    headers?: Record<string, string>,
-    body?: unknown,
-    name?: string,
-  ): this;
-  httpRequest(
-    id: string,
-    method: string,
-    url: string,
-    optionsOrHeaders?: GraphHttpRequestOptions | Record<string, string>,
-    body?: unknown,
-    name?: string,
-  ): this {
+  httpRequest(id: string, method: string, url: string, opts: GraphHttpRequestOptions = {}): this {
+    if (arguments.length > 4 || !opts || typeof opts !== 'object' || Array.isArray(opts)
+        || Object.keys(opts).some((key) => !HTTP_OPTION_KEYS.has(key))) {
+      throw new TypeError('Expected HTTP options with explicit headers');
+    }
     const cfg: Record<string, unknown> = { method: method.toUpperCase(), url };
-    const isOptionsObj =
-      optionsOrHeaders !== undefined &&
-      body === undefined &&
-      name === undefined &&
-      Object.keys(optionsOrHeaders).some((k) => HTTP_OPTION_KEYS.has(k));
-
-    if (isOptionsObj) {
-      const opts = optionsOrHeaders as GraphHttpRequestOptions;
-      if (opts.queryParams && Object.keys(opts.queryParams).length) cfg.queryParams = { ...opts.queryParams };
-      if (opts.headers && Object.keys(opts.headers).length) cfg.headers = { ...opts.headers };
-      if (opts.bodyType) cfg.bodyType = opts.bodyType.toLowerCase();
-      else if (opts.body !== undefined) cfg.bodyType = 'json';
-      if (opts.body !== undefined) cfg.body = opts.body;
-      if (opts.timeoutMs !== undefined) cfg.timeoutMs = opts.timeoutMs;
-      if (opts.credentialRef) cfg.credentialRef = opts.credentialRef;
-      if (opts.retryAllowNonIdempotent !== undefined) cfg.retryAllowNonIdempotent = opts.retryAllowNonIdempotent;
-      if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-      return this.addNode(id, 'HTTP_REQUEST', cfg, opts.name, undefined, opts);
-    }
-
-    const legacyHeaders = optionsOrHeaders as Record<string, string> | undefined;
-    if (legacyHeaders && Object.keys(legacyHeaders).length) cfg.headers = { ...legacyHeaders };
-    if (body !== undefined) {
-      cfg.bodyType = 'json';
-      cfg.body = body;
-    }
-    return this.addNode(id, 'HTTP_REQUEST', cfg, name);
+    if (opts.queryParams && Object.keys(opts.queryParams).length) cfg.queryParams = { ...opts.queryParams };
+    if (opts.headers && Object.keys(opts.headers).length) cfg.headers = { ...opts.headers };
+    if (opts.bodyType) cfg.bodyType = opts.bodyType.toLowerCase();
+    else if (opts.body !== undefined) cfg.bodyType = 'json';
+    if (opts.body !== undefined) cfg.body = opts.body;
+    if (opts.timeoutMs !== undefined) cfg.timeoutMs = opts.timeoutMs;
+    if (opts.credentialRef) cfg.credentialRef = opts.credentialRef;
+    if (opts.retryAllowNonIdempotent !== undefined) cfg.retryAllowNonIdempotent = opts.retryAllowNonIdempotent;
+    if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
+    return this.addNode(id, 'HTTP_REQUEST', cfg, opts.name, undefined, opts);
   }
 
   mcpCall(
@@ -1202,11 +1110,11 @@ export class ReachGraph {
     inputMapping: Record<string, unknown> = {},
     options: GraphMcpCallOptions = {},
   ): this {
-    const resolvedMap = Object.keys(inputMapping).length ? inputMapping : options.arguments || {};
+    if ('arguments' in options || 'args' in options) throw new TypeError('MCP_CALL requires inputMapping instead of arguments');
     const cfg: Record<string, unknown> = {
       serverUrl,
       toolName,
-      inputMapping: { ...resolvedMap },
+      inputMapping: { ...inputMapping },
     };
     if (options.serverRef) cfg.serverRef = options.serverRef;
     if (options.headers && Object.keys(options.headers).length) cfg.headers = { ...options.headers };
@@ -1226,6 +1134,7 @@ export class ReachGraph {
   ): this {
     const opts: GraphDocumentExtractOptions =
       typeof optionsOrName === 'string' ? { name: optionsOrName } : optionsOrName || {};
+    if (!sourceExpression?.trim()) throw new TypeError('Expected sourceExpression');
     const cfg: Record<string, unknown> = { sourceExpression, format };
     if (fields?.length) cfg.fields = [...fields];
     if (opts.maxChars !== undefined) cfg.maxChars = opts.maxChars;
@@ -1286,6 +1195,7 @@ export class ReachGraph {
     return this.addNode(id, 'IF_ELSE', cfg, opts.name, undefined, opts);
   }
 
+  /** Use assignments for snapshot writes, or operations for ordered writes including set. */
   variableAssign(
     id: string,
     assignments?: Record<string, unknown>,
@@ -1294,6 +1204,7 @@ export class ReachGraph {
   ): this {
     const opts = normalizeCommonOptions(optionsOrName);
     const cfg: Record<string, unknown> = {};
+    validateVariableAssign({ assignments, operations });
     if (assignments && Object.keys(assignments).length) cfg.assignments = { ...assignments };
     if (operations?.length) cfg.operations = [...operations];
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
@@ -1305,7 +1216,8 @@ export class ReachGraph {
     items: Array<Record<string, unknown>> = [],
     options: GraphVariableAggregatorOptions = {},
   ): this {
-    const mode = (options.aggregateMode || options.mode || 'object').toLowerCase();
+    if ('mode' in options) throw new TypeError('Use aggregateMode');
+    const mode = (options.aggregateMode || 'object').toLowerCase();
     const cfg: Record<string, unknown> = {
       aggregateMode: mode,
       items: [...items],
@@ -1326,31 +1238,20 @@ export class ReachGraph {
     id: string,
     code = '',
     language = 'javascript',
-    optionsOrInputVariables?: GraphCodeOptions | string[],
-    name?: string,
+    opts: GraphCodeOptions = {},
   ): this {
-    let normLang = (language || 'javascript').trim().toLowerCase();
-    if (normLang === 'python3' || normLang === 'py') normLang = 'python';
-    else if (normLang === 'js') normLang = 'javascript';
-
+    if (arguments.length > 4 || !opts || typeof opts !== 'object' || Array.isArray(opts) || 'inputVariables' in opts) {
+      throw new TypeError('Expected CODE options with explicit inputs');
+    }
+    const normLang = language.trim().toLowerCase();
+    if (!['javascript', 'python', 'expression'].includes(normLang)) throw new TypeError('Invalid CODE language');
     const cfg: Record<string, unknown> = { language: normLang };
-    if (code || normLang !== 'expression') {
-      cfg.code = code;
-    }
-    if (Array.isArray(optionsOrInputVariables)) {
-      const mapped: Record<string, string> = {};
-      for (const v of optionsOrInputVariables) {
-        if (v) mapped[v] = v;
-      }
-      if (Object.keys(mapped).length) cfg.inputs = mapped;
-      return this.addNode(id, 'CODE', cfg, name);
-    }
-    const opts = optionsOrInputVariables || {};
+    if (code || normLang !== 'expression') cfg.code = code;
     if (opts.inputs && Object.keys(opts.inputs).length) cfg.inputs = { ...opts.inputs };
     if (opts.outputs && Object.keys(opts.outputs).length) cfg.outputs = { ...opts.outputs };
     if (opts.timeoutMs !== undefined) cfg.timeoutMs = opts.timeoutMs;
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'CODE', cfg, opts.name ?? name, undefined, opts);
+    return this.addNode(id, 'CODE', cfg, opts.name, undefined, opts);
   }
 
   listOperator(
@@ -1390,7 +1291,9 @@ export class ReachGraph {
     if (normMode === 'FOREACH') {
       if (options.collection !== undefined) cfg.collection = options.collection;
       cfg.parallelism = options.parallelism ?? 1;
-      cfg.errorMode = (options.errorMode || 'TERMINATE').toUpperCase();
+      const errorMode = (options.errorMode || 'TERMINATE').toUpperCase();
+      if (!['TERMINATE', 'KEEP', 'SKIP'].includes(errorMode)) throw new TypeError('Invalid loop errorMode');
+      cfg.errorMode = errorMode;
     } else {
       cfg.breakLogic = (options.breakLogic || 'AND').toUpperCase();
       cfg.breakConditions = options.breakConditions ? [...options.breakConditions] : [];
@@ -1489,12 +1392,11 @@ export class ReachGraph {
     id: string,
     title: string,
     prompt: string,
-    optionsOrAssignees?: GraphHumanApprovalOptions | string[],
-    name?: string,
+    opts: GraphHumanApprovalOptions = {},
   ): this {
-    const opts: GraphHumanApprovalOptions = Array.isArray(optionsOrAssignees)
-      ? { approverMode: 'ASSIGNED', approverUsers: optionsOrAssignees, name }
-      : optionsOrAssignees || {};
+    if (arguments.length > 4 || !opts || typeof opts !== 'object' || Array.isArray(opts) || 'assignees' in opts) {
+      throw new TypeError('Expected approval options with approverUsers');
+    }
     const users = opts.approverUsers ? [...opts.approverUsers] : [];
     const roles = opts.approverRoles ? [...opts.approverRoles] : [];
     const resolvedMode = opts.approverMode
@@ -1508,22 +1410,25 @@ export class ReachGraph {
     if (roles.length) cfg.approverRoles = roles;
     if (opts.allowRunnerApprove !== undefined) cfg.allowRunnerApprove = opts.allowRunnerApprove;
     if (opts.timeoutSeconds !== undefined) cfg.timeoutSeconds = opts.timeoutSeconds;
-    if (opts.onTimeout) cfg.onTimeout = opts.onTimeout;
+    if (opts.onTimeout !== undefined) {
+      if (!['fail', 'route_timeout'].includes(opts.onTimeout)) throw new Error('onTimeout must be fail or route_timeout');
+      cfg.onTimeout = opts.onTimeout;
+    }
     if (opts.defaultRoute && opts.defaultRoute.trim()) cfg.defaultRoute = opts.defaultRoute.trim();
     if (opts.notifyWebhookFormat) cfg.notifyWebhookFormat = opts.notifyWebhookFormat.toLowerCase();
     if (opts.notifyWebhookUrl) cfg.notifyWebhookUrl = opts.notifyWebhookUrl;
     if (opts.notifyWebhookSecret) cfg.notifyWebhookSecret = opts.notifyWebhookSecret;
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'HUMAN_APPROVAL', cfg, opts.name ?? name, undefined, opts);
+    return this.addNode(id, 'HUMAN_APPROVAL', cfg, opts.name, undefined, opts);
   }
 
   interaction(
     id: string,
-    interactionType = 'PRESENT_OUTPUT',
+    interactionType = 'COLLECT_INPUT',
     title?: string,
     options: GraphInteractionOptions = {},
   ): this {
-    const cfg: Record<string, unknown> = { interactionType: interactionType.toUpperCase() };
+    const cfg: Record<string, unknown> = { interactionType: interactionType.trim().replace(/-/g, '_').toUpperCase() || 'COLLECT_INPUT' };
     if (title) cfg.title = title;
     if (options.message) cfg.message = options.message;
     if (options.component) cfg.component = options.component;
@@ -1560,13 +1465,17 @@ export class ReachGraph {
   }
 
   pageAction(id: string, actionKey: string, options: GraphPageActionOptions = {}): this {
+    if ('route' in options || 'confirmRequired' in options) {
+      throw new TypeError('PAGE_ACTION requires routePattern and confirm instead of route and confirmRequired');
+    }
     const cfg: Record<string, unknown> = { actionKey };
     if (options.pageKey) cfg.pageKey = options.pageKey;
     if (options.projectCode) cfg.projectCode = options.projectCode;
     if (options.routePattern) cfg.routePattern = options.routePattern;
     if (options.title) cfg.title = options.title;
     if (options.confirm !== undefined) cfg.confirm = options.confirm;
-    if (options.args && Object.keys(options.args).length) cfg.args = { ...options.args };
+    if (options.args) cfg.args = { ...options.args };
+    if (options.inputMapping) cfg.inputMapping = { ...options.inputMapping };
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
     return this.addNode(id, 'PAGE_ACTION', cfg, options.name, undefined, options);
   }
@@ -1574,23 +1483,16 @@ export class ReachGraph {
   answer(
     id: string,
     template = '{{ lastOutput }}',
-    continueAfterAnswerOrOptions: boolean | GraphAnswerOptions = false,
-    directAnswerOrName?: boolean | string,
-    name?: string,
+    opts: GraphAnswerOptions = {},
   ): this {
+    if (arguments.length > 3 || !opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('Expected answer options');
+    }
     const cfg: Record<string, unknown> = { template };
-    if (typeof continueAfterAnswerOrOptions === 'object' && continueAfterAnswerOrOptions !== null) {
-      if (continueAfterAnswerOrOptions.continueAfterAnswer) cfg.continueAfterAnswer = true;
-      if (continueAfterAnswerOrOptions.directAnswer) cfg.directAnswer = true;
-      if (continueAfterAnswerOrOptions.outputAlias) cfg.outputAlias = continueAfterAnswerOrOptions.outputAlias;
-      return this.addNode(id, 'ANSWER', cfg, continueAfterAnswerOrOptions.name, undefined, continueAfterAnswerOrOptions);
-    }
-    if (continueAfterAnswerOrOptions) cfg.continueAfterAnswer = true;
-    if (typeof directAnswerOrName === 'boolean' && directAnswerOrName) {
-      cfg.directAnswer = true;
-    }
-    const resolvedName = typeof directAnswerOrName === 'string' ? directAnswerOrName : name;
-    return this.addNode(id, 'ANSWER', cfg, resolvedName);
+    if (opts.continueAfterAnswer) cfg.continueAfterAnswer = true;
+    if (opts.directAnswer) cfg.directAnswer = true;
+    if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
+    return this.addNode(id, 'ANSWER', cfg, opts.name, undefined, opts);
   }
 
   edge(
@@ -1619,10 +1521,6 @@ export class ReachGraph {
     return this.edge(from, to, condition, undefined, { allowLoop: true, maxTraversals });
   }
 
-  loopEdge(from: string, to: string, condition = 'always', maxTraversals = 5): this {
-    return this.cyclicEdge(from, to, condition, maxTraversals);
-  }
-
   onRoute(from: string, route: string, to: string): this {
     return this.edge(from, to, `route:${route}`);
   }
@@ -1649,6 +1547,10 @@ export class ReachGraph {
   }
 
   toJSON(): Record<string, unknown> {
+    for (const node of this.nodes) {
+      validateNodeFields(String(node.type), node.config as Record<string, unknown>);
+      if (node.type === 'VARIABLE_ASSIGN') validateVariableAssign(node.config);
+    }
     const exits = this.inferExitNodeIds();
     const spec: Record<string, unknown> = {
       schemaVersion: 2,
@@ -1692,22 +1594,20 @@ export class ReachGraph {
 
   toDefinition(
     options: {
-      visibility?: string;
       modelInstanceId?: string;
-      systemPrompt?: string;
       metadata?: Record<string, unknown>;
     } = {},
   ): Record<string, unknown> {
+    if ('visibility' in options || 'systemPrompt' in options) throw new Error('Workflow does not accept graph-level visibility or systemPrompt');
     const def: Record<string, unknown> = {
       code: this.workflowCode,
       name: this.name || this.workflowCode,
       description: this.description || null,
       executionEngine: 'GRAPH_SPEC',
-      visibility: (options.visibility || 'PROJECT').trim().toUpperCase(),
+      sourceRevision: this.sourceRevision,
       graphSpec: this.toJSON(),
     };
     if (options.modelInstanceId) def.modelInstanceId = options.modelInstanceId;
-    if (options.systemPrompt) def.systemPrompt = options.systemPrompt;
     if (options.metadata) def.metadata = { ...options.metadata };
     return def;
   }

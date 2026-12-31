@@ -25,7 +25,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -156,8 +155,8 @@ public class A2aRemoteBindingSnapshotAssembler {
         if (toolName == null || !TOOL_NAME.matcher(toolName).matches()) {
             throw invalid("remote Agent toolName is invalid");
         }
-        String risk = upper(text(map.get("riskLevel")), "READ");
-        if (!RISKS.contains(risk)) throw invalid("riskLevel must be READ, WRITE, or IRREVERSIBLE");
+        String risk = text(map.get("riskLevel"));
+        if (risk == null || !RISKS.contains(risk)) throw invalid("riskLevel must be READ, WRITE, or IRREVERSIBLE");
         String permissionKey = text(map.get("permissionKey"));
         if (permissionKey == null || permissionKey.length() > 160) {
             throw invalid("permissionKey is required and must not exceed 160 characters");
@@ -198,10 +197,15 @@ public class A2aRemoteBindingSnapshotAssembler {
     }
 
     private Long positiveLong(Object value, String field) {
-        if (!(value instanceof Number number) || number.longValue() <= 0) {
-            throw invalid(field + " must be a positive number");
+        if (value instanceof Number number) {
+            try {
+                long id = Long.parseLong(number.toString());
+                if (id > 0) return id;
+            } catch (NumberFormatException invalidNumber) {
+                // Fractional or out-of-range identifiers must never select another binding.
+            }
         }
-        return number.longValue();
+        throw invalid(field + " must be a positive integer");
     }
 
     private Long optionalPositiveLong(Object value, String field) {
@@ -216,10 +220,6 @@ public class A2aRemoteBindingSnapshotAssembler {
 
     private String text(Object value) {
         return value instanceof String text && StringUtils.hasText(text) ? text.trim() : null;
-    }
-
-    private String upper(String value, String fallback) {
-        return value == null ? fallback : value.toUpperCase(Locale.ROOT);
     }
 
     private String scope(String value) {

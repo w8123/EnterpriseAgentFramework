@@ -6,8 +6,8 @@
       action-presentation="inline"
       domain="agent"
       :eyebrow="isWorkflowTarget ? '运行中心 · 工作流评测' : '运行中心 · 评测'"
-      :title="`${targetName || targetId} · ${isWorkflowTarget ? '工作流评测' : '对比实验'}`"
-      :description="isWorkflowTarget
+      :title="`${targetName || targetId} · ${guide ? '审批演练' : isWorkflowTarget ? '工作流评测' : '对比实验'}`"
+      :description="guide ? '服务端在隔离环境中检查流程分支和参数映射。只使用模拟回执，不会发送真实审批、请求模型或调用业务系统。' : isWorkflowTarget
         ? '直接对工作流已发布版本或草稿快照执行只读批量评测，支持确定性断言与 LLM-as-a-Judge 评分。'
         : '固定数据集版本、评分器版本与服务端目标指纹，对 DRAFT 候选和 ACTIVE 基线执行可恢复的只读回归实验。'"
       show-back
@@ -20,26 +20,36 @@
       <template #tags>
         <el-tag effect="light">{{ isWorkflowTarget ? 'Workflow 快照' : '服务端快照' }}</el-tag>
         <el-tag type="success" effect="light">异步可恢复</el-tag>
-        <el-tag type="warning" effect="light">副作用阻断</el-tag>
+        <el-tag type="warning" effect="light">{{ guide ? '隔离演练 · 无外发' : '副作用阻断' }}</el-tag>
       </template>
       <template #actions>
+        <LiquidGlassButton v-if="reviewLocked" source="wallpaper" @click="backToImprovement">返回流程改进</LiquidGlassButton>
         <LiquidGlassButton
           source="wallpaper"
-          @click="router.push(isWorkflowTarget ? `/workflow/${targetId}/studio` : `/agent/${targetId}/debug`)"
+          @click="openTarget"
         >
           {{ isWorkflowTarget ? '打开 Studio' : '调试' }}
         </LiquidGlassButton>
         <LiquidGlassButton v-if="!isWorkflowTarget" source="wallpaper" :disabled="!selectedDatasetId" @click="openTraceDialog">从 Trace 反哺</LiquidGlassButton>
-        <LiquidGlassButton source="wallpaper" @click="openSuiteDialog">新建 LLM 裁判套件</LiquidGlassButton>
-        <LiquidGlassButton source="wallpaper" type="primary" @click="openDatasetDialog(false)">新建数据集</LiquidGlassButton>
+        <LiquidGlassButton v-if="!guide && !loading" source="wallpaper" @click="openSuiteDialog">新建 LLM 裁判套件</LiquidGlassButton>
+        <LiquidGlassButton source="wallpaper" type="primary" :disabled="loading || reviewStale || !!loadError" @click="openDatasetDialog(false)">
+          {{ guide ? '新建演练数据集' : '新建数据集' }}
+        </LiquidGlassButton>
       </template>
     </PageHeader>
 
+    <LiquidGlassNotice v-if="loadError" type="error" title="无法加载评测上下文" :description="loadError" />
+    <LiquidGlassNotice v-else-if="reviewLocked" :type="reviewStale ? 'warning' : 'info'"
+      :title="reviewStale ? '待评测的草稿或来源版本已变化' : (projectCode || '流程改进') + ' · 已固定草稿修订 ' + reviewedRevision"
+      :description="reviewStale ? '请回到 Studio 核对最新草稿，再从发布窗口进入评测。'
+        : guide ? rehearsalDescription
+        : '至少包含一条成功用例。成功用例核对准确答复 answerEquals 或完整结构化结果 metadataEquals.structuredOutput，失败用例填写 success=false 和错误码 code。所有草稿用例通过后，在 Studio 人工发布。'"
+    />
     <EvalWorkerNotice @ready="value => (evalWorkerEnabled = value)" />
 
-    <div class="eval-layout">
+    <div v-if="!loadError" class="eval-layout" :class="{ 'is-rehearsal': guide }">
       <aside class="eval-sidebar">
-        <WorkbenchPanel class="glass-workspace-adaptive" title="版本化数据集" description="每次变更发布为新版本，历史实验不漂移。">
+        <WorkbenchPanel class="glass-workspace-adaptive" title="版本化数据集" description="修改用例会生成新版本，原实验保留原用例。">
           <div v-if="!datasets.length && !loading" class="empty-copy">尚未创建数据集</div>
           <button
             v-for="dataset in datasets"
@@ -56,7 +66,7 @@
           </button>
         </WorkbenchPanel>
 
-        <WorkbenchPanel class="glass-workspace-adaptive" title="实验历史" description="最近 200 次，点击恢复查看与轮询。">
+        <WorkbenchPanel class="glass-workspace-adaptive" title="实验历史" description="选择最近 200 次实验中的一项，查看结果和进度。">
           <div v-if="!experiments.length && !loading" class="empty-copy">尚无实验</div>
           <button
             v-for="experiment in experiments"
@@ -68,20 +78,27 @@
             <span class="dataset-title">
               <strong>{{ experiment.name }}</strong>
               <el-tag :type="statusType(experiment.status)" size="small" effect="light">
-                {{ experiment.status }}
+                {{ experimentStatusView(experiment.status).label }}
               </el-tag>
             </span>
-            <small>{{ experiment.completedTaskCount }}/{{ experiment.taskCount }} · {{ experiment.gateStatus }}</small>
+            <small>#{{ experiment.id }} · {{ experiment.completedTaskCount }}/{{ experiment.taskCount }} · {{ gateLabel(experiment.gateStatus) }}</small>
           </button>
         </WorkbenchPanel>
       </aside>
 
       <main class="eval-main">
-        <WorkbenchPanel class="glass-workspace-adaptive" title="数据集证据" :description="datasetDescription">
+        <WorkbenchPanel class="glass-workspace-adaptive" :title="guide ? '演练用例' : '数据集证据'" :description="datasetDescription">
           <template #actions>
-            <el-button :disabled="!datasetDetail" @click="openDatasetDialog(true)">发布新版本</el-button>
+            <el-button :disabled="!datasetDetail || reviewStale || !compatibleDataset" @click="openDatasetDialog(true)">发布新版本</el-button>
           </template>
-          <el-empty v-if="!datasetDetail" description="请选择或创建一个数据集" :image-size="72" />
+          <div v-if="guide" class="branch-plan" aria-label="每条用例的演练范围">
+            <div><b>全部批准</b>核对工具入参与最终回复</div>
+            <div><b>逐个拒绝 · {{ guide.approvals.length }}</b>核对拒绝回复和后续停止</div>
+            <div><b>工具失败 · {{ guide.tools.length }}</b>核对异常后停止执行</div>
+          </div>
+          <p v-if="datasetError" role="alert">{{ datasetError }}</p>
+          <p v-else-if="guide && !datasetDetail" class="empty-copy">{{ loading ? '正在加载演练数据集…' : '新建演练数据集，填写一条脱敏的成功用例。其余场景由服务端自动派生。' }}</p>
+          <el-empty v-else-if="!datasetDetail" description="请选择或创建一个数据集" :image-size="72" />
           <template v-else>
             <div class="evidence-strip">
               <span>当前版本 <strong>v{{ datasetDetail.currentVersion.versionNo }}</strong></span>
@@ -89,7 +106,10 @@
               <code>{{ shortHash(datasetDetail.currentVersion.fingerprintSha256) }}</code>
               <span>{{ datasetDetail.currentVersion.createdBy || '未知操作人' }}</span>
             </div>
-            <el-table :data="datasetDetail.currentVersion.items" stripe max-height="310">
+            <LiquidGlassNotice v-if="caseIssues.length" class="worker-hint" type="warning"
+              title="当前数据集无法开始评测" :description="caseIssues.slice(0, 4).join('。')" />
+            <RehearsalCases v-if="guide" :guide="guide" :items="datasetDetail.currentVersion.items" />
+            <el-table v-else :data="datasetDetail.currentVersion.items" stripe max-height="310">
               <el-table-column prop="itemKey" label="用例" width="170" />
               <el-table-column prop="message" label="用户问题" min-width="230" show-overflow-tooltip />
               <el-table-column label="确定性期望" min-width="280">
@@ -117,7 +137,8 @@
           </template>
         </WorkbenchPanel>
 
-        <WorkbenchPanel class="glass-workspace-adaptive" title="实验设置" description="同一数据集版本、同一评分器套件（含确定性断言或 LLM-as-a-Judge）下比较精确版本。">
+        <WorkbenchPanel class="glass-workspace-adaptive" :title="guide ? '演练设置' : '实验设置'"
+          :description="guide ? '固定当前修订和数据集版本，使用服务端确定性断言。全部场景通过后仍需人工发布。' : '同一数据集版本、同一评分器套件（含确定性断言或 LLM-as-a-Judge）下比较精确版本。'">
           <template #actions>
             <el-button
               type="primary"
@@ -125,12 +146,17 @@
               :disabled="!canStartExperiment || evalWorkerEnabled === false"
               @click="startExperiment"
             >
-              创建并入队
+              {{ guide ? '开始审批演练' : '创建并入队' }}
             </el-button>
           </template>
+          <LiquidGlassNotice
+            v-if="isWorkflowTarget && route.query.compareDraftTo !== undefined && !loading && experimentForm.baselineConfigVersionId === undefined"
+            type="warning" title="无法选择建议的来源版本" description="请核对工作流和可见版本，手动选择基线后再进行评测。"
+          />
+          <p v-if="experimentError" role="alert">{{ experimentError }}</p>
           <div class="experiment-form-grid">
-            <el-form-item :label="isWorkflowTarget ? '基线版本' : 'ACTIVE 基线'">
-              <el-select v-model="experimentForm.baselineConfigVersionId" placeholder="选择基线版本">
+            <el-form-item :label="isWorkflowTarget ? experimentForm.singleVariant ? '评测版本' : '基线版本' : 'ACTIVE 基线'">
+              <el-select v-model="experimentForm.baselineConfigVersionId" :disabled="reviewLocked" placeholder="选择基线版本">
                 <el-option
                   v-for="item in versionOptions"
                   :key="item.id"
@@ -140,7 +166,7 @@
               </el-select>
             </el-form-item>
             <el-form-item v-if="!experimentForm.singleVariant" label="候选版本（支持 DRAFT）">
-              <el-select v-model="experimentForm.candidateConfigVersionId" placeholder="选择候选版本">
+              <el-select v-model="experimentForm.candidateConfigVersionId" :disabled="reviewLocked" placeholder="选择候选版本">
                 <el-option
                   v-for="item in versionOptions"
                   :key="item.id"
@@ -149,7 +175,7 @@
                 />
               </el-select>
             </el-form-item>
-            <el-form-item label="评分器套件">
+            <el-form-item v-if="!guide" label="评分器套件">
               <el-select
                 v-model="experimentForm.evaluatorSuiteVersionId"
                 clearable
@@ -164,9 +190,10 @@
                 />
               </el-select>
             </el-form-item>
-            <el-form-item v-if="isWorkflowTarget" label="评测模式">
+            <el-form-item v-if="isWorkflowTarget && !guide" label="评测模式">
               <el-switch
                 v-model="experimentForm.singleVariant"
+                :disabled="reviewLocked"
                 active-text="单版本基准"
                 inactive-text="双版本对比"
               />
@@ -174,7 +201,7 @@
             <el-form-item label="重复次数">
               <el-input-number v-model="experimentForm.repeatCount" :min="1" :max="20" />
             </el-form-item>
-            <el-form-item label="候选最低分">
+            <el-form-item v-if="!guide || !experimentForm.singleVariant" label="候选最低分">
               <el-input-number
                 v-model="experimentForm.minCandidateScore"
                 :min="0"
@@ -183,7 +210,7 @@
                 :precision="2"
               />
             </el-form-item>
-            <el-form-item label="允许分数回退">
+            <el-form-item v-if="!guide || !experimentForm.singleVariant" label="允许分数回退">
               <el-input-number
                 v-model="experimentForm.maxScoreRegression"
                 :min="0"
@@ -192,7 +219,7 @@
                 :precision="2"
               />
             </el-form-item>
-            <el-form-item label="允许 P95 增幅">
+            <el-form-item v-if="!guide" label="允许 P95 增幅">
               <el-input-number
                 v-model="experimentForm.maxLatencyRegressionRatio"
                 :min="0"
@@ -211,7 +238,7 @@
         </WorkbenchPanel>
 
         <template v-if="currentExperiment">
-          <WorkbenchPanel class="glass-workspace-adaptive" title="实验状态" :description="experimentStatusDescription">
+          <WorkbenchPanel class="glass-workspace-adaptive" :title="'实验 #' + currentExperiment.experiment.id" :description="experimentStatusDescription">
             <template #actions>
               <el-button :loading="refreshingExperiment" @click="refreshExperiment">刷新</el-button>
               <el-button
@@ -225,10 +252,10 @@
             </template>
             <div class="status-row">
               <el-tag :type="statusType(currentExperiment.experiment.status)" effect="dark">
-                {{ currentExperiment.experiment.status }}
+                {{ experimentStatusView(currentExperiment.experiment.status).label }}
               </el-tag>
               <el-tag :type="gateType(currentExperiment.experiment.gateStatus)" effect="light">
-                Gate {{ currentExperiment.experiment.gateStatus }}
+                {{ gateLabel(currentExperiment.experiment.gateStatus) }}
               </el-tag>
               <span>数据集 v{{ currentExperiment.datasetVersion.versionNo }}</span>
               <span>{{ currentExperiment.experiment.repeatCount }} 次重复</span>
@@ -237,6 +264,12 @@
               :percentage="experimentProgress"
               :status="currentExperiment.experiment.status === 'CANCELLED' ? 'warning' : undefined"
             />
+            <LiquidGlassNotice v-if="guide" class="worker-hint" :type="verifiedExperiment ? 'success' : 'info'"
+              :title="reviewOutcome" :description="verifiedExperiment
+                ? '核对各分支后在 Studio 人工发布。再更新助手引用、发布助手配置并抽查真实审批和业务回执。'
+                : '演练只检查模拟数据。以 Studio 中本次修订的核对记录为准。'">
+              <template #actions><LiquidGlassButton v-if="verifiedExperiment" @click="openTarget">到 Studio 核对发布</LiquidGlassButton></template>
+            </LiquidGlassNotice>
             <LiquidGlassNotice
               v-if="currentExperiment.experiment.status === 'QUEUED'"
               class="worker-hint"
@@ -246,6 +279,11 @@
             />
           </WorkbenchPanel>
 
+          <WorkbenchPanel v-if="guide" class="glass-workspace-adaptive" title="逐项演练结果"
+            :description="currentExperiment.resultsTruncated ? '结果已截断，当前只展示前 ' + currentExperiment.items.length + ' 条。'
+              : '使用本次实验的数据集快照。服务端核对映射后的实际入参，页面只显示预期值、模拟调用顺序和核对结论。'">
+            <RehearsalCases :guide="guide" :items="currentExperiment.datasetVersion.items" :experiment="currentExperiment" />
+          </WorkbenchPanel>
           <WorkbenchPanel class="glass-workspace-adaptive" title="目标证据" description="每个变体都绑定服务端不可变快照与 SHA-256；候选可来自 DRAFT。">
             <div class="variant-evidence-grid">
               <article v-for="variant in currentExperiment.variants" :key="variant.id" class="variant-evidence">
@@ -261,14 +299,14 @@
             <article v-for="metric in variantMetrics" :key="metric.variantId" class="metric-card">
               <span>{{ metric.variantRole }} · {{ metric.variantKey }}</span>
               <strong>{{ percent(metric.averageScore) }}</strong>
-              <small>通过 {{ percent(metric.passRate) }} · P95 {{ metric.p95LatencyMs }} ms</small>
+              <small>通过 {{ percent(metric.passRate) }}<template v-if="!guide"> · P95 {{ metric.p95LatencyMs }} ms</template></small>
             </article>
           </div>
 
           <WorkbenchPanel class="glass-workspace-adaptive"
             v-if="gateComparisons.length"
             title="发布 Gate"
-            description="候选必须同时满足最低分、相对分数、P95 与新增失败约束。"
+            :description="guide ? '只对比演练结果。内存模拟耗时不能用于判断线上性能。' : '候选必须同时满足最低分、相对分数、P95 与新增失败约束。'"
           >
             <el-table :data="gateComparisons" stripe>
               <el-table-column prop="variantKey" label="候选" width="160" />
@@ -280,11 +318,11 @@
               <el-table-column label="分数差" width="110">
                 <template #default="{ row }">{{ signedPercent(row.scoreDelta) }}</template>
               </el-table-column>
-              <el-table-column label="P95 增幅" width="120">
+              <el-table-column v-if="!guide" label="P95 增幅" width="120">
                 <template #default="{ row }">{{ signedPercent(row.p95LatencyRegressionRatio) }}</template>
               </el-table-column>
               <el-table-column prop="failedExecutionDelta" label="失败增量" width="110" />
-              <el-table-column label="检查项" min-width="230">
+              <el-table-column v-if="!guide" label="检查项" min-width="230">
                 <template #default="{ row }">
                   <span v-for="(passed, key) in row.checks" :key="key" class="check-chip" :class="{ failed: !passed }">
                     {{ key }} {{ passed ? '✓' : '×' }}
@@ -294,7 +332,7 @@
             </el-table>
           </WorkbenchPanel>
 
-          <WorkbenchPanel class="glass-workspace-adaptive"
+          <WorkbenchPanel v-if="!guide" class="glass-workspace-adaptive"
             title="逐项结果"
             :description="currentExperiment.resultsTruncated
               ? `共 ${currentExperiment.resultCount} 条，当前展示前 ${currentExperiment.items.length} 条`
@@ -338,11 +376,11 @@
 
     <AppDialog
       v-model="datasetDialogVisible"
-      :title="editingVersion ? '发布数据集新版本' : '新建版本化数据集'"
-      description="items JSON 会在服务端规范化、逐项计算指纹并作为不可变版本发布。"
-      width="860px"
+      :title="editingVersion ? '发布数据集新版本' : guide ? '新建演练数据集' : '新建版本化数据集'"
+      :description="guide ? '仅使用脱敏样本。请独立填写预期工具入参，服务端会与草稿实际映射的值比较。保存只会发布数据集版本。' : 'items JSON 会在服务端规范化、逐项计算指纹并作为不可变版本发布。'"
+      width="min(860px, 94vw)" :close-on-click-modal="false" :show-close="!savingDataset" :close-on-press-escape="!savingDataset"
     >
-      <el-form label-position="top">
+      <el-form label-position="top" @input="datasetFormError = ''">
         <el-form-item v-if="!editingVersion" label="数据集名称">
           <el-input v-model="datasetForm.name" placeholder="例如：Supervisor 核心回归" />
         </el-form-item>
@@ -352,12 +390,14 @@
         <el-form-item v-else label="版本说明">
           <el-input v-model="datasetForm.changeNote" placeholder="本次新增或调整了什么" />
         </el-form-item>
-        <el-form-item label="用例 items JSON">
+        <RehearsalCaseEditor v-if="guide && datasetDialogVisible" v-model="draftCases" :guide="guide" />
+        <el-form-item v-else label="用例 items JSON">
           <el-input v-model="datasetForm.itemsJson" type="textarea" :rows="18" class="json-editor" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <LiquidGlassButton @click="datasetDialogVisible = false">取消</LiquidGlassButton>
+        <p v-if="datasetFormError" role="alert">{{ datasetFormError }}</p>
+        <LiquidGlassButton :disabled="savingDataset" @click="datasetDialogVisible = false">取消</LiquidGlassButton>
         <LiquidGlassButton type="primary" :loading="savingDataset" @click="saveDataset">
           {{ editingVersion ? '发布版本' : '创建并发布 v1' }}
         </LiquidGlassButton>
@@ -374,8 +414,8 @@
         <el-form-item label="Trace ID">
           <el-input v-model="traceForm.traceId" placeholder="输入 RunOps Trace ID" />
         </el-form-item>
-        <el-form-item label="用例问题（可选）">
-          <el-input v-model="traceForm.message" placeholder="为空时使用 RunOps input summary" />
+        <el-form-item label="用例问题" required>
+          <el-input v-model="traceForm.message" placeholder="请输入用于评测的实际问题" />
         </el-form-item>
         <el-form-item label="期望 JSON">
           <el-input v-model="traceForm.expectedJson" type="textarea" :rows="5" class="json-editor" />
@@ -445,12 +485,16 @@ import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import { LiquidGlassButton, LiquidGlassNotice } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
 import AppDialog from '@/components/common/AppDialog.vue'
-import { getAgent } from '@/api/agent'
 import { getModelInstances } from '@/api/model'
 import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 import RunCenterNav from '@/views/runops/components/RunCenterNav.vue'
+import { experimentStatusView, workflowReviewSelection } from './evalOverview'
+import RehearsalCases from './components/RehearsalCases.vue'
+import RehearsalCaseEditor from './components/RehearsalCaseEditor.vue'
+import { casePayload, draftCase, rehearsalGuide, rehearsalIssues, type DraftCase, type RehearsalGuide } from './approvalRehearsal'
+import type { WorkflowImprovementReview } from '@/types/workflow'
 import EvalWorkerNotice from '@/views/runops/components/EvalWorkerNotice.vue'
-import { getWorkflow, listAgentConfigVersions, listWorkflowVersions } from '@/api/workflow'
+import { getAgent, getWorkflowWorkingCopy, listAgentConfigVersions, listWorkflowVersions } from '@/api/workflow'
 import {
   cancelEvalOpsExperiment,
   createEvalOpsDataset,
@@ -487,9 +531,38 @@ interface TargetVersionOption {
 const route = useRoute()
 const router = useRouter()
 const targetId = String(route.params.id)
-const isWorkflowTarget = computed(() => route.meta?.targetType === 'WORKFLOW' || route.query.targetType === 'WORKFLOW')
+const isWorkflowTarget = computed(() => route.meta?.targetType === 'WORKFLOW')
 const targetType = computed<EvalTargetType>(() => (isWorkflowTarget.value ? 'WORKFLOW' : 'AGENT'))
 const targetName = ref('')
+const reviewLocked = ref(false)
+const reviewStale = ref(false)
+const reviewedRevision = ref('')
+const guide = ref<RehearsalGuide>()
+const receipt = ref<WorkflowImprovementReview>()
+const draftCases = ref<DraftCase[]>([])
+const loadError = ref('')
+const datasetError = ref('')
+const experimentError = ref('')
+const datasetFormError = ref('')
+const initialPath = route.fullPath
+const rehearsalDescription = computed(() => receipt.value?.baselineVersionId
+  ? '来源版本 #' + receipt.value.baselineVersionId + ' 和当前草稿使用同一批演练用例。两版的审批、工具节点及能力范围须一致。'
+  : '新流程尚无发布基线。本次只演练已保存的草稿，修改后需重新评测。')
+function openTarget() {
+  const id = encodeURIComponent(targetId)
+  void router.push(isWorkflowTarget.value ? '/workflows/' + id + '/studio' : '/agent/' + id + '/debug')
+}
+function backToImprovement() {
+  const query: Record<string, string> = { evolutionWorkflow: targetId }
+  for (const name of ['evolutionAgent', 'evolutionDays', 'evolutionItem', 'evolutionSuggestion', 'evolutionNode', 'evolutionRevision', 'evolutionFromStudio']) {
+    const value = route.query[name]
+    if (typeof value === 'string' && value) query[name] = value
+  }
+  if (projectCode.value) query.evolutionSystem = projectCode.value
+  const experiment = currentExperiment.value?.experiment
+  if (experiment?.targetId === targetId && experiment.targetType === 'WORKFLOW') query.evolutionExperiment = String(experiment.id)
+  void router.push({ path: '/evolution', query })
+}
 const evalWorkerEnabled = ref<boolean>()
 const projectCode = ref('')
 const configVersions = ref<AgentConfigVersion[]>([])
@@ -612,8 +685,27 @@ const sameConfigSelected = computed(() => Boolean(
   && experimentForm.baselineConfigVersionId === experimentForm.candidateConfigVersionId,
 ))
 
+const compatibleDataset = computed(() => datasetDetail.value?.currentVersion.items.every(item =>
+  !!(item.metadata?.rehearsal || item.expected?.rehearsal) === !!guide.value) ?? true)
+const caseIssues = computed(() => {
+  if (!datasetDetail.value) return []
+  if (!compatibleDataset.value) return [guide.value ? '请新建或选择审批演练专用的数据集。' : '演练用例不能用于普通评测，请切换数据集。']
+  return guide.value ? rehearsalIssues(datasetDetail.value.currentVersion.items, guide.value) : []
+})
+const currentReceipt = computed(() => !reviewStale.value && !!currentExperiment.value &&
+  currentExperiment.value.experiment.id === receipt.value?.evaluation.experimentId)
+const verifiedExperiment = computed(() => currentReceipt.value && receipt.value?.evaluation.passed === true &&
+  currentExperiment.value?.experiment.status === 'COMPLETED')
+const reviewOutcome = computed(() => {
+  if (reviewStale.value) return '草稿已变化，请重新核对'
+  if (verifiedExperiment.value) return '当前修订审批演练通过'
+  if (currentReceipt.value) return receipt.value?.evaluation.message || '当前修订尚未通过演练'
+  return isTerminal(currentExperiment.value?.experiment.status)
+    ? '此实验尚未确认为当前修订的评测记录' : '等待演练结果'
+})
 const canStartExperiment = computed(() => {
-  if (!datasetDetail.value?.currentVersion.id) return false
+  if (loading.value || loadError.value || savingDataset.value || creatingExperiment.value || reviewStale.value ||
+      caseIssues.value.length || !datasetDetail.value?.currentVersion.id || datasetDetail.value.dataset.id !== selectedDatasetId.value) return false
   if (experimentForm.baselineConfigVersionId === undefined) return false
   if (experimentForm.singleVariant) return true
   return experimentForm.candidateConfigVersionId !== undefined && !sameConfigSelected.value
@@ -643,7 +735,7 @@ const experimentStatusDescription = computed(() => {
 async function loadTargetAndVersions() {
   if (isWorkflowTarget.value) {
     const [{ data: wf }, { data: versions }] = await Promise.all([
-      getWorkflow(targetId),
+      getWorkflowWorkingCopy(targetId),
       listWorkflowVersions(targetId),
     ])
     targetName.value = wf?.name || wf?.keySlug || targetId
@@ -656,11 +748,15 @@ async function loadTargetAndVersions() {
     }))
     options.push({ id: 0, label: '当前草稿 (DRAFT)', status: 'DRAFT' })
     versionOptions.value = options
-    const active = options.find((item) => item.status === 'ACTIVE') ?? options[0]
-    experimentForm.baselineConfigVersionId = active?.id
-    const candidate = options.find((item) => item.id !== active?.id)
-    experimentForm.candidateConfigVersionId = candidate?.id
-    if (options.length < 2) experimentForm.singleVariant = true
+    const choice = workflowReviewSelection(wf, options, route.query)
+    receipt.value = wf.improvementReview || undefined
+    guide.value = rehearsalGuide(wf)
+    reviewLocked.value = choice.locked
+    reviewStale.value = choice.stale || wf.workflowId !== targetId
+    reviewedRevision.value = wf.revision || ''
+    experimentForm.baselineConfigVersionId = choice.baseline
+    experimentForm.candidateConfigVersionId = choice.candidate
+    experimentForm.singleVariant = choice.single
     return
   }
   const [{ data: agent }, { data: versions }] = await Promise.all([
@@ -706,21 +802,64 @@ async function loadExperiments() {
 async function selectDataset(datasetId: number) {
   const seq = ++datasetReqSeq
   selectedDatasetId.value = datasetId
-  const { data } = await getEvalOpsDataset(datasetId)
-  if (isUnmounted || seq !== datasetReqSeq || selectedDatasetId.value !== datasetId) return
-  datasetDetail.value = data
+  datasetDetail.value = undefined
+  datasetError.value = ''
+  try {
+    const { data } = await getEvalOpsDataset(datasetId)
+    if (isUnmounted || seq !== datasetReqSeq || selectedDatasetId.value !== datasetId) return
+    if (data.dataset.id !== datasetId || data.dataset.targetId !== targetId || data.dataset.targetType !== targetType.value ||
+        (data.dataset.projectCode && data.dataset.projectCode !== projectCode.value)) throw new Error('数据集与当前评测对象不符')
+    datasetDetail.value = data
+  } catch (cause) {
+    if (!isUnmounted && seq === datasetReqSeq) datasetError.value = errorMessage(cause, '加载数据集失败，请重新选择。')
+  }
+}
+
+async function refreshReceipt() {
+  if (!guide.value || !currentExperiment.value || !isTerminal(currentExperiment.value.experiment.status)) return
+  const seq = experimentReqSeq
+  const review = receipt.value
+  try {
+    const { data } = await getWorkflowWorkingCopy(targetId)
+    if (isUnmounted || seq !== experimentReqSeq) return
+    if (!review || data.workflowId !== targetId || data.projectCode !== projectCode.value ||
+        data.improvementReview?.evidenceId !== review.evidenceId || !data.improvementReview?.rehearsal ||
+        data.revision !== reviewedRevision.value || workflowReviewSelection(data, versionOptions.value, route.query).stale) {
+      reviewStale.value = true
+      return
+    }
+    receipt.value = data.improvementReview
+  } catch (cause) {
+    if (!isUnmounted && seq === experimentReqSeq) {
+      receipt.value = undefined
+      experimentError.value = errorMessage(cause, '未能核对当前草稿，请刷新页面。')
+    }
+  }
 }
 
 async function selectExperiment(experimentId: number) {
   stopPolling()
   const seq = ++experimentReqSeq
-  const { data } = await getEvalOpsExperiment(experimentId)
-  if (isUnmounted || seq !== experimentReqSeq) return
-  currentExperiment.value = data
-  if (!isTerminal(data.experiment.status)) schedulePoll()
+  currentExperiment.value = undefined
+  experimentError.value = ''
+  try {
+    const { data } = await getEvalOpsExperiment(experimentId)
+    if (isUnmounted || seq !== experimentReqSeq) return
+    if (data.experiment.id !== experimentId || data.experiment.targetId !== targetId ||
+        data.experiment.targetType !== targetType.value || (data.experiment.projectCode && data.experiment.projectCode !== projectCode.value)) {
+      throw new Error('实验与当前评测对象不符')
+    }
+    currentExperiment.value = data
+    if (!isTerminal(data.experiment.status)) schedulePoll()
+    else await refreshReceipt()
+  } catch (cause) {
+    if (!isUnmounted && seq === experimentReqSeq) experimentError.value = errorMessage(cause, '加载实验失败，请重新选择。')
+  }
 }
 
 function openDatasetDialog(version: boolean) {
+  if (loading.value || reviewStale.value || isUnmounted || savingDataset.value || (version && !compatibleDataset.value)) return
+  datasetFormError.value = ''
   editingVersion.value = version
   if (version && datasetDetail.value) {
     datasetForm.changeNote = ''
@@ -737,7 +876,21 @@ function openDatasetDialog(version: boolean) {
   } else {
     datasetForm.name = isWorkflowTarget.value ? `${targetName.value || 'Workflow'} 评测集` : 'Supervisor 核心回归'
     datasetForm.description = isWorkflowTarget.value ? '工作流输入输出与 LLM 裁判回归' : 'zero/single/multi/replan/side-effect/policy-deny'
-    datasetForm.itemsJson = JSON.stringify(isWorkflowTarget.value ? defaultWorkflowItems : defaultItems, null, 2)
+    const workflowItems = reviewLocked.value
+      ? defaultWorkflowItems.map(item => ({ ...item, expected: { success: true, answerEquals: '' } }))
+      : defaultWorkflowItems
+    datasetForm.itemsJson = JSON.stringify(isWorkflowTarget.value ? workflowItems : defaultItems, null, 2)
+  }
+  const plan = guide.value
+  if (plan) {
+    if (!version) {
+      datasetForm.name = targetName.value + ' · 审批演练'
+      datasetForm.description = '全部批准、逐个拒绝、逐个工具失败'
+    }
+    const existing: EvalOpsDatasetItemInput[] = version ? JSON.parse(datasetForm.itemsJson) : []
+    draftCases.value = existing.length
+      ? existing.map((item, i) => draftCase(plan, 'case-' + (i + 1), item))
+      : [draftCase(plan, 'case-1')]
   }
   datasetDialogVisible.value = true
 }
@@ -810,13 +963,21 @@ async function saveLlmJudgeSuite() {
 }
 
 async function saveDataset() {
+  if (isUnmounted || !datasetDialogVisible.value || route.fullPath !== initialPath || reviewStale.value || savingDataset.value) return
+  datasetFormError.value = ''
   if (!editingVersion.value && !datasetForm.name.trim()) return ElMessage.warning('请输入数据集名称')
   let items: EvalOpsDatasetItemInput[]
   try {
-    items = JSON.parse(datasetForm.itemsJson) as EvalOpsDatasetItemInput[]
+    items = guide.value ? draftCases.value.map(casePayload) : JSON.parse(datasetForm.itemsJson) as EvalOpsDatasetItemInput[]
     if (!Array.isArray(items) || !items.length) throw new Error('items 必须是非空数组')
+    if (guide.value) {
+      if (new Set(items.map(item => item.itemKey)).size !== items.length) throw new Error('用例名称不能重复')
+      const issue = rehearsalIssues(items, guide.value)[0]
+      if (issue) throw new Error(issue)
+    }
   } catch (error) {
-    return ElMessage.error(error instanceof Error ? error.message : 'items JSON 无效')
+    datasetFormError.value = errorMessage(error, 'items JSON 无效')
+    return
   }
   savingDataset.value = true
   try {
@@ -825,7 +986,9 @@ async function saveDataset() {
         changeNote: datasetForm.changeNote.trim(),
         items,
       })
+      if (isUnmounted) return
       await selectDataset(selectedDatasetId.value)
+      await loadDatasets()
       ElMessage.success('数据集新版本已发布')
     } else {
       const { data } = await createEvalOpsDataset({
@@ -837,6 +1000,7 @@ async function saveDataset() {
         source: 'MANUAL',
         items,
       })
+      if (isUnmounted) return
       datasetReqSeq += 1
       selectedDatasetId.value = data.dataset.id
       datasetDetail.value = data
@@ -845,7 +1009,7 @@ async function saveDataset() {
     }
     datasetDialogVisible.value = false
   } catch (error) {
-    ElMessage.error(errorMessage(error, '保存数据集失败'))
+    if (!isUnmounted) datasetFormError.value = errorMessage(error, '保存数据集失败')
   } finally {
     savingDataset.value = false
   }
@@ -861,6 +1025,7 @@ function openTraceDialog() {
 
 async function importTrace() {
   if (!selectedDatasetId.value || !traceForm.traceId.trim()) return ElMessage.warning('请输入 Trace ID')
+  if (!traceForm.message.trim()) return ElMessage.warning('请填写用例问题')
   let expected: Record<string, unknown>
   try {
     expected = JSON.parse(traceForm.expectedJson) as Record<string, unknown>
@@ -871,7 +1036,7 @@ async function importTrace() {
   try {
     await createEvalOpsDatasetVersionFromTrace(selectedDatasetId.value, {
       traceId: traceForm.traceId.trim(),
-      message: traceForm.message.trim() || undefined,
+      message: traceForm.message.trim(),
       expected,
       changeNote: `RunOps 反哺 ${traceForm.traceId.trim()}`,
     })
@@ -887,7 +1052,8 @@ async function importTrace() {
 }
 
 async function startExperiment() {
-  if (!datasetDetail.value || !canStartExperiment.value) return
+  if (isUnmounted || route.fullPath !== initialPath || !datasetDetail.value || !canStartExperiment.value || evalWorkerEnabled.value === false) return
+  experimentError.value = ''
   creatingExperiment.value = true
   try {
     const idempotencyKey = typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -897,24 +1063,26 @@ async function startExperiment() {
       targetType: targetType.value,
       targetId,
       projectCode: projectCode.value || undefined,
-      name: `${targetName.value || targetId} · v${datasetDetail.value.currentVersion.versionNo} ${experimentForm.singleVariant ? '基准' : '对比'}`,
+      name: `${targetName.value || targetId} · v${datasetDetail.value.currentVersion.versionNo} ${guide.value ? '审批演练' : experimentForm.singleVariant ? '基准' : '对比'}`,
       datasetVersionId: datasetDetail.value.currentVersion.id,
-      ...(experimentForm.evaluatorSuiteVersionId ? { evaluatorSuiteVersionId: experimentForm.evaluatorSuiteVersionId } : {}),
+      ...(!guide.value && experimentForm.evaluatorSuiteVersionId ? { evaluatorSuiteVersionId: experimentForm.evaluatorSuiteVersionId } : {}),
       ...(experimentForm.singleVariant ? { singleVariant: true } : {}),
       repeatCount: experimentForm.repeatCount,
-      baselineConfigVersionId: experimentForm.baselineConfigVersionId,
-      ...(experimentForm.singleVariant ? {} : { candidateConfigVersionId: experimentForm.candidateConfigVersionId }),
       ...(isWorkflowTarget.value
         ? {
+            ...(reviewLocked.value ? { workflowDraftRevision: reviewedRevision.value } : {}),
             baselineWorkflowVersionId: experimentForm.baselineConfigVersionId,
             ...(experimentForm.singleVariant ? {} : { candidateWorkflowVersionId: experimentForm.candidateConfigVersionId }),
           }
-        : {}),
+        : {
+            baselineConfigVersionId: experimentForm.baselineConfigVersionId,
+            ...(experimentForm.singleVariant ? {} : { candidateConfigVersionId: experimentForm.candidateConfigVersionId }),
+          }),
       idempotencyKey,
       gateConfig: {
         minCandidateScore: experimentForm.minCandidateScore,
         maxScoreRegression: experimentForm.maxScoreRegression,
-        maxLatencyRegressionRatio: experimentForm.maxLatencyRegressionRatio,
+        ...(!guide.value ? { maxLatencyRegressionRatio: experimentForm.maxLatencyRegressionRatio } : {}),
         requireNoNewFailures: true,
       },
     })
@@ -923,10 +1091,11 @@ async function startExperiment() {
     currentExperiment.value = data
     await loadExperiments()
     if (isUnmounted) return
-    schedulePoll()
+    if (isTerminal(data.experiment.status)) await refreshReceipt()
+    else schedulePoll()
     ElMessage.success(`实验 #${data.experiment.id} 已持久化入队`)
   } catch (error) {
-    ElMessage.error(errorMessage(error, '创建实验失败'))
+    if (!isUnmounted) experimentError.value = errorMessage(error, '创建实验失败')
   } finally {
     creatingExperiment.value = false
   }
@@ -942,10 +1111,13 @@ async function refreshExperiment() {
     const { data } = await getEvalOpsExperiment(id)
     if (isUnmounted || seq !== experimentReqSeq || currentExperiment.value?.experiment.id !== id) return
     currentExperiment.value = data
+    experimentError.value = ''
     if (isTerminal(data.experiment.status)) {
       stopPolling()
-      await loadExperiments()
+      await Promise.all([loadExperiments(), refreshReceipt()])
     }
+  } catch (error) {
+    if (!isUnmounted && seq === experimentReqSeq) experimentError.value = errorMessage(error, '读取实验状态失败，请稍后刷新。')
   } finally {
     if (!isUnmounted && seq === experimentReqSeq) {
       refreshingExperiment.value = false
@@ -1048,6 +1220,13 @@ function gateType(status?: string) {
   return 'info'
 }
 
+function gateLabel(status: string) {
+  if (status === 'PASSED') return '评分通过'
+  if (status === 'FAILED') return '评分未通过'
+  if (status === 'NOT_EVALUATED') return '未评分'
+  return status === 'PENDING' ? '等待评分' : status
+}
+
 function isTerminal(status?: string) {
   return ['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(status || '')
 }
@@ -1079,16 +1258,17 @@ function errorMessage(error: unknown, fallback: string) {
 onMounted(async () => {
   loading.value = true
   try {
-    await Promise.all([loadTargetAndVersions(), loadEvaluatorSuites()])
+    await loadTargetAndVersions()
     if (isUnmounted) return
-    await Promise.all([loadDatasets(), loadExperiments()])
+    await Promise.all([loadDatasets(), loadExperiments(), guide.value ? undefined : loadEvaluatorSuites()])
     if (isUnmounted) return
-    const requestedExperimentId = Number(route.query.experimentId)
-    const initialExperiment = experiments.value.find(item => item.id === requestedExperimentId) ?? experiments.value[0]
+    const requestedExperimentId = Number(route.query.experimentId || receipt.value?.evaluation.experimentId)
+    const initialExperiment = experiments.value.find(item => item.id === requestedExperimentId) ??
+      (reviewLocked.value ? undefined : experiments.value[0])
     if (initialExperiment) await selectExperiment(initialExperiment.id)
   } catch (error) {
     if (!isUnmounted) {
-      ElMessage.error(errorMessage(error, 'EvalOps 数据加载失败'))
+      loadError.value = errorMessage(error, '评测数据加载失败，请刷新后重试。')
     }
   } finally {
     if (!isUnmounted) {
@@ -1107,6 +1287,18 @@ onBeforeUnmount(() => {
 
 <style scoped lang="scss">
 .agent-eval-page { min-width: 0; }
+.branch-plan {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-block: 1px solid var(--border-divider);
+  margin-bottom: 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  div { padding: 12px; }
+  b { display: block; color: var(--text-primary); margin-bottom: 6px; }
+}
+[role="alert"] { color: var(--status-danger); text-align: start; overflow-wrap: anywhere; }
+.eval-sidebar, .dataset-title strong { min-width: 0; overflow-wrap: anywhere; }
 
 .eval-layout {
   display: grid;
@@ -1226,11 +1418,13 @@ onBeforeUnmount(() => {
 .json-editor :deep(textarea), code { font-family: var(--font-family-mono); }
 
 @media (max-width: 1100px) {
-  .eval-layout { grid-template-columns: 1fr; }
+  .eval-layout { grid-template-columns: minmax(0, 1fr); }
+  .is-rehearsal .eval-sidebar { max-height: 220px; overflow: auto; }
   .experiment-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 720px) {
+  .branch-plan { grid-template-columns: minmax(0, 1fr); div { padding: 5px; } b { display: inline; margin-right: 10px; } }
   .experiment-form-grid,
   .variant-evidence-grid,
   .metric-grid { grid-template-columns: 1fr; }

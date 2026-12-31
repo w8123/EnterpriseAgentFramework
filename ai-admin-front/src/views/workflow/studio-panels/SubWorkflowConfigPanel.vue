@@ -82,7 +82,7 @@
           @update:model-value="updateInputRow(index, { key: String($event || '') })"
         />
         <StudioVariableSelect
-          :model-value="row.value"
+          :model-value="inputText(row.value)"
           :variable-options="variableOptions"
           placeholder="选择上游变量或输入常量"
           @update:model-value="updateInputRow(index, { value: $event })"
@@ -111,9 +111,10 @@
 </template>
 
 <script setup lang="ts">
+import { publishedInputProperties } from '../publishedWorkflowInputs'
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableSelect from './StudioVariableSelect.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { CanvasNodeData, StudioVariableOption, SubWorkflowNodeConfig } from '@/types/studio'
 import type { WorkflowVersion, WorkflowWorkingCopy } from '@/types/workflow'
@@ -128,18 +129,12 @@ const props = defineProps<{
 }>()
 
 const route = useRoute()
-const currentWorkflowId = computed(() => String(route?.params?.workflowId || route?.params?.id || ''))
+const currentWorkflowId = computed(() => String(route?.params?.workflowId || ''))
 
 const config = computed<SubWorkflowNodeConfig>(() => props.data.subWorkflowConfig || { workflowId: '', inputs: {} })
 
 function write(patch: Partial<SubWorkflowNodeConfig>) {
   props.data.subWorkflowConfig = { ...config.value, ...patch }
-}
-
-function unwrapArray<T>(response: unknown): T[] {
-  if (Array.isArray(response)) return response as T[]
-  const data = (response as { data?: unknown } | null)?.data
-  return Array.isArray(data) ? (data as T[]) : []
 }
 
 const workflows = ref<WorkflowWorkingCopy[]>([])
@@ -154,53 +149,42 @@ let versionsReqSeq = 0
 const workflowOptions = computed(() => workflows.value.filter((item) => item.id !== currentWorkflowId.value))
 const versionOptions = computed(() => versions.value.filter((item) => item.status === 'ACTIVE' || item.status === 'RETIRED'))
 
-const selectedWorkflow = computed(() => workflows.value.find((item) => item.id === config.value.workflowId) || null)
-
+// The working copy can already contain a different contract from the selected release.
 const targetInputSchemaFields = computed<string[]>(() => {
-  const raw = selectedWorkflow.value?.inputSchemaJson
-  if (!raw) return []
-  try {
-    const parsed = JSON.parse(raw) as {
-      properties?: Record<string, unknown>
-      fields?: Array<{ name?: string; id?: string }>
-    }
-    const names: string[] = []
-    if (parsed?.properties && typeof parsed.properties === 'object') {
-      names.push(...Object.keys(parsed.properties).filter(Boolean))
-    }
-    if (Array.isArray(parsed?.fields)) {
-      for (const field of parsed.fields) {
-        const key = String(field?.name || field?.id || '').trim()
-        if (key && !names.includes(key)) names.push(key)
-      }
-    }
-    return names
-  } catch {
-    return []
-  }
+  const version = versionOptions.value.find(item => item.id === config.value.versionId)
+  if (!version || (version.workflowId && version.workflowId !== config.value.workflowId)) return []
+  return Object.keys(publishedInputProperties(version))
 })
 
 interface KeyValueRow {
   key: string
-  value: string
+  value: unknown
 }
 
-const inputRows = ref<KeyValueRow[]>([])
+const inputRows = shallowRef<KeyValueRow[]>([])
+
+function inputText(value: unknown) {
+  return typeof value === 'string' ? value : JSON.stringify(value) ?? ''
+}
+
+function rowInputs(): SubWorkflowNodeConfig['inputs'] {
+  return Object.fromEntries(inputRows.value
+    .filter(row => row.key.trim())
+    .map(row => [row.key.trim(), row.value]))
+}
 
 watch(
-  () => [props.data, config.value.inputs] as const,
-  () => {
-    const entries = Object.entries(config.value.inputs || {}).map(([key, value]) => ({
-      key,
-      value: value == null ? '' : String(value),
-    }))
-    const currentMap = Object.fromEntries(inputRows.value.filter((r) => r.key.trim()).map((r) => [r.key.trim(), r.value]))
-    const nextMap = Object.fromEntries(entries.map((r) => [r.key, r.value]))
-    if (JSON.stringify(currentMap) !== JSON.stringify(nextMap)) {
-      inputRows.value = entries
+  () => [props.data, props.nodeId, Object.entries(config.value.inputs ?? {})] as const,
+  ([data, nodeId, entries], previous) => {
+    // Keep unfinished rows on local edits, but never reuse them for a different node.
+    if (previous && previous[0] === data && previous[1] === nodeId) {
+      const current = rowInputs()
+      if (Object.keys(current).length === entries.length
+        && entries.every(([key, value]) => Object.is(current[key], value))) return
     }
+    inputRows.value = entries.map(([key, value]) => ({ key, value }))
   },
-  { immediate: true, deep: true },
+  { immediate: true },
 )
 
 const missingSchemaFields = computed(() => {
@@ -209,12 +193,7 @@ const missingSchemaFields = computed(() => {
 })
 
 function syncInputs() {
-  const next: Record<string, string> = {}
-  for (const row of inputRows.value) {
-    const key = row.key.trim()
-    if (key) next[key] = row.value
-  }
-  write({ inputs: next })
+  write({ inputs: rowInputs() })
 }
 
 function addInputRow() {
@@ -227,7 +206,7 @@ function fillSchemaFields() {
   syncInputs()
 }
 
-function updateInputRow(index: number, patch: Partial<KeyValueRow>) {
+function updateInputRow(index: number, patch: { key: string } | { value: string }) {
   inputRows.value = inputRows.value.map((row, i) => (i === index ? { ...row, ...patch } : row))
   syncInputs()
 }
@@ -245,7 +224,7 @@ async function loadWorkflows() {
     const params = props.projectId ? { projectId: props.projectId } : props.projectCode ? { projectCode: props.projectCode } : {}
     const result = await listWorkflows(params)
     if (seq !== workflowsReqSeq) return
-    workflows.value = unwrapArray<WorkflowWorkingCopy>(result)
+    workflows.value = result.data
   } catch {
     if (seq !== workflowsReqSeq) return
     workflows.value = []
@@ -269,7 +248,7 @@ async function loadVersions(workflowId: string): Promise<boolean> {
   try {
     const result = await listWorkflowVersions(workflowId)
     if (seq !== versionsReqSeq || config.value.workflowId !== workflowId) return false
-    versions.value = unwrapArray<WorkflowVersion>(result)
+    versions.value = result.data
     return true
   } catch {
     if (seq !== versionsReqSeq || config.value.workflowId !== workflowId) return false

@@ -232,7 +232,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
             assertThat(pre401.origins()).containsExactly(serverOrigin(businessServer));
 
             // Dispatch GET against downstream business system -> receives HTTP 401 -> immediately calls Control /expired
-            DispatchOutcome outcome = executeProtocolAccurateCall(
+            DispatchOutcome outcome = simulateRuntimeCall(
                     controllerA, "GET", businessApiUrl, "BEARER", "tenant-alpha", "yudao-erp", "emp-101");
 
             // Token row must be immediately purged from H2 and invisible on BOTH Control replicas
@@ -318,7 +318,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
         assertThat(missingResolution.mode()).isEqualTo(BusinessSsoProvider.EMPLOYEE_TOKEN_REQUIRED);
         assertThat(missingResolution.token()).isNull();
 
-        DispatchOutcome missingWrite = executeProtocolAccurateCall(
+        DispatchOutcome missingWrite = simulateRuntimeCall(
                 controllerA, "POST", writeUrl, "BEARER", "default", "yudao-erp", "emp-no-token");
         assertThat(missingWrite.success()).isFalse();
         assertThat(missingWrite.code()).isEqualTo("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED");
@@ -337,7 +337,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
         assertThat(expiredResolution.token()).isNull();
         assertThat(countPersistedTokens()).isZero();
 
-        DispatchOutcome expiredWrite = executeProtocolAccurateCall(
+        DispatchOutcome expiredWrite = simulateRuntimeCall(
                 controllerB, "PUT", writeUrl, "BEARER", "default", "yudao-erp", "emp-expiring");
         assertThat(expiredWrite.success()).isFalse();
         assertThat(expiredWrite.code()).isEqualTo("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED");
@@ -352,7 +352,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
         assertThat(tamperedResolution.token()).isNull();
         assertThat(countPersistedTokens()).isZero();
 
-        DispatchOutcome tamperedWrite = executeProtocolAccurateCall(
+        DispatchOutcome tamperedWrite = simulateRuntimeCall(
                 controllerA, "DELETE", writeUrl, "BEARER", "default", "yudao-erp", "emp-tampered");
         assertThat(tamperedWrite.success()).isFalse();
         assertThat(tamperedWrite.code()).isEqualTo("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED");
@@ -364,7 +364,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
         signInEmployeeViaPassword("erp-pref", "yudao-erp", "emp-writer-pref", "emp-write-401-preferred");
         assertThat(countPersistedTokens()).isEqualTo(1);
 
-        DispatchOutcome preferredWrite401 = executeProtocolAccurateCall(
+        DispatchOutcome preferredWrite401 = simulateRuntimeCall(
                 controllerA, "POST", writeUrl, "BEARER", "default", "yudao-erp", "emp-writer-pref");
         assertThat(preferredWrite401.success()).isFalse();
         assertThat(preferredWrite401.code()).isEqualTo("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED");
@@ -380,13 +380,13 @@ class EmployeeBusinessTokenSecurityRegressionTest {
         configureProviders(requiredEntry);
         signInEmployeeViaPassword("erp-req", "yudao-erp", "emp-writer-req", "emp-write-401-required");
 
-        DispatchOutcome requiredWrite401 = executeProtocolAccurateCall(
+        DispatchOutcome requiredWrite401 = simulateRuntimeCall(
                 controllerA, "POST", writeUrl, "BEARER", "default", "yudao-erp", "emp-writer-req");
         assertThat(requiredWrite401.success()).isFalse();
         assertThat(requiredWrite401.code()).isEqualTo("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED");
         assertThat(countPersistedTokens()).isZero();
 
-        DispatchOutcome postRevocationWrite = executeProtocolAccurateCall(
+        DispatchOutcome postRevocationWrite = simulateRuntimeCall(
                 controllerB, "POST", writeUrl, "BEARER", "default", "yudao-erp", "emp-writer-req");
         assertThat(postRevocationWrite.success()).isFalse();
         assertThat(postRevocationWrite.code()).isEqualTo("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED");
@@ -397,7 +397,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
         //    MUST fail closed with RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED (never downgrade writes to shared credential!)
         writeAttempts.clear();
         configureProviders(preferredEntry);
-        DispatchOutcome preferredMissingTokenWrite = executeProtocolAccurateCall(
+        DispatchOutcome preferredMissingTokenWrite = simulateRuntimeCall(
                 controllerA, "POST", writeUrl, "BEARER", "default", "yudao-erp", "emp-never-signed-in");
         assertThat(preferredMissingTokenWrite.success()).isFalse();
         assertThat(preferredMissingTokenWrite.code()).isEqualTo("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED");
@@ -421,6 +421,8 @@ class EmployeeBusinessTokenSecurityRegressionTest {
 
         EmployeeBusinessTokens dbBacked = new EmployeeBusinessTokens(providerStore, clock, failingMapper, cipher);
 
+        assertThatThrownBy(() -> dbBacked.signedIn(erpProvider, "default", "emp-db-1", "opaque"))
+                .isInstanceOf(DataAccessResourceFailureException.class);
         assertThatThrownBy(() -> dbBacked.resolve("default", "yudao-erp", "emp-db-1"))
                 .isInstanceOf(DataAccessResourceFailureException.class);
         assertThatThrownBy(() -> dbBacked.expired("default", "yudao-erp", "emp-db-1"))
@@ -533,7 +535,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
         // 3a. Cross-origin call to thirdPartyServer (different port):
         //     - under REQUIRED -> fails closed with RUNTIME_HTTP_EMPLOYEE_TOKEN_ORIGIN_MISMATCH (0 packets sent);
         //     - under PREFERRED -> uses shared project credential and NEVER leaks employee token!
-        DispatchOutcome thirdPartyRequiredCall = executeProtocolAccurateCall(
+        DispatchOutcome thirdPartyRequiredCall = simulateRuntimeCall(
                 controllerA, "POST", serverUrl(thirdPartyServer, "/webhook/notify"), "BEARER",
                 "default", "mall-prod", "emp-sec-7");
         assertThat(thirdPartyRequiredCall.success()).isFalse();
@@ -544,7 +546,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
                 "live-biz", "mall-prod", serverUrl(businessServer, "/sso/login"), null,
                 BusinessSsoProvider.EMPLOYEE_TOKEN_PREFERRED);
         configureProviders(liveBizPreferredCrossOrigin);
-        DispatchOutcome thirdPartyCall = executeProtocolAccurateCall(
+        DispatchOutcome thirdPartyCall = simulateRuntimeCall(
                 controllerA, "POST", serverUrl(thirdPartyServer, "/webhook/notify"), "BEARER",
                 "default", "mall-prod", "emp-sec-7");
         assertThat(thirdPartyCall.success()).isTrue();
@@ -559,7 +561,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
         //     under REQUIRED -> rejected with RUNTIME_HTTP_EMPLOYEE_TOKEN_UNSUPPORTED (0 packets sent);
         //     under PREFERRED -> employee token is never placed in URL query string, Basic auth, or custom headers!
         for (String unsupportedType : List.of("API_KEY_QUERY", "BASIC", "CUSTOM_HEADERS")) {
-            DispatchOutcome requiredUnsupported = executeProtocolAccurateCall(
+            DispatchOutcome requiredUnsupported = simulateRuntimeCall(
                     controllerA, "GET", serverUrl(businessServer, "/api/resource"), unsupportedType,
                     "default", "mall-prod", "emp-sec-7");
             assertThat(requiredUnsupported.success()).isFalse();
@@ -572,7 +574,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
                 BusinessSsoProvider.EMPLOYEE_TOKEN_PREFERRED);
         configureProviders(liveBizPreferred);
         for (String nonTokenHeaderType : List.of("API_KEY_QUERY", "BASIC", "CUSTOM_HEADERS")) {
-            DispatchOutcome preferredNonBearer = executeProtocolAccurateCall(
+            DispatchOutcome preferredNonBearer = simulateRuntimeCall(
                     controllerA, "GET", serverUrl(businessServer, "/api/resource"), nonTokenHeaderType,
                     "default", "mall-prod", "emp-sec-7");
             assertThat(preferredNonBearer.success()).isTrue();
@@ -586,7 +588,7 @@ class EmployeeBusinessTokenSecurityRegressionTest {
 
         // Same-origin API_KEY_HEADER and BEARER DO legitimately deliver the employee token to businessServer
         businessReceived.clear();
-        assertThat(executeProtocolAccurateCall(
+        assertThat(simulateRuntimeCall(
                 controllerA, "GET", serverUrl(businessServer, "/api/resource"), "API_KEY_HEADER",
                 "default", "mall-prod", "emp-sec-7").success()).isTrue();
         assertThat(businessReceived).singleElement()
@@ -675,11 +677,8 @@ class EmployeeBusinessTokenSecurityRegressionTest {
         assertThat(ack).containsEntry("forgotten", true);
     }
 
-    /**
-     * Exercises the exact Runtime-to-Control employee business token protocol against real
-     * {@link InternalEmployeeBusinessTokenController} endpoints and a live HTTP server.
-     */
-    private DispatchOutcome executeProtocolAccurateCall(InternalEmployeeBusinessTokenController controlEndpoint,
+    /** Simulates caller-side dispatch. Only the Control endpoints and local HTTP fixture are exercised here. */
+    private DispatchOutcome simulateRuntimeCall(InternalEmployeeBusinessTokenController controlEndpoint,
                                                         String method,
                                                         String targetUrl,
                                                         String credentialType,

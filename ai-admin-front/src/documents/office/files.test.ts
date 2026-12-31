@@ -1,6 +1,7 @@
 import { unzipSync, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import type { DocContent } from '../types'
+import { serializeTableText, updateBlockText } from '../editor/immutableDoc'
 import { toArrayBuffer, utf8Decode, utf8Encode } from './binary'
 import { DOCX_MIME, MAX_IMPORT_BYTES } from './constants'
 import { exportDocument, importDocument } from './files'
@@ -154,6 +155,27 @@ async function readZipEntriesFromBlob(blob: Blob): Promise<Record<string, Uint8A
 }
 
 describe('office/files DOCX 导入导出与排版保留', () => {
+  it('preserves inline and repeated page boundaries from Markdown', async () => {
+    const doc = await importDocument(new File(['A\fB\f\fC'], 'pages.md', { type: 'text/markdown' }))
+    expect(doc.blocks.map(block => block.kind === 'pageBreak' ? 'break' : block.text))
+      .toEqual(['A', 'break', 'B', 'break', 'break', 'C'])
+  })
+
+  it('does not duplicate annotations over equal table cells or reattach stale quotes', async () => {
+    const doc: DocContent = {
+      blocks: [{ id: 't', kind: 'table', cells: [['same', 'same']], text: 'same\tsame' }],
+      suggestions: [],
+      comments: [
+        { id: 'c', blockId: 't', start: 5, end: 9, quote: 'same', text: 'right', author: 'A', replies: [], resolved: false },
+        { id: 's', blockId: 't', start: 1, end: 5, quote: 'same', text: 'stale', author: 'A', replies: [], resolved: false },
+      ],
+    }
+    const blob = exportDocument(doc, true)
+    const archive = unzipSync(new Uint8Array(await blob.arrayBuffer()))
+    expect(utf8Decode(archive['word/document.xml']).match(/<w:commentRangeStart/g)).toHaveLength(1)
+    expect(utf8Decode(archive['word/comments.xml'])).not.toContain('stale')
+  })
+
   it('完整保留中文标题、样式继承、段落多格式 run、行距、显式分页、内嵌图片及原始 OOXML 部件 roundtrip', async () => {
     const file = buildDocxFile({
       includeImage: true,
@@ -357,9 +379,10 @@ describe('office/files DOCX 导入导出与排版保留', () => {
       ['一期验收', '需求规格说明书\n架构设计报告', '¥120,000'],
     ])
 
-    // Human edits: modify cell text without updating block.text, plus add a new row
+    // Use the same table text projection as the editor.
     tableBlock.cells![1][2] = '¥150,000'
     tableBlock.cells!.push(['终验上线', '系统源码与运维手册', '¥200,000'])
+    tableBlock.text = serializeTableText(tableBlock.cells!)
 
     const exported = exportDocument(doc, false)
     const archive = await readZipEntriesFromBlob(exported)
@@ -377,7 +400,7 @@ describe('office/files DOCX 导入导出与排版保留', () => {
     ])
   })
 
-  it('正确处理人工修改：直接改 block.text、局部保留多 run 样式、新增标题/分页/图片/表格及删除块', async () => {
+  it('正确处理人工修改：编辑段落文本、局部保留多 run 样式、新增标题/分页/图片/表格及删除块', async () => {
     const file = buildDocxFile({
       documentBodyXml: `
         <w:p>
@@ -394,8 +417,7 @@ describe('office/files DOCX 导入导出与排版保留', () => {
     const doc = await importDocument(file)
     expect(doc.blocks).toHaveLength(2)
 
-    // Mutate only block.text without touching block.runs (simulating direct editor input)
-    doc.blocks[0].text = '乙方：星河云原生技术有限公司（服务方）'
+    doc.blocks = updateBlockText(doc, doc.blocks[0].id, '乙方：星河云原生技术有限公司（服务方）').blocks
     doc.blocks[0].lineHeight = 2
 
     // Remove second paragraph and append newly created blocks without sourceIndex

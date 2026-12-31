@@ -1,5 +1,5 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { onScopeDispose, watch, type Ref } from 'vue'
+import { onScopeDispose, reactive, watch, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   deleteScanProject,
@@ -19,14 +19,17 @@ import { platformSessionId } from '@/auth/platformSession'
 import { isBusinessPageUrl } from '@/utils/businessPageUrl'
 import {
   formatScanProjectBlockersMessage,
+  parseScanProjectBlockers,
   parseScanProjectBlockersFromError,
 } from '@/utils/scanProjectBlockers'
 import { resolveProjectBackgroundForUpdate } from '@/views/registry/projectBackground'
 
+export type ProjectEditSection = 'basic' | 'connect' | 'background'
+
 export interface UseRegistryProjectDetailActionsDeps {
   project: Ref<ScanProject | null>
   projectCode: Ref<string>
-  canWriteProject?: Readonly<Ref<boolean>>
+  canWriteProject: Readonly<Ref<boolean>>
   offlineInstanceCount: Readonly<Ref<number>>
   refresh: () => Promise<void>
   loadInstances: () => Promise<void>
@@ -43,95 +46,119 @@ export interface UseRegistryProjectDetailActionsDeps {
 export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailActionsDeps) {
   const router = useRouter()
   const projectStore = useProjectStore()
-  const canWrite = () => (deps.canWriteProject ? deps.canWriteProject.value : true)
-
-  let deletionContextGeneration = 0
+  const changingInstances = reactive(new Set<string>())
+  let contextGeneration = 0
+  let documentRead = 0
   let initialBackground: string | undefined
-  let editContextGeneration = 0
-  watch(() => [platformSessionId.value, deps.project.value?.id, deps.project.value?.projectCode, deps.projectCode.value] as const,
-    () => {
-      deletionContextGeneration++
-      editContextGeneration++
-      deps.deleteLoading.value = false
-      deps.editSaving.value = false
-      deps.editDialogVisible.value = false
-    }, { flush: 'sync' })
-  if (deps.canWriteProject) {
-    watch(deps.canWriteProject, (allowed) => {
-      if (!allowed) {
-        editContextGeneration++
-        deps.editSaving.value = false
-        deps.editDialogVisible.value = false
-      }
-    }, { flush: 'sync' })
+
+  function canWrite() {
+    const project = deps.project.value
+    return Boolean(platformSessionId.value && deps.canWriteProject.value && project?.id && deps.projectCode.value
+      && project.projectCode === deps.projectCode.value)
   }
-  onScopeDispose(() => {
-    deletionContextGeneration++
-    editContextGeneration++
-  })
-  const deletionIsCurrent = (generation: number) =>
-    generation === deletionContextGeneration && Boolean(platformSessionId.value)
-  const editIsCurrent = (generation: number) =>
-    generation === editContextGeneration && Boolean(platformSessionId.value) && canWrite()
+  const isCurrent = (generation: number) => generation === contextGeneration && canWrite()
+
+  function invalidateContext() {
+    contextGeneration++
+    changingInstances.clear()
+    deps.purgingOffline.value = false
+    deps.deleteLoading.value = false
+    deps.editSaving.value = false
+    deps.editDialogVisible.value = false
+  }
+  watch([platformSessionId, () => deps.project.value?.id, () => deps.project.value?.projectCode, deps.projectCode],
+    invalidateContext, { flush: 'sync' })
+  watch(deps.canWriteProject, allowed => {
+    if (!allowed) invalidateContext()
+  }, { flush: 'sync' })
+  watch(deps.editDialogVisible, open => {
+    if (open) return
+    documentRead++
+    deps.editCredentialForm.appKey = ''
+    deps.editCredentialForm.appSecret = ''
+    deps.editForm.specContent = ''
+  }, { flush: 'sync' })
+  onScopeDispose(invalidateContext)
 
   async function ensureProjectDeletionAllowed(projectId: number, generation: number): Promise<boolean> {
-    if (!deletionIsCurrent(generation)) return false
+    if (!isCurrent(generation)) return false
     try {
       const { data } = await getScanProjectOperationBlockers(projectId, 'DELETE')
-      if (!deletionIsCurrent(generation)) return false
-      if (!data.blocked) return true
-      await ElMessageBox.alert(formatScanProjectBlockersMessage(data), '操作被阻止', {
+      if (!isCurrent(generation)) return false
+      const blockers = parseScanProjectBlockers(data, true)
+      if (!blockers) throw new Error()
+      if (!blockers.blocked) return true
+      await ElMessageBox.alert(formatScanProjectBlockersMessage(blockers), '操作被阻止', {
         type: 'warning',
         confirmButtonText: '知道了',
       })
       return false
     } catch {
-      if (!deletionIsCurrent(generation)) return false
-      ElMessage.error('检查引用关系失败')
+      if (!isCurrent(generation)) return false
+      ElMessage.error('无法完整核对业务系统的影响范围，已阻止删除。请稍后重试。')
       return false
     }
   }
 
   async function purgeOfflineInstances() {
-    if (!deps.projectCode.value || deps.offlineInstanceCount.value === 0) return
-    try {
-      await ElMessageBox.confirm(
-        `将删除 ${deps.offlineInstanceCount.value} 条离线状态的实例心跳记录。是否继续？`,
-        '清理离线实例',
-        { type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消' },
-      )
-    } catch {
-      return
-    }
+    const projectCode = deps.project.value?.projectCode
+    const count = deps.offlineInstanceCount.value
+    if (!canWrite() || !projectCode || count <= 0 || deps.purgingOffline.value || changingInstances.size) return
+    const generation = contextGeneration
     deps.purgingOffline.value = true
     try {
-      const { data } = await purgeRegistryProjectOfflineInstances(deps.projectCode.value, 0)
+      try {
+        await ElMessageBox.confirm(
+          `将删除 ${count} 条离线状态的实例心跳记录。是否继续？`,
+          '清理离线实例',
+          { type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消' },
+        )
+      } catch {
+        return
+      }
+      if (!isCurrent(generation)) return
+      if (deps.offlineInstanceCount.value !== count) {
+        ElMessage.warning('离线实例数量已变化，请核对后重新清理。')
+        return
+      }
+      const { data } = await purgeRegistryProjectOfflineInstances(projectCode, 0)
+      if (!isCurrent(generation)) return
       ElMessage.success(`已清理 ${data.removed} 条离线实例`)
       await deps.loadInstances()
     } catch (error) {
-      ElMessage.error((error as Error).message || '清理失败')
+      if (isCurrent(generation)) ElMessage.error((error as Error).message || '清理失败')
     } finally {
-      deps.purgingOffline.value = false
+      if (isCurrent(generation)) deps.purgingOffline.value = false
     }
   }
 
   async function setInstanceStatus(instance: ProjectInstance, status: ProjectInstance['status']) {
+    const project = deps.project.value
+    const { instanceId } = instance
+    if (!canWrite() || !project?.projectCode || !instanceId || instance.projectId !== project.id
+      || instance.projectCode !== project.projectCode || deps.purgingOffline.value || changingInstances.has(instanceId)) return
+    const generation = contextGeneration
+    changingInstances.add(instanceId)
     try {
-      await updateRegistryProjectInstanceStatus(deps.projectCode.value, {
-        instanceId: instance.instanceId,
-        status,
-      })
+      await updateRegistryProjectInstanceStatus(project.projectCode, { instanceId, status })
+      if (!isCurrent(generation)) return
       ElMessage.success(status === 'DISABLED' ? '实例已禁用' : '实例已解除禁用')
       await deps.loadInstances()
     } catch (error) {
-      ElMessage.error((error as Error).message || '实例状态更新失败')
+      if (isCurrent(generation)) ElMessage.error((error as Error).message || '实例状态更新失败')
+    } finally {
+      if (isCurrent(generation)) changingInstances.delete(instanceId)
     }
   }
 
   function openEditDialog() {
     const p = deps.project.value
-    if (!p?.id || !canWrite()) return
-    const projectKind = p.projectKind || 'REGISTERED'
+    if (!p?.id || !canWrite() || deps.editSaving.value || deps.editDialogVisible.value) return
+    const projectKind = p.projectKind
+    if (!projectKind) {
+      ElMessage.warning('项目接入方式缺失，请刷新项目后重试。')
+      return
+    }
     deps.editAccessLockedToSdk.value = projectKind === 'REGISTERED'
     deps.editForm.name = p.name
     deps.editForm.projectCode = p.projectCode ?? ''
@@ -155,26 +182,26 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
     deps.editDialogVisible.value = true
   }
 
-  async function saveEditProject() {
+  async function saveEditProject(): Promise<ProjectEditSection | undefined> {
     const p = deps.project.value
-    if (!p?.id || deps.editSaving.value || !canWrite() || !platformSessionId.value) return
+    if (!p?.id || !p.projectKind || !deps.editDialogVisible.value || deps.editSaving.value || !canWrite()) return
     if (!deps.editForm.name.trim() || !deps.editForm.baseUrl.trim()) {
       ElMessage.warning('请填写项目名称与业务系统后端地址')
-      return
+      return !deps.editForm.name.trim() ? 'basic' : 'connect'
     }
     const backgroundResult = resolveProjectBackgroundForUpdate(deps.editForm.projectBackground)
     if (!backgroundResult.ok) {
       ElMessage.warning(backgroundResult.error)
-      return
+      return 'background'
     }
     const businessPageUrl = deps.editForm.businessPageUrl?.trim() || ''
     if (businessPageUrl && (!isBusinessPageUrl(businessPageUrl) || businessPageUrl.length > 2048 || new URL(businessPageUrl).username || new URL(businessPageUrl).password)) {
       ElMessage.warning('业务系统页面地址须为有效的 HTTP 或 HTTPS 地址，且不能包含账号密码')
-      return
+      return 'connect'
     }
-    if (deps.isEditingSdkProject.value && !deps.editForm.projectCode?.trim()) {
-      ElMessage.warning('请填写项目编码')
-      return
+    if (deps.editForm.projectCode !== (p.projectCode ?? '')) {
+      ElMessage.warning('项目编码不可变更，请重新打开编辑窗口。')
+      return 'basic'
     }
     if (
       !deps.isEditingSdkProject.value
@@ -183,7 +210,7 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
       && !p.openapiDocumentUploaded
     ) {
       ElMessage.warning('非纯 SDK 项目请上传 OpenAPI 文档')
-      return
+      return 'connect'
     }
     const credentialAppKey = deps.editCredentialForm.appKey.trim()
     const credentialAppSecret = deps.editCredentialForm.appSecret.trim()
@@ -194,16 +221,15 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
     if (canEditCredential) {
       if (!hasStoredRegistryCredential && (!credentialAppKey || !credentialAppSecret)) {
         ElMessage.warning('请填写 App Key 和 App Secret')
-        return
+        return 'connect'
       }
       if (hasCredentialInput && (!credentialAppKey || !credentialAppSecret)) {
         ElMessage.warning('更新对接凭据时请同时填写 App Key 和 App Secret')
-        return
+        return 'connect'
       }
     }
     const targetProjectId = p.id
-    const generation = editContextGeneration
-    const sessionAtStart = platformSessionId.value
+    const generation = contextGeneration
     deps.editSaving.value = true
     try {
       const { projectBackground: _rawBackground, ...restEditForm } = deps.editForm
@@ -218,60 +244,55 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
         owner: deps.editForm.owner || '',
       }
       const { data } = await updateScanProject(targetProjectId, payload)
-      if (!editIsCurrent(generation)) return
+      if (!isCurrent(generation)) return
+      if (data?.projectCode !== p.projectCode) {
+        ElMessage.error('返回的项目编码与当前系统不一致，请刷新项目核对。')
+        return
+      }
       if (canEditCredential && credentialAppKey && credentialAppSecret) {
         await updateScanProjectRegistryCredential(targetProjectId, {
           appKey: credentialAppKey,
           appSecret: credentialAppSecret,
         })
-        if (!editIsCurrent(generation)) return
+        if (!isCurrent(generation)) return
       }
       ElMessage.success('项目已更新')
       deps.editDialogVisible.value = false
-      const routeCode = deps.projectCode.value
-      const newCode = (data?.projectCode || '').trim()
-      if (newCode && newCode !== routeCode) {
-        await router.replace(`/registry/projects/${encodeURIComponent(newCode)}`)
-        if (platformSessionId.value === sessionAtStart) {
-          await deps.refresh()
-        }
-        return
-      }
-      if (editIsCurrent(generation)) {
-        await deps.refresh()
-      }
+      await deps.refresh()
     } catch (error) {
-      if (!editIsCurrent(generation)) return
+      if (!isCurrent(generation)) return
       ElMessage.error((error as Error).message || '保存失败')
     } finally {
-      if (editIsCurrent(generation)) deps.editSaving.value = false
+      if (isCurrent(generation)) deps.editSaving.value = false
     }
   }
 
   async function handleDeleteProject() {
     const p = deps.project.value
-    if (!p?.id) return
-    const generation = deletionContextGeneration
-    if (!(await ensureProjectDeletionAllowed(p.id, generation))) return
-    try {
-      await ElMessageBox.confirm(
-        `确认删除项目「${p.name}」吗？将删除项目及关联扫描、模块与语义数据。仍有业务方法、API 资产或受保护引用的项目无法删除。`,
-        '删除确认',
-        { type: 'warning' },
-      )
-    } catch {
-      return
-    }
-    if (!deletionIsCurrent(generation)) return
+    if (!p?.id || deps.deleteLoading.value || !canWrite()) return
+    const generation = contextGeneration
+    const { id, projectCode, name } = p
+    if (!projectCode) return
     deps.deleteLoading.value = true
     try {
-      await deleteScanProject(p.id)
-      if (!deletionIsCurrent(generation)) return
+      if (!(await ensureProjectDeletionAllowed(id, generation)) || !isCurrent(generation)) return
+      try {
+        await ElMessageBox.confirm(
+          '确认删除「' + name + '」(' + projectCode + '，#' + id + ')？关联扫描、模块与语义数据将删除，项目编码不能复用。其他系统和独立资源会保留。',
+          '删除确认',
+          { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
+        )
+      } catch {
+        return
+      }
+      if (!isCurrent(generation)) return
+      await deleteScanProject(id)
+      if (!isCurrent(generation)) return
       ElMessage.success('已删除')
-      projectStore.clearCurrentProject(p.id)
+      projectStore.clearCurrentProject(id)
       await router.push('/registry/projects')
     } catch (error) {
-      if (!deletionIsCurrent(generation)) return
+      if (!isCurrent(generation)) return
       const blockers = parseScanProjectBlockersFromError(error)
       if (blockers?.blocked) {
         await ElMessageBox.alert(formatScanProjectBlockersMessage(blockers), '无法删除', {
@@ -280,9 +301,11 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
         })
         return
       }
-      ElMessage.error((error as Error).message || '删除失败')
+      const status = (error as { response?: { status?: number } })?.response?.status
+      ElMessage.error(status === 503 ? '影响范围核对未完成，删除已阻止。请稍后重试。'
+        : '未能确认删除结果，请先刷新项目列表并核对当前状态。')
     } finally {
-      if (deletionIsCurrent(generation)) deps.deleteLoading.value = false
+      if (isCurrent(generation)) deps.deleteLoading.value = false
     }
   }
 
@@ -290,18 +313,23 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
     const input = event.target as HTMLInputElement
     const file = input.files?.[0]
     input.value = ''
-    if (!file) return
+    if (!file || !canWrite() || !deps.editDialogVisible.value || deps.editSaving.value || deps.isEditingSdkProject.value) return
+    const generation = contextGeneration
+    const request = ++documentRead
+    const current = () => isCurrent(generation) && request === documentRead && deps.editDialogVisible.value
     try {
       const document = await readOpenApiDocumentFile(file)
+      if (!current()) return
       deps.editForm.specFile = document.specFile
       deps.editForm.specContent = document.specContent
     } catch (error) {
-      ElMessage.warning((error as Error).message)
+      if (current()) ElMessage.warning((error as Error).message)
     }
   }
 
   return {
     handleEditOpenApiFile,
+    changingInstances,
     purgeOfflineInstances,
     setInstanceStatus,
     openEditDialog,

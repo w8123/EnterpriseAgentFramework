@@ -10,14 +10,12 @@ public class ReachAiClientConfig {
 
     private final String endpoint;
     private final String projectCode;
-    private final String projectName;
     private final String appKey;
     private final String appSecret;
 
     private ReachAiClientConfig(Builder builder) {
         this.endpoint = normalizeEndpoint(builder.endpoint);
         this.projectCode = requireText(builder.projectCode, "projectCode");
-        this.projectName = trimToNull(builder.projectName);
         this.appKey = requireText(builder.appKey, "appKey");
         this.appSecret = requireText(builder.appSecret, "appSecret");
     }
@@ -34,10 +32,6 @@ public class ReachAiClientConfig {
         return projectCode;
     }
 
-    public String getProjectName() {
-        return projectName;
-    }
-
     public String getAppKey() {
         return appKey;
     }
@@ -49,7 +43,6 @@ public class ReachAiClientConfig {
     public static class Builder {
         private String endpoint;
         private String projectCode;
-        private String projectName;
         private String appKey;
         private String appSecret;
 
@@ -60,11 +53,6 @@ public class ReachAiClientConfig {
 
         public Builder projectCode(String projectCode) {
             this.projectCode = projectCode;
-            return this;
-        }
-
-        public Builder projectName(String projectName) {
-            this.projectName = projectName;
             return this;
         }
 
@@ -100,9 +88,5 @@ public class ReachAiClientConfig {
             throw new IllegalArgumentException(label + " is required");
         }
         return value.trim();
-    }
-
-    private static String trimToNull(String value) {
-        return value == null || value.trim().isEmpty() ? null : value.trim();
     }
 }

@@ -113,6 +113,6 @@ class SupervisorDelegationToolsTest {
 
     private RemoteAgentBinding binding(String description, String skills, String outputs) {
         return new RemoteAgentBinding(1L, 2L, 3L, 4L, "orders  ", "remote_query", description,
-                skills, outputs, "LOW", "orders:read", true);
+                skills, outputs, "READ", "orders:read", true);
     }
 }

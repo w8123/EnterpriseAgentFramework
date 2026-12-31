@@ -78,17 +78,6 @@
   min-height: 0;
 }
 
-@media (max-width: 900px) {
-  :root {
-    --layout-content-inline: 16px;
-    --layout-page-start: var(--layout-heading-spacing);
-    --layout-page-end: 16px;
-    --layout-page-gap: var(--layout-heading-spacing);
-    --layout-page-header-padding-block: 12px;
-    --layout-page-header-padding-inline: 16px;
-  }
-}
-
 @media (max-width: 760px) {
   :root {
     --layout-content-inline: 12px;

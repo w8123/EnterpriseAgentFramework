@@ -1,14 +1,10 @@
 package com.enterprise.ai.runtime.workflow;
 
-import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
-import com.enterprise.ai.runtime.internalauth.VerifiedInternalServiceAuth;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.util.StringUtils;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -18,7 +14,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Control-signed internal entry points for project-driven published Workflow execution & signal/resume.
@@ -26,14 +21,14 @@ import java.util.Objects;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/internal/runtime/project-workflows")
-public class RuntimeProjectWorkflowExecutionInternalController {
+public class RuntimeProjectWorkflowExecutionInternalController extends ProjectWorkflowErrorResponses {
 
     private final RuntimeProjectWorkflowExecutionService executionService;
 
     @PostMapping(value = "/run", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<?> run(HttpServletRequest request,
                                  @RequestBody(required = false) RuntimeProjectWorkflowExecutionService.RunRequest body) {
-        String verifiedProject = requireVerifiedProject(request, body == null ? null : body.projectCode());
+        String verifiedProject = WorkflowProjectIdentity.projectCredential(request, body == null ? null : body.projectCode());
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -43,7 +38,7 @@ public class RuntimeProjectWorkflowExecutionInternalController {
     @PostMapping(value = "/stream", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(HttpServletRequest request,
                              @RequestBody(required = false) RuntimeProjectWorkflowExecutionService.RunRequest body) {
-        String verifiedProject = requireVerifiedProject(request, body == null ? null : body.projectCode());
+        String verifiedProject = WorkflowProjectIdentity.projectCredential(request, body == null ? null : body.projectCode());
         if (verifiedProject == null) {
             throw new RuntimeProjectWorkflowExecutionService.ExecutionException(
                     401, "RUNTIME_INTERNAL_AUTH_REQUIRED", "Internal project authentication required");
@@ -54,7 +49,7 @@ public class RuntimeProjectWorkflowExecutionInternalController {
     @PostMapping(value = "/start", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<?> start(HttpServletRequest request,
                                    @RequestBody(required = false) RuntimeProjectWorkflowExecutionService.RunRequest body) {
-        String verifiedProject = requireVerifiedProject(request, body == null ? null : body.projectCode());
+        String verifiedProject = WorkflowProjectIdentity.projectCredential(request, body == null ? null : body.projectCode());
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -64,7 +59,7 @@ public class RuntimeProjectWorkflowExecutionInternalController {
     @GetMapping("/executions/{executionId}")
     public ResponseEntity<?> get(HttpServletRequest request,
                                  @PathVariable String executionId) {
-        String verifiedProject = requireVerifiedProjectOrPlatformSession(request, null);
+        String verifiedProject = WorkflowProjectIdentity.projectOrPlatform(request, null);
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -74,7 +69,7 @@ public class RuntimeProjectWorkflowExecutionInternalController {
     @GetMapping("/executions/{executionId}/trace")
     public ResponseEntity<?> getTrace(HttpServletRequest request,
                                       @PathVariable String executionId) {
-        String verifiedProject = requireVerifiedProjectOrPlatformSession(request, null);
+        String verifiedProject = WorkflowProjectIdentity.projectOrPlatform(request, null);
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -85,7 +80,7 @@ public class RuntimeProjectWorkflowExecutionInternalController {
     public ResponseEntity<?> queryByBusinessKey(HttpServletRequest request,
                                                 @RequestBody(required = false) Map<String, Object> body) {
         String bodyProject = body != null && body.get("projectCode") != null ? String.valueOf(body.get("projectCode")) : null;
-        String verifiedProject = requireVerifiedProjectOrPlatformSession(request, bodyProject);
+        String verifiedProject = WorkflowProjectIdentity.projectOrPlatform(request, bodyProject);
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -101,7 +96,7 @@ public class RuntimeProjectWorkflowExecutionInternalController {
     public ResponseEntity<?> signal(HttpServletRequest request,
                                     @PathVariable String executionId,
                                     @RequestBody(required = false) RuntimeProjectWorkflowExecutionService.SignalRequest body) {
-        String verifiedProject = requireVerifiedProject(request, body == null ? null : body.projectCode());
+        String verifiedProject = WorkflowProjectIdentity.projectCredential(request, body == null ? null : body.projectCode());
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -114,58 +109,11 @@ public class RuntimeProjectWorkflowExecutionInternalController {
                                     @PathVariable String executionId,
                                     @RequestBody(required = false) Map<String, Object> body) {
         String bodyProject = body != null && body.get("projectCode") != null ? String.valueOf(body.get("projectCode")) : null;
-        String verifiedProject = requireVerifiedProject(request, bodyProject);
+        String verifiedProject = WorkflowProjectIdentity.projectCredential(request, bodyProject);
         if (verifiedProject == null) {
             return unauthorized();
         }
         Long projectId = body != null && body.get("projectId") instanceof Number n ? n.longValue() : null;
         return ResponseEntity.ok(executionService.cancel(verifiedProject, projectId, executionId));
-    }
-
-    @ExceptionHandler(RuntimeProjectWorkflowExecutionService.ExecutionException.class)
-    public ResponseEntity<Map<String, Object>> handleExecutionException(
-            RuntimeProjectWorkflowExecutionService.ExecutionException ex) {
-        return ResponseEntity.status(ex.status()).body(Map.of(
-                "success", false,
-                "code", ex.code(),
-                "message", ex.getMessage() == null ? ex.code() : ex.getMessage()));
-    }
-
-    private static String requireVerifiedProject(HttpServletRequest request, String expectedProjectCode) {
-        Object raw = request.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR);
-        if (!(raw instanceof VerifiedInternalServiceAuth auth)
-                || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(auth.caller())
-                || !InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(auth.identitySource())
-                || !StringUtils.hasText(auth.identityTenantId())) {
-            return null;
-        }
-        String verifiedProject = auth.identityTenantId().trim();
-        if (StringUtils.hasText(expectedProjectCode) && !Objects.equals(verifiedProject, expectedProjectCode.trim())) {
-            return null;
-        }
-        return verifiedProject;
-    }
-
-    private static String requireVerifiedProjectOrPlatformSession(HttpServletRequest request, String expectedProjectCode) {
-        Object raw = request.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR);
-        if (!(raw instanceof VerifiedInternalServiceAuth auth)
-                || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(auth.caller())
-                || (!InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(auth.identitySource())
-                        && !InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(auth.identitySource()))
-                || !StringUtils.hasText(auth.identityTenantId())) {
-            return null;
-        }
-        String verifiedProject = auth.identityTenantId().trim();
-        if (StringUtils.hasText(expectedProjectCode) && !Objects.equals(verifiedProject, expectedProjectCode.trim())) {
-            return null;
-        }
-        return verifiedProject;
-    }
-
-    private static ResponseEntity<Map<String, Object>> unauthorized() {
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
-                "success", false,
-                "code", "RUNTIME_INTERNAL_AUTH_REQUIRED",
-                "message", "Internal project authentication required"));
     }
 }

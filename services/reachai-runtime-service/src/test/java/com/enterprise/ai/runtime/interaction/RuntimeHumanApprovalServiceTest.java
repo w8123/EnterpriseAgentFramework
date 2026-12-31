@@ -34,7 +34,9 @@ class RuntimeHumanApprovalServiceTest {
     void listPendingHumanApprovalsMapsSupervisorPolicySessions() throws Exception {
         RuntimeInteractionSessionEntity row = pendingRow();
         row.setUiRequestJson("""
-                {"component":"confirm","title":"确认修改班组","message":"是否继续？","interactionId":"spv_confirm-1"}
+                {"type":"CONFIRM_ACTION","component":"confirm","title":"确认修改班组",
+                 "message":"是否继续？","interactionId":"spv_confirm-1","actions":[{"key":"reject"},{"key":"confirm"}],
+                 "extension":{"kind":"SUPERVISOR_POLICY_APPROVAL","resumeVia":"AGENT_EXECUTE","riskLevel":"WRITE"}}
                 """);
         when(sessionMapper.selectList(any())).thenReturn(List.of(row));
 
@@ -52,7 +54,9 @@ class RuntimeHumanApprovalServiceTest {
         assertEquals("WAITING_USER", view.status());
         assertEquals("确认修改班组", view.title());
         assertEquals("是否继续？", view.message());
-        assertEquals(Map.of("agentId", "agent-7"), view.state());
+        assertEquals(Map.of("agentId", "agent-7", "agentConfigVersionId", 7,
+                "toolKind", "CAPABILITY", "toolName", "update_team", "permissionKey", "team:update",
+                "riskLevel", "WRITE", "resumeVia", "AGENT_EXECUTE"), view.state());
         @SuppressWarnings({"rawtypes", "unchecked"})
         ArgumentCaptor<QueryWrapper<RuntimeInteractionSessionEntity>> queryCaptor =
                 (ArgumentCaptor) ArgumentCaptor.forClass(QueryWrapper.class);
@@ -75,11 +79,18 @@ class RuntimeHumanApprovalServiceTest {
         row.setNodeId("update_team");
         row.setStatus("WAITING_USER");
         row.setRevision(0);
-        row.setResumeCheckpointJson(objectMapper.writeValueAsString(Map.of(
-                "agentId", "agent-7",
-                "toolName", "update_team",
-                "teamId", "T-1")));
-        row.setContinuationJson(objectMapper.writeValueAsString(Map.of("agentId", "agent-7")));
+        row.setResumeCheckpointJson(objectMapper.writeValueAsString(Map.ofEntries(
+                Map.entry("schema", "reachai.supervisor-policy-approval.v1"), Map.entry("phase", "CONFIRM"),
+                Map.entry("agentId", "agent-7"), Map.entry("agentConfigVersionId", 7L),
+                Map.entry("projectId", 41L), Map.entry("projectCode", "orders"), Map.entry("toolKind", "CAPABILITY"),
+                Map.entry("toolName", "update_team"), Map.entry("permissionKey", "team:update"),
+                Map.entry("riskLevel", "WRITE"), Map.entry("args", Map.of("teamId", "T-1")),
+                Map.entry("input", Map.of("message", "private")))));
+        row.setContinuationJson(objectMapper.writeValueAsString(Map.of(
+                "agentId", "untrusted", "agentConfigVersionId", 7,
+                "toolKind", "CAPABILITY", "toolName", "update_team", "permissionKey", "team:update",
+                "riskLevel", "WRITE", "resumeVia", "AGENT_EXECUTE",
+                "args", Map.of("teamId", "T-1"), "originalInput", Map.of("message", "private"))));
         row.setCreateTime(LocalDateTime.now().minusMinutes(3));
         row.setUpdateTime(LocalDateTime.now().minusMinutes(2));
         row.setExpiresAt(LocalDateTime.now().plusMinutes(10));

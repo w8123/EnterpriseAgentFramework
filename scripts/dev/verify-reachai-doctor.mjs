@@ -175,11 +175,12 @@ class GatewaySecurity {
   assert.equal(check(decoyResult, 'EMBED_PROXY_ROUTE').status, 'WARN')
   assert.equal(check(decoyResult, 'REGISTRY_CALLBACK_ROUTE').status, 'WARN')
 
+  let runtimeState = 'synced'
   server = createServer(async (request, response) => {
     try {
       if (request.url === '/manifest' && request.method === 'GET') {
         json(response, 200, {
-          schema: 'reachai.onboarding-manifest.v1',
+          schema: 'reachai.onboarding.v2',
           sdkArtifacts: [{ artifactId: 'reachai-capability-sdk' }],
           endpoints: { sdkAccessCheckUrl: '/sdk-access-check' },
         })
@@ -187,11 +188,12 @@ class GatewaySecurity {
       }
       if (request.url === '/sdk-access-check' && request.method === 'POST') {
         json(response, 200, {
-          overallStatus: 'PASS',
+          overallStatus: runtimeState === 'failed' ? 'FAIL' : runtimeState === 'synced' ? 'PASS' : 'WARN',
           readiness: [
             { key: 'CODE_READY', label: 'Code', status: 'PASS', message: 'ready' },
-            { key: 'RUNTIME_READY', label: 'Runtime', status: 'PASS', message: 'online' },
-            { key: 'SDK_CALLBACK_READY', label: 'Callback', status: 'PASS', message: 'snapshot received' },
+            { key: 'RUNTIME_READY', label: 'Runtime', status: runtimeState === 'offline' ? 'FAIL' : 'PASS' },
+            { key: 'SDK_CALLBACK_READY', label: 'Callback', status: runtimeState === 'synced' ? 'PASS' : 'PENDING' },
+            { key: 'E2E_READY', label: 'Embed', status: 'PENDING' },
           ],
         })
         return
@@ -243,6 +245,21 @@ class GatewaySecurity {
   assert.equal(check(runtimeResult, 'RUNTIME_READY').status, 'PASS')
   assert.equal(check(runtimeResult, 'SDK_CALLBACK_READY').status, 'PASS')
 
+  runtimeState = 'registered'
+  const systemArgs = ['--mode', 'runtime', '--manifest-url', `${baseUrl}/manifest`]
+  const withoutResources = await runDoctor(systemArgs)
+  assert.equal(withoutResources.overallStatus, 'PASS')
+  assert.equal(check(withoutResources, 'SDK_CALLBACK_READY').status, 'PENDING')
+  assert.equal(check(withoutResources, 'SDK_CALLBACK_READY').diagnosticOnly, true)
+  assert.equal(check(withoutResources, 'E2E_READY').diagnosticOnly, true)
+  runtimeState = 'failed'
+  const rejected = await runDoctor(systemArgs, {}, [1])
+  assert.equal(rejected.overallStatus, 'FAIL')
+  runtimeState = 'offline'
+  const offline = await runDoctor(systemArgs, {}, [1])
+  assert.equal(offline.overallStatus, 'FAIL')
+  assert.equal(check(offline, 'RUNTIME_READY').status, 'FAIL')
+
   const pendingResult = await runDoctor([
     '--mode', 'e2e',
     '--broker-url', `${baseUrl}/broker`,
@@ -265,8 +282,10 @@ class GatewaySecurity {
   ], {
     REACHAI_E2E_AUTHORIZATION: 'Bearer business-test',
   })
-  assert.equal(e2eResult.overallStatus, 'WARN')
+  assert.equal(e2eResult.overallStatus, 'PASS')
   assert.equal(check(e2eResult, 'EMBED_CONVERSATION_E2E').status, 'PASS')
+  assert.equal(check(e2eResult, 'WORKFLOW_CAPABILITY_E2E').diagnosticOnly, true)
+  assert.equal(check(e2eResult, 'PAGE_ACTION_BROWSER_E2E').diagnosticOnly, true)
   assert.equal(check(e2eResult, 'WORKFLOW_CAPABILITY_E2E').status, 'PENDING')
   assert.equal(check(e2eResult, 'PAGE_ACTION_BROWSER_E2E').status, 'PENDING')
   assert.ok(!JSON.stringify(e2eResult).includes('business-test'))
@@ -285,7 +304,7 @@ class GatewaySecurity {
   assert.ok(!JSON.stringify(redactionResult).includes('business-test'))
   assert.ok(JSON.stringify(redactionResult).includes('[REDACTED]'))
 
-  console.log('[verify-reachai-doctor] static=ok vendored-manifest=verified skill-decoy=ignored runtime=ok e2e-pending=ok e2e-authorized=ok redaction=ok')
+  console.log('[verify-reachai-doctor] static=ok vendored-manifest=verified skill-decoy=ignored runtime=ok empty-catalog=ok offline=ok e2e-pending=ok e2e-authorized=ok redaction=ok')
 } finally {
   if (server) await new Promise(resolveClose => server.close(resolveClose))
   await rm(fixtureRoot, { recursive: true, force: true })

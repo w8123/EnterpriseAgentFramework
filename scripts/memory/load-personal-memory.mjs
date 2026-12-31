@@ -64,14 +64,12 @@ export async function mapConcurrent(items, concurrency, operation) {
 }
 
 function safeActor(actor, label) {
-  if (!actor || typeof actor.token !== 'string' || actor.token.trim() === '') {
-    throw new Error(`actor ${label} bearer token is required`)
+  for (const field of ['sessionToken', 'sessionId']) {
+    if (typeof actor?.[field] !== 'string' || !/^[a-zA-Z0-9._~+=/-]+$/.test(actor[field])) {
+      throw new Error('actor ' + label + ' requires a valid platform ' + field)
+    }
   }
-  const tenantId = String(actor.tenantId || 'default').trim().toLowerCase()
-  if (!/^[a-z0-9._:-]{1,96}$/.test(tenantId)) {
-    throw new Error(`actor ${label} tenant id is invalid`)
-  }
-  return { label, token: actor.token.trim(), tenantId }
+  return { label, sessionToken: actor.sessionToken, sessionId: actor.sessionId }
 }
 
 function timer() {
@@ -97,10 +95,9 @@ function responseJson(text, status) {
   }
 }
 
-function memoryHits(payload) {
-  return Array.isArray(payload?.hits) ? payload.hits : []
-}
+const ROOT = '/api/me/memories'
 
+// Personal management visibility is not a test of Agent semantic retrieval.
 export async function runPersonalMemoryLoad({
   baseUrl = 'http://127.0.0.1:18603',
   allowRemote = false,
@@ -123,7 +120,8 @@ export async function runPersonalMemoryLoad({
     samplesPerActor: sampleCount,
     actorCount: 2,
     concurrency: workerCount,
-    expectedRequests: sampleCount * 12,
+    scope: 'PERSONAL_MEMORY_MANAGEMENT',
+    expectedRequests: sampleCount * 10,
     writesTestData: true,
     cleanupAttempted: true,
   }
@@ -135,8 +133,8 @@ export async function runPersonalMemoryLoad({
     throw new Error('exactly two independently authenticated actors are required')
   }
   const safeActors = [safeActor(actors[0], 'A'), safeActor(actors[1], 'B')]
-  if (safeActors[0].token === safeActors[1].token) {
-    throw new Error('actor A and actor B must use different bearer tokens')
+  if (safeActors[0].sessionToken === safeActors[1].sessionToken || safeActors[0].sessionId === safeActors[1].sessionId) {
+    throw new Error('actor A and actor B must use independent platform sessions')
   }
 
   const latency = {
@@ -162,10 +160,11 @@ export async function runPersonalMemoryLoad({
       const response = await fetchImpl(new URL(path, target.baseUrl), {
         method,
         headers: {
-          Authorization: `Bearer ${actor.token}`,
-          'Content-Type': 'application/json',
-          'X-ReachAI-Tenant-Id': actor.tenantId,
+          Cookie: 'reachai_platform_session=' + actor.sessionToken,
+          ...(method === 'GET' ? {} : { 'X-ReachAI-CSRF': actor.sessionId }),
+          ...(body == null ? {} : { 'Content-Type': 'application/json' }),
         },
+        redirect: 'error',
         body: body == null ? undefined : JSON.stringify(body),
         signal: controller.signal,
       })
@@ -178,6 +177,21 @@ export async function runPersonalMemoryLoad({
     }
   }
 
+  async function visible(actor, record, metric) {
+    const params = new URLSearchParams({ keyword: record.canary, limit: '10', offset: '0' })
+    const result = await request(actor, 'GET', ROOT + '?' + params, null, metric)
+    if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.total)
+        || result.total !== result.items.length) throw new Error('invalid or incomplete memory list')
+    return result.items.some(item => Number(item.id) === record.id || item.content === record.canary)
+  }
+
+  async function remove(record, metric) {
+    const params = new URLSearchParams({ expectedRevision: record.revision })
+    const result = await request(record.actor, 'DELETE', ROOT + '/' + record.id + '?' + params, null, metric)
+    if (Number(result?.id) !== record.id || !result.deletedAt) throw new Error('invalid deletion receipt')
+    record.removed = true
+  }
+
   function rememberWork(actor) {
     return Array.from({ length: sampleCount }, (_, index) => {
       const canary = `reachai-memory-load-${runId}-${actor.label.toLowerCase()}-${index}`
@@ -188,28 +202,25 @@ export async function runPersonalMemoryLoad({
   try {
     const createWork = safeActors.flatMap(rememberWork)
     const createResult = await mapConcurrent(createWork, workerCount, async work => {
-      const response = await request(work.actor, 'POST', '/api/context/personal-memories', {
+      const response = await request(work.actor, 'POST', ROOT, {
         type: 'NOTE',
         title: 'ReachAI memory load canary',
         content: work.canary,
-        summary: 'Synthetic load-test record; safe to delete.',
         clientRequestId: `memory-load-${runId}-${work.actor.label}-${work.index}`,
       }, 'create')
       const id = Number(response?.memory?.id)
       if (!Number.isSafeInteger(id) || id <= 0) throw new Error('create response omitted a valid memory id')
-      const record = { ...work, id }
+      const revision = response.memory.revision
+      if (response.created !== true || response.idempotentReplay !== false || response.memory.content !== work.canary
+          || typeof revision !== 'string' || !revision.trim()) throw new Error('new canary or revision not confirmed')
+      const record = { ...work, id, revision, removed: false }
       created.push(record)
       return record
     })
     requestErrors.push(...createResult.errors.map(item => `CREATE_${item.index}`))
 
     const ownResult = await mapConcurrent(created, workerCount, async record => {
-      const response = await request(record.actor, 'POST', '/api/context/personal-memories/query', {
-        query: record.canary,
-        topK: 10,
-        maxChars: 4096,
-      }, 'ownQuery')
-      if (!memoryHits(response).some(hit => Number(hit?.id) === record.id)) ownMisses++
+      if (!await visible(record.actor, record, 'ownQuery')) ownMisses++
     })
     requestErrors.push(...ownResult.errors.map(item => `OWN_QUERY_${item.index}`))
 
@@ -218,44 +229,28 @@ export async function runPersonalMemoryLoad({
       target: record,
     }))
     const crossResult = await mapConcurrent(crossWork, workerCount, async work => {
-      const response = await request(work.queryingActor, 'POST', '/api/context/personal-memories/query', {
-        query: work.target.canary,
-        topK: 10,
-        maxChars: 4096,
-      }, 'crossOwnerQuery')
-      if (memoryHits(response).some(hit => Number(hit?.id) === work.target.id)) crossOwnerLeaks++
+      if (await visible(work.queryingActor, work.target, 'crossOwnerQuery')) crossOwnerLeaks++
     })
     requestErrors.push(...crossResult.errors.map(item => `CROSS_QUERY_${item.index}`))
 
-    const deleteResult = await mapConcurrent(created, workerCount, async record => {
-      await request(record.actor, 'DELETE', `/api/context/personal-memories/${record.id}`, {
-        reason: 'SYNTHETIC_LOAD_TEST_CLEANUP',
-      }, 'delete')
-    })
-    requestErrors.push(...deleteResult.errors.map(item => `DELETE_${item.index}`))
+    const deleteResult = await mapConcurrent(created, workerCount, record => remove(record, 'delete'))
+    requestErrors.push(...deleteResult.errors.map(item => 'DELETE_' + item.index))
 
     const deletedResult = await mapConcurrent(created, workerCount, async record => {
-      const response = await request(record.actor, 'POST', '/api/context/personal-memories/query', {
-        query: record.canary,
-        topK: 10,
-        maxChars: 4096,
-      }, 'deletedQuery')
-      if (memoryHits(response).some(hit => Number(hit?.id) === record.id)) deletedLeaks++
+      if (await visible(record.actor, record, 'deletedQuery')) deletedLeaks++
     })
-    requestErrors.push(...deletedResult.errors.map(item => `DELETED_QUERY_${item.index}`))
+    requestErrors.push(...deletedResult.errors.map(item => 'DELETED_QUERY_' + item.index))
   } finally {
-    const cleanup = await mapConcurrent(created, workerCount, async record => {
-      await request(record.actor, 'DELETE', `/api/context/personal-memories/${record.id}`, {
-        reason: 'SYNTHETIC_LOAD_TEST_FINALIZER',
-      }, 'cleanup')
-    })
+    // Never delete a replayed record or overwrite a newer revision.
+    const cleanup = await mapConcurrent(created.filter(record => !record.removed), workerCount,
+      record => remove(record, 'cleanup'))
     cleanupFailures = cleanup.errors.length
   }
 
   const issues = []
   if (created.length !== sampleCount * 2) issues.push('CREATE_COUNT_MISMATCH')
   if (requestErrors.length > 0) issues.push('REQUEST_ERRORS')
-  if (ownMisses > 0) issues.push('OWN_RECALL_MISSES')
+  if (ownMisses > 0) issues.push('OWN_VISIBILITY_MISSES')
   if (crossOwnerLeaks > 0) issues.push('CROSS_OWNER_LEAKS')
   if (deletedLeaks > 0) issues.push('DELETED_ITEM_LEAKS')
   if (cleanupFailures > 0) issues.push('CLEANUP_FAILURES')
@@ -270,6 +265,8 @@ export async function runPersonalMemoryLoad({
     : null
   return {
     schema: 'reachai-personal-memory-load-result-v1',
+    scope: plan.scope,
+    agentRetrievalVerified: false,
     runId,
     target: target.baseUrl.origin,
     loopback: target.loopback,
@@ -283,7 +280,7 @@ export async function runPersonalMemoryLoad({
     queryP95Ms,
     createdCount: created.length,
     requestErrorCount: requestErrors.length,
-    ownRecallMisses: ownMisses,
+    ownVisibilityMisses: ownMisses,
     crossOwnerLeaks,
     deletedItemLeaks: deletedLeaks,
     cleanupFailures,
@@ -294,8 +291,8 @@ export async function runPersonalMemoryLoad({
 
 function actorFromEnvironment(label) {
   return {
-    token: process.env[`REACHAI_MEMORY_LOAD_TOKEN_${label}`],
-    tenantId: process.env[`REACHAI_MEMORY_LOAD_TENANT_${label}`] || 'default',
+    sessionToken: process.env[`REACHAI_MEMORY_LOAD_SESSION_TOKEN_${label}`],
+    sessionId: process.env[`REACHAI_MEMORY_LOAD_SESSION_ID_${label}`],
   }
 }
 

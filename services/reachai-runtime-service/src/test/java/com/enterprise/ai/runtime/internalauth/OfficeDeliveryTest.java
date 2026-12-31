@@ -35,10 +35,10 @@ class OfficeDeliveryTest {
     @Test
     void signedUploadDownloadAndClearAcrossServices(@TempDir Path root) throws Exception {
         String secret = UUID.randomUUID().toString();
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
-        var store = new OfficeWorkspaceStore(new ObjectMapper(), root.toString());
+        var store = new OfficeWorkspaceStore(new ObjectMapper(), root.toString(), "local", java.util.Optional.empty());
         var executor = mock(SkillSandboxExecutor.class);
         when(executor.available()).thenReturn(true);
         when(executor.backendName()).thenReturn("SIDECAR");

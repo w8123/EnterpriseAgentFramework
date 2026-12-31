@@ -64,14 +64,52 @@ class ReachAiBootstrapEnvironmentPostProcessorTest {
     }
 
     @Test
-    void retiredEnvironmentVariablesStillApplyToTheirProperty(@TempDir Path home) {
+    void retiredAliasesNoLongerInjectRuntimeProperties(@TempDir Path home) throws Exception {
+        Path config = home.resolve("reachai.env");
+        Files.writeString(config, "AGENT_STREAM_HEARTBEAT_INTERVAL_MS=2500\n");
         MockEnvironment environment = service("reachai-runtime-service", home)
+                .withProperty("REACHAI_CONFIG_FILE", config.toString())
                 .withProperty("reachai.runtime.session-memory.max-context-messages", "40");
         systemEnvironment(environment, Map.of("RUNTIME_SESSION_MEMORY_MAX_CONTEXT_MESSAGES", "12"));
+        environment.getPropertySources().addFirst(new MapPropertySource(
+                StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME,
+                Map.of("DEBUG_STREAM_HEARTBEAT_INTERVAL_MS", "3000")));
 
         processor.postProcessEnvironment(environment, null);
 
-        assertEquals("12", environment.getProperty("reachai.runtime.session-memory.max-context-messages"));
+        assertEquals("40", environment.getProperty("reachai.runtime.session-memory.max-context-messages"));
+        assertNull(environment.getProperty("reachai.runtime.agent-stream.heartbeat-interval-ms"));
+        assertNull(environment.getProperty("reachai.runtime.debug-stream.heartbeat-interval-ms"));
+    }
+
+    @Test
+    void managedExecutorProjectAllowlistStillResolvesItsExplicitPlaceholder(@TempDir Path home) throws Exception {
+        Path config = home.resolve("reachai.env");
+        Files.writeString(config, "REACHAI_MANAGED_EXECUTOR_ALLOWED_PROJECTS=file-project\n");
+        MockEnvironment environment = service("reachai-runtime-service", home)
+                .withProperty("REACHAI_CONFIG_FILE", config.toString())
+                .withProperty("reachai.runtime.managed-executor.allowed-projects",
+                        "${REACHAI_MANAGED_EXECUTOR_ALLOWED_PROJECTS:}");
+        systemEnvironment(environment, Map.of("REACHAI_MANAGED_EXECUTOR_ALLOWED_PROJECTS", "project-a,project-b"));
+
+        processor.postProcessEnvironment(environment, null);
+
+        assertEquals("project-a,project-b", environment.getProperty("reachai.runtime.managed-executor.allowed-projects"));
+    }
+
+    @Test
+    void missingInstallationSecretsNeverFallBackToSharedDevelopmentValues(@TempDir Path home) {
+        for (String name : ReachAiBootstrapEnvironmentPostProcessor.SERVICES) {
+            MockEnvironment environment = service(name, home)
+                    .withProperty("spring.datasource.url", "jdbc:h2:mem:fixture");
+            processor.postProcessEnvironment(environment, null);
+            for (var secret : GeneratedSecrets.SECRETS) {
+                for (String property : secret.properties()) {
+                    assertNull(environment.getProperty(property), name + " " + property);
+                }
+            }
+        }
+        assertFalse(Files.exists(home.resolve(ReachAiHome.SECRETS_FILE_NAME)));
     }
 
     @Test
@@ -109,6 +147,26 @@ class ReachAiBootstrapEnvironmentPostProcessorTest {
 
         assertNull(environment.getProperty("model.credential-secret"));
         assertFalse(Files.exists(home.resolve(ReachAiHome.SECRETS_FILE_NAME)));
+    }
+
+    @Test
+    void explicitInMemorySchemaNeverRunsTestDdlOnTheEnvironmentDatabase() {
+        var environment = new MockEnvironment()
+                .withProperty("spring.datasource.url", "jdbc:h2:mem:fixture;MODE=MySQL")
+                .withProperty("spring.datasource.driver-class-name", "org.h2.Driver")
+                .withProperty("spring.datasource.username", "sa")
+                .withProperty("spring.datasource.password", "")
+                .withProperty("REACHAI_DB_TYPE", "mysql")
+                .withProperty("REACHAI_DB_URL", "jdbc:mysql://127.0.0.1:1/reachai_test_unreachable")
+                .withProperty("REACHAI_DB_USER", "unreachable")
+                .withProperty("REACHAI_DB_PASSWORD", "unused");
+
+        ReachAiBootstrapEnvironmentPostProcessor.configureDatabase(environment);
+
+        assertEquals("jdbc:h2:mem:fixture;MODE=MySQL", environment.getProperty("spring.datasource.url"));
+        assertEquals("org.h2.Driver", environment.getProperty("spring.datasource.driver-class-name"));
+        assertEquals("sa", environment.getProperty("spring.datasource.username"));
+        assertEquals("", environment.getProperty("spring.datasource.password"));
     }
 
     @Test

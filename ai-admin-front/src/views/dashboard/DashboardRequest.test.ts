@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus'
 import { controlRequest } from '@/api/request'
 import { getScanProjects } from '@/api/scanProject'
 import { getAgentStatistics, listAgents, listWorkflows } from '@/api/workflow'
-import { getRecentRunOps } from '@/api/runops'
+import { getRunOpsOverview } from '@/api/runops'
 import {
   isPlatformAuthenticated, markPlatformSessionAnonymous, markPlatformSessionAuthenticated, resetPlatformSessionForTest,
 } from '@/auth/platformSession'
@@ -17,7 +17,7 @@ const requests = [
   () => listAgents(undefined, local),
   () => listWorkflows(undefined, local),
   () => getAgentStatistics(undefined, local),
-  () => getRecentRunOps({ days: 1, limit: 100 }, local),
+  () => getRunOpsOverview({ days: 1 }, local),
 ]
 function rejectStatus(status: number, headers: Record<string, string> = {}) {
   const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
@@ -55,12 +55,12 @@ describe('Dashboard 本地反馈保留真实请求与共享会话处理', () => 
     }
     expect(isPlatformAuthenticated.value).toBe(true)
     expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(adapter.mock.calls[4][0].params).toEqual({ days: 1, limit: 100 })
+    expect(adapter.mock.calls[4][0].params).toEqual({ days: 1 })
   })
 
   it('本地反馈不屏蔽带平台失效标记的401与登录重定向', async () => {
     rejectStatus(401, { 'x-reachai-auth-failure': 'PLATFORM_SESSION_INVALID' })
-    await expect(getRecentRunOps({ days: 1, limit: 100 }, local)).rejects.toBeInstanceOf(AxiosError)
+    await expect(getRunOpsOverview({ days: 1 }, local)).rejects.toBeInstanceOf(AxiosError)
     expect(isPlatformAuthenticated.value).toBe(false)
     expect(window.location.assign).toHaveBeenCalled()
   })

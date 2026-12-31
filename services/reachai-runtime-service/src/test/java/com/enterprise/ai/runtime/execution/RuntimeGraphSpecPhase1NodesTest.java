@@ -61,7 +61,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                 mock(RuntimeCapabilityCatalogClient.class),
                 mock(RuntimeControlCatalogClient.class),
                 knowledgeClient,
-                httpClient);
+                httpClient, null);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/orders", exchange -> {
             byte[] body = "{\"status\":\"OK\",\"id\":42}".getBytes(StandardCharsets.UTF_8);
@@ -124,7 +124,7 @@ class RuntimeGraphSpecPhase1NodesTest {
     @Test
     void scenarioB_knowledgeRetrieval() {
         when(knowledgeClient.retrieve(any(KnowledgeRetrievalRequest.class))).thenReturn(new KnowledgeRetrievalResult(
-                0,
+                200,
                 "ok",
                 new KnowledgeRetrievalData(
                         "refund policy",
@@ -138,7 +138,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                                 .score(0.91f)
                                 .metadata(Map.of("fileId", "f1"))
                                 .build()),
-                        1)));
+                        1, "HIT", false, Map.of())));
 
         RuntimeGraphSpecExecutionResult result = executor.execute("""
                 {
@@ -146,7 +146,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                   "exitNodeIds":["answer"],
                   "nodes":[
                     {"id":"kr","type":"KNOWLEDGE_RETRIEVAL","config":{
-                      "knowledgeBaseCodes":["kb_demo"],
+                      "evidencePolicy":"OPTIONAL","knowledgeBaseCodes":["kb_demo"],
                       "query":"{{ input }}",
                       "topK":3,
                       "outputAlias":"hits"
@@ -156,7 +156,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                   "edges":[{"from":"kr","to":"answer","condition":"always"}]
                 }
                 """, Map.of("message", "refund policy", "userId", "forged-user"),
-                WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
+                WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "u1"));
 
         assertTrue(result.success(), result.code() + " / " + result.answer());
         assertEquals("count=1|first=refund within 7 days|ctx=[policy.md]\nrefund within 7 days", result.answer());
@@ -166,7 +166,7 @@ class RuntimeGraphSpecPhase1NodesTest {
     @Test
     void requiredKnowledgeRoutesNoEvidenceToFixedAnswer() {
         when(knowledgeClient.retrieve(any(KnowledgeRetrievalRequest.class))).thenReturn(new KnowledgeRetrievalResult(
-                0,
+                200,
                 "ok",
                 new KnowledgeRetrievalData(
                         "refund policy",
@@ -199,7 +199,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                   ]
                 }
                 """, Map.of("message", "refund policy"),
-                WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
+                WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "u1"));
 
         assertTrue(result.success(), result.code() + " / " + result.answer());
         assertEquals("未检索到可用证据，无法据此回答。", result.answer());
@@ -221,7 +221,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                   {"id":"none","type":"ANSWER","config":{"template":"no evidence"}}
                 ],"edges":[{"from":"kr","to":"none","condition":"route:no_evidence"}]}
                 """, Map.of("message", "refund policy"),
-                WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
+                WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "u1"));
         assertFalse(result.success());
         assertEquals("RUNTIME_KNOWLEDGE_FAILED", result.code());
         assertFalse(result.answer().contains("no evidence"));
@@ -230,7 +230,7 @@ class RuntimeGraphSpecPhase1NodesTest {
     @Test
     void requiredKnowledgeCannotFallThroughAlwaysEdgeWhenRouteIsMissing() {
         when(knowledgeClient.retrieve(any(KnowledgeRetrievalRequest.class))).thenReturn(new KnowledgeRetrievalResult(
-                0,
+                200,
                 "ok",
                 new KnowledgeRetrievalData("refund policy", List.of(), 0, "NO_EVIDENCE", true, Map.of())));
 
@@ -249,7 +249,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                   "edges":[{"from":"kr","to":"unsafe_answer","condition":"always"}]
                 }
                 """, Map.of("message", "refund policy"),
-                WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
+                WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "u1"));
 
         assertFalse(result.success());
         assertEquals("RUNTIME_GRAPH_ROUTE_UNRESOLVED", result.code());
@@ -259,7 +259,7 @@ class RuntimeGraphSpecPhase1NodesTest {
     @Test
     void requiredKnowledgeNoEvidenceRouteCannotExecuteLlmEvenWithoutPublishValidation() {
         when(knowledgeClient.retrieve(any(KnowledgeRetrievalRequest.class))).thenReturn(new KnowledgeRetrievalResult(
-                0,
+                200,
                 "ok",
                 new KnowledgeRetrievalData("refund policy", List.of(), 0, "NO_EVIDENCE", true, Map.of())));
 
@@ -274,7 +274,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                       "evidencePolicy":"REQUIRED"
                     }},
                     {"id":"evidence_answer","type":"ANSWER","config":{"template":"found"}},
-                    {"id":"unsafe_llm","type":"LLM","config":{"modelInstanceId":"model-1","prompt":"guess"}}
+                    {"id":"unsafe_llm","type":"LLM","config":{"modelInstanceId":"model-1","messages":[{"role":"user","content":"guess"}]}}
                   ],
                   "edges":[
                     {"from":"kr","to":"evidence_answer","condition":"route:evidence"},
@@ -282,7 +282,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                   ]
                 }
                 """, Map.of("message", "refund policy"),
-                WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
+                WorkflowExecutionIdentity.fromAgent("default", 1L, "demo", "u1"));
 
         assertFalse(result.success());
         assertEquals("RUNTIME_KNOWLEDGE_NO_EVIDENCE_TARGET_UNSAFE", result.code());
@@ -292,7 +292,7 @@ class RuntimeGraphSpecPhase1NodesTest {
     void scenarioC_httpGetWithCredentialAndIfElse() {
         when(credentialService.resolve(eq("cred_demo"), any(WorkflowExecutionIdentity.class)))
                 .thenReturn(Optional.of(new RuntimeWorkflowCredentialRuntime(
-                        "cred_demo", "demo", "BEARER", Map.of("token", "secret-token"))));
+                        "cred_demo", "demo", "BEARER", Map.of("token", "secret-token"), "c".repeat(64))));
 
         RuntimeGraphSpecExecutionResult result = executor.execute("""
                 {
@@ -379,7 +379,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                 }}]}
                 """, Map.of("message", "x"));
         assertFalse(metadata.success());
-        assertTrue(metadata.code().contains("EGRESS") || metadata.code().contains("HTTP"));
+        assertEquals("RUNTIME_HTTP_EGRESS_HOST_DENIED", metadata.code());
 
         RuntimeGraphSpecExecutionResult scheme = executor.execute("""
                 {"entryNodeId":"http","exitNodeIds":["http"],"nodes":[{"id":"http","type":"HTTP_REQUEST","config":{

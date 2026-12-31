@@ -13,12 +13,20 @@ import org.springframework.util.StringUtils;
 public class SupervisorBusinessMethodRiskGuard {
     private final RuntimeCapabilityContractPins pins;
 
+    static boolean knownRisk(String risk) {
+        return "READ".equalsIgnoreCase(risk) || "PAGE_ACTION".equalsIgnoreCase(risk)
+                || "WRITE".equalsIgnoreCase(risk) || "IRREVERSIBLE".equalsIgnoreCase(risk);
+    }
+
     public void requireCompatible(RuntimeAgentWorkflowToolSnapshot tool, RuntimeResolvedWorkflowTarget target) {
         if (tool == null || target == null || target.version() == null
                 || !StringUtils.hasText(target.version().getGraphSpecSnapshotJson())) {
             throw new IllegalArgumentException("BUSINESS_METHOD_WORKFLOW_RISK_UNVERIFIED");
         }
         String risk = tool.getRiskLevel();
+        if (!knownRisk(risk)) {
+            throw new IllegalArgumentException("BUSINESS_METHOD_WORKFLOW_RISK_UNVERIFIED");
+        }
         String floor;
         try {
             floor = pins.businessMethodRiskFloor(target.version().getGraphSpecSnapshotJson());
@@ -27,8 +35,7 @@ public class SupervisorBusinessMethodRiskGuard {
         }
         boolean readOnly = Boolean.TRUE.equals(tool.getReadOnly());
         boolean irreversible = "IRREVERSIBLE".equalsIgnoreCase(risk);
-        boolean write = irreversible || "WRITE".equalsIgnoreCase(risk)
-                || !StringUtils.hasText(risk) && !readOnly;
+        boolean write = irreversible || "WRITE".equalsIgnoreCase(risk);
         if ("IRREVERSIBLE".equals(floor) && (readOnly || !irreversible)
                 || "WRITE".equals(floor) && (readOnly || !write)) {
             throw new IllegalArgumentException("BUSINESS_METHOD_WORKFLOW_RISK_DOWNGRADE");

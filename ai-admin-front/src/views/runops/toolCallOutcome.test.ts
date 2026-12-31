@@ -27,8 +27,9 @@ describe('RunOps resumed tool outcomes', () => {
     expect(toolCallStatusLabel(tool)).toBe(label)
   })
 
-  it('still interprets ordinary audit records from older responses', () => {
-    expect(toolCallFailed({ success: false })).toBe(true)
-    expect(toolCallStatusLabel({ success: true })).toBe('成功')
+  it.each([true, false])('without final status leaves original success=%s unconfirmed', success => {
+    expect(toolCallFailed({ success })).toBe(false)
+    expect(toolCallStatusTone({ success })).toBe('warning')
+    expect(toolCallStatusLabel({ success })).toBe('状态未确认')
   })
 })

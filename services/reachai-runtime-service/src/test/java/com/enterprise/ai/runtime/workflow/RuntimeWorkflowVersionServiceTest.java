@@ -96,16 +96,18 @@ class RuntimeWorkflowVersionServiceTest {
                     String json = inv.getArgument(0);
                     RuntimeWorkflowReleaseValidationResult.Builder report = inv.getArgument(1);
                     return new RuntimeWorkflowReleaseValidationService(
-                            mock(RuntimeControlCatalogClient.class), new ObjectMapper())
+                            mock(RuntimeControlCatalogClient.class), new ObjectMapper(),
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class))
                             .readGraph(json, report);
                 });
 
-        service = new RuntimeWorkflowVersionService(versionMapper, workflowService, validationService, new ObjectMapper(), passThroughPins(), releaseEvents, mock(RuntimeWorkflowReferenceIndex.class));
+        service = new RuntimeWorkflowVersionService(versionMapper, workflowService, validationService, new ObjectMapper(), passThroughPins(), releaseEvents, mock(RuntimeWorkflowReferenceIndex.class), mock(RuntimeWorkflowImprovementReview.class));
     }
 
     @Test
     void listVersionsDelegatesToRuntimeOwnedVersionMapper() {
-        RuntimeWorkflowVersionEntity version = service.publish("wf-1", "v1.0.0", 100, "first", "alice", REVISION);
+        RuntimeWorkflowVersionEntity version = service.publish("wf-1", "v1.0.0", "first", "alice", REVISION);
 
         List<RuntimeWorkflowVersionEntity> versions = service.listVersions("wf-1");
 
@@ -120,7 +122,7 @@ class RuntimeWorkflowVersionServiceTest {
         workflow.setCreationChannel("SDK_SYNC");
         workflow.setOutputSchemaJson("{\"type\":\"object\",\"unknownConstraint\":true}");
         var error = assertThrows(IllegalArgumentException.class,
-                () -> service.publish("wf-1", "v1.0.0", 100, "first", "alice", REVISION));
+                () -> service.publish("wf-1", "v1.0.0", "first", "alice", REVISION));
         assertTrue(error.getMessage().contains("SDK Workflow"));
         assertTrue(store.isEmpty());
     }
@@ -141,8 +143,8 @@ class RuntimeWorkflowVersionServiceTest {
         when(validationService.validate(workflow)).thenReturn(structuralValidation);
         var catalog = mock(RuntimeCapabilityCatalogClient.class);
         var serviceWithOwnerChecks = new RuntimeWorkflowVersionService(versionMapper, workflowService, validationService,
-                new ObjectMapper(), new RuntimeCapabilityContractPins(catalog, new ObjectMapper()), releaseEvents,
-                mock(RuntimeWorkflowReferenceIndex.class));
+                new ObjectMapper(), new RuntimeCapabilityContractPins(catalog, new ObjectMapper(), org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowHttpApiService.class)), releaseEvents,
+                mock(RuntimeWorkflowReferenceIndex.class), mock(RuntimeWorkflowImprovementReview.class));
 
         var missing = serviceWithOwnerChecks.validateRelease("wf-1");
         assertFalse(missing.valid());
@@ -163,38 +165,48 @@ class RuntimeWorkflowVersionServiceTest {
                 Map.entry("sideEffect", "READ")));
         assertTrue(serviceWithOwnerChecks.validateRelease("wf-1").valid());
         assertTrue(store.isEmpty());
-        assertEquals("ACTIVE", serviceWithOwnerChecks.publish("wf-1", "v1.0.0", 100, "ready", "alice", REVISION).getStatus());
+        assertEquals("ACTIVE", serviceWithOwnerChecks.publish("wf-1", "v1.0.0", "ready", "alice", REVISION).getStatus());
 
         when(catalog.getToolDefinition(reference)).thenReturn(null);
         var removed = assertThrows(IllegalArgumentException.class,
-                () -> serviceWithOwnerChecks.publish("wf-1", "v1.0.1", 100, "stale", "alice", REVISION));
+                () -> serviceWithOwnerChecks.publish("wf-1", "v1.0.1", "stale", "alice", REVISION));
         assertTrue(removed.getMessage().contains("能力来源或契约尚未就绪"));
         assertEquals(1, store.size());
     }
 
     @Test
-    void publishCreatesActiveWorkflowVersionSnapshot() {
-        RuntimeWorkflowVersionEntity published = service.publish("wf-1", "v1.0.0", 100, "first", "alice", REVISION);
+    void publishCreatesActiveWorkflowVersionSnapshot() throws Exception {
+        RuntimeWorkflowVersionEntity published = service.publish("wf-1", "v1.0.0", "first", "alice", REVISION);
 
         assertEquals("wf-1", published.getWorkflowId());
         assertEquals("v1.0.0", published.getVersion());
         assertEquals("ACTIVE", published.getStatus());
-        assertEquals(100, published.getRolloutPercent());
         assertEquals("{\"nodes\":[{\"id\":\"answer\",\"type\":\"ANSWER\"}],\"entryNodeId\":\"answer\"}",
                 published.getGraphSpecSnapshotJson());
         assertNotNull(published.getSnapshotJson());
+        var metadata = new ObjectMapper().readTree(published.getSnapshotJson());
+        assertFalse(metadata.has("graphSpec"));
+        assertFalse(metadata.has("canvas"));
+        assertEquals(workflow().getGraphSpecJson(), metadata.get("draftGraphSpec").asText());
+        assertEquals(workflow().getCanvasJson(), published.getCanvasSnapshotJson());
+        assertEquals("wf-1", RuntimePublishedWorkflowSnapshot.read(published).workflowId());
         verify(validationService).validate(any(RuntimeWorkflowDefinitionEntity.class));
         verify(workflowService).update(eq("wf-1"), any(RuntimeWorkflowDefinitionEntity.class), anyString());
     }
 
     @Test
-    void publishRejectsPercentageWithoutARealVersionRouter() {
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> service.publish("wf-1", "v1.0.0", 20, "partial", "alice", REVISION));
-
-        assertEquals(
-                "rolloutPercent must be 100 until deterministic workflow version routing is implemented",
-                error.getMessage());
+    void publicationCommandsRejectUnknownRolloutEvenWithLenientJackson() {
+        ObjectMapper lenient = new ObjectMapper()
+                .disable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        for (Class<?> type : java.util.List.of(
+                com.enterprise.ai.runtime.api.RuntimeWorkflowVersionPublishRequest.class,
+                com.enterprise.ai.runtime.workflow.aicoding.RuntimeWorkflowAiCodingService.PublishRequest.class,
+                RuntimeWorkflowVersionService.PublicationRequest.class)) {
+            for (int percent : new int[]{20, 100}) {
+                String body = "{\"version\":\"v1\",\"baseRevision\":\"r\",\"rolloutPercent\":" + percent + "}";
+                assertThrows(com.fasterxml.jackson.databind.JsonMappingException.class, () -> lenient.readValue(body, type));
+            }
+        }
         verify(versionMapper, never()).insert(any(RuntimeWorkflowVersionEntity.class));
     }
 
@@ -206,7 +218,7 @@ class RuntimeWorkflowVersionServiceTest {
                         .build());
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> service.publish("wf-1", "v1.0.0", 100, "bad", "alice", REVISION));
+                () -> service.publish("wf-1", "v1.0.0", "bad", "alice", REVISION));
 
         assertEquals("workflow release validation failed: GRAPH_ENTRY_MISSING", error.getMessage());
     }
@@ -217,12 +229,14 @@ class RuntimeWorkflowVersionServiceTest {
         workflow.setGraphSpecJson("null");
         RuntimeWorkflowReleaseValidationService actualValidation = new RuntimeWorkflowReleaseValidationService(
                 mock(RuntimeControlCatalogClient.class),
-                new ObjectMapper());
+                new ObjectMapper(),
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class));
         RuntimeWorkflowVersionService actualService = new RuntimeWorkflowVersionService(
-                versionMapper, workflowService, actualValidation, new ObjectMapper(), passThroughPins(), releaseEvents, mock(RuntimeWorkflowReferenceIndex.class));
+                versionMapper, workflowService, actualValidation, new ObjectMapper(), passThroughPins(), releaseEvents, mock(RuntimeWorkflowReferenceIndex.class), mock(RuntimeWorkflowImprovementReview.class));
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> actualService.publish("wf-1", "v1.0.0", 100, "bad", "alice", REVISION));
+                () -> actualService.publish("wf-1", "v1.0.0", "bad", "alice", REVISION));
 
         assertEquals("workflow release validation failed: GRAPH_SPEC_INVALID", error.getMessage());
         verify(versionMapper, never()).insert(any(RuntimeWorkflowVersionEntity.class));
@@ -238,7 +252,7 @@ class RuntimeWorkflowVersionServiceTest {
 
         RuntimeWorkflowRevisionConflictException thrown = assertThrows(
                 RuntimeWorkflowRevisionConflictException.class,
-                () -> service.publish("wf-1", "v1.0.0", 100, "first", "alice", baseRevision));
+                () -> service.publish("wf-1", "v1.0.0", "first", "alice", baseRevision));
 
         assertEquals(conflict, thrown);
         verify(validationService, never()).validate(any(RuntimeWorkflowDefinitionEntity.class));
@@ -249,7 +263,7 @@ class RuntimeWorkflowVersionServiceTest {
     void publishUsesBaseRevisionAgainForAtomicActivation() {
         String baseRevision = "2026-07-14T10:30:00";
 
-        service.publish("wf-1", "v1.0.0", 100, "first", "alice", baseRevision);
+        service.publish("wf-1", "v1.0.0", "first", "alice", baseRevision);
 
         verify(workflowService).lockForRelease("wf-1", baseRevision);
         verify(workflowService).update(
@@ -260,8 +274,8 @@ class RuntimeWorkflowVersionServiceTest {
 
     @Test
     void rollbackReactivatesSelectedVersionAndPreservesPublisherAndDraft() {
-        RuntimeWorkflowVersionEntity v1 = service.publish("wf-1", "v1.0.0", 100, "first", "alice", REVISION);
-        RuntimeWorkflowVersionEntity v2 = service.publish("wf-1", "v1.0.1", 100, "second", "bob", REVISION);
+        RuntimeWorkflowVersionEntity v1 = service.publish("wf-1", "v1.0.0", "first", "alice", REVISION);
+        RuntimeWorkflowVersionEntity v2 = service.publish("wf-1", "v1.0.1", "second", "bob", REVISION);
 
         RuntimeWorkflowVersionEntity rolled = service.rollback("wf-1", v1.getId(), "carol", REVISION);
 
@@ -290,7 +304,7 @@ class RuntimeWorkflowVersionServiceTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> actualService.rollback("wf-1", historical.getId(), "carol", REVISION));
 
-        assertTrue(error.getMessage().contains("workflow rollback validation failed: GRAPH_NODE_NOT_PUBLISHABLE"));
+        assertEquals("workflow rollback validation failed: GRAPH_INTERACTION_FIELDS_REQUIRED", error.getMessage());
         verify(versionMapper, never()).updateById(any(RuntimeWorkflowVersionEntity.class));
         verify(versionMapper, never()).insert(any(RuntimeWorkflowVersionEntity.class));
         verify(workflowService, never()).update(eq("wf-1"), any(RuntimeWorkflowDefinitionEntity.class), anyString());
@@ -317,8 +331,10 @@ class RuntimeWorkflowVersionServiceTest {
         when(catalogClient.getPageAction("demo", "orders", "open")).thenReturn(null);
         RuntimeWorkflowVersionService actualService = new RuntimeWorkflowVersionService(
                 versionMapper, workflowService,
-                new RuntimeWorkflowReleaseValidationService(catalogClient, new ObjectMapper()),
-                new ObjectMapper(), passThroughPins(), releaseEvents, mock(RuntimeWorkflowReferenceIndex.class));
+                new RuntimeWorkflowReleaseValidationService(catalogClient, new ObjectMapper(),
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class)),
+                new ObjectMapper(), passThroughPins(), releaseEvents, mock(RuntimeWorkflowReferenceIndex.class), mock(RuntimeWorkflowImprovementReview.class));
         RuntimeWorkflowDefinitionEntity workflow = workflowService.findById("wf-1").orElseThrow();
         workflow.setProjectCode("demo");
         RuntimeWorkflowVersionEntity historical = historicalVersion("""
@@ -355,8 +371,10 @@ class RuntimeWorkflowVersionServiceTest {
         return new RuntimeWorkflowVersionService(
                 versionMapper,
                 workflowService,
-                new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), new ObjectMapper()),
-                new ObjectMapper(), passThroughPins(), releaseEvents, mock(RuntimeWorkflowReferenceIndex.class));
+                new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), new ObjectMapper(),
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class)),
+                new ObjectMapper(), passThroughPins(), releaseEvents, mock(RuntimeWorkflowReferenceIndex.class), mock(RuntimeWorkflowImprovementReview.class));
     }
 
     private RuntimeWorkflowVersionEntity historicalVersion(String graphSpecJson) {
@@ -365,8 +383,7 @@ class RuntimeWorkflowVersionServiceTest {
         entity.setWorkflowId("wf-1");
         entity.setVersion("v-hist-" + entity.getId());
         entity.setStatus("RETIRED");
-        entity.setSnapshotJson("{\"defaultModelInstanceId\":null,\"workflowKind\":\"GENERAL\"}");
-        entity.setRolloutPercent(100);
+        entity.setSnapshotJson("{\"id\":\"wf-1\",\"defaultModelInstanceId\":null,\"workflowKind\":\"GENERAL\"}");
         entity.setGraphSpecSnapshotJson(graphSpecJson);
         entity.setCanvasSnapshotJson("{\"nodes\":[]}");
         store.add(entity);

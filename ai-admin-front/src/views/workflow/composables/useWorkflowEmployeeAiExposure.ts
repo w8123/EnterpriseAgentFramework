@@ -50,6 +50,7 @@ export function workflowToolDescription(name: string, description: string | null
 
 export function useWorkflowEmployeeAiExposure(deps: {
   workflowId: Readonly<Ref<string>>
+  sessionId: Readonly<Ref<string | null | undefined>>
   workflowName: () => string
   workflowDescription: () => string | null | undefined
   nodes: Ref<CanvasNode[]>
@@ -65,43 +66,72 @@ export function useWorkflowEmployeeAiExposure(deps: {
   const loading = ref(false)
   const suggestedRisk = computed(() => suggestWorkflowRiskLevel(deps.nodes.value))
 
+  let generation = 0
   async function loadPublications() {
+    const token = ++generation
     loading.value = true
     try {
       const { data } = await listMcpPublications({ limit: 100 })
+      if (token !== generation) return
       publications.value = (data?.items || []).filter((item) => item.state !== 'ARCHIVED')
       if (!form.publicationId && publications.value.length === 1) form.publicationId = publications.value[0].id
     } catch {
-      publications.value = []
+      if (token === generation) publications.value = []
     } finally {
-      loading.value = false
+      if (token === generation) loading.value = false
     }
   }
 
-  watch(deps.publishDialogOpen, (open) => {
+  watch([deps.workflowId, deps.sessionId], () => {
+    generation++
+    form.enabled = false
+    form.publicationId = null
+    publications.value = []
+    loading.value = false
+  }, { flush: 'sync' })
+
+  watch([deps.publishDialogOpen, deps.workflowId, deps.sessionId], ([open]) => {
     if (!open) return
+    form.enabled = false
+    form.publicationId = null
+    publications.value = []
     form.riskLevel = suggestedRisk.value
     form.description = workflowToolDescription(deps.workflowName(), deps.workflowDescription(), deps.nodes.value)
-    if (!publications.value.length) void loadPublications()
-  })
+    void loadPublications()
+  }, { immediate: true })
 
   /** Runs after a workflow version is published. Never throws; failures become a message. */
   async function exposeAfterPublish(workflowId: string) {
-    if (!form.enabled || !form.publicationId) return
+    if (!form.enabled || !form.publicationId || deps.workflowId.value !== workflowId) return
     const publicationId = form.publicationId
-    const name = publications.value.find((item) => item.id === publicationId)?.name || 'MCP 服务'
+    const selected = publications.value.find(item => item.id === publicationId)
+    if (!selected) return
+    const name = selected.name
+    const token = generation
+    const current = () => generation === token && deps.workflowId.value === workflowId
+    const descriptionOverride = form.description.trim() || null
+    const riskLevelOverride = form.riskLevel
     try {
       const { data: detail } = await getMcpPublication(publicationId)
-      const already = (detail?.items || []).some((item) => item.sourceKind === 'WORKFLOW' && item.sourceRef === workflowId)
-      if (!already) {
+      if (!current()) return
+      if (detail.publication.id !== publicationId || detail.publication.state === 'ARCHIVED') {
+        ElMessage.warning('所选 MCP 服务不可用，请重新核对。')
+        return
+      }
+      const item = detail.items.find(item => item.sourceKind === 'WORKFLOW' && item.sourceRef === workflowId)
+      if (item && (!item.enabled || item.riskLevelOverride !== riskLevelOverride
+        || (item.descriptionOverride?.trim() || null) !== descriptionOverride)) {
+        ElMessage.warning('工作流已发布。该工具已停用或风险和说明不一致，请到 MCP 服务核对后再开放。')
+        return
+      }
+      if (!item) {
         await addMcpPublicationItem(publicationId, {
-          sourceKind: 'WORKFLOW',
-          sourceRef: workflowId,
-          descriptionOverride: form.description.trim() || null,
-          riskLevelOverride: form.riskLevel,
+          sourceKind: 'WORKFLOW', sourceRef: workflowId, descriptionOverride, riskLevelOverride,
         })
+        if (!current()) return
       }
       const { data: precheck } = await precheckMcpPublication(publicationId)
+      if (!current()) return
       if (!precheck?.ok) {
         ElMessage.warning(`已加入「${name}」，但发布前检查没通过，请到 MCP 服务里处理后再发布`)
         return
@@ -111,8 +141,10 @@ export function useWorkflowEmployeeAiExposure(deps: {
         return
       }
       await publishMcpPublication(publicationId)
+      if (!current()) return
       ElMessage.success(`已开放给员工 AI 工具：「${name}」已发布新版本`)
     } catch (error) {
+      if (!current()) return
       ElMessage.error(`工作流已发布，但开放给员工 AI 工具失败：${(error as Error).message || '请到 MCP 服务里手动添加'}`)
     }
   }

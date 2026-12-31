@@ -21,8 +21,15 @@ public class AgentBusinessReferences {
     public record Result(boolean complete, Set<Usage> items) {}
 
     Result load(String project, Set<String> keys, String actor) {
-        var refs = keys.stream().filter(k -> k.startsWith("CAPABILITY:"))
-                .map(k -> k.substring("CAPABILITY:".length())).toList();
+        Map<String, List<String>> keysByRef = new LinkedHashMap<>();
+        for (String k : keys) {
+            if (k.startsWith("CAPABILITY:")) {
+                keysByRef.computeIfAbsent(k.substring("CAPABILITY:".length()), ignored -> new ArrayList<>()).add(k);
+            } else if (k.startsWith("HTTP_API:")) {
+                keysByRef.computeIfAbsent(k.substring("HTTP_API:".length()), ignored -> new ArrayList<>()).add(k);
+            }
+        }
+        var refs = List.copyOf(keysByRef.keySet());
         boolean complete = true;
         Set<Usage> items = new LinkedHashSet<>();
         try {
@@ -39,9 +46,13 @@ public class AgentBusinessReferences {
                 if (!(data.get("usages") instanceof List<?> usages)) return new Result(false, items);
                 for (var row : usages) {
                     if (!(row instanceof Map<?, ?> use) || !"WORKFLOW".equals(use.get("kind"))
-                            || use.get("versionId") == null || !keys.contains("CAPABILITY:" + use.get("qualifiedName"))) continue;
-                    items.add(new Usage("CAPABILITY:" + use.get("qualifiedName"), String.valueOf(use.get("workflowId")),
-                            String.valueOf(use.get("versionId")), String.valueOf(use.get("stage"))));
+                            || use.get("versionId") == null) continue;
+                    List<String> matchedKeys = keysByRef.get(String.valueOf(use.get("qualifiedName")));
+                    if (matchedKeys == null) continue;
+                    for (String matchedKey : matchedKeys) {
+                        items.add(new Usage(matchedKey, String.valueOf(use.get("workflowId")),
+                                String.valueOf(use.get("versionId")), String.valueOf(use.get("stage"))));
+                    }
                 }
             }
         } catch (Exception unavailable) {

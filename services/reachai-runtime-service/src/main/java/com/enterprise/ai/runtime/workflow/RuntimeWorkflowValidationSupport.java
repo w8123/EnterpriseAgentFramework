@@ -84,19 +84,6 @@ final class RuntimeWorkflowValidationSupport {
         return fallback;
     }
 
-    static double doubleValue(Object value, double fallback) {
-        if (value instanceof Number number) {
-            return number.doubleValue();
-        }
-        if (value != null) {
-            try {
-                return Double.parseDouble(String.valueOf(value).trim());
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return fallback;
-    }
-
     static String text(Object value) {
         return value == null ? "" : String.valueOf(value).trim();
     }
@@ -148,17 +135,5 @@ final class RuntimeWorkflowValidationSupport {
             }
         }
         return null;
-    }
-
-    /** Reads a legacy nested node config, applying top-level editor overrides. */
-    static Map<String, Object> effectiveNodeConfig(GraphSpec.Node node, String nestedKey) {
-        Map<String, Object> config = node == null || node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> nested = mapValue(config.get(nestedKey));
-        if (nested.isEmpty()) return config;
-        Map<String, Object> merged = new LinkedHashMap<>(nested);
-        config.forEach((key, value) -> {
-            if (!nestedKey.equals(key) && value != null) merged.put(key, value);
-        });
-        return merged;
     }
 }

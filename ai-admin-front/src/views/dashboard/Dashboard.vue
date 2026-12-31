@@ -25,6 +25,11 @@
               :class="{ 'is-active': rangeDays === 7 }"
               @click="selectRange(7)"
             >近 7 天</button>
+            <button
+              type="button"
+              :class="{ 'is-active': rangeDays === 30 }"
+              @click="selectRange(30)"
+            >近 30 天</button>
           </div>
           <button
             type="button"
@@ -74,7 +79,7 @@
             <a v-for="entry in availableTasks" :key="entry.index" :href="entry.index"
               @click.prevent="go(entry.index)">{{ entry.label }}</a>
           </nav>
-          <p v-else>当前账号没有可用的业务能力或 Workflow 入口，请联系管理员核对项目授权。</p>
+          <p v-else>当前账号没有可用的项目管理或 Workflow 入口，请联系管理员核对项目授权。</p>
         </DashboardPanelState>
         <div v-if="partialDeniedWarning" class="ops-data-warning" role="status">
           <i aria-hidden="true" />
@@ -94,8 +99,6 @@
           :can-undo="editor.canUndo.value"
           :can-redo="editor.canRedo.value"
           :save-error="editor.saveError.value"
-          :layout-source-label="repository.sourceLabel"
-          :saved-revision="editor.savedRevision.value"
           @narrow-change="layoutNarrow = $event"
           @begin-edit="editor.beginEdit()"
           @cancel-edit="editor.cancelEdit()"
@@ -109,7 +112,7 @@
           @move-widget="editor.moveWidgetInstanceBy"
           @resize-widget="editor.resizeWidgetInstanceBy"
           @commit-rect="editor.commitWidgetRect"
-          @update-config="editor.saveWidgetConfig"
+          @update-config="editor.updateWidgetConfig"
           @open-agent="openAgent"
           @open-project="openProject"
           @open-projects="go('/registry/projects')"
@@ -128,20 +131,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRouter, type RouteLocationRaw } from 'vue-router'
 import { controlRequest } from '@/api/request'
-import { getRecentRunOps } from '@/api/runops'
+import { getRunOpsOverview } from '@/api/runops'
 import { getScanProjects } from '@/api/scanProject'
 import { getAgentStatistics, listAgents, listWorkflows } from '@/api/workflow'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import { filterSidebarMenu, sidebarMenu } from '@/components/common/sidebarMenu'
 import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
-import {
-  PLATFORM_PERMISSION_AGENT_READ,
-  PLATFORM_PERMISSION_RUNOPS_READ,
-  PLATFORM_PERMISSION_WORKFLOW_READ,
-  hasPlatformGlobalPermissionGrant,
-  platformProjectPermissionScopes,
-} from '@/auth/platformAccess'
 import type {
   DashboardAgentRankingItem,
   DashboardAttentionSignal,
@@ -155,18 +151,20 @@ import type {
   DashboardWidgetContext,
 } from '@/types/operationsDashboard'
 import type { ScanProject } from '@/types/scanProject'
-import type { RunSummary } from '@/types/runops'
-import type { Agent, AgentStatistics, WorkflowWorkingCopy } from '@/types/workflow'
+import type { RunOpsOverview } from '@/types/runops'
+import type { Agent, AgentStatistics } from '@/types/workflow'
 import {
-  DASHBOARD_SAMPLE_LIMIT,
-  buildAgentRanking,
-  buildProjectSummaries,
-  buildTokenDistribution,
-  buildTrendBuckets,
+  buildOverviewAgentRanking,
+  buildOverviewProjectSummaries,
+  buildOverviewTokenDistribution,
+  buildOverviewTrendBuckets,
+  createEmptyRunOpsOverview,
   formatCompactNumber,
-  summarizeIdentities,
-  summarizeRunOutcomes,
-  summarizeTokens,
+  formatRunBreakdownDetail,
+  requireRunOpsOverview,
+  summarizeOverviewIdentities,
+  summarizeOverviewOutcomes,
+  summarizeOverviewTokens,
 } from './dashboardModel'
 import { createDashboardLayoutLocalRepository } from './dashboardLayoutLocalRepository'
 import { dashboardDomainLabels, defaultConsoleLayout } from './widgetRegistry'
@@ -188,9 +186,9 @@ const repository = createDashboardLayoutLocalRepository(
 
 const projects = ref<DashboardDomainState<ScanProject[]>>({ status: 'loading', data: [] })
 const agents = ref<DashboardDomainState<Agent[]>>({ status: 'loading', data: [] })
-const workflows = ref<DashboardDomainState<WorkflowWorkingCopy[]>>({ status: 'loading', data: [] })
+const workflows = ref<DashboardDomainState<null>>({ status: 'loading', data: null })
 const agentStats = ref<DashboardDomainState<AgentStatistics | null>>({ status: 'loading', data: null })
-const runs = ref<DashboardDomainState<RunSummary[]>>({ status: 'loading', data: [] })
+const runs = ref<DashboardDomainState<RunOpsOverview>>({ status: 'loading', data: createEmptyRunOpsOverview(1) })
 const health = ref<DashboardDomainState<DashboardServiceHealthSignal[]>>({ status: 'loading', data: [] })
 
 const rangeDays = ref<DashboardRangeDays>(1)
@@ -225,7 +223,7 @@ const overviewDeniedDetail = computed(() => projectOnly.value
 // Destination selection only: labels and availability belong to the shared menu.
 const availableTasks = computed(() => filterSidebarMenu(sidebarMenu, platformSessionUser.value?.permissions ?? [])
   .filter(entry => entry.kind === 'item')
-  .filter(entry => ['/business-capabilities', '/workflows'].includes(entry.index)))
+  .filter(entry => ['/registry/projects', '/workflows'].includes(entry.index)))
 
 const editor = useDashboardLayoutEditor({ repository, fallback: () => defaultConsoleLayout })
 editor.initialize()
@@ -293,68 +291,30 @@ function loadProjects(recheckDenied = true) {
   }, [], recheckDenied)
 }
 
-/**
- * Project-scoped accounts (e.g. a developer granted one project) cannot read the
- * unfiltered lists, so the overview reads each granted project and merges.
- */
-async function readAcrossScopes<T>(permission: string,
-  read: (params?: { projectCode: string }) => Promise<T>): Promise<T[]> {
-  const grants = platformSessionUser.value?.permissionGrants ?? []
-  const scopes = hasPlatformGlobalPermissionGrant(grants, permission)
-    ? [] : platformProjectPermissionScopes(grants, permission)
-  if (!scopes.length) return [await read()]
-  return Promise.all(scopes.map(projectCode => read({ projectCode })))
-}
-
-function uniqueById<T extends { id?: unknown }>(rows: T[]): T[] {
-  const seen = new Set<unknown>()
-  return rows.filter((row) => {
-    if (seen.has(row.id)) return false
-    seen.add(row.id)
-    return true
-  })
-}
-
+// Control 合并项目、独立资源和全局授权，浏览器不按项目重新拆分可见范围。
 function loadAgents(recheckDenied = true) {
-  return loadDomain('agents', agents, async () => {
-    const pages = await readAcrossScopes(PLATFORM_PERMISSION_AGENT_READ, async (params) =>
-      requireArray<Agent>((await listAgents(params, localFeedback)).data, 'Agent'))
-    return uniqueById(pages.flat())
-  }, [], recheckDenied)
+  return loadDomain('agents', agents, async () =>
+    requireArray<Agent>((await listAgents(undefined, localFeedback)).data, 'Agent'), [], recheckDenied)
 }
 
 function loadWorkflows(recheckDenied = true) {
   return loadDomain('workflows', workflows, async () => {
-    const pages = await readAcrossScopes(PLATFORM_PERMISSION_WORKFLOW_READ, async (params) =>
-      requireArray<WorkflowWorkingCopy>((await listWorkflows(params, localFeedback)).data, 'Workflow'))
-    return uniqueById(pages.flat())
-  }, [], recheckDenied)
+    requireArray((await listWorkflows(undefined, localFeedback)).data, 'Workflow')
+    return null
+  }, null, recheckDenied)
 }
 
 function loadAgentStats(recheckDenied = true) {
-  return loadDomain('agentStats', agentStats, async () => {
-    const pages = await readAcrossScopes(PLATFORM_PERMISSION_AGENT_READ, async (params) =>
-      requireAgentStatistics((await getAgentStatistics(params, localFeedback)).data))
-    return pages.reduce((sum, item) => ({
-      totalAgents: sum.totalAgents + item.totalAgents,
-      enabledAgents: sum.enabledAgents + item.enabledAgents,
-      workflowToolAgents: sum.workflowToolAgents + item.workflowToolAgents,
-      activeWorkflowTools: sum.activeWorkflowTools + item.activeWorkflowTools,
-    }))
-  }, null, recheckDenied)
+  return loadDomain('agentStats', agentStats, async () =>
+    requireAgentStatistics((await getAgentStatistics(undefined, localFeedback)).data), null, recheckDenied)
 }
 
 function loadRuns(recheckDenied = true) {
   const days = rangeDays.value
   return loadDomain('runs', runs, async () => {
-    const pages = await readAcrossScopes(PLATFORM_PERMISSION_RUNOPS_READ, async (params) =>
-      requireArray<RunSummary>((await getRecentRunOps({ ...params, days, limit: DASHBOARD_SAMPLE_LIMIT },
-        localFeedback)).data, '运行记录'))
-    if (pages.length === 1) return pages[0]
-    return pages.flat()
-      .sort((left, right) => String(right.startedAt ?? '').localeCompare(String(left.startedAt ?? '')))
-      .slice(0, DASHBOARD_SAMPLE_LIMIT)
-  }, [], recheckDenied)
+    const { data } = await getRunOpsOverview({ days }, localFeedback)
+    return requireRunOpsOverview(data)
+  }, createEmptyRunOpsOverview(days), recheckDenied)
 }
 
 function loadHealth(recheckDenied = true) {
@@ -383,7 +343,7 @@ async function refresh(recheckDenied = true) {
 async function selectRange(days: DashboardRangeDays) {
   if (rangeDays.value === days) return
   rangeDays.value = days
-  if (!deniedDomains.value.runs) runs.value = { status: 'loading', data: [] }
+  if (!deniedDomains.value.runs) runs.value = { status: 'loading', data: createEmptyRunOpsOverview(days) }
   await loadRuns(false)
 }
 
@@ -419,31 +379,35 @@ watch(() => JSON.stringify([platformSessionId.value, platformSessionUser.value])
   deniedDomains.value = {}
   projects.value = { status: 'loading', data: [] }
   agents.value = { status: 'loading', data: [] }
-  workflows.value = { status: 'loading', data: [] }
+  workflows.value = { status: 'loading', data: null }
   agentStats.value = { status: 'loading', data: null }
-  runs.value = { status: 'loading', data: [] }
+  runs.value = { status: 'loading', data: createEmptyRunOpsOverview(rangeDays.value) }
   health.value = { status: 'loading', data: [] }
   refreshing.value = false
   if (platformSessionId.value) void refresh()
 })
 
-const rangeLabel = computed(() => (rangeDays.value === 1 ? '近 24 小时' : '近 7 天'))
-const runOutcome = computed(() => summarizeRunOutcomes(runs.value.data))
-const identitySummary = computed(() => summarizeIdentities(runs.value.data))
-const tokenSummary = computed(() => summarizeTokens(runs.value.data))
-const trendBuckets = computed(() => buildTrendBuckets(runs.value.data, rangeDays.value))
+const rangeLabel = computed(() => (rangeDays.value === 1 ? '近 24 小时' : rangeDays.value === 7 ? '近 7 天' : '近 30 天'))
+const runOutcome = computed(() => summarizeOverviewOutcomes(runs.value.data))
+const identitySummary = computed(() => summarizeOverviewIdentities(runs.value.data))
+const tokenSummary = computed(() => summarizeOverviewTokens(runs.value.data))
+const trendBuckets = computed(() => buildOverviewTrendBuckets(runs.value.data, rangeDays.value))
 const agentRanking = computed(() =>
-  buildAgentRanking(runs.value.data, agents.value.data, projects.value.data, 10),
+  buildOverviewAgentRanking(runs.value.data, agents.value.data, projects.value.data, 10),
 )
 const allProjectSummaries = computed(() =>
-  buildProjectSummaries(projects.value.data, agents.value.data, runs.value.data, Number.MAX_SAFE_INTEGER)
-    .map((project) => ({
-      ...project,
-      runSeries: buildTrendBuckets(project.sampleRuns, rangeDays.value).map((bucket) => bucket.runs),
-    })),
+  buildOverviewProjectSummaries(
+    projects.value.data,
+    agents.value.data,
+    runs.value.data,
+    rangeDays.value,
+    Number.MAX_SAFE_INTEGER,
+  ),
 )
 const projectSummaries = computed(() => allProjectSummaries.value.slice(0, 6))
-const tokenDistribution = computed(() => buildTokenDistribution(allProjectSummaries.value, runs.value.data))
+const tokenDistribution = computed(() =>
+  buildOverviewTokenDistribution(allProjectSummaries.value, runs.value.data.recordedTokens),
+)
 
 function combineStatus(...states: DashboardDomainStatus[]): DashboardDomainStatus {
   if (states.includes('error')) return 'error'
@@ -487,8 +451,7 @@ const metricCards = computed<DashboardMetricCardModel[]>(() => {
       key: 'enabled-agents',
       label: '已启用 Agent',
       value: stats ? formatCompactNumber(stats.enabledAgents) : '—',
-      detail: '这是配置状态，不冒充“正在工作”',
-      note: '活跃执行租约尚未接入',
+      detail: '当前处于启用状态的智能体配置',
       status: agentStats.value.status,
       tone: 'green',
       icon: 'enabled',
@@ -497,8 +460,8 @@ const metricCards = computed<DashboardMetricCardModel[]>(() => {
     {
       key: 'business-runs',
       label: '运行次数',
-      value: formatCompactNumber(runs.value.data.length),
-      detail: `${rangeLabel.value} · 最多统计最近 ${DASHBOARD_SAMPLE_LIMIT} 条记录`,
+      value: formatCompactNumber(runs.value.data.totalRuns),
+      detail: formatRunBreakdownDetail(rangeLabel.value, runs.value.data),
       status: runs.value.status,
       tone: 'cyan',
       icon: 'runs',
@@ -510,7 +473,7 @@ const metricCards = computed<DashboardMetricCardModel[]>(() => {
       value: identities.identifiedRuns ? formatCompactNumber(identities.distinctUsers) : '—',
       detail: identities.coverage == null
         ? '暂无运行记录'
-        : `最近记录中的去重人数 · 可识别率 ${identities.coverage.toFixed(1)}%`,
+        : `${rangeLabel.value}去重人数 · 可识别率 ${identities.coverage.toFixed(1)}%`,
       status: runs.value.status,
       tone: 'violet',
       icon: 'users',
@@ -522,7 +485,7 @@ const metricCards = computed<DashboardMetricCardModel[]>(() => {
       value: tokens.recordedRuns ? formatCompactNumber(tokens.total) : '—',
       detail: tokens.coverage == null
         ? '暂无运行记录'
-        : `非零记录 ${tokens.recordedRuns}/${tokens.totalRuns} 条`,
+        : `非零记录 ${formatCompactNumber(tokens.recordedRuns)}/${formatCompactNumber(tokens.totalRuns)} 条`,
       status: runs.value.status,
       tone: 'orange',
       icon: 'tokens',
@@ -532,7 +495,7 @@ const metricCards = computed<DashboardMetricCardModel[]>(() => {
       key: 'technical-completion-rate',
       label: '运行完成率',
       value: outcomes.technicalCompletionRate == null ? '—' : `${outcomes.technicalCompletionRate.toFixed(1)}%`,
-      detail: `${outcomes.completed}/${outcomes.terminal} 次已结束运行的状态为完成，不代表业务成功率`,
+      detail: `${formatCompactNumber(outcomes.completed)}/${formatCompactNumber(outcomes.terminal)} 次已结束运行的状态为完成，不代表业务成功率`,
       status: runs.value.status,
       tone: 'green',
       icon: 'success',
@@ -543,13 +506,14 @@ const metricCards = computed<DashboardMetricCardModel[]>(() => {
 
 const attentionItems = computed<DashboardAttentionSignal[]>(() => {
   const outcome = runOutcome.value
-  const guardDenied = runs.value.data.reduce((sum, run) => sum + (run.guardDenyCount ?? 0), 0)
+  const activeSuspended = runs.value.data.activeSuspendedRuns
+  const guardDenied = runs.value.data.guardDeniedCount
   return [
     {
       key: 'failed',
       label: '失败运行',
       value: outcome.failed,
-      detail: '当前样本中的 FAILED',
+      detail: `${rangeLabel.value}执行失败`,
       tone: outcome.failed ? 'risk' : 'ok',
       to: { path: '/runops', query: { status: 'FAILED', days: String(rangeDays.value) } },
     },
@@ -557,23 +521,23 @@ const attentionItems = computed<DashboardAttentionSignal[]>(() => {
       key: 'timed-out',
       label: '超时运行',
       value: outcome.timedOut,
-      detail: '当前样本中的 TIMED_OUT',
+      detail: `${rangeLabel.value}执行超时`,
       tone: outcome.timedOut ? 'risk' : 'ok',
       to: { path: '/runops', query: { status: 'TIMED_OUT', days: String(rangeDays.value) } },
     },
     {
       key: 'suspended',
       label: '等待交互 / 审批',
-      value: outcome.suspended,
-      detail: '当前样本中的 SUSPENDED',
-      tone: outcome.suspended ? 'warning' : 'ok',
-      to: { path: '/runops', query: { status: 'SUSPENDED', days: String(rangeDays.value) } },
+      value: activeSuspended,
+      detail: '当前待处理的人工确认',
+      tone: activeSuspended ? 'warning' : 'ok',
+      to: { path: '/runops', query: { status: 'SUSPENDED', days: '90' } },
     },
     {
       key: 'guard',
-      label: 'Guard 拒绝',
+      label: '安全护栏拦截',
       value: guardDenied,
-      detail: '根运行累计 guardDenyCount',
+      detail: `${rangeLabel.value}累计拦截次数`,
       tone: guardDenied ? 'warning' : 'ok',
       to: { path: '/runops', query: { days: String(rangeDays.value) } },
     },
@@ -585,7 +549,8 @@ const widgetContext = computed<DashboardWidgetContext>(() => ({
   deniedDomains: deniedDomains.value,
   metrics: Object.fromEntries(metricCards.value.map((metric) => [`kpi.${metric.key}`, metric])),
   runsStatus: runs.value.status,
-  runsData: runs.value.data,
+  totalRuns: runs.value.data.totalRuns,
+  distinctUsers: identitySummary.value.identifiedRuns ? identitySummary.value.distinctUsers : null,
   agentRanking: agentRanking.value,
   projectStatus: projectStatus.value,
   projectSummaries: projectSummaries.value,
@@ -614,9 +579,6 @@ const failedDomains = computed(() => {
 const dataWarning = computed(() => {
   const warnings: string[] = []
   if (failedDomains.value.length) warnings.push(`部分数据暂不可用：${failedDomains.value.join('、')}`)
-  if (runs.value.status === 'ready' && runs.value.data.length >= DASHBOARD_SAMPLE_LIMIT) {
-    warnings.push(`运行记录达到 ${DASHBOARD_SAMPLE_LIMIT} 条接口上限，当前页面仅代表最近样本`)
-  }
   return warnings.join('；')
 })
 
@@ -645,8 +607,8 @@ function openProject(project: DashboardProjectSummaryItem) {
     go({ path: '/runops', query: { projectCode: project.projectCode, days: String(rangeDays.value) } })
     return
   }
-  if (project.projectId) {
-    go(`/registry/projects/${project.projectId}`)
+  if (project.projectCode) {
+    go(`/registry/projects/${encodeURIComponent(project.projectCode)}`)
     return
   }
   go({ path: '/runops', query: { projectCode: project.projectCode, days: String(rangeDays.value) } })

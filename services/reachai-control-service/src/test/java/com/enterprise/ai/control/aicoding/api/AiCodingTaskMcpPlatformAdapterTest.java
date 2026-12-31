@@ -53,12 +53,12 @@ class AiCodingTaskMcpPlatformAdapterTest {
     @Test
     void createIsProjectScopedAndRecordsTheAccountAsCreator() {
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest("POST", "/mcp/platform")));
-        Map<String, Object> command = Map.of("projectCode", "finance", "taskKind", "PAGE_MAP", "executorProvider", "CODEX",
+        Map<String, Object> command = Map.of("projectCode", "finance", "taskKind", "PAGE_MAP_SCAN", "executorProvider", "CODEX",
                 "title", "t", "objective", "o", "targets", List.of(Map.of("targetType", "PROJECT", "targetKey", "finance")));
         assertThrows(ResponseStatusException.class, () -> adapter.create(actor, command));
         verifyNoInteractions(tasks);
 
-        adapter.create(actor, Map.of("projectCode", "orders", "taskKind", "PAGE_MAP", "executorProvider", "CODEX",
+        adapter.create(actor, Map.of("projectCode", "orders", "taskKind", "PAGE_MAP_SCAN", "executorProvider", "CODEX",
                 "title", "t", "objective", "o", "targets", List.of(Map.of("targetType", "PROJECT", "targetKey", "orders"))));
         ArgumentCaptor<CreateTaskCommand> created = ArgumentCaptor.forClass(CreateTaskCommand.class);
         verify(tasks).create(created.capture());
@@ -87,11 +87,36 @@ class AiCodingTaskMcpPlatformAdapterTest {
     void wrongClaimCodeComesBackAsAnAiCodingRefusalWithItsMessage() {
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest("POST", "/mcp/platform")));
         taskInProject("orders");
-        when(claims.claim(eq("T-1"), eq("rhc_bad"), eq(connection), any()))
+        when(claims.claim(eq("T-1"), eq("rhc_bad"), eq(connection)))
                 .thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "activation code is invalid"));
         ResponseEntity<?> response = adapter.claim(connection, "T-1", "rhc_bad");
         assertEquals(401, response.getStatusCode().value());
         assertEquals(Map.of("code", "MCP_AI_CODING_CLAIM_CODE_INVALID", "message", "activation code is invalid"), response.getBody());
+    }
+
+    @Test
+    void openQuestionsPreserveExistingFieldsAndSupplyAnUnansweredChoice() {
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest("POST", "/mcp/platform")));
+        taskInProject("orders");
+        var open = new com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.QuestionView(
+                "e1", "范围", "选哪些模块", List.of("采购", "销售"), "OPEN", null, "developer", null, null, null, null);
+        when(tasks.askQuestion(eq("T-1"), any())).thenReturn(open);
+        var response = adapter.agent(connection, "T-1", McpPlatformAiCodingPort.Agent.ASK,
+                Map.of("clientEventId", "e1", "title", "范围", "body", "选哪些模块"));
+        adapter.agent(connection, "T-1", McpPlatformAiCodingPort.Agent.ASK,
+                Map.of("clientEventId", "e1", "title", "范围", "body", "选哪些模块"));
+        var sent = ArgumentCaptor.forClass(com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.AskQuestionCommand.class);
+        verify(tasks, times(2)).askQuestion(eq("T-1"), sent.capture());
+        assertEquals(sent.getAllValues().get(0).questionId(), sent.getValue().questionId());
+        assertEquals(true, sent.getValue().questionId().startsWith("q_"));
+        var wire = new ObjectMapper().valueToTree(response.getBody());
+        assertEquals("e1", wire.path("questionId").asText());
+        assertEquals("采购", wire.path("options").path(0).asText());
+        assertEquals("answer", wire.at("/decision/submit/requiredInput/0").asText());
+        assertEquals(false, wire.at("/decision/submit/arguments").has("answer"));
+        when(tasks.questions("T-1", null)).thenReturn(List.of(open));
+        var again = adapter.agent(connection, "T-1", McpPlatformAiCodingPort.Agent.QUESTIONS, Map.of());
+        assertEquals(wire, new ObjectMapper().valueToTree(again.getBody()).get(0));
     }
 
     @Test

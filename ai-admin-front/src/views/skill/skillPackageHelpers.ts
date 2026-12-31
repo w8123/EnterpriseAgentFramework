@@ -15,7 +15,8 @@ export interface SkillInsertableCapability {
   name: string
   title: string
   kind: 'METHOD' | 'HTTP_API'
-  sideEffect: string
+  sideEffect?: string | null
+  api?: { id: number; projectId: number; acceptedContractHash: string }
   params: string[]
 }
 
@@ -107,11 +108,26 @@ export function nextPatchVersion(versions: Array<string | null | undefined>): st
   return `${best[0]}.${best[1]}.${patch}`
 }
 
+export function capabilityEffectLabel(sideEffect?: string | null): string {
+  switch (sideEffect) {
+    case 'READ_ONLY':
+    case 'NONE':
+      return '只读'
+    case 'IDEMPOTENT_WRITE':
+    case 'WRITE':
+    case 'IRREVERSIBLE':
+      return '写操作'
+    default:
+      return '副作用待核实'
+  }
+}
+
 export function formatCapabilityMarkdownSnippet(cap: SkillInsertableCapability): string {
   const paramNote = cap.params.length ? `；入参：${cap.params.join('、')}` : ''
-  const writeNote = cap.sideEffect && cap.sideEffect.toUpperCase() !== 'READ'
-    ? '；**写操作，执行前须先向用户确认并按系统审批策略放行**'
-    : ''
+  const effect = capabilityEffectLabel(cap.sideEffect)
+  const writeNote = effect === '只读' ? ''
+    : effect === '写操作' ? '；**写操作，执行前须先向用户确认并按系统审批策略放行**'
+      : '；**副作用待核实，确认已接纳的能力契约前不得执行**'
   return `- 调用 \`${cap.name}\`（${cap.title || cap.name}${paramNote}${writeNote}）`
 }
 

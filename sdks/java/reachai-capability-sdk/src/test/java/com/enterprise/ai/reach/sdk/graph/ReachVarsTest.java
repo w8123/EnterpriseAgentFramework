@@ -10,17 +10,17 @@ class ReachVarsTest {
 
     @Test
     void formatsAndTrimsInputReference() {
-        assertEquals("${input.x}", ReachVars.input(" x "));
+        assertEquals("params.x", ReachVars.params(" x "));
     }
 
     @Test
     void formatsAndTrimsVariableReference() {
-        assertEquals("${var.x}", ReachVars.var(" x "));
+        assertEquals("var.x", ReachVars.varPath(" x "));
     }
 
     @Test
     void formatsAndTrimsNodeOutputReference() {
-        assertEquals("${nodeOutput.n1}", ReachVars.nodeOutput(" n1 "));
+        assertEquals("nodeOutput.n1", ReachVars.nodeOutputPath(" n1 "));
     }
 
     @Test
@@ -28,24 +28,22 @@ class ReachVarsTest {
         String[] invalidValues = {null, "", "   "};
         for (String invalid : invalidValues) {
             IllegalArgumentException inputException = assertThrows(
-                    IllegalArgumentException.class, () -> ReachVars.input(invalid));
-            assertTrue(inputException.getMessage().contains("input name"));
+                    IllegalArgumentException.class, () -> ReachVars.params(invalid));
+            assertTrue(inputException.getMessage().contains("param name"));
 
             IllegalArgumentException variableException = assertThrows(
-                    IllegalArgumentException.class, () -> ReachVars.var(invalid));
-            assertTrue(variableException.getMessage().contains("variable name"));
+                    IllegalArgumentException.class, () -> ReachVars.varPath(invalid));
+            assertTrue(variableException.getMessage().contains("variable path"));
 
             IllegalArgumentException nodeException = assertThrows(
-                    IllegalArgumentException.class, () -> ReachVars.nodeOutput(invalid));
+                    IllegalArgumentException.class, () -> ReachVars.nodeOutputPath(invalid));
             assertTrue(nodeException.getMessage().contains("node id"));
         }
     }
 
     @Test
-    void constantValuesPreserveTextAndMapNullToEmpty() {
-        assertEquals("const:", ReachVars.constValue(null));
-        assertEquals("const:", ReachVars.constValue(""));
-        assertEquals("const:hello", ReachVars.constValue("hello"));
-        assertEquals("const: hello ", ReachVars.constValue(" hello "));
+    void wrapsOnlyExplicitTemplateExpressions() {
+        assertEquals("{{ nodeOutput.n1.total }}", ReachVars.expr(ReachVars.nodeOutputPath("n1", "total")));
+        assertThrows(IllegalArgumentException.class, () -> ReachVars.expr(" "));
     }
 }

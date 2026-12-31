@@ -7,7 +7,7 @@ import { LiquidGlassButton, LiquidGlassTabs } from '@/components/common/liquid-g
 import { controlRequest } from '@/api/request'
 import { listBusinessSsoProviders, type BusinessSsoProviderView, type PlatformAccountUserView } from '@/api/platformAuth'
 import { passwordPolicyIssues } from '@/auth/platformAccountManagement'
-import { directoryIndex, root, type Directory, type Derived } from './directory'
+import { directoryIndex, root, type Directory, type Derived, type Identity } from './directory'
 import AccessCheck from './AccessCheck.vue'
 
 const props = defineProps<{ account: PlatformAccountUserView; accounts: PlatformAccountUserView[]; directory: Directory }>()
@@ -35,7 +35,18 @@ const canEnable = ['EXCEL', 'SDK', 'IAM'].includes(props.account.sourceProvider)
 const linkTarget = ref<number>()
 const reason = ref('')
 const candidates = computed(() => props.accounts.filter(u => u.id !== id && u.status === 'ACTIVE'))
-const sourceBusiness = new Set(identities.map(i => i.businessId))
+const grouped = new Map<number, Identity[]>()
+for (const identity of identities) {
+  if (!grouped.has(identity.businessId)) grouped.set(identity.businessId, [])
+  grouped.get(identity.businessId)!.push(identity)
+}
+const businessGroups = Array.from(grouped, ([businessId, rows]) => ({
+  businessId,
+  rows,
+  detachable: rows.every(row => row.detachable),
+  accounts: rows.map(({ projectCode, externalUserId }) => ({ projectCode, externalUserId })),
+  summary: rows.map(row => `${row.projectCode} · ${row.externalUserId}`).join('、'),
+}))
 onMounted(async () => {
   if (canEnable) options.value = (await listBusinessSsoProviders()).data.providers
 })
@@ -79,9 +90,38 @@ function configure() {
 function associate() {
   if (!linkTarget.value || !reason.value.trim()) return ElMessage.warning('请选择人员并填写依据')
   const user = candidates.value.find(u => u.id === linkTarget.value)
+  const group = businessGroups[0]
+  if (!user || businessGroups.length !== 1 || !group) return ElMessage.warning('请重新核对人员和业务账号')
   return commit(async () => {
-    await ElMessageBox.confirm('将当前 SDK 业务身份关联到 ' + user?.displayName + '（' + user?.username + '），原空白档案归档。业务权限仍由原系统决定。', '确认关联', { type: 'warning' })
-    await controlRequest.post(root + '/' + user?.id + '/associate', { revision, businessId: identities[0].businessId, previousUserId: id, reason: reason.value })
+    await ElMessageBox.confirm(
+      `将业务身份 #${group.businessId} 下的全部 ${group.rows.length} 个账号（${group.summary}）关联到 ${user.displayName}（${user.username}），原空白档案归档。业务权限仍由原系统决定。`,
+      '确认关联', { type: 'warning' },
+    )
+    await controlRequest.post(root + '/' + user.id + '/associate', {
+      revision, businessId: group.businessId, previousUserId: id, reason: reason.value, accounts: group.accounts,
+    })
+  })
+}
+function unbindIdentity(businessId: number) {
+  const group = businessGroups.find(item => item.businessId === businessId)
+  if (!group?.detachable) return
+  return commit(async () => {
+    const { value } = await ElMessageBox.prompt(
+      `业务身份 #${group.businessId} 下的全部 ${group.rows.length} 个账号（${group.summary}）将一并移至独立档案。当前人员的自动化将无法再使用这些账号。请填写解除原因。`,
+      '解除业务身份关联',
+      {
+        confirmButtonText: '确认解除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        inputPlaceholder: '填写核验依据或变更单号',
+        inputValidator: (v) => (v && v.trim().length > 0 && v.trim().length <= 256 ? true : '请填写 1 至 256 个字符的解除原因'),
+      },
+    )
+    await controlRequest.post(`${url}/identities/${businessId}/unbind`, {
+      revision,
+      accounts: group.accounts,
+      reason: value.trim(),
+    })
   })
 }
 </script>
@@ -130,11 +170,19 @@ function associate() {
             <el-form-item v-else label="初始密码"><el-input v-model="login.password" type="password" show-password autocomplete="new-password" /></el-form-item>
             <LiquidGlassButton type="primary" :loading="busy" @click="configure">开通登录</LiquidGlassButton>
           </el-form>
-          <strong>业务身份 · {{ identities.length }}</strong>
-          <div v-for="identity in identities" :key="identity.projectCode + identity.externalUserId" class="line">
-            <span>{{ identity.projectCode }} · {{ identity.externalUserId }}</span><el-tag>{{ identity.status === 'ACTIVE' ? '已关联' : '已停用' }}</el-tag>
-          </div>
-          <template v-if="account.sourceProvider === 'SDK' && sourceBusiness.size === 1">
+          <strong>业务身份 · {{ businessGroups.length }}</strong>
+          <section v-for="group in businessGroups" :key="group.businessId" class="identity-group">
+            <div class="line">
+              <strong>业务身份 #{{ group.businessId }} · {{ group.rows.length }} 个账号</strong>
+              <el-button v-if="group.detachable" link type="danger" :disabled="busy"
+                @click="unbindIdentity(group.businessId)">解除关联</el-button>
+            </div>
+            <div v-for="identity in group.rows" :key="JSON.stringify([identity.projectCode, identity.externalUserId])" class="line">
+              <span>{{ identity.projectCode }} · {{ identity.externalUserId }}</span>
+              <el-tag>{{ identity.status === 'ACTIVE' ? '已关联' : '已停用' }}</el-tag>
+            </div>
+          </section>
+          <template v-if="account.sourceProvider === 'SDK' && businessGroups.length === 1">
             <el-divider />
             <strong>关联到已有人员</strong>
             <p class="hint">仅限未登录、未任职、未授权的 SDK 档案。请先通过业务系统核实身份。</p>
@@ -159,6 +207,8 @@ function associate() {
 .fields { padding:16px 2px; display:flex; flex-direction:column; gap:16px; align-items:stretch; }
 .fields :deep(.el-form-item) { margin:0 0 12px; }
 .line { display:flex; gap:10px; align-items:center; justify-content:space-between; }
+.identity-group { display:grid; gap:8px; overflow-wrap:anywhere; }
+.identity-group .line { flex-wrap:wrap; }
 .line :deep(.el-select) { min-width:0; flex:1; }
 .hint { font-size:13px; line-height:1.7; color:var(--text-secondary); margin:0; }
 a { color:var(--brand-active); }

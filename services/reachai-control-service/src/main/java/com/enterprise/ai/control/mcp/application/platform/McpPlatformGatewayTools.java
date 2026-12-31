@@ -86,7 +86,7 @@ final class McpPlatformGatewayTools {
 
     static final List<ModuleDef> MODULES = List.of(
             new ModuleDef("project_onboarding", "项目对接与 AI 编程",
-                    "首次接入、SDK 注册实例、嵌入对话、页面工作台、AI Coding 任务、AI 改造记录与接入体检"),
+                    "首次接入、SDK 注册实例、嵌入对话、业务资源管理中的页面与动作、AI Coding 任务、AI 改造记录与接入体检"),
             new ModuleDef("capability_api", "业务系统与能力接口",
                     "业务系统设置、业务方法、HTTP API、来源契约与 API 市场"),
             new ModuleDef("workflow", "工作流编排与调试",
@@ -95,8 +95,8 @@ final class McpPlatformGatewayTools {
                     "Agent 身份、草稿配置、知识问答挂载、学习流、版本新鲜度与发布生命周期"),
             new ModuleDef("skill", "标准 Skill 与市场",
                     "Skill 目录、ZIP 探查导入、外部市场导入、运行经验沉淀与版本评审发布"),
-            new ModuleDef("knowledge_index", "知识库与业务索引",
-                    "知识库设置、大文件上传与导入任务、切片治理、检索测试与业务索引"),
+            new ModuleDef("knowledge_index", "知识库与业务数据索引",
+                    "知识库设置、大文件上传与导入任务、切片治理、检索测试与业务数据索引"),
             new ModuleDef("model", "模型中心与供应商",
                     "模型模板、供应商账号、模型实例、连通性探测、目录同步与价格查询"),
             new ModuleDef("mcp_a2a", "MCP 开放与 A2A 互联",
@@ -170,7 +170,7 @@ final class McpPlatformGatewayTools {
                         "items", Map.of("type", "string"), "description", "底层工具名称列表")),
                 List.of("names"), true, false, false));
         tools.add(descriptor(READ,
-                "只读查询。查平台审批进度用 tool=reachai_platform_approval_status，arguments 传 approvalId。找回审批用 reachai_platform_approvals_list。",
+                "只读查询。用 reachai_platform_approval_status 传 approvalId，waitSeconds 可短等本人决定（0–20 秒）。找回申请用 reachai_platform_approvals_list。",
                 Map.of("tool", text("底层只读工具名，如 reachai_projects_list、reachai_workflow_working_copy"),
                         "arguments", Map.of("type", "object", "description", "传给该底层工具的参数对象")),
                 List.of("tool"), true, false, false));
@@ -185,7 +185,7 @@ final class McpPlatformGatewayTools {
                         "arguments", Map.of("type", "object", "description", "传给该底层工具的参数对象")),
                 List.of("tool"), false, true, true));
         tools.add(descriptor(APPROVAL,
-                "REQUEST 提交本人审核。查进度或找回申请用 reachai_read。本人批准后由原连接用 approvedTool.name 显式 EXECUTE，结果未知先查原审批。",
+                "REQUEST 提交本人审核，展示 decision.reviewPath。原连接用 reachai_read 等待决定，无需用户回报。本人批准后用 approvedTool.name 显式 EXECUTE，结果未知先查原审批。",
                 Map.of("stage", Map.of("type", "string", "enum", APPROVAL_STAGES),
                         "tool", text("对应阶段的准确操作名。执行时不可填申请操作名"),
                         "arguments", Map.of("type", "object", "description", "按操作契约填写。EXECUTE 时在这里传 approvalId")),
@@ -227,6 +227,11 @@ final class McpPlatformGatewayTools {
     /** Multi-tag module classification so cross-domain tools can be found from any related module. */
     static List<String> modulesOf(String name) {
         Set<String> tags = new LinkedHashSet<>();
+        if (name.startsWith("reachai_project_semantics_") || name.startsWith("reachai_project_business_")
+                || name.equals("reachai_project_input_default_policy_get")) {
+            tags.add("project_onboarding");
+            tags.add("capability_api");
+        }
         if (name.startsWith("reachai_project_onboarding_") || name.startsWith("reachai_onboarding_")
                 || name.equals("reachai_doctor")
                 || name.startsWith("reachai_registry_instance") || name.startsWith("reachai_page_workbench_")
@@ -240,17 +245,17 @@ final class McpPlatformGatewayTools {
         if (name.equals("reachai_projects_list") || name.startsWith("reachai_business_system_")
                 || name.startsWith("reachai_business_method") || name.equals("reachai_tools_list")
                 || name.startsWith("reachai_http_api")
-                || name.startsWith("reachai_api_market_") || name.startsWith("reachai_business_capability_")
+                || name.startsWith("reachai_api_market_")
                 || name.startsWith("reachai_capability_")) {
             tags.add("capability_api");
         }
         if (name.startsWith("reachai_workflow") || name.startsWith("reachai_page_workflow_delivery_")
                 || name.startsWith("reachai_agent_workflow_") || name.startsWith("reachai_run_workflow_candidate_")
-                || name.startsWith("reachai_flow_evolution_") || name.equals("reachai_agent_learned_flow_draft_create")
+                || name.startsWith("reachai_flow_evolution_")
                 || name.startsWith("reachai_prompt") || name.startsWith("reachai_project_store_")) {
             tags.add("workflow");
         }
-        if (name.startsWith("reachai_agent") || name.equals("reachai_learned_flows_pending")
+        if (name.startsWith("reachai_agent")
                 || name.startsWith("reachai_page_copilot_") || name.startsWith("reachai_flow_evolution_")
                 || name.equals("reachai_skill_agent_bindings")
                 || name.equals("reachai_workflow_agent_references") || name.startsWith("reachai_workflow_page_assistant_")
@@ -277,7 +282,7 @@ final class McpPlatformGatewayTools {
         }
         if (name.startsWith("reachai_platform_") || name.startsWith("reachai_tool_acl_")
                 || name.startsWith("reachai_account") || name.equals("reachai_roles_list")
-                || name.equals("reachai_permissions_list") || name.equals("reachai_runtime_user_mappings")
+                || name.equals("reachai_permissions_list")
                 || name.startsWith("reachai_business_user") || name.startsWith("reachai_identity_mapping_")
                 || name.startsWith("reachai_my_") || name.startsWith("reachai_personal_memory_")
                 || name.startsWith("reachai_memory_erasure_") || name.equals("reachai_http_egress_hosts_list")
@@ -405,7 +410,11 @@ final class McpPlatformGatewayTools {
             result.put("guideTopic", hint.topic());
             if (service.integration != null) {
                 String steps = service.integration.taskGuide(hint.topic(), projectCode);
-                if (steps != null) result.put("guide", steps);
+                if (steps != null) {
+                    result.put("guide", steps);
+                } else if (!result.containsKey("nextStep")) {
+                    result.put("nextStep", "执行前请先调用 reachai_guide(topic=\"" + hint.topic() + "\") 读取完整操作规范与边界。");
+                }
             }
         }
         return result;
@@ -679,6 +688,9 @@ final class McpPlatformGatewayTools {
     static McpToolCallResult approvalStatus(ConnectionIdentity identity, McpToolCallResult result,
                                              Map<String, Tool> tools) {
         if (!result.success() || !(result.output().get("data") instanceof ApprovalView view)) return result;
+        if (identity.connectionId() == null || !identity.connectionId().equals(view.connectionId())) {
+            return McpPlatformToolSupport.failed(404);
+        }
         var payload = new LinkedHashMap<>(result.output());
         Tool next = McpPlatformApprovalRoutes.approvedTool(identity, view, tools);
         if (next != null) {
@@ -686,7 +698,8 @@ final class McpPlatformGatewayTools {
         } else if ("APPROVED".equals(view.status())) {
             payload.put("nextStep", "当前连接无法确定获准的执行操作，请核对审批和权限，不要尝试其他工具。");
         } else if ("PENDING".equals(view.status())) {
-            payload.put("nextStep", "等待本人在「待办与审核」处理，保留原审批号，不要重复申请。");
+            payload.put("decision", McpPlatformDecisions.single(view.id()));
+            payload.put("nextStep", "把当前 ReachAI 工作台的审核链接交给本人，原连接可短等结果。不要代点、重复申请或要求用户回报。");
         } else {
             payload.put("nextStep", "按原审批状态核对结果，不要重放写入。");
         }
@@ -754,7 +767,7 @@ final class McpPlatformGatewayTools {
             result.add(part);
             // Preserve exact identifiers. Also recognize common goals with no whitespace.
             if (part.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
-                for (String word : List.of("workflow", "agent", "mcp", "skill", "知识库", "业务索引", "自动化",
+                for (String word : List.of("workflow", "agent", "mcp", "skill", "知识库", "业务数据索引", "业务索引", "自动化",
                         "定时", "模型", "智能体", "体检", "业务页面", "项目接入", "外部接口", "运行记录")) {
                     if (part.contains(word)) result.add(word);
                 }

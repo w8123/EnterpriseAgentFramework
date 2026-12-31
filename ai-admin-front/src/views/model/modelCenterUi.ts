@@ -1,6 +1,5 @@
 import type {
   ModelConnectionConfig,
-  ModelCredentialSchemaField,
   ModelInstance,
   ModelInstanceDraftTestRequest,
   ModelInstanceStatus,
@@ -9,7 +8,24 @@ import type {
   ModelTestStatus,
   ModelType,
 } from '@/types/model'
+import { isSupportedModelType } from '@/utils/modelSelection'
 import type { StatusTone } from '@/components/common/glassWorkbench'
+
+import { hasPlatformResourcePermission, PLATFORM_PERMISSION_MODEL_MANAGE } from '@/auth/platformAccess'
+
+type ModelGrants = Parameters<typeof hasPlatformResourcePermission>[0]
+
+export function managesModelCatalog(grants: ModelGrants) {
+  return hasPlatformResourcePermission(grants, PLATFORM_PERMISSION_MODEL_MANAGE, 'PROJECT')
+}
+
+export function allowsModelAction(grants: ModelGrants, item: ModelInstance, action: 'WRITE' | 'DELETE' | 'REUSE') {
+  if (hasPlatformResourcePermission(grants, PLATFORM_PERMISSION_MODEL_MANAGE, 'PROJECT', null, item.projectCode)) return true
+  if (item.projectCode || !Array.isArray(item.resourceActions)) return false
+  return action === 'REUSE'
+    ? item.resourceActions.includes('WRITE') && item.resourceActions.includes('MANAGE')
+    : item.resourceActions.includes(action)
+}
 
 export const MODEL_TYPES: ModelType[] = ['LLM', 'EMBEDDING', 'RERANKER', 'OCR', 'TTS', 'ASR']
 
@@ -103,7 +119,6 @@ export interface ModelInstanceDraft {
   paramsSchema: unknown
   remark: string
   status: 'ACTIVE' | 'DISABLED'
-  templateId?: string | null
   apiKeyConfigured: boolean
   originalBaseUrl?: string
 }
@@ -115,10 +130,6 @@ export interface FriendlyOptionFields {
   reasoningEffort?: 'high' | 'max'
   fallbackInstanceIds?: string[]
   advancedJson: string
-}
-
-export function isSupportedModelType(value: unknown): value is ModelType {
-  return typeof value === 'string' && (MODEL_TYPES as string[]).includes(value)
 }
 
 export function modelTypeLabel(type: ModelType | string): string {
@@ -239,29 +250,19 @@ export function modelTestFailureHint(error: string | null | undefined): string {
   return '模型测试未通过，请进入“管理”查看完整原因并检查连接配置。'
 }
 
-export function unwrapApiData<T>(data: T | { data?: T } | undefined | null): T | undefined {
-  if (data == null) return undefined
-  if (typeof data === 'object' && data !== null && 'data' in data) {
-    return (data as { data?: T }).data
-  }
-  return data as T
-}
-
-/** Axios interceptor usually unwraps ApiResult.data; keep a safe reader for both shapes. */
-export function readModelApiPayload<T>(payload: unknown): T {
-  const unwrapped = unwrapApiData<T>(payload as T | { data?: T } | null | undefined)
-  return (unwrapped !== undefined ? unwrapped : payload) as T
-}
-
 export function normalizeListPayload<T>(payload: unknown): T[] {
-  if (Array.isArray(payload)) return payload as T[]
-  if (payload !== null && typeof payload === 'object' && 'data' in payload) {
-    const nested = (payload as { data?: unknown }).data
-    return Array.isArray(nested) ? (nested as T[]) : []
-  }
-  return []
+  if (!Array.isArray(payload)) throw new Error('模型服务未返回列表')
+  return payload as T[]
 }
 
+export function probeOperation(feature: string) {
+  return feature === 'vision' ? 'vision' : 'verify-' + feature
+}
+
+export function verificationDisabled(item: ModelInstance, feature: string) {
+  return item.capabilitySources?.[feature] === 'DISABLED' ||
+    (feature === 'parallel' && item.capabilitySources?.tools === 'DISABLED')
+}
 
 export function filterModelInstances(
   instances: ModelInstance[],
@@ -291,7 +292,7 @@ export function filterModelInstances(
     if (testStatus && (item.lastTestStatus || 'UNKNOWN') !== testStatus) return false
 
     if (!keyword) return true
-    const haystack = [item.name, item.provider, item.modelName, item.remark]
+    const haystack = [item.name, item.provider, providerDisplayName(item.provider), item.providerAccountName, item.modelName, item.remark]
       .map((part) => String(part || '').toLowerCase())
       .join(' ')
     return haystack.includes(keyword)
@@ -343,27 +344,14 @@ export function hasConfiguredApiKey(instance: Pick<ModelInstance, 'apiKeyConfigu
   return instance.apiKeyConfigured === true
 }
 
-export function parseCredentialSchema(value: unknown): ModelCredentialSchemaField[] {
-  if (!Array.isArray(value)) return []
-  return value
-    .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
-    .map((item) => ({
-      key: String(item.key || ''),
-      label: String(item.label || item.key || '凭证'),
-      required: Boolean(item.required),
-      secret: Boolean(item.secret),
-    }))
-    .filter((item) => item.key)
-}
-
 export function normalizeConnection(input: ModelConnectionConfig | Record<string, unknown> | null | undefined): ModelConnectionConfig {
   const source = (input || {}) as Record<string, unknown>
   const result: ModelConnectionConfig = {}
   for (const key of CONNECTION_KEYS) {
     const value = source[key]
     if (typeof value === 'string') {
-      const trimmed = value.trim()
-      if (trimmed) result[key] = trimmed
+      if (key === 'authPrefix') result.authPrefix = value
+      else if (value.trim()) result[key] = value.trim()
     }
   }
   return result
@@ -400,14 +388,14 @@ export function assertNoProtectedOptions(modelType: ModelType, options: Record<s
   }
 }
 
-export function createEmptyDraft(partial?: Partial<ModelInstanceDraft>): ModelInstanceDraft {
+function createEmptyDraft(partial?: Partial<ModelInstanceDraft>): ModelInstanceDraft {
   const modelType = partial?.modelType || 'LLM'
   const { connection: partialConnection, ...restPartial } = partial || {}
   const connection = applyPathForType(
     {
       baseUrl: '',
       authHeader: 'Authorization',
-      authPrefix: 'Bearer',
+      authPrefix: 'Bearer ',
       ...partialConnection,
     },
     modelType,
@@ -422,37 +410,12 @@ export function createEmptyDraft(partial?: Partial<ModelInstanceDraft>): ModelIn
     paramsSchema: [],
     remark: '',
     status: 'ACTIVE',
-    templateId: null,
     apiKeyConfigured: false,
     originalBaseUrl: undefined,
     ...restPartial,
     modelType,
     connection,
   }
-}
-
-export function draftFromTemplate(template: ModelTemplate, nameHint?: string): ModelInstanceDraft {
-  const modelType = isSupportedModelType(template.modelType) ? template.modelType : 'LLM'
-  const connection = applyPathForType(
-    normalizeConnection(template.connectionDefaults),
-    modelType,
-    (template.connectionDefaults || {})[pathKeyForType(modelType)] as string | undefined,
-  )
-  delete connection.apiKey
-  return createEmptyDraft({
-    name: nameHint || `${template.name} 接入`,
-    provider: template.provider,
-    modelType,
-    modelName: template.modelName,
-    protocol: 'OPENAI_COMPATIBLE',
-    connection,
-    defaultOptions: { ...(template.defaultOptions || {}) },
-    paramsSchema: template.paramsSchema ?? [],
-    remark: '',
-    status: 'ACTIVE',
-    templateId: template.id,
-    apiKeyConfigured: false,
-  })
 }
 
 export function draftFromInstance(instance: ModelInstance): ModelInstanceDraft {
@@ -471,7 +434,6 @@ export function draftFromInstance(instance: ModelInstance): ModelInstanceDraft {
     paramsSchema: instance.paramsSchema ?? [],
     remark: instance.remark || '',
     status: instance.status === 'DISABLED' ? 'DISABLED' : 'ACTIVE',
-    templateId: null,
     apiKeyConfigured,
     originalBaseUrl: instance.connection?.baseUrl,
   })
@@ -492,15 +454,14 @@ export function applyTemplateToDraft(draft: ModelInstanceDraft, template: ModelT
     ...draft,
     provider: template.provider,
     modelName: template.modelName,
-    protocol: 'OPENAI_COMPATIBLE',
+    protocol: template.protocol === 'MEDIA_JSON' ? 'MEDIA_JSON' : 'OPENAI_COMPATIBLE',
     connection: {
       ...connection,
       authHeader: connection.authHeader || draft.connection.authHeader || 'Authorization',
-      authPrefix: connection.authPrefix || draft.connection.authPrefix || 'Bearer',
+      authPrefix: connection.authPrefix ?? draft.connection.authPrefix ?? 'Bearer ',
     },
     defaultOptions: { ...(template.defaultOptions || {}) },
     paramsSchema: template.paramsSchema ?? [],
-    templateId: null,
     apiKeyConfigured: authorityChanged ? false : draft.apiKeyConfigured,
   }
 }
@@ -524,7 +485,6 @@ export function applyCustomUpstreamToDraft(
     provider: custom.provider.trim(),
     modelName: custom.modelName.trim(),
     connection,
-    templateId: null,
     apiKeyConfigured: authorityChanged ? false : draft.apiKeyConfigured,
   }
 }
@@ -680,13 +640,7 @@ export function buildDraftTestRequest(
   }
 }
 
-export function isApiKeyRequired(draft: ModelInstanceDraft, credentialSchema?: unknown): boolean {
-  if (draft.templateId) {
-    const fields = parseCredentialSchema(credentialSchema)
-    const apiKeyField = fields.find((field) => field.key === 'apiKey')
-    if (apiKeyField) return Boolean(apiKeyField.required)
-  }
-  // custom create always requires api key unless omitted intentionally; ollama may be empty
+function isApiKeyRequired(draft: ModelInstanceDraft): boolean {
   const provider = draft.provider.toLowerCase()
   if (provider === 'ollama' || provider === 'vllm') return false
   return true
@@ -695,7 +649,6 @@ export function isApiKeyRequired(draft: ModelInstanceDraft, credentialSchema?: u
 export function validateDraftForSave(
   draft: ModelInstanceDraft,
   apiKeyInput: string,
-  options?: { mode: 'create' | 'update'; credentialSchema?: unknown },
 ): string | null {
   if (!draft.name.trim()) return '请填写接入名称'
   if (!draft.provider.trim()) return '请填写供应商'
@@ -705,20 +658,13 @@ export function validateDraftForSave(
   const pathKey = pathKeyForType(draft.modelType)
   if (!String(draft.connection[pathKey] || '').trim()) return `请填写 ${String(pathKey)}`
 
-  const mode = options?.mode || 'create'
   const key = apiKeyInput.trim()
   const authorityChanged = hasBaseUrlAuthorityChanged(draft.originalBaseUrl, draft.connection.baseUrl)
-  if (mode === 'create') {
-    if (isApiKeyRequired(draft, options?.credentialSchema) && !key) {
-      return '请填写 API Key'
-    }
-  } else {
-    if (authorityChanged && draft.apiKeyConfigured && !key) {
-      return '服务地址已变化，请重新填写 API Key'
-    }
-    if (authorityChanged && !draft.apiKeyConfigured && isApiKeyRequired(draft, options?.credentialSchema) && !key) {
-      return '服务地址已变化，请填写 API Key'
-    }
+  if (authorityChanged && draft.apiKeyConfigured && !key) {
+    return '服务地址已变化，请重新填写 API Key'
+  }
+  if (authorityChanged && !draft.apiKeyConfigured && isApiKeyRequired(draft) && !key) {
+    return '服务地址已变化，请填写 API Key'
   }
 
   try {
@@ -727,16 +673,6 @@ export function validateDraftForSave(
     return error instanceof Error ? error.message : '默认参数包含受保护字段'
   }
   return null
-}
-
-export function draftRuntimeFingerprint(draft: ModelInstanceDraft, apiKeyInput: string): string {
-  return JSON.stringify({
-    provider: draft.provider.trim(),
-    modelType: draft.modelType,
-    modelName: draft.modelName.trim(),
-    connection: buildConnectionForSubmit(draft, apiKeyInput),
-    defaultOptions: draft.defaultOptions,
-  })
 }
 
 export { formatDateTime } from '@/utils/dateTime'
@@ -869,15 +805,7 @@ export const EMBEDDING_REPLACE_WARNING =
 export const ARCHIVE_CONFIRM_MESSAGE =
   '归档后不能编辑、测试、启用或恢复。归档不会改写 Agent、Workflow、Knowledge 等已有 modelInstanceId；若仍有业务引用，后续运行时调用会失败。请先在详情中检查使用位置和项目授权。确定归档吗？'
 
-export const featureLabels: Record<string, string> = {
-  chat: '文本对话', vision: '图片理解', tools: '工具调用', stream: '流式输出', schema: '结构化输出',
-  reasoning: '深度思考', embedding: '向量化', reranker: '重排', ocr: '文字识别', tts: '语音合成', asr: '语音识别',
-}
-export function instanceFeatures(item: ModelInstance) {
-  const features = new Set(item.capabilities || [])
-  if (item.capabilityTests?.['vision-check'] === 'OK') features.add('vision')
-  return [...features].filter(key => featureLabels[key])
-}
+export { featureLabels, instanceFeatures } from '@/utils/modelCapabilities'
 export function unitLabel(unit: string) {
   return ({ PAGE: '页', TOKEN: 'Token', CHARACTER: '字符', DOCUMENT: '文档', REQUEST: '次' } as Record<string,string>)[unit] || unit
 }

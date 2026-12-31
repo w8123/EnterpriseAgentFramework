@@ -4,6 +4,6 @@ import java.util.Map;
 
 public record CapabilityHttpToolInvocation(String method,
                                            String url,
-                                           Map<String, Object> body,
+                                           Object payload,
                                            Map<String, Object> metadata) {
 }

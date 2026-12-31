@@ -3,7 +3,7 @@ package com.enterprise.ai.common.capability;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Versioned Capability result that remains JSON-compatible with legacy Map consumers. */
+/** The versioned result returned by the Capability service. */
 public record CapabilityInvocationResponse(
         int contractVersion,
         String invocationId,
@@ -43,27 +43,6 @@ public record CapabilityInvocationResponse(
         safeMetadata = sanitizeMetadata(safeMetadata);
     }
 
-    public Map<String, Object> toLegacyMap() {
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("contractVersion", contractVersion);
-        result.put("invocationId", invocationId);
-        result.put("qualifiedName", qualifiedName);
-        if (toolName != null) result.put("toolName", toolName);
-        if (toolTitle != null) result.put("toolTitle", toolTitle);
-        result.put("status", status.name());
-        result.put("success", success);
-        result.put("data", data);
-        if (code != null) result.put("code", code);
-        if (message != null) result.put("message", message);
-        result.put("failureCategory", failureCategory.name());
-        result.put("retryable", retryable);
-        if (latencyMs != null) result.put("latencyMs", latencyMs);
-        if (attempt != null) result.put("attempt", attempt);
-        if (businessCode != null) result.put("businessCode", businessCode);
-        result.put("metadata", safeMetadata);
-        return result;
-    }
-
     /** Only the accepted signed SDK read-refusal envelope qualifies as public business text. */
     public String publicReadRefusal() {
         return !success && !retryable && data == null && BUSINESS_REFUSED.equals(code)
@@ -73,24 +52,24 @@ public record CapabilityInvocationResponse(
                 && message != null && !message.isBlank() && message.length() <= 240 ? message : null;
     }
 
-    /**
-     * Compatibility adapter for in-process Runtime test doubles and staged callers that still
-     * implement the former Map boundary. Production Runtime-to-Capability traffic uses the
-     * versioned response directly.
-     */
-    public static CapabilityInvocationResponse fromLegacy(CapabilityInvocationRequest request,
-                                                          Map<String, Object> legacy) {
-        Map<String, Object> value = legacy == null ? Map.of() : legacy;
-        boolean success = !Boolean.FALSE.equals(value.get("success"));
+    /** Normalize the two local invokers' result fields before returning the signed call's response. */
+    public static CapabilityInvocationResponse fromInvokerResult(CapabilityInvocationRequest request,
+                                                                  Map<String, Object> value) {
+        if (value == null || !(value.get("success") instanceof Boolean success)) {
+            throw new IllegalArgumentException("Capability invoker must report success");
+        }
         String code = text(value.get("code"));
-        String message = firstText(value.get("message"), value.get("answer"));
-        Object data = firstPresent(value.get("data"), value.get("result"), value.get("body"));
-        String explicitStatus = text(value.get("status"));
+        String message = text(value.get("message"));
+        Object data = value.get("data");
         CapabilityInvocationStatus status = enumValue(
-                CapabilityInvocationStatus.class, explicitStatus, null);
+                CapabilityInvocationStatus.class, text(value.get("status")), null);
         CapabilityInvocationFailureCategory category = enumValue(
                 CapabilityInvocationFailureCategory.class,
                 text(value.get("failureCategory")), null);
+        if (value.containsKey("status") && (status == null
+                || success != (status == CapabilityInvocationStatus.SUCCEEDED))) {
+            throw new IllegalArgumentException("Capability invoker reported inconsistent status");
+        }
         if (status == null) {
             if (success) {
                 status = CapabilityInvocationStatus.SUCCEEDED;
@@ -101,6 +80,10 @@ public record CapabilityInvocationResponse(
             } else {
                 status = CapabilityInvocationStatus.TECHNICAL_FAILED;
             }
+        }
+        if (value.containsKey("failureCategory") && (category == null
+                || success != (category == CapabilityInvocationFailureCategory.NONE))) {
+            throw new IllegalArgumentException("Capability invoker reported inconsistent failure category");
         }
         if (category == null) {
             category = switch (status) {
@@ -203,21 +186,6 @@ public record CapabilityInvocationResponse(
             if (key != null) result.put(String.valueOf(key), item);
         });
         return result;
-    }
-
-    private static Object firstPresent(Object... values) {
-        if (values == null) return null;
-        for (Object value : values) if (value != null) return value;
-        return null;
-    }
-
-    private static String firstText(Object... values) {
-        if (values == null) return null;
-        for (Object value : values) {
-            String text = text(value);
-            if (text != null) return text;
-        }
-        return null;
     }
 
     private static String text(Object value) {

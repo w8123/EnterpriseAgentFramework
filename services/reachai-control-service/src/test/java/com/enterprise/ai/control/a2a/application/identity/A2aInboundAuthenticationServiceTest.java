@@ -42,7 +42,6 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -75,7 +74,7 @@ class A2aInboundAuthenticationServiceTest {
     void derivesStablePrincipalFromVersionedApiKeyAndNeverCreatesDelegatedUser() {
         String raw = "ra2a_partner-key.1.abcdefghijklmnopqrstuvwxyz0123456789";
         A2aTrustProfile trust = trust(false);
-        A2aCredential credential = credential(raw);
+        A2aCredential credential = credential(A2aApiKeyHash.encode(encoder, raw));
         A2aPrincipal principal = principal(credential.id());
         when(trusts.findActiveById(10L)).thenReturn(Optional.of(trust));
         when(credentials.findUsableByKeyAndVersion(eq("partner-key"), eq(1), any()))
@@ -87,7 +86,7 @@ class A2aInboundAuthenticationServiceTest {
         assertEquals(7L, call.principal().principalId());
         assertEquals("partner-principal", call.principal().principalKey());
         assertEquals(A2aAuthenticationMethod.API_KEY, call.principal().authenticationMethod());
-        assertNull(call.principal().delegatedUser());
+        assertEquals(principal.scopes(), call.principal().scopes());
         verify(credentials).markUsed(eq(20L), any(LocalDateTime.class));
         verify(principals).markAuthenticated(eq(7L), any(LocalDateTime.class));
     }
@@ -116,8 +115,7 @@ class A2aInboundAuthenticationServiceTest {
             A2aCredential value = invocation.getArgument(0);
             A2aCredential saved = new A2aCredential(20L, value.credentialKey(), value.name(), value.direction(),
                     value.credentialType(), value.materialMode(), value.materialHash(),
-                    value.materialCiphertext(), value.encryptionKeyId(), value.encryptionNonce(),
-                    value.externalRef(), value.fingerprint(), value.versionNo(), value.status(),
+                    value.materialCiphertext(), value.encryptionKeyId(), value.encryptionNonce(), value.fingerprint(), value.versionNo(), value.status(),
                     value.notBefore(), value.expiresAt(), value.lastUsedAt(), value.rotatedFromId(),
                     value.createdBy(), value.createdAt(), value.updatedAt());
             persisted.set(saved);
@@ -146,11 +144,13 @@ class A2aInboundAuthenticationServiceTest {
     }
 
     @Test
-    void oversizedCandidateForExistingLegacyCredentialReturnsGenericFailure() {
+    void unversionedCredentialRejectsBothExactAndOversizedKeys() {
         String raw = "ra2a_partner-key.1.abcdefghijklmnopqrstuvwxyz0123456789";
         when(trusts.findActiveById(10L)).thenReturn(Optional.of(trust(false)));
         when(credentials.findUsableByKeyAndVersion(eq("partner-key"), eq(1), any()))
-                .thenReturn(Optional.of(credential(raw)));
+                .thenReturn(Optional.of(credential(encoder.encode(raw))));
+        assertEquals("A2A_AUTHENTICATION_FAILED", assertThrows(A2aDomainException.class,
+                () -> service.authenticate("agent.example.com", raw)).code());
         A2aDomainException error = assertThrows(A2aDomainException.class,
                 () -> service.authenticate("agent.example.com", raw + "s".repeat(100)));
         assertEquals("A2A_AUTHENTICATION_FAILED", error.code());
@@ -161,7 +161,7 @@ class A2aInboundAuthenticationServiceTest {
         A2aTrustProfile trust = trust(true);
         A2aPrincipal principal = new A2aPrincipal(
                 8L, "anonymous-dev", A2aPrincipalType.REMOTE_AGENT, "Anonymous developer",
-                "tenant-a", "anonymous:tenant-a", 10L, null, Set.of("a2a:message:send"),
+                "tenant-a", "anonymous:anonymous-dev", 10L, null, Set.of("a2a:message:send"),
                 Map.of(), A2aPrincipalStatus.ACTIVE, null, 0, "test", "test", null, null);
         when(trusts.findActiveById(10L)).thenReturn(Optional.of(trust));
         when(principals.findActiveAnonymous(10L)).thenReturn(Optional.of(principal));
@@ -169,7 +169,7 @@ class A2aInboundAuthenticationServiceTest {
         A2aInboundCallContext call = service.authenticate("agent.example.com", null);
 
         assertEquals(A2aAuthenticationMethod.ANONYMOUS, call.principal().authenticationMethod());
-        assertNull(call.principal().delegatedUser());
+        assertEquals(principal.scopes(), call.principal().scopes());
     }
 
     private PublishedCard publication() {
@@ -193,11 +193,11 @@ class A2aInboundAuthenticationServiceTest {
                 A2aTrustProfileStatus.ACTIVE, 0, "test", "test", null, null);
     }
 
-    private A2aCredential credential(String raw) {
+    private A2aCredential credential(String materialHash) {
         return new A2aCredential(
                 20L, "partner-key", "Partner key", A2aDirection.INBOUND,
-                A2aCredentialType.API_KEY, "HASHED", encoder.encode(raw),
-                null, null, null, null, "a".repeat(64),
+                A2aCredentialType.API_KEY, "HASHED", materialHash,
+                null, null, null, "a".repeat(64),
                 1, A2aCredentialStatus.ACTIVE, null, LocalDateTime.of(2026, 12, 1, 0, 0),
                 null, null, "test", null, null);
     }
@@ -205,7 +205,7 @@ class A2aInboundAuthenticationServiceTest {
     private A2aPrincipal principal(long credentialId) {
         return new A2aPrincipal(
                 7L, "partner-principal", A2aPrincipalType.REMOTE_AGENT, "Partner Agent",
-                "tenant-a", "sha256:" + "a".repeat(64), 10L, credentialId,
+                "tenant-a", "api-key:" + "a".repeat(64), 10L, credentialId,
                 Set.of("a2a:message:send"), Map.of(), A2aPrincipalStatus.ACTIVE,
                 null, 0, "test", "test", null, null);
     }

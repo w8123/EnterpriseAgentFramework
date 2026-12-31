@@ -115,7 +115,7 @@ export function formatTokens(value: number | null | undefined): string {
 /** 费用：人民币保留 2 位（不足 1 分显示 < ¥0.01）；没有价格显示「未填价格」。 */
 export function formatCost(value: number | null | undefined, currency: string): string {
   if (value == null) return '未填价格'
-  const symbol = currency === 'USD' ? '$' : currency === 'MIXED' ? '' : '¥'
+  const symbol = currency === 'USD' ? '$' : currency === 'CNY' ? '¥' : `${currency} `
   if (value > 0 && value < 0.01) return `< ${symbol}0.01`
   return `${symbol}${value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }

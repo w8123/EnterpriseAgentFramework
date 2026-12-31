@@ -28,7 +28,7 @@ import java.util.Set;
 /**
  * Coordinates Platform MCP operations for Page Copilot provisioning, Activity Insight generation,
  * Business User profile updates, SDK Workflow hot-tuning parameter overrides, Workflow external API
- * key revocation, Agent learned-flow draft generation, Flow Evolution overview, and EvalOps v2
+ * key revocation, Flow Evolution reads, and EvalOps v2
  * evaluator suite creation.
  */
 @Service
@@ -144,9 +144,10 @@ public class McpPlatformExtendedWorkflowOpsService {
         ResponseEntity<?> inspectRes = port.call(
                 actor.session(), Operation.PAGE_COPILOT_INSPECT, String.valueOf(projectId), null, command);
         JsonNode projectNode = unwrapObjectData(inspectRes);
-        long actualProjectId = projectNode.path("projectId").asLong(projectNode.path("id").asLong(0));
+        JsonNode actualProjectId = projectNode.path("projectId");
         String projectCode = textOrNull(projectNode.get("projectCode"));
-        if (actualProjectId != projectId || !StringUtils.hasText(projectCode)) {
+        if (!actualProjectId.isIntegralNumber() || !actualProjectId.canConvertToLong()
+                || actualProjectId.longValue() != projectId || !StringUtils.hasText(projectCode)) {
             throw changed(PAGE_COPILOT_STATE_CHANGED);
         }
 
@@ -260,12 +261,12 @@ public class McpPlatformExtendedWorkflowOpsService {
                 actor.session(), Operation.ACTIVITY_INSIGHTS_INSPECT, projectCode, null, command);
         JsonNode stateNode = unwrapObjectData(inspectRes);
         String canonicalProject = textOrNull(stateNode.get("projectCode"));
-        String effectiveProject = StringUtils.hasText(canonicalProject) ? canonicalProject : projectCode;
+        if (!projectCode.equals(canonicalProject)) throw changed(ACTIVITY_INSIGHT_STATE_CHANGED);
 
         Map<String, Object> state = json.convertValue(stateNode, MAP);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("contractVersion", 1);
-        result.put("projectCode", effectiveProject);
+        result.put("projectCode", canonicalProject);
         result.put("state", state);
         result.put("command", command);
         return canonicalMap(result, ACTIVITY_INSIGHT_STATE_CHANGED);
@@ -499,19 +500,16 @@ public class McpPlatformExtendedWorkflowOpsService {
         ResponseEntity<?> inspectRes = port.call(
                 actor.session(), Operation.WORKFLOW_SDK_PARAM_INSPECT, workflowId, null, Map.of());
         JsonNode wfNode = unwrapObjectData(inspectRes);
-        String actualId = textOrNull(wfNode.get("id"));
-        if (actualId == null) {
-            actualId = textOrNull(wfNode.get("workflowId"));
-        }
-        if (!workflowId.equals(actualId)) {
+        if (!workflowId.equals(wfNode.path("workflowId").textValue())
+                || !workflowId.equals(wfNode.path("id").textValue())) {
             throw changed(WORKFLOW_SDK_PARAM_STATE_CHANGED);
         }
         String authority = textOrNull(wfNode.get("definitionAuthority"));
         if (!"SDK".equalsIgnoreCase(authority)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅代码定义（SDK）的 Workflow 支持安全参数热调");
         }
-        String currentRevision = textOrNull(wfNode.get("revision"));
-        if (currentRevision != null && !baseRevision.equals(currentRevision)) {
+        String currentRevision = wfNode.path("revision").textValue();
+        if (!baseRevision.equals(currentRevision)) {
             throw changed(WORKFLOW_SDK_PARAM_STATE_CHANGED);
         }
 
@@ -524,7 +522,7 @@ public class McpPlatformExtendedWorkflowOpsService {
         before.put("projectCode", textOrNull(wfNode.get("projectCode")));
         before.put("status", textOrNull(wfNode.get("status")));
         before.put("definitionAuthority", authority);
-        before.put("revision", currentRevision != null ? currentRevision : baseRevision);
+        before.put("revision", currentRevision);
         before.put("graphDigest", graphDigest);
         before.put("sdkParamOverrides", beforeOverrides);
 
@@ -564,24 +562,20 @@ public class McpPlatformExtendedWorkflowOpsService {
     }
 
     private Map<String, Object> extractCurrentSdkOverrides(JsonNode wfNode) {
-        JsonNode extraNode = wfNode.get("extra");
-        if (extraNode != null && extraNode.isObject() && extraNode.hasNonNull("sdkParamOverrides")
-                && extraNode.get("sdkParamOverrides").isObject()) {
-            return json.convertValue(extraNode.get("sdkParamOverrides"), MAP);
+        JsonNode raw = wfNode.get("extraJson");
+        if (raw == null || raw.isNull()) return Map.of();
+        if (!raw.isTextual()) throw changed(WORKFLOW_SDK_PARAM_STATE_CHANGED);
+        try {
+            JsonNode parsed = json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION).readTree(raw.textValue());
+            if (parsed == null || !parsed.isObject()) throw changed(WORKFLOW_SDK_PARAM_STATE_CHANGED);
+            JsonNode overrides = parsed.get("sdkParamOverrides");
+            if (overrides == null) return Map.of();
+            if (!overrides.isObject()) throw changed(WORKFLOW_SDK_PARAM_STATE_CHANGED);
+            return json.convertValue(overrides, MAP);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
+            throw changed(WORKFLOW_SDK_PARAM_STATE_CHANGED);
         }
-        String extraJson = textOrNull(wfNode.get("extraJson"));
-        if (StringUtils.hasText(extraJson)) {
-            try {
-                JsonNode parsed = json.readTree(extraJson);
-                if (parsed != null && parsed.isObject() && parsed.hasNonNull("sdkParamOverrides")
-                        && parsed.get("sdkParamOverrides").isObject()) {
-                    return json.convertValue(parsed.get("sdkParamOverrides"), MAP);
-                }
-            } catch (Exception ignored) {
-                // Malformed historical extraJson falls back to empty overrides map.
-            }
-        }
-        return Map.of();
     }
 
     private static String workflowSdkParamSubject(String workflowId) {
@@ -708,47 +702,17 @@ public class McpPlatformExtendedWorkflowOpsService {
         return "WORKFLOW_API_KEY:" + workflowId + ":" + keyId;
     }
 
-    // ------------------------------------------------------------------ 6. Agent Learned Flow Draft Create
+    // ------------------------------------------------------------------ 6. Flow Evolution reads
 
-    public ResponseEntity<?> createAgentLearnedFlowDraft(ConnectionIdentity actor,
-                                                         String rawAgentId,
-                                                         String rawSourceRef) {
-        String agentId = requireSafeId(rawAgentId, "agentId");
-        if (!StringUtils.hasText(rawSourceRef) || rawSourceRef.trim().length() > 256) {
-            throw new IllegalArgumentException("sourceRef is required");
-        }
-        String sourceRef = rawSourceRef.trim();
-        ResponseEntity<?> response;
-        try {
-            response = port.call(actor.session(), Operation.AGENT_LEARNED_FLOW_DRAFT_CREATE,
-                    agentId, null, Map.of("sourceRef", sourceRef));
-        } catch (ResponseStatusException definite) {
-            if (definite.getStatusCode().is4xxClientError()) {
-                throw definite;
-            }
-            response = null;
-        } catch (IllegalArgumentException definite) {
-            throw definite;
-        } catch (FeignException remote) {
-            if (remote.status() >= 400 && remote.status() < 500) {
-                throw remote;
-            }
-            response = null;
-        } catch (RuntimeException uncertain) {
-            response = null;
-        }
-        if (response == null || response.getStatusCode().is5xxServerError()) {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("status", "UNKNOWN");
-            body.put("agentId", agentId);
-            body.put("sourceRef", sourceRef);
-            body.put("message", "直达流程草稿生成结果未确认，请先用 reachai_workflows_list 或 reachai_agent_learned_flows 查看是否已生成草稿，不要直接重复提交。");
-            return ResponseEntity.accepted().body(body);
-        }
-        return response;
+    public ResponseEntity<?> flowEvolutionExperienceList(ConnectionIdentity actor, String projectCode) {
+        return port.call(actor.session(), Operation.FLOW_EVOLUTION_EXPERIENCE_LIST, projectCode, null, Map.of());
     }
 
-    // ------------------------------------------------------------------ 7. Flow Evolution Overview
+    public ResponseEntity<?> flowEvolutionSop(ConnectionIdentity actor, String projectCode, boolean effects,
+                                               Map<String, Object> selection) {
+        return port.call(actor.session(), effects ? Operation.FLOW_EVOLUTION_SOP_EFFECTS : Operation.FLOW_EVOLUTION_SOP_PREVIEW,
+                projectCode, null, selection);
+    }
 
     public ResponseEntity<?> flowEvolutionOverview(ConnectionIdentity actor,
                                                    String rawProjectCode,
@@ -772,7 +736,7 @@ public class McpPlatformExtendedWorkflowOpsService {
         return port.call(actor.session(), Operation.FLOW_EVOLUTION_OVERVIEW, projectCode, null, query);
     }
 
-    // ------------------------------------------------------------------ 8. EvalOps v2 Evaluator Suite Create
+    // ------------------------------------------------------------------ 7. EvalOps v2 Evaluator Suite Create
 
     public ResponseEntity<?> createEvalEvaluatorSuite(ConnectionIdentity actor,
                                                       String rawName,

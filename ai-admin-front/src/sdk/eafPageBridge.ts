@@ -3,20 +3,12 @@
  * business-terminal values mean that the browser handled the request, but
  * the requested business effect cannot continue in the current state.  They
  * must not be collapsed into a transport or SDK failure.
- *
- * `CANCELLED` remains accepted for pre-v2 callers. New integrations should
- * return `USER_CANCELLED` when the end user rejects a confirmation.
  */
-export type PageActionStatus =
-  | 'SUCCESS'
-  | 'NO_DATA'
-  | 'PRECONDITION_FAILED'
-  | 'USER_CANCELLED'
-  | 'FAILED'
-  | 'CANCELLED'
-  | 'ACTION_NOT_FOUND'
-  | 'FORBIDDEN'
-  | 'TIMEOUT'
+const PAGE_ACTION_STATUSES = [
+  'SUCCESS', 'NO_DATA', 'PRECONDITION_FAILED', 'USER_CANCELLED',
+  'FAILED', 'ACTION_NOT_FOUND', 'FORBIDDEN', 'TIMEOUT',
+] as const
+export type PageActionStatus = typeof PAGE_ACTION_STATUSES[number]
 
 export interface PageActionRequest {
   protocolVersion?: string
@@ -53,7 +45,9 @@ export interface PageActionResult {
 
 /**
  * Optional structured value a registered action can return. Returning a plain
- * value remains equivalent to `{ status: 'SUCCESS', data: value }`.
+ * value remains equivalent to `{ status: 'SUCCESS', data: value }`. Wrap
+ * business records explicitly when they use a reserved status or have the
+ * same fields as an action receipt.
  */
 export interface PageActionBusinessResult<T = unknown> {
   status: PageActionStatus
@@ -149,6 +143,8 @@ export interface EafPageBridgeOptions {
   confirmAction?: PageActionConfirm
   /** Handles platform-approved cross-route navigation for this SPA page. */
   onNavigate?: EafPageNavigationHandler
+  /** Local page names for confirmations. The host must still authorize each navigation. */
+  navigationTargets?: Readonly<Record<string, { name: string; route: string }>>
   /** Requests a persisted checkpoint before a whole-document navigation. */
   documentNavigation?: boolean
   actionTimeoutMs?: number
@@ -229,7 +225,13 @@ export function createEafPageBridge(options: EafPageBridgeOptions = {}): EafPage
       const targetPageInstanceId = event.target?.pageInstanceId
       if (targetPageInstanceId && targetPageInstanceId !== pageInstanceId) return null
       if (event.actionKey === EAF_PAGE_NAVIGATE_ACTION) {
-        const userConfirmed = await confirmIfNeeded(event, options.confirmAction, executionOptions?.signal)
+        const key = text(event.metadata?.pageKey)
+        const route = text(event.metadata?.route)
+        const target = key && Object.prototype.hasOwnProperty.call(options.navigationTargets ?? {}, key)
+          ? options.navigationTargets?.[key] : undefined
+        const name = route && target?.route === route ? text(target.name) : undefined
+        const userConfirmed = await confirmIfNeeded(event, options.confirmAction, executionOptions?.signal,
+          { title: name ? '前往' + name : '确认页面跳转' })
         if (executionOptions?.isActive?.() === false) return null
         if (!userConfirmed.accepted) {
           const result = resultOf(
@@ -245,6 +247,11 @@ export function createEafPageBridge(options: EafPageBridgeOptions = {}): EafPage
         if (executionOptions?.isActive?.() === false) return null
         if (!allowed) {
           const result = expiredBeforeExecution(event)
+          emit(result)
+          return result
+        }
+        if (executionOptions?.isCurrentPage?.() === false) {
+          const result = resultOf(event, 'ACTION_NOT_FOUND', undefined, undefined, 'Navigation no longer belongs to the active page')
           emit(result)
           return result
         }
@@ -322,6 +329,7 @@ export function createEafPageBridge(options: EafPageBridgeOptions = {}): EafPage
           undefined,
           message,
         )
+        if (userConfirmed.confirmed) result.userConfirmed = true
         emit(result)
         return result
       }
@@ -532,19 +540,22 @@ function showReachAiPageActionConfirmation(request: PageActionRequest, signal?: 
       fontWeight: '700',
     })
 
+    const navigation = request.actionKey === EAF_PAGE_NAVIGATE_ACTION
     const title = document.createElement('h2')
     title.id = `reachai-confirm-title-${request.requestId}`
-    title.textContent = request.title && request.title !== request.actionKey
-      ? request.title : definition?.title || request.actionKey
+    title.textContent = text(definition?.title) || text(request.title) || request.actionKey
     Object.assign(title.style, {
       margin: '0 0 10px',
       fontSize: '20px',
       lineHeight: '1.4',
+      overflowWrap: 'anywhere',
     })
 
     const message = document.createElement('p')
     message.id = `reachai-confirm-message-${request.requestId}`
-    message.textContent = '请核对操作和参数，确认后将在页面执行。保存或提交可能修改业务数据。'
+    message.textContent = navigation
+      ? '请核对目标页面和路径。本次确认仅用于页面跳转。'
+      : '请核对操作和参数，确认后将在页面执行。保存或提交可能修改业务数据。'
     Object.assign(message.style, {
       margin: '0 0 12px',
       color: '#52605f',
@@ -553,7 +564,7 @@ function showReachAiPageActionConfirmation(request: PageActionRequest, signal?: 
     })
 
     const actionLabel = document.createElement('p')
-    actionLabel.textContent = request.actionKey === EAF_PAGE_NAVIGATE_ACTION
+    actionLabel.textContent = navigation
       ? `动作：${request.actionKey}\n目标页面：${text(request.metadata?.pageKey) || '-'}\n目标路径：${text(request.metadata?.route) || '-'}`
       : `动作：${request.actionKey}`
     Object.assign(actionLabel.style, {
@@ -570,12 +581,19 @@ function showReachAiPageActionConfirmation(request: PageActionRequest, signal?: 
     for (const [key, value] of Object.entries(request.args ?? {})) {
       const field = fields?.[key]
       const labels = field?.['x-enumLabels']
-      if (!Array.isArray(labels) || !Array.isArray(field?.enum) || labels.length !== field.enum.length) continue
-      const label = labels[field.enum.indexOf(value)]
-      if (typeof label === 'string' && label.trim()) choices.push((typeof field.title === 'string' ? field.title : key) + '为' + label)
+      if (Array.isArray(labels) && Array.isArray(field?.enum) && labels.length === field.enum.length) {
+        const label = labels[field.enum.indexOf(value)]
+        if (typeof label === 'string' && label.trim()) choices.push((text(field.title) || key) + '为' + label)
+        continue
+      }
+      const name = text(field?.title) || text(field?.description)
+      if (name && /^[\p{L}\p{N} _-]{1,40}$/u.test(name) && typeof value === 'string'
+          && value.length <= 80 && !/[\r\n“”]/.test(value)) {
+        choices.push(name + '为“' + value + '”')
+      }
     }
-    argsLabel.textContent = choices.length ? choices.join('，') : '操作内容'
-    Object.assign(argsLabel.style, { margin: '0 0 6px', fontSize: '13px', fontWeight: '700' })
+    argsLabel.textContent = choices.length ? choices.join('，') : navigation ? '跳转参数' : '操作内容'
+    Object.assign(argsLabel.style, { margin: '0 0 6px', fontSize: '13px', fontWeight: '700', overflowWrap: 'anywhere' })
     const args = document.createElement('pre')
     args.setAttribute('aria-label', '操作内容')
     args.tabIndex = 0
@@ -690,6 +708,10 @@ function resultOf(
   }
 }
 
+const RECEIPT_FIELDS = [
+  'data', 'message', 'error', 'metadata', 'requestId', 'actionKey', 'protocolVersion', 'userConfirmed',
+]
+
 function resultFromHandler(
   request: PageActionRequest,
   value: unknown,
@@ -698,40 +720,25 @@ function resultFromHandler(
     return resultOf(request, 'SUCCESS', value)
   }
   const record = value as Record<string, unknown>
-  const status = normalizeHandlerStatus(record.status)
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(record, key)
+  const normalized = has('status') && typeof record.status === 'string' ? record.status.trim().toUpperCase() : ''
+  const status = PAGE_ACTION_STATUSES.find(candidate => candidate === normalized)
   if (!status) {
+    // An order can have its own status. Only reserve the standalone field,
+    // explicit protocol type and structured receipt fields for the bridge.
+    if (record.type === 'page.action.result'
+        || (has('status') && (Object.keys(record).length === 1 || RECEIPT_FIELDS.some(has)))) {
+      return resultOf(request, 'FAILED', undefined, undefined, 'Invalid page action status')
+    }
     return resultOf(request, 'SUCCESS', value)
   }
-  const data = Object.prototype.hasOwnProperty.call(record, 'data')
-    ? record.data
-    : value
   return resultOf(
     request,
     status,
-    data,
+    has('data') ? record.data : value,
     text(record.message),
     errorText(record.error),
   )
-}
-
-function normalizeHandlerStatus(value: unknown): PageActionStatus | undefined {
-  if (typeof value !== 'string') return undefined
-  const status = value.trim().toUpperCase()
-  if (status === 'WARN') return 'PRECONDITION_FAILED'
-  if (status === 'ERROR') return 'FAILED'
-  return isPageActionStatus(status) ? status : undefined
-}
-
-function isPageActionStatus(value: string): value is PageActionStatus {
-  return value === 'SUCCESS'
-    || value === 'NO_DATA'
-    || value === 'PRECONDITION_FAILED'
-    || value === 'USER_CANCELLED'
-    || value === 'FAILED'
-    || value === 'CANCELLED'
-    || value === 'ACTION_NOT_FOUND'
-    || value === 'FORBIDDEN'
-    || value === 'TIMEOUT'
 }
 
 function text(value: unknown): string | undefined {
@@ -755,11 +762,6 @@ async function withTimeout<T>(value: T | Promise<T>, timeoutMs: number): Promise
         timer = setTimeout(() => reject(new Error('Page action timed out')), timeoutMs)
       }),
     ])
-  } catch (error) {
-    if (error instanceof Error && error.message === 'Page action timed out') {
-      throw error
-    }
-    throw error
   } finally {
     if (timer) clearTimeout(timer)
   }

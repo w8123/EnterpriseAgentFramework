@@ -39,7 +39,7 @@ public class PageWorkbenchAgentModelReadinessApplicationService {
         try {
             Map<String, Object> model = modelData(
                     modelCatalogClient.getInternal(targetId));
-            if (model.isEmpty()) {
+            if (model.isEmpty() || !targetId.equals(text(model.get("id")))) {
                 return item(
                         "FAIL",
                         "Agent 绑定的模型实例不存在。请在模型中心修正 Agent 模型配置后重新发布。",
@@ -115,18 +115,11 @@ public class PageWorkbenchAgentModelReadinessApplicationService {
                 evidence);
     }
 
-    @SuppressWarnings("unchecked")
     private static Map<String, Object> modelData(
             ResponseEntity<Map<String, Object>> response) {
-        Map<String, Object> body = response == null ? null : response.getBody();
-        if (body == null || body.isEmpty()) {
-            return Map.of();
-        }
-        Object data = body.get("data");
-        if (data instanceof Map<?, ?> values) {
-            return (Map<String, Object>) values;
-        }
-        return body.containsKey("id") ? body : Map.of();
+        if (response == null || !response.getStatusCode().is2xxSuccessful()) return Map.of();
+        Map<String, Object> body = response.getBody();
+        return body != null && body.get("id") != null ? body : Map.of();
     }
 
     private ReadinessItem item(

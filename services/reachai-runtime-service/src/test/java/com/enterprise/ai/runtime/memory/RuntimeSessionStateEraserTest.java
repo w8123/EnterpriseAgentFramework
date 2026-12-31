@@ -17,6 +17,7 @@ class RuntimeSessionStateEraserTest {
     void springCanSelectTheRuntimeInjectionConstructor() {
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.registerBean(AgentStateStore.class, InMemoryAgentStateStore::new);
+            context.registerBean(RuntimeToolResultArtifactService.class, () -> mock(RuntimeToolResultArtifactService.class));
             context.register(RuntimeSessionStateEraser.class);
             context.refresh();
 
@@ -38,12 +39,12 @@ class RuntimeSessionStateEraserTest {
 
         eraser.clearTransient(session);
         assertFalse(stateStore.exists("user-key", "session-key"));
-        verify(artifacts).scrubSession("user-key", "session-key", "agent-a");
+        verify(artifacts).scrubSession("user-key", "session-key");
 
         stateStore.save("user-key", "session-key", RuntimeSessionMemoryService.STATE_NAME,
                 AgentState.builder().userId("user-key").sessionId("session-key").build());
         eraser.purgeAll(session);
         assertFalse(stateStore.exists("user-key", "session-key"));
-        verify(artifacts).purgeSession("user-key", "session-key", "agent-a");
+        verify(artifacts).purgeSession("user-key", "session-key");
     }
 }

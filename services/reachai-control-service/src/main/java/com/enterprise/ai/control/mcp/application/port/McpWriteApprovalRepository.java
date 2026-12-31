@@ -37,7 +37,14 @@ public interface McpWriteApprovalRepository {
 
     SearchPage search(SearchQuery query, LocalDateTime now);
 
-    long countPending(LocalDateTime now, List<String> projects);
+    long countPending(LocalDateTime now, List<String> projects, List<Long> excludedOwners);
+
+    /** No tool arguments, result, decision comments or connection credentials enter personal summaries. */
+    record WorkRow(long id, String projectCode, String tenantId, long businessUserId, String externalUserId,
+                   String tool, String toolDescription, String state, String decidedBy,
+                   LocalDateTime updatedAt, LocalDateTime expiresAt) {}
+
+    List<WorkRow> workRows(List<String> projects, String actor, List<Long> businessUsers, LocalDateTime now);
 
     /**
      * @param state PENDING / EXECUTING / SUCCEEDED / FAILED / REJECTED / EXPIRED as people see it

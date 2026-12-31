@@ -5,32 +5,68 @@
         <template #actions>
           <el-button link :icon="Setting" @click="advancedSettingsVisible = true">高级设置</el-button>
         </template>
-        <el-form-item label="默认模型">
+        <AgentModelSelection />
+        <el-form-item label="智能体主引擎" class="main-engine">
           <el-select
-            v-model="supervisor.modelInstanceId"
-            clearable
-            filterable
-            class="supervisor-inline-control"
-            placeholder="发布前必选"
-            :loading="llmModelInstancesLoading"
-            @visible-change="handleModelSelectVisible"
+            :model-value="engineUnavailable ? undefined : supervisor.engineProfile"
+            :empty-values="[undefined, null]"
+            :disabled="!canWriteAgent || (!engineProfiles.length && !supervisor.engineProfile)"
+            aria-label="智能体主引擎"
+            placeholder="已选引擎不可用"
+            @update:model-value="chooseEngine"
           >
-            <el-option
-              v-for="item in llmModelInstances"
-              :key="item.id"
-              :label="`${item.name} (${item.modelName})`"
-              :value="item.id"
-            />
-            <template #empty>
-              <ModelSelectEmptyState
-                model-type="LLM"
-                :option-count="llmModelInstances.length"
-                :loading="llmModelInstancesLoading"
-                :load-error="llmModelInstancesLoadError"
-                @retry="loadModelInstances"
-              />
-            </template>
+            <el-option value="" label="AgentScope（默认）" />
+            <el-option v-for="item in engineProfiles" :key="item.id" :label="profileLabel(item)" :value="item.id" />
           </el-select>
+          <div class="planner-note" aria-live="polite">
+            <div v-if="engineUnavailable" role="alert" class="planner-warning">
+              已保留原引擎，当前范围不可用。{{ canWriteAgent ? '请重新选择或切回 AgentScope。' : '请联系管理员调整。' }}
+            </div>
+            <div v-else-if="activeEngine">
+              主引擎统一规划任务和交互式查询。平台节点仍可使用默认模型。
+              <div class="planner-budget" v-if="engineBudget.length">
+                <span v-for="limit in engineBudget" :key="limit">{{ limit }}</span>
+              </div>
+            </div>
+            <div v-else-if="isNew">保存草稿后可查看已授权的其他引擎。</div>
+            <div v-else-if="!engineProfiles.length">如需其他引擎，请联系管理员为当前智能体授权。</div>
+            <template v-else>
+              <div v-if="supervisor.modelSelection.mode !== 'FIXED'">切换主引擎会将员工选模范围改为固定，仅保留默认模型。</div>
+              <div v-if="supervisor.interactivePlanner">切换主引擎会清除单独指定的交互式查询引擎。</div>
+            </template>
+          </div>
+        </el-form-item>
+        <el-form-item
+          v-if="!supervisor.engineProfile && (plannerProfiles.length || supervisor.interactivePlanner)"
+          label="交互式查询引擎"
+          class="planner"
+        >
+          <el-select
+            :model-value="plannerUnavailable ? undefined : supervisor.interactivePlanner"
+            :empty-values="[undefined, null]"
+            :disabled="!canWriteAgent"
+            aria-label="交互式查询引擎"
+            placeholder="已选方案不可用"
+            @update:model-value="choosePlanner"
+          >
+            <el-option value="" label="跟随服务端默认" />
+            <el-option v-for="item in plannerProfiles" :key="item.id" :label="profileLabel(item)" :value="item.id" />
+          </el-select>
+          <div class="planner-note" aria-live="polite">
+            <div>仅用于 A2UI 只读查询规划。<template v-if="defaultPlanner">服务端默认使用{{ profileLabel(defaultPlanner) }}。</template></div>
+            <div v-if="plannerUnavailable" role="alert" class="planner-warning">
+              原方案当前不可用，已保留选择。{{ canWriteAgent ? '请重新选择或跟随服务端默认。' : '请联系管理员调整。' }}
+            </div>
+            <template v-else-if="activePlanner">
+              <div class="planner-budget">
+                <span>每个任务最多 {{ activePlanner.maxRequests }} 次请求</span>
+                <span>单次规划超时 {{ activePlanner.timeoutMs / 1000 }} 秒</span>
+                <span>输入预算 {{ activePlanner.maxInputTokens.toLocaleString('zh-CN') }} token</span>
+                <span>输出预算 {{ activePlanner.maxOutputTokens.toLocaleString('zh-CN') }} token</span>
+              </div>
+              补参后继续累计。用量达到预算后停止后续请求。
+            </template>
+          </div>
         </el-form-item>
         <div class="limits">
           <el-form-item label="权限与风险策略" class="wide">
@@ -73,6 +109,7 @@
       <div class="prompt">
         <textarea
           ref="inlinePromptTextareaRef"
+          :readonly="isPromptReadOnly"
           v-model="supervisor.systemPrompt"
           aria-label="工作要求"
           placeholder="说明助手的职责、处理规则和操作边界"
@@ -81,7 +118,7 @@
           @keyup="rememberInlineSelection"
           @select="rememberInlineSelection"
         />
-        <footer><span>Markdown · 支持 &#123;&#123;prompt:key@v2&#125;&#125; 引用</span><span>{{ supervisor.systemPrompt?.length || 0 }} 字</span></footer>
+        <footer><span v-if="independentAgent">Markdown · 独立提示词示例 &#123;&#123;prompt:policy#123@v2&#125;&#125;</span><span v-else>Markdown · 支持 &#123;&#123;prompt:key@v2&#125;&#125; 引用</span><span>{{ supervisor.systemPrompt?.length || 0 }} 字</span></footer>
       </div>
     </WorkbenchPanel>
   </AgentSplit>
@@ -95,7 +132,8 @@
     destroy-on-close
   >
     <div class="system-prompt-dialog-toolbar">
-      <span>支持同项目提示词引用（固定版本 <code>&#123;&#123;prompt:key@v2&#125;&#125;</code> 或跟随生产 <code>&#123;&#123;prompt:key@production&#125;&#125;</code>）</span>
+      <span v-if="independentAgent">独立提示词须带模板 ID。固定版本 <code>&#123;&#123;prompt:policy#123@v2&#125;&#125;</code> 或跟随生产 <code>&#123;&#123;prompt:policy#123@production&#125;&#125;</code></span>
+      <span v-else>支持同项目提示词引用（固定版本 <code>&#123;&#123;prompt:key@v2&#125;&#125;</code> 或跟随生产 <code>&#123;&#123;prompt:key@production&#125;&#125;</code>）</span>
       <AgentPromptLibrary
         :disabled="isPromptReadOnly"
         target-hint="工作要求草稿（当前光标位置）"
@@ -106,6 +144,7 @@
     </div>
     <el-input
       ref="dialogPromptInputRef"
+      :readonly="isPromptReadOnly"
       v-model="systemPromptDraft"
       type="textarea"
       :rows="18"
@@ -115,7 +154,7 @@
     />
     <template #footer>
       <LiquidGlassButton @click="systemPromptDialogVisible = false">取消</LiquidGlassButton>
-      <LiquidGlassButton type="primary" @click="applySystemPromptDraft">保存工作要求</LiquidGlassButton>
+      <LiquidGlassButton type="primary" :disabled="isPromptReadOnly" @click="applySystemPromptDraft">保存工作要求</LiquidGlassButton>
     </template>
   </AppDialog>
 </template>
@@ -123,13 +162,15 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { InputInstance } from 'element-plus'
+import type { AgentEngineProfile } from '@/api/workflow'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import AgentSplit from './AgentSplit.vue'
 import AgentPromptLibrary from './AgentPromptLibrary.vue'
 import { FullScreen, Setting } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
-import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
+import AgentModelSelection from './AgentModelSelection.vue'
+import { readModelSelection } from './agentModelSelection'
 import type { PromptReferenceSelection } from '@/components/prompt/PromptReferencePicker.vue'
 import { insertSnippetAtSelection } from '@/utils/promptReference'
 import { useAgentEditorContext } from './useAgentEditor'
@@ -140,23 +181,61 @@ const {
   systemPromptDraft,
   totalTimeoutSeconds,
   activeConfigSection,
-  llmModelInstances,
-  llmModelInstancesLoading,
-  llmModelInstancesLoadError,
+  independentAgent,
+  isNew,
+  engineProfiles,
+  plannerProfiles,
   supervisor,
   canWriteAgent,
   openSystemPromptEditor,
   applySystemPromptDraft,
-  loadModelInstances,
-  handleModelSelectVisible,
 } = useAgentEditorContext()
+
+const defaultPlanner = computed(() => plannerProfiles.value.find(profile => profile.defaultRoute))
+const activePlanner = computed(() => supervisor.interactivePlanner
+  ? plannerProfiles.value.find(profile => profile.id === supervisor.interactivePlanner)
+  : defaultPlanner.value)
+const plannerUnavailable = computed(() => !!supervisor.interactivePlanner && !activePlanner.value)
+const activeEngine = computed(() => engineProfiles.value.find(item => item.id === supervisor.engineProfile))
+const engineUnavailable = computed(() => !!supervisor.engineProfile && !activeEngine.value)
+const engineBudget = computed(() => {
+  const item = activeEngine.value
+  if (!item) return []
+  return [
+    item.maxRequests && `每个任务最多 ${item.maxRequests} 次请求`,
+    item.timeoutMs && `单次请求超时 ${item.timeoutMs / 1000} 秒`,
+    item.maxInputTokens && `输入预算 ${item.maxInputTokens.toLocaleString('zh-CN')} token`,
+    item.maxOutputTokens && `输出预算 ${item.maxOutputTokens.toLocaleString('zh-CN')} token`,
+  ].filter(Boolean)
+})
+
+const engineNames = new Map([['PLATFORM_MODEL', '平台模型'], ['CODEX_CLI', 'Codex CLI'], ['AGENTSCOPE', 'AgentScope']])
+function profileLabel(profile: AgentEngineProfile) {
+  const engine = engineNames.get(profile.engine) ?? profile.engine
+  return profile.label === engine ? engine : `${profile.label}（${engine}）`
+}
+
+function chooseEngine(id: string) {
+  if (!canWriteAgent.value || (id !== '' && !engineProfiles.value.some(item => item.id === id))) return
+  supervisor.engineProfile = id
+  if (id) {
+    supervisor.interactivePlanner = ''
+    supervisor.modelSelection = readModelSelection()
+  }
+}
+
+function choosePlanner(id: string) {
+  if (!supervisor.engineProfile && canWriteAgent.value && (id === '' || plannerProfiles.value.some(profile => profile.id === id))) {
+    supervisor.interactivePlanner = id
+  }
+}
 
 interface SelectionSnapshot {
   start: number
   end: number
 }
 
-const isPromptReadOnly = computed(() => canWriteAgent !== undefined && !canWriteAgent.value)
+const isPromptReadOnly = computed(() => canWriteAgent?.value !== true)
 const inlinePromptTextareaRef = ref<HTMLTextAreaElement | null>(null)
 const inlinePromptSelection = ref<SelectionSnapshot | null>(null)
 const inlinePromptTouched = ref(false)
@@ -266,6 +345,17 @@ watch(systemPromptDialogVisible, (open) => {
 </script>
 
 <style scoped lang="scss">
+.planner-note { width:100%; margin-top:6px; font-size:12px; line-height:1.6; color:var(--text-muted); overflow-wrap:anywhere; }
+.planner-note:empty { display:none; }
+.planner-warning { color:var(--status-warning); }
+.planner-budget {
+  display:grid;
+  grid-template-columns:repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap:2px 10px;
+  margin:6px 0;
+  color:var(--text-secondary);
+  font-variant-numeric:tabular-nums;
+}
 .limits {
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));

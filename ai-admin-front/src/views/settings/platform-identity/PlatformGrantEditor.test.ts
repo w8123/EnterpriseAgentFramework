@@ -19,7 +19,7 @@ const projects: ScanProject[] = [
     projectCode: 'erp',
     baseUrl: 'http://erp.local',
     contextPath: '/',
-    toolCount: 4,
+    apiCount: 4,
     status: 'scanned',
   },
   {
@@ -28,7 +28,7 @@ const projects: ScanProject[] = [
     projectCode: 'contract',
     baseUrl: 'http://contract.local',
     contextPath: '/',
-    toolCount: 6,
+    apiCount: 6,
     status: 'scanned',
   },
 ]
@@ -103,6 +103,10 @@ const roles: PlatformRoleManagementView[] = [
     grantCount: 0,
   },
   {
+    id: 7, roleCode: 'APP_AUTHOR', roleName: '独立应用开发者', roleKind: 'CUSTOM', status: 'ACTIVE',
+    permissionIds: [7, 8], permissionCodes: ['agent:write', 'workflow:read'], userCount: 0, grantCount: 0,
+  },
+  {
     id: 6,
     roleCode: 'LEGACY_ROLE',
     roleName: '历史停用角色',
@@ -150,6 +154,26 @@ afterEach(() => {
 })
 
 describe('PlatformGrantEditor', () => {
+  it('仅允许权限匹配的自定义角色选择独立资源，单独保存和读回，切回项目后恢复草稿', async () => {
+    const { rowsRef } = mountEditor([{ roleId: 5, scopeType: 'PROJECT', projectIds: [10] }])
+    const segment = () => wrapper!.findComponent({ name: 'ElSegmented' })
+    segment().vm.$emit('update:modelValue', 'INDEPENDENT')
+    await flushPromises()
+    expect(rowsRef.value[0].scopeType).toBe('PROJECT')
+    wrapper!.findAllComponents({ name: 'ElSelect' }).find(s => !s.props('multiple'))!.vm.$emit('update:modelValue', 7)
+    await flushPromises()
+    segment().vm.$emit('update:modelValue', 'INDEPENDENT')
+    await flushPromises()
+    const commands = editorRowsToCommands(rowsRef.value, projects)
+    expect(commands).toEqual([{ roleId: 7, scopeType: 'INDEPENDENT', scopeValue: '*' }])
+    const loaded = grantsToEditorRows([{ ...commands[0], roleCode: 'APP_AUTHOR', roleName: '独立应用开发者' }], projects)
+    expect(loaded[0].scopeType).toBe('INDEPENDENT')
+    expect(editorRowsToCommands(loaded, projects)).toEqual(commands)
+    segment().vm.$emit('update:modelValue', 'PROJECT')
+    await flushPromises()
+    expect(rowsRef.value[0].projectIds).toEqual([10])
+  })
+
   it('keeps PROJECT scope and selected projects when switching between developer, manager, custom and PROJECT_ADMIN roles', async () => {
     const { rowsRef } = mountEditor()
     await wrapper!.findAll('button').find((btn) => btn.text().includes('添加角色授权'))!.trigger('click')
@@ -213,6 +237,22 @@ describe('PlatformGrantEditor', () => {
     roleSelect().vm.$emit('update:modelValue', 3)
     await flushPromises()
     expect(rowsRef.value[0].scopeType).toBe('GLOBAL')
+  })
+
+  it('allows a role on multiple distinct projects to be edited as a single row', async () => {
+    const initial = ['erp', 'contract'].map(scopeValue => ({
+      roleId: 3, roleCode: 'MANAGER', roleName: '管理人员', scopeType: 'PROJECT', scopeValue,
+    }))
+    const { rowsRef } = mountEditor(grantsToEditorRows(initial, projects))
+    await flushPromises()
+    expect(rowsRef.value).toHaveLength(1)
+    expect(wrapper!.find('.grant-item [role="alert"]').exists()).toBe(false)
+    expect(editorRowsToCommands(rowsRef.value, projects)).toEqual(initial.map(({ roleId, scopeType, scopeValue }) =>
+      ({ roleId, scopeType, scopeValue })))
+    const projectsSelect = wrapper!.findAllComponents({ name: 'ElSelect' }).find(select => select.props('multiple'))!
+    projectsSelect.vm.$emit('update:modelValue', [20])
+    await flushPromises()
+    expect(editorRowsToCommands(rowsRef.value, projects)).toEqual([{ roleId: 3, scopeType: 'PROJECT', scopeValue: 'contract' }])
   })
 
   it('renders and preserves unknown projects and existing inactive role grants until explicitly removed', async () => {

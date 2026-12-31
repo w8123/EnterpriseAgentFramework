@@ -9,15 +9,6 @@ export interface MethodRevisionPin {
 interface ToolReference {
   name?: string
   qualifiedName?: string
-  toolName?: string
-  ref?: string | ToolReference
-}
-
-function configuredReference(config: ToolReference | undefined, depth = 0): string | undefined {
-  if (!config || depth > 4) return
-  const ref = config.ref
-  return config.qualifiedName || (typeof ref === 'string' ? ref : ref?.qualifiedName || ref?.name || configuredReference(ref, depth + 1))
-    || config.toolName
 }
 
 export function declaredMethodPins(graphJson: string): MethodRevisionPin[] {
@@ -25,9 +16,9 @@ export function declaredMethodPins(graphJson: string): MethodRevisionPin[] {
   try { graph = JSON.parse(graphJson) } catch { return [] }
   if (!Array.isArray(graph?.nodes)) return []
   return graph.nodes.flatMap((node: { type?: string; id?: string; ref?: ToolReference;
-    config?: ToolReference & { implementationRevision?: string; toolConfig?: ToolReference } } | null) => {
+    config?: { implementationRevision?: string } } | null) => {
     const revision = node?.config?.implementationRevision
-    const reference = node?.ref?.qualifiedName || node?.ref?.name || configuredReference(node?.config) || configuredReference(node?.config?.toolConfig)
+    const reference = node?.ref?.qualifiedName || node?.ref?.name
     return typeof node?.type === 'string' && node.type.toUpperCase().trim() === 'TOOL' && typeof revision === 'string'
       && revision && typeof reference === 'string' && reference && !reference.startsWith('http-api:')
       ? [{ label: node.id || reference, reference, revision }] : []

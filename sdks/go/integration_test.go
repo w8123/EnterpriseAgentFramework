@@ -70,6 +70,10 @@ func TestExpressedInventoryIdentityEmbedAndRepeatedSync(t *testing.T) {
 		_ = decodeJSON(b, &body)
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/register"):
+			allowed, ok := body["allowedOrigins"].([]any)
+			if !ok || len(allowed) != 1 || allowed[0] != "http://biz.example" {
+				t.Error("registration did not preserve normalized origins")
+			}
 			respond(w, 200, map[string]any{"projectCode": "demo"})
 		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
 			respond(w, 200, map[string]any{"instance": map[string]any{"instanceId": body["instanceId"]}})
@@ -77,8 +81,11 @@ func TestExpressedInventoryIdentityEmbedAndRepeatedSync(t *testing.T) {
 			mu.Lock()
 			offlines++
 			mu.Unlock()
-			respond(w, 200, map[string]any{"code": 200})
+			w.WriteHeader(http.StatusNoContent)
 		case strings.HasSuffix(r.URL.Path, "/capabilities/sync"):
+			if _, exists := body["apply"]; exists {
+				t.Error("capability reports must not specify admission policy")
+			}
 			mu.Lock()
 			syncIDs = append(syncIDs, body["syncId"].(string))
 			old := syncIDs[0]
@@ -106,13 +113,14 @@ func TestExpressedInventoryIdentityEmbedAndRepeatedSync(t *testing.T) {
 			mu.Lock()
 			indexSigs++
 			mu.Unlock()
-			respond(w, 200, map[string]any{"code": 200})
+			respond(w, 200, map[string]any{"code": 200, "data": map[string]any{"received": 1, "accepted": 1, "unchanged": 0, "failed": 0, "items": []map[string]any{{"bizId": "42", "revision": 1, "status": "ACCEPTED"}}}})
 		default:
 			respond(w, 404, map[string]any{"error": "unexpected"})
 		}
 	}))
 	defer platform.Close()
-	c := mustClient(t, Options{RegistryURL: platform.URL, ProjectCode: "demo", BaseURL: "http://biz.example", AppKey: "key", AppSecret: "secret", AllowedOrigins: []string{"http://biz.example"}}, Dependencies{
+	origins := []string{"http://biz.example:80"}
+	c := mustClient(t, Options{RegistryURL: platform.URL, ProjectCode: "demo", BaseURL: "http://biz.example", AppKey: "key", AppSecret: "secret", AllowedOrigins: origins}, Dependencies{
 		SecurityBridge: func(ctx context.Context, id Invocation, next func(context.Context) (any, error)) (any, error) {
 			return next(ctx)
 		},
@@ -140,6 +148,7 @@ func TestExpressedInventoryIdentityEmbedAndRepeatedSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	origins[0] = "invalid-after-construction"
 	app := httptest.NewServer(c.Handler())
 	defer app.Close()
 	if err = c.Start(context.Background()); err != nil {
@@ -148,6 +157,11 @@ func TestExpressedInventoryIdentityEmbedAndRepeatedSync(t *testing.T) {
 	defer func() {
 		if err := c.Stop(context.Background()); err != nil {
 			t.Error(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if offlines != 1 {
+			t.Errorf("offline requests = %d, want 1", offlines)
 		}
 	}()
 	var wg sync.WaitGroup
@@ -250,7 +264,11 @@ func TestExpressedInventoryIdentityEmbedAndRepeatedSync(t *testing.T) {
 	if err = c.RevokeBusinessSession(context.Background(), "private-session"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = c.IndexUpsert(context.Background(), "orders_idx", map[string]any{"id": "42"}); err != nil {
+	index, err := c.BusinessIndex("orders_idx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = index.Upsert(context.Background(), map[string]any{"bizId": "42", "revision": 1, "fields": map[string]any{"name": "采购订单"}}); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -318,9 +336,6 @@ func TestInputSchemaAndRequiredIdentityFailClosed(t *testing.T) {
 			t.Fatalf("unsupported schema accepted: %v", schema)
 		}
 	}
-	if _, e := AuthorizeIndexRow(IndexRowAuthorization{InvocationTenantID: "t", AuthoritativeRowTenantID: "t", CurrentUserID: strings.Repeat("中", 120), ProjectCode: "p", ResourceType: "order", RequestedResourceID: "单一", AuthoritativeResourceID: "单一", VisibleToCurrentUser: true}); e != nil {
-		t.Fatalf("valid Chinese user ID was rejected: %v", e)
-	}
 }
 
 func TestEnrollmentStoresCredentialsAndLaterRegistrationUsesSignature(t *testing.T) {
@@ -332,18 +347,25 @@ func TestEnrollmentStoresCredentialsAndLaterRegistrationUsesSignature(t *testing
 	var registrations atomic.Int32
 	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/register"):
+			for _, name := range []string{"appKey", "appSecret"} {
+				if _, present := body[name]; present {
+					t.Errorf("registration must omit %s", name)
+				}
+			}
 			if registrations.Add(1) == 1 {
-				if r.Header.Get("X-ReachAI-Registry-Enrollment-Token") != "one-time" {
-					t.Error("missing enrollment token")
+				if r.Header.Get("X-ReachAI-Registry-Enrollment-Token") != "one-time" || r.Header.Get("X-ReachAI-App-Key") != "" {
+					t.Error("enrollment must use the one-time token alone")
 				}
 				respond(w, 200, map[string]any{"projectCode": "demo", "appKey": "key", "appSecret": "secret"})
 			} else {
 				ts, nonce := r.Header.Get("X-ReachAI-Timestamp"), r.Header.Get("X-ReachAI-Nonce")
 				sig, _ := RegistrySignature("demo", ts, nonce, "secret")
-				if r.Header.Get("X-ReachAI-Signature") != sig || r.Header.Get("X-ReachAI-Registry-Enrollment-Token") != "" {
+				if r.Header.Get("X-ReachAI-App-Key") != "key" || r.Header.Get("X-ReachAI-Signature") != sig || r.Header.Get("X-ReachAI-Registry-Enrollment-Token") != "" {
 					t.Error("subsequent registration was not signed")
 				}
 				respond(w, 200, map[string]any{"projectCode": "demo"})
@@ -351,7 +373,7 @@ func TestEnrollmentStoresCredentialsAndLaterRegistrationUsesSignature(t *testing
 		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
 			respond(w, 200, map[string]any{"instance": map[string]any{"instanceId": body["instanceId"]}})
 		case strings.HasSuffix(r.URL.Path, "/offline"):
-			respond(w, 200, map[string]any{"code": 200})
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			respond(w, 404, map[string]any{})
 		}
@@ -409,6 +431,55 @@ func TestSyncValidatesReusedSnapshotResponse(t *testing.T) {
 		mu.Unlock()
 		if _, err := c.Sync(context.Background(), ""); err == nil {
 			t.Fatal("invalid sync response accepted")
+		}
+	}
+}
+
+type fixedJSON string
+
+func (reply fixedJSON) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(reply)))}, nil
+}
+
+func TestCurrentEnvelopeShapes(t *testing.T) {
+	ctx := context.Background()
+	for _, reply := range []fixedJSON{
+		`{"code":"200","data":{"items":[]}}`,
+		`{"code":200,"data":[]}`,
+		`{"code":200,"data":{}}`,
+	} {
+		wf, err := NewWorkflowClient("https://registry.invalid", "demo", "key", "secret", &http.Client{Transport: reply})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wf.ListCheckpoints(ctx, "exec_demo"); err == nil {
+			t.Fatal("accepted invalid checkpoint envelope")
+		}
+		if _, err := wf.ListFeedback(ctx, "exec_demo"); err == nil {
+			t.Fatal("accepted invalid feedback envelope")
+		}
+	}
+	c := mustClient(t, Options{RegistryURL: "https://registry.invalid", ProjectCode: "demo", BaseURL: "https://host.invalid", AppKey: "key", AppSecret: "secret"},
+		Dependencies{HTTPClient: &http.Client{Transport: fixedJSON(`{"code":200,"data":{"projectCode":"demo"}}`)}})
+	if c.register(ctx) == nil {
+		t.Fatal("wrapped registry response accepted")
+	}
+	c.http.Transport = fixedJSON(`{"code":"200"}`)
+	if c.RevokeBusinessSession(ctx, "session") == nil {
+		t.Fatal("string success code accepted")
+	}
+}
+
+func TestExactJSONIntegerBounds(t *testing.T) {
+	integer := &schema{kind: "integer"}
+	for _, valid := range []string{"1.0", "1.20e1", "10e-1", "-9223372036854775808.0", "92233720368547758070e-1"} {
+		if err := integer.validate(json.Number(valid)); err != nil {
+			t.Errorf("%s should be an integer: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"1.00000000000000001", "9007199254740992.1", "-9223372036854775809", "9223372036854775808", "1e-9999", "1e9999999999"} {
+		if integer.validate(json.Number(invalid)) == nil {
+			t.Errorf("accepted out-of-range or fractional number %s", invalid)
 		}
 	}
 }

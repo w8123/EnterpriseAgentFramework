@@ -16,4 +16,4 @@
 
 - 图用 `entryNodeId` 和 `exitNodeIds` 指向真实节点。需要用户输入时用 `USER_INPUT`，下游通过双花括号引用 `params.字段名`。
 - `TOOL` 的 `ref` 来自已接纳的能力，输入按已声明参数映射。`LLM` 使用授权模型和节点配置。沿用工作副本的节点结构，按实际工具 schema 生成补丁。
-- `ANSWER` 的 `config.answerConfig.template` 可引用 `lastOutput` 或 `nodeOutput.节点ID`。只有符合直达要求的只读流程才考虑 `directAnswer`。
+- `ANSWER` 的 `config.template` 可引用 `lastOutput` 或 `nodeOutput.节点ID`。只有符合直达要求的只读流程才考虑 `directAnswer`。

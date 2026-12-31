@@ -39,12 +39,12 @@ class CapabilityMcpPlatformInvocationAdapterTest {
     @Test
     void sourceChangingFromReadToWriteCannotBeConfirmedByAiInput() {
         var fixture = fixture();
-        when(fixture.capability.getBusinessMethodInvocationContext("orders.lookup", "42"))
+        when(fixture.capability.getBusinessMethodInvocationContext("lookup", "42"))
                 .thenReturn(ResponseEntity.ok(context("READ_ONLY")), ResponseEntity.ok(context("WRITE")));
-        assertEquals(HttpStatus.OK, fixture.adapter.context(fixture.actor, "orders.lookup").getStatusCode());
+        assertEquals(HttpStatus.OK, fixture.adapter.context(fixture.actor, "lookup").getStatusCode());
         Map<String, Object> forged = new LinkedHashMap<>(request());
         forged.put("confirmedSideEffect", true);
-        ResponseEntity<?> result = fixture.adapter.invokeReadOnly(fixture.actor, "orders.lookup", forged);
+        ResponseEntity<?> result = fixture.adapter.invokeReadOnly(fixture.actor, "lookup", forged);
         assertEquals(HttpStatus.CONFLICT, result.getStatusCode());
         assertEquals("CONSOLE_CAPABILITY_CONFIRMATION_REQUIRED", ((Map<?, ?>) result.getBody()).get("code"));
         verify(fixture.runtime, never()).invoke(any(), any());
@@ -53,10 +53,10 @@ class CapabilityMcpPlatformInvocationAdapterTest {
     @Test
     void readOnlyTrialUsesAttestedActorAndKeepsUnknownOutcomeQueryable() {
         var fixture = fixture();
-        when(fixture.capability.getBusinessMethodInvocationContext("orders.lookup", "42"))
+        when(fixture.capability.getBusinessMethodInvocationContext("lookup", "42"))
                 .thenReturn(ResponseEntity.ok(context("READ_ONLY")));
         when(fixture.runtime.invoke(any(), eq("42"))).thenThrow(new IllegalStateException("transport unavailable"));
-        ResponseEntity<?> result = fixture.adapter.invokeReadOnly(fixture.actor, "orders.lookup", request());
+        ResponseEntity<?> result = fixture.adapter.invokeReadOnly(fixture.actor, "lookup", request());
         assertEquals(HttpStatus.ACCEPTED, result.getStatusCode());
         assertEquals("UNKNOWN", ((Map<?, ?>) result.getBody()).get("status"));
         assertEquals(true, ((Map<?, ?>) result.getBody()).get("queryable"));
@@ -95,14 +95,14 @@ class CapabilityMcpPlatformInvocationAdapterTest {
     void httpWritePreflightChecksConnectionOwnerAndDoesNotExposeCredentialReference() {
         var fixture = fixture();
         Map<String, Object> target = Map.ofEntries(Map.entry("apiId", 9L), Map.entry("projectId", 7L),
-                Map.entry("projectCode", "orders"), Map.entry("qualifiedName", "orders.api"),
+                Map.entry("projectCode", "orders"), Map.entry("qualifiedName", "http-api:orders:dev:" + "b".repeat(64)),
                 Map.entry("environment", "dev"), Map.entry("httpMethod", "POST"), Map.entry("routeTemplate", "/orders"),
                 Map.entry("sideEffect", "WRITE"), Map.entry("acceptedContractHash", "a".repeat(64)),
                 Map.entry("sourceSetRevision", "d".repeat(64)));
         when(fixture.httpApis.platformAiWriteContext(any(), eq(9L))).thenReturn(ResponseEntity.ok(target));
         Map<String, Object> connection = new LinkedHashMap<>();
         connection.put("projectId", 7L); connection.put("projectCode", "orders");
-        connection.put("qualifiedName", "orders.api"); connection.put("environment", "dev");
+        connection.put("qualifiedName", "http-api:orders:dev:" + "b".repeat(64)); connection.put("environment", "dev");
         connection.put("status", "CONFIGURED"); connection.put("authMode", "API_KEY");
         connection.put("credentialRef", "private-credential-ref"); connection.put("credentialRevision", "b".repeat(64));
         connection.put("revision", 3L); connection.put("previewUrl", "https://orders.example.test/orders");
@@ -143,7 +143,7 @@ class CapabilityMcpPlatformInvocationAdapterTest {
         var auth = new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null));
         var summary = new LinkedHashMap<String, Object>();
         summary.put("id", 9L); summary.put("projectId", 7L); summary.put("projectCode", "orders");
-        summary.put("qualifiedName", "orders.api"); summary.put("environment", "dev");
+        summary.put("qualifiedName", "http-api:orders:dev:" + "b".repeat(64)); summary.put("environment", "dev");
         summary.put("sourceConfirmed", true); summary.put("sourceStatus", "ACCEPTED");
         summary.put("candidateContractHash", "a".repeat(64)); summary.put("acceptedContractHash", "a".repeat(64));
         summary.put("sourceSetRevision", "d".repeat(64));
@@ -152,7 +152,7 @@ class CapabilityMcpPlatformInvocationAdapterTest {
                 "summary", summary, "acceptedContract", Map.of("sideEffect", "WRITE"))));
         when(httpRuntime.readConnection(any(), eq("42")))
                 .thenReturn(ResponseEntity.ok(Map.of("authMode", "NONE", "revision", 3)));
-        when(acl.decide(base.actor.roles(), 7L, "orders", "TOOL", "orders.api"))
+        when(acl.decide(base.actor.roles(), 7L, "orders", "TOOL", "http-api:orders:dev:" + "b".repeat(64)))
                 .thenReturn(ControlToolAclDecisionService.DECISION_ALLOW);
         var apiController = new HttpApiConsoleController(capability, httpRuntime, auth, acl, new ObjectMapper());
         var adapter = new CapabilityMcpPlatformInvocationAdapter(mock(CapabilityInvocationConsoleController.class),
@@ -177,7 +177,7 @@ class CapabilityMcpPlatformInvocationAdapterTest {
                 LocalDateTime.now().plusDays(1), List.of("OPERATOR"), List.of("platform:read", "capability:invoke"),
                 List.of(new PlatformPermissionGrant("platform:read", "PROJECT", "orders"),
                         new PlatformPermissionGrant("capability:invoke", "PROJECT", "orders")));
-        when(acl.decide(actor.roles(), 7L, "orders", "TOOL", "orders.lookup"))
+        when(acl.decide(actor.roles(), 7L, "orders", "TOOL", "orders:lookup"))
                 .thenReturn(ControlToolAclDecisionService.DECISION_ALLOW);
         var controller = new CapabilityInvocationConsoleController(capability, runtime, authorization, acl, new ObjectMapper());
         var httpApis = mock(HttpApiConsoleController.class);
@@ -195,8 +195,8 @@ class CapabilityMcpPlatformInvocationAdapterTest {
 
     private static Map<String, Object> context(String sideEffect) {
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("contractVersion", 1); result.put("name", "orders.lookup");
-        result.put("qualifiedName", "orders.lookup"); result.put("sourceQualifiedName", "orders.lookup");
+        result.put("contractVersion", 1); result.put("name", "lookup");
+        result.put("qualifiedName", "orders:lookup"); result.put("sourceQualifiedName", "orders:lookup");
         result.put("assetType", "BUSINESS_METHOD"); result.put("projectId", 7L); result.put("projectCode", "orders");
         result.put("currentContractHash", "a".repeat(64)); result.put("acceptedContractHash", "a".repeat(64));
         result.put("sourceContractHash", "a".repeat(64)); result.put("executionRevision", "d".repeat(64));

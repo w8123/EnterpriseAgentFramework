@@ -8,7 +8,6 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -23,7 +22,6 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -42,7 +40,7 @@ class PersonalMemoryGroupServiceTest {
     }
 
     @Test
-    void firstUseOfALayerCreatesPreferenceAndNoteAndFilesOldMemories() {
+    void firstUseCreatesBothDefaultsWithoutRewritingMemoryRows() {
         Fixture fixture = fixture();
         List<PersonalMemoryGroupEntity> stored = new ArrayList<>();
         doAnswer(invocation -> {
@@ -57,11 +55,11 @@ class PersonalMemoryGroupServiceTest {
 
         PersonalMemoryGroupEntity target = fixture.service.target(OWNER, PersonalMemoryScope.PERSONAL, null, "RULE");
 
-        assertEquals(List.of("偏好", "备注"), stored.stream().map(PersonalMemoryGroupEntity::getName).toList());
+        assertEquals(List.of("偏好", "笔记"), stored.stream().map(PersonalMemoryGroupEntity::getName).toList());
+        assertEquals(List.of("DEFAULT", "DEFAULT"), stored.stream().map(PersonalMemoryGroupEntity::getGroupOrigin).toList());
         assertEquals(List.of("PREFERENCE", "NOTE"), stored.stream().map(PersonalMemoryGroupEntity::getKind).toList());
         assertEquals("偏好", target.getName());
-        // Ungrouped memories are filed twice: preferences/rules first, then everything else.
-        verify(fixture.memoryMapper, times(2)).update(isNull(), any(Wrapper.class));
+        verify(fixture.memoryMapper, never()).update(isNull(), any(Wrapper.class));
     }
 
     @Test
@@ -84,6 +82,8 @@ class PersonalMemoryGroupServiceTest {
         assertEquals("project:yudao-erp", layer.scope());
         assertEquals("芋道 ERP", layer.name());
         assertEquals(2, layer.groups().size());
+        assertEquals(List.of("PINNED", "PINNED"), layer.groups().stream()
+                .map(PersonalMemoryGroupService.GroupView::origin).toList());
         assertEquals("芋道 ERP", stored.get(0).getProjectName());
         assertEquals("yudao-erp", stored.get(0).getProjectCode());
     }
@@ -95,7 +95,7 @@ class PersonalMemoryGroupServiceTest {
         when(fixture.memoryMapper.selectCount(any(Wrapper.class))).thenReturn(3L);
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
-                () -> fixture.service.deleteGroup(OWNER, 5L));
+                () -> fixture.service.deleteGroup(OWNER, 5L, "rev-5"));
 
         assertEquals(409, error.getStatusCode().value());
         verify(fixture.groupMapper, never()).deleteById(any(Long.class));
@@ -107,10 +107,10 @@ class PersonalMemoryGroupServiceTest {
         when(fixture.groupMapper.selectByIdForUpdate(5L)).thenReturn(group(5L, "victim", null, "备注", "NOTE"));
 
         assertEquals(404, assertThrows(ResponseStatusException.class,
-                () -> fixture.service.deleteGroup(OWNER, 5L)).getStatusCode().value());
+                () -> fixture.service.deleteGroup(OWNER, 5L, "rev-5")).getStatusCode().value());
         assertEquals(404, assertThrows(ResponseStatusException.class,
                 () -> fixture.service.updateGroup(OWNER, 5L,
-                        new PersonalMemoryGroupService.UpdateGroupCommand("x", null))).getStatusCode().value());
+                        new PersonalMemoryGroupService.UpdateGroupCommand("x", null, "rev-5"))).getStatusCode().value());
     }
 
     @Test
@@ -121,43 +121,51 @@ class PersonalMemoryGroupServiceTest {
         when(fixture.groupMapper.selectByIdForUpdate(5L)).thenReturn(group);
         var other = PersonalMemoryPrincipal.business("default", "user-1", "erp-b");
         assertEquals(404, assertThrows(ResponseStatusException.class,
-                () -> fixture.service.deleteGroup(other, 5L)).getStatusCode().value());
+                () -> fixture.service.deleteGroup(other, 5L, "rev-5")).getStatusCode().value());
         verify(fixture.groupMapper, never()).deleteById(any(Long.class));
     }
 
     @Test
-    void groupKindDecidesTheStoredType() {
+    void groupKindOnlySuggestsTheInitialType() {
         assertEquals("PREFERENCE", PersonalMemoryGroupService.typeFor("PREFERENCE", null));
         assertEquals("RULE", PersonalMemoryGroupService.typeFor("PREFERENCE", "RULE"));
-        assertEquals("PREFERENCE", PersonalMemoryGroupService.typeFor("PREFERENCE", "FACT"));
-        assertEquals("NOTE", PersonalMemoryGroupService.typeFor("NOTE", "PREFERENCE"));
+        assertEquals("FACT", PersonalMemoryGroupService.typeFor("PREFERENCE", "FACT"));
+        assertEquals("PREFERENCE", PersonalMemoryGroupService.typeFor("NOTE", "PREFERENCE"));
         assertEquals("FACT", PersonalMemoryGroupService.typeFor("NOTE", "FACT"));
     }
 
     @Test
-    void changingAGroupToPreferenceMovesItsMemoriesWithIt() {
+    void changingAGroupDefaultDoesNotRewriteMemberUsage() {
         Fixture fixture = fixture();
         when(fixture.groupMapper.selectByIdForUpdate(5L)).thenReturn(group(5L, "user-1", null, "回复风格", "NOTE"));
-        PersonalMemoryEntity memory = new PersonalMemoryEntity();
-        memory.setId(9L);
-        memory.setMemoryType("NOTE");
-        when(fixture.memoryMapper.selectList(any(Wrapper.class))).thenReturn(List.of(memory));
+        when(fixture.groupMapper.updateById(any(PersonalMemoryGroupEntity.class))).thenReturn(1);
 
         PersonalMemoryGroupService.GroupView view = fixture.service.updateGroup(OWNER, 5L,
-                new PersonalMemoryGroupService.UpdateGroupCommand(null, "PREFERENCE"));
+                new PersonalMemoryGroupService.UpdateGroupCommand(null, "PREFERENCE", "rev-5"));
 
         assertEquals("PREFERENCE", view.kind());
-        ArgumentCaptor<PersonalMemoryEntity> updated = ArgumentCaptor.forClass(PersonalMemoryEntity.class);
-        verify(fixture.memoryMapper).updateById(updated.capture());
-        assertEquals("PREFERENCE", updated.getValue().getMemoryType());
+        assertEquals("USER", view.origin());
+        verify(fixture.memoryMapper, never()).updateById(any(PersonalMemoryEntity.class));
+    }
+
+    @Test
+    void missingGroupRevisionNeverAuthorizesAnEditOrDelete() {
+        Fixture fixture = fixture();
+        when(fixture.groupMapper.selectByIdForUpdate(5L)).thenReturn(group(5L, "user-1", null, "个人", "NOTE"));
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.deleteGroup(OWNER, 5L, null)).getStatusCode().value());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () -> fixture.service.updateGroup(OWNER, 5L,
+                new PersonalMemoryGroupService.UpdateGroupCommand("改名", null, ""))).getStatusCode().value());
+        verify(fixture.groupMapper, never()).deleteById(any(Long.class));
     }
 
     private static PersonalMemoryGroupEntity group(Long id, String owner, String projectCode, String name, String kind) {
         PersonalMemoryGroupEntity group = new PersonalMemoryGroupEntity();
         group.setId(id);
         group.setTenantId("default");
+        group.setRevisionKey("rev-" + id);
         group.setOwnerId(owner);
-        group.setOwnerDomain("LEGACY");
+        group.setOwnerDomain("PLATFORM");
         group.setScopeKey(PersonalMemoryScope.of(projectCode).key());
         group.setProjectCode(projectCode);
         group.setName(name);
@@ -171,8 +179,13 @@ class PersonalMemoryGroupServiceTest {
         PersonalMemoryMapper memoryMapper = mock(PersonalMemoryMapper.class);
         ObjectProvider<PersonalMemoryProjectCatalog> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(() -> List.of(new ProjectOption("yudao-erp", "芋道 ERP")));
-        when(groupMapper.countByGroup(any(), any(), any())).thenReturn(List.<Map<String, Object>>of());
-        return new Fixture(new PersonalMemoryGroupService(groupMapper, memoryMapper, provider), groupMapper, memoryMapper);
+        when(groupMapper.countByGroup(any(), any(), any(), any())).thenReturn(List.<Map<String, Object>>of());
+        var service = new PersonalMemoryGroupService(groupMapper, memoryMapper, provider);
+        var visibility = mock(PersonalMemoryProjectVisibility.class);
+        when(visibility.permitted(any())).thenReturn("yudao-erp"::equals);
+        service.useVisibility(visibility);
+        service.useGuard(mock(PersonalMemoryWriteGuard.class));
+        return new Fixture(service, groupMapper, memoryMapper);
     }
 
     private record Fixture(PersonalMemoryGroupService service,

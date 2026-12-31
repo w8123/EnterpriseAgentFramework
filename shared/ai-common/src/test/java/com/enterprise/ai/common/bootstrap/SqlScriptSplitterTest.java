@@ -46,9 +46,10 @@ class SqlScriptSplitterTest {
 
         List<String> statements = SqlScriptSplitter.split(baseline);
 
-        assertTrue(statements.size() > 300, "statements: " + statements.size());
-        assertTrue(statements.stream().noneMatch(sql -> sql.toUpperCase().startsWith("DELIMITER")));
-        assertTrue(statements.stream().filter(sql -> sql.startsWith("CREATE PROCEDURE")).count() >= 3);
+        assertEquals(baseline.lines().filter(line -> line.startsWith("CREATE TABLE ")).count(),
+                statements.stream().filter(sql -> sql.startsWith("CREATE TABLE ")).count());
+        assertTrue(statements.stream().noneMatch(sql -> sql.matches("(?is)^(DELIMITER|CREATE PROCEDURE|CALL|DROP|ALTER TABLE|UPDATE)\\b.*")));
+        assertTrue(statements.get(statements.size() - 1).startsWith("INSERT INTO control_schema_history("));
         assertTrue(statements.stream().allMatch(sql -> !sql.isBlank()));
         assertTrue(statements.stream().anyMatch(sql ->
                 sql.startsWith("CREATE TABLE IF NOT EXISTS `document_internal_auth_nonce` (")),

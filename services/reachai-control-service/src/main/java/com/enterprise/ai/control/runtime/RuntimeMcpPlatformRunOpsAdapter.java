@@ -10,25 +10,11 @@ import org.springframework.stereotype.Component;
 import java.util.Map;
 
 @Component
+@lombok.RequiredArgsConstructor
 final class RuntimeMcpPlatformRunOpsAdapter implements McpPlatformRunOpsPort {
     private final ControlRuntimePublicController runtime;
     private final ConsoleWorkflowExecutionsController workflowExecutions;
     private final PlatformDelegatedRequestScope scope;
-
-    @org.springframework.beans.factory.annotation.Autowired
-    RuntimeMcpPlatformRunOpsAdapter(
-            ControlRuntimePublicController runtime,
-            @org.springframework.beans.factory.annotation.Autowired(required = false)
-            ConsoleWorkflowExecutionsController workflowExecutions,
-            PlatformDelegatedRequestScope scope) {
-        this.runtime = runtime;
-        this.workflowExecutions = workflowExecutions;
-        this.scope = scope;
-    }
-
-    RuntimeMcpPlatformRunOpsAdapter(ControlRuntimePublicController runtime, PlatformDelegatedRequestScope scope) {
-        this(runtime, null, scope);
-    }
 
     @Override
     public ResponseEntity<?> call(PlatformAuthenticatedSession actor, Operation operation, String id, String secondId,

@@ -16,6 +16,43 @@ class GraphSpecContractTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
+    void parameterModeIsMandatoryAndScopedToParameterNodes() {
+        var type = AgentGraphNodeType.PARAMETER_EXTRACT;
+        assertEquals("extractMode", GraphSpec.Node.unsupportedConfigField(type, null));
+        assertEquals("extractMode", GraphSpec.Node.unsupportedConfigField(type, java.util.Map.of()));
+        assertEquals("extractMode", GraphSpec.Node.unsupportedConfigField(type, java.util.Map.of("instruction", "extract")));
+        for (String mode : List.of("llm", "expression")) {
+            org.junit.jupiter.api.Assertions.assertNull(GraphSpec.Node.unsupportedConfigField(type,
+                    java.util.Map.of("extractMode", mode)));
+        }
+        org.junit.jupiter.api.Assertions.assertNull(GraphSpec.Node.unsupportedConfigField(
+                AgentGraphNodeType.LIST_OPERATOR, java.util.Map.of("source", "input")));
+        assertEquals("items.expression", GraphSpec.Node.unsupportedConfigField(AgentGraphNodeType.VARIABLE_AGGREGATOR,
+                java.util.Map.of("items", List.of(java.util.Map.of("source", "x", "expression", "y")))));
+        assertEquals("conditionGroups.conditions.variable", GraphSpec.Node.unsupportedConfigField(AgentGraphNodeType.IF_ELSE,
+                java.util.Map.of("conditionGroups", List.of(java.util.Map.of("conditions",
+                        List.of(java.util.Map.of("left", "x", "variable", "y")))))));
+    }
+
+    @Test
+    void retiredConfigurationMustBeConvertedBeforePublishing() throws Exception {
+        var graph = objectMapper.readValue("""
+                {"nodes":[
+                  {"id":"loop","type":"LOOP","config":{"loopConfig":{"collection":"x"}}},
+                  {"id":"fork","type":"PARALLEL","config":{"parallelConfig":{"maxConcurrency":2}}},
+                  {"id":"kb","type":"KNOWLEDGE_RETRIEVAL","config":{"knowledgeConfig":{"evidencePolicy":"REQUIRED"}}},
+                  {"id":"current","type":"KNOWLEDGE_RETRIEVAL","config":{"evidencePolicy":"REQUIRED"}},
+                  {"id":"llm","type":"LLM","config":{"publicUserOutput":true}}
+                ]}
+                """, GraphSpec.class);
+        assertEquals("loopConfig", graph.getNodes().get(0).unsupportedConfigField());
+        assertEquals("parallelConfig", graph.getNodes().get(1).unsupportedConfigField());
+        assertEquals("knowledgeConfig", graph.getNodes().get(2).unsupportedConfigField());
+        assertEquals(GraphSpecSop.FIXED, GraphSpecSop.requirement(graph.getNodes().get(3)));
+        assertEquals(GraphSpecSop.FIXED, GraphSpecSop.requirement(graph.getNodes().get(4)));
+    }
+
+    @Test
     void serializesRuntimeSemanticsWithoutWorkflowIdentityOrCanvasLayout() throws Exception {
         GraphSpec graphSpec = GraphSpec.builder()
                 .node(GraphSpec.Node.builder()

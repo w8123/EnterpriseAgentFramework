@@ -2,6 +2,9 @@
 # Enterprise Agent Framework - Unified .gitignore
 # ============================================
 
+# Local database snapshots and migration receipts
+/backups/
+
 # ---- Compiled / Build ----
 *.class
 *.log
@@ -18,6 +21,7 @@
 target/
 tmp/
 .codex-logs/
+/.codex/config.toml
 logs/
 
 # ---- Python cache ----
@@ -62,6 +66,7 @@ replay_pid*
 /.vite/
 /node_modules/
 ai-admin-front/node_modules/
+workers/sandbox-worker/full-node/node_modules/
 ai-admin-front/dist/
 ai-admin-front/dist-sdk/
 ai-admin-front/.vite/

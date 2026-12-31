@@ -43,7 +43,7 @@ final class RuntimeKnowledgeQueryRewriter {
         int maxRewrites = Math.max(1, Math.min(4, intValue(config.get("maxRewriteQueries"), 3)));
         String rewriteModelId = firstText(
                 text(config.get("queryRewriteModelInstanceId")),
-                text(context.get("defaultModelInstanceId")));
+                text(context.get("workflowDefaultModelInstanceId")));
         if (modelUsage != null && StringUtils.hasText(rewriteModelId)) {
             try {
                 ModelChatResult chatRes = modelUsage.chat(context, ModelChatRequest.builder()

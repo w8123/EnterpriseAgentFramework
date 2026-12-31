@@ -2,6 +2,7 @@ package com.enterprise.ai.control.aicoding.api;
 
 import com.enterprise.ai.control.aicoding.application.AiCodingHandoffApplicationService;
 import com.enterprise.ai.control.aicoding.application.AiCodingTaskApplicationService;
+import com.enterprise.ai.control.aicoding.work.AiWorkAttribution;
 import com.enterprise.ai.control.aicoding.application.AiCodingManagedExecutionService;
 import com.enterprise.ai.control.aicoding.application.AiCodingManagedExecutionStreamService;
 import com.enterprise.ai.control.aicoding.application.AiCodingManagedExecutionService.ManagedApprovalDecisionCommand;
@@ -22,7 +23,6 @@ import com.enterprise.ai.control.managed.ControlManagedExecutionRuntimeClient.Ar
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -35,7 +35,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.List;
-import java.util.Map;
 import java.nio.charset.StandardCharsets;
 
 @RestController
@@ -47,15 +46,24 @@ public class AiCodingTaskConsoleController {
     private final AiCodingHandoffApplicationService handoffService;
     private final AiCodingManagedExecutionService managedExecutionService;
     private final AiCodingManagedExecutionStreamService managedExecutionStreamService;
+    private AiWorkAttribution attribution;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setAttribution(AiWorkAttribution attribution) {
+        this.attribution = attribution;
+    }
 
     @PostMapping
+    @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<TaskView> create(@RequestBody CreateTaskCommand command, HttpServletRequest request) {
         PlatformAuthenticatedSession session = session(request);
         if (command == null) throw new IllegalArgumentException("task command is required");
         requireProject(session, command.projectCode(), true);
-        return ResponseEntity.ok(taskService.create(new CreateTaskCommand(command.projectId(), command.projectCode(), command.taskKind(),
+        TaskView task = taskService.create(new CreateTaskCommand(command.projectId(), command.projectCode(), command.taskKind(),
                 command.executorProvider(), command.title(), command.objective(), session.user().getUsername(), command.targets(),
-                command.executionMode(), command.sandboxProfile())));
+                command.executionMode(), command.sandboxProfile()));
+        if (attribution != null) attribution.created(session, task);
+        return ResponseEntity.ok(task);
     }
 
     @GetMapping
@@ -75,9 +83,16 @@ public class AiCodingTaskConsoleController {
                 limit).stream().filter(task -> allows(session, task.projectCode(), false)).toList());
     }
 
+    // The MCP adapter always consumes the full task, independently of HTTP query parameters.
+    ResponseEntity<TaskDetailView> detail(String taskId, HttpServletRequest request) {
+        return detail(taskId, null, request);
+    }
+
     @GetMapping("/{taskId}")
-    public ResponseEntity<TaskDetailView> detail(@PathVariable String taskId, HttpServletRequest request) {
-        return ResponseEntity.ok(requireTask(request, taskId, false));
+    public ResponseEntity<TaskDetailView> detail(@PathVariable String taskId,
+                                                 @RequestParam(required = false) String view,
+                                                 HttpServletRequest request) {
+        return ResponseEntity.ok(requireTask(request, taskId, false, "workbench".equals(view)));
     }
 
     @PostMapping("/{taskId}/managed-execution")
@@ -169,24 +184,6 @@ public class AiCodingTaskConsoleController {
                 .body(handoffService.issueClaimCode(taskId, session(request).user().getUsername()));
     }
 
-    @PostMapping("/{taskId}/handoffs")
-    public ResponseEntity<?> issueHandoff(
-            @PathVariable String taskId,
-            HttpServletRequest request) {
-        TaskDetailView detail = requireTask(request, taskId, true);
-        if ("PROJECT_ONBOARDING".equals(detail.task().taskKind())) {
-            return ResponseEntity.status(HttpStatus.GONE).body(Map.of(
-                    "schema", "reachai.ai-coding.error.v1",
-                    "code", "PROJECT_ONBOARDING_MCP_REQUIRED",
-                    "message", "项目接入请使用已连接 ReachAI 的 AI 工具，通过通用 MCP 发起或继续任务。"));
-        }
-        handoffService.issue(
-                taskId,
-                AiCodingRequestSupport.publicBaseUrl(request),
-                session(request).user().getUsername());
-        return ResponseEntity.status(HttpStatus.GONE).build();
-    }
-
     @PostMapping("/{taskId}/questions/{questionId}/answer")
     public ResponseEntity<?> answerQuestion(
             @PathVariable String taskId,
@@ -201,7 +198,6 @@ public class AiCodingTaskConsoleController {
     @PostMapping("/{taskId}/cancel")
     public ResponseEntity<TaskView> cancel(
             @PathVariable String taskId,
-            @RequestBody(required = false) ActorCommand command,
             HttpServletRequest request) {
         requireTask(request, taskId, true);
         if (managedExecutionService.managed(taskId)) {
@@ -235,10 +231,7 @@ public class AiCodingTaskConsoleController {
                 taskService.verifyAcceptanceReadiness(taskId));
     }
 
-    public record ActorCommand(String actor) {
-    }
-
-    public record AcceptanceCommand(boolean passed, String message, String actor) {
+    public record AcceptanceCommand(boolean passed, String message) {
     }
 
     /** The console route rule only admits the permission somewhere; each task is checked against its own project. */
@@ -248,8 +241,12 @@ public class AiCodingTaskConsoleController {
     }
 
     private TaskDetailView requireTask(HttpServletRequest request, String taskId, boolean write) {
+        return requireTask(request, taskId, write, false);
+    }
+
+    private TaskDetailView requireTask(HttpServletRequest request, String taskId, boolean write, boolean workbench) {
         PlatformAuthenticatedSession session = session(request);
-        TaskDetailView detail = taskService.detail(taskId);
+        TaskDetailView detail = workbench ? taskService.workbenchDetail(taskId) : taskService.detail(taskId);
         if (detail == null || detail.task() == null) {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "task not found");
         }

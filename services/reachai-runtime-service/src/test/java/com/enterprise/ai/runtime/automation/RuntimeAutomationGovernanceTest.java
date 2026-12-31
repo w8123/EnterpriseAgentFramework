@@ -16,6 +16,18 @@ import java.time.*;
 import java.util.*;
 
 public class RuntimeAutomationGovernanceTest {
+    @Test
+    void cancelIgnoresOnlyAnAbsentSchedulerTask() {
+        var scheduler = mock(com.github.kagkarlsson.scheduler.Scheduler.class);
+        var engine = new RuntimeDbSchedulerAutomationEngine(scheduler, null, null);
+        org.mockito.Mockito.doThrow(new com.github.kagkarlsson.scheduler.exceptions.TaskInstanceNotFoundException("cron", "missing"))
+                .when(scheduler).cancel(org.mockito.ArgumentMatchers.any(com.github.kagkarlsson.scheduler.task.TaskInstanceId.class));
+        engine.cancel("missing");
+        org.mockito.Mockito.doThrow(new IllegalStateException("scheduler offline"))
+                .when(scheduler).cancel(org.mockito.ArgumentMatchers.any(com.github.kagkarlsson.scheduler.task.TaskInstanceId.class));
+        assertThrows(IllegalStateException.class, () -> engine.cancel("retry"));
+    }
+
     static UpsertCommand cmd(String type, boolean activate, Long rev, String cron) {
         return new UpsertCommand(
                 "模拟日报",
@@ -27,12 +39,12 @@ public class RuntimeAutomationGovernanceTest {
                 activate,
                 new TargetCommand("WORKFLOW", "wf-01", 10L),
                 new ScheduleCommand(type, cron, null, "Asia/Shanghai", null, null, null),
-                null,
+                new ExecutionPolicyCommand(null, null, null, null, null, null, true),
                 Map.of("channel", "shop"),
                 "WEBHOOK".equals(type)
                         ? new WebhookConfigCommand(
                                 "BEARER", Map.of("orderId", "body.order.id"), false)
-                        : null);
+                        : null, false, null);
     }
 
     public static LocalDateTime utcNow(int precision) {
@@ -124,6 +136,13 @@ public class RuntimeAutomationGovernanceTest {
             var service =
                     new RuntimeAutomationService(
                             am, vm, om, tm, ev, cm, clock, validator, json, port);
+            assertThrows(RuntimeAutomationException.class, () -> service.create(cmd("CRON", false, null, "0 0 9 * * *"),
+                    new RuntimeAutomationService.Actor(null, "platform-user:7")));
+            var noMode = new UpsertCommand("no mode", null, "default", 1L, "demo", null, false,
+                    new TargetCommand("WORKFLOW", "wf-01", 10L),
+                    new ScheduleCommand("CRON", "0 0 9 * * *", null, "Asia/Shanghai", null, null, null),
+                    null, Map.of(), null, false, null);
+            assertThrows(RuntimeAutomationException.class, () -> service.create(noMode, tenant));
             assertThrows(
                     RuntimeAutomationException.class,
                     () -> service.create(cmd("CRON", true, null, "0 0 9 * * *"), tenant));
@@ -134,6 +153,10 @@ public class RuntimeAutomationGovernanceTest {
             assertThrows(
                     RuntimeAutomationException.class,
                     () -> service.create(cmd("CRON", true, null, "0 0 9 31 2 *"), tenant));
+            var initialControl = mock(RuntimeControlCatalogClient.class);
+            when(initialControl.resolveAutomationRunAs(any())).thenReturn(
+                    new RuntimeControlCatalogClient.AutomationRunAsResolution("RESOLVED", "default", "staff", List.of()));
+            ReflectionTestUtils.setField(service, "runAs", new RuntimeAutomationRunAs(initialControl));
             var original = service.create(cmd("CRON", true, null, "0 0 9 * * MON-FRI"), tenant);
             var id = original.automation().automationKey();
             var runCommand = new RunCommand(1L, "request-123");
@@ -162,7 +185,7 @@ public class RuntimeAutomationGovernanceTest {
                             true,
                             changes.target(),
                             changes.schedule(),
-                            null,
+                            changes.executionPolicy(),
                             changes.input(),
                             null,
                             false,
@@ -183,7 +206,7 @@ public class RuntimeAutomationGovernanceTest {
                             true,
                             changes.target(),
                             changes.schedule(),
-                            null,
+                            changes.executionPolicy(),
                             changes.input(),
                             null,
                             true,
@@ -299,20 +322,24 @@ public class RuntimeAutomationGovernanceTest {
             assertEquals("AUTOMATION_EMPLOYEE_REQUIRED", assertThrows(RuntimeAutomationException.class,
                     () -> service.resume(plan, revision, editor)).code());
             assertEquals("PAUSED", service.get(plan, editor).automation().status());
+            doReturn(new RuntimeControlCatalogClient.AutomationRunAsResolution("RESOLVED", "default", "changed", List.of()))
+                    .when(cc).resolveAutomationRunAs(any());
+            assertThrows(RuntimeAutomationException.class, () -> service.resume(plan, revision, editor));
             var mapping = new RuntimeControlCatalogClient.AutomationRunAsResolution(
-                    "RESOLVED", "default", "operator", List.of());
+                    "RESOLVED", "default", "user-" + tenant.userId(), List.of());
             when(cc.resolveAutomationRunAs(any())).thenAnswer(inv -> {
                 RuntimeControlCatalogClient.AutomationRunAsRequest request = inv.getArgument(0);
                 assertEquals(tenant.userId(), request.actorId());
                 return mapping;
             });
             assertEquals("ACTIVE", service.resume(plan, revision, editor).automation().status());
-            var onDemand = service.runNow(plan, editor);
+            var activeRevision = service.get(plan, editor).automation().revision();
+            var onDemand = service.runNow(plan, new RunCommand(activeRevision, "first-demand"), editor);
             jdbc.update("update runtime_automation_occurrence set status='FAILED',replay_safe=1 where id=?",
                     onDemand.id());
             doReturn(null).when(cc).resolveAutomationRunAs(any());
             assertEquals("AUTOMATION_EMPLOYEE_REQUIRED", assertThrows(RuntimeAutomationException.class,
-                    () -> service.runNow(plan, editor)).code());
+                    () -> service.runNow(plan, new RunCommand(activeRevision, "second-demand"), editor)).code());
             assertEquals("AUTOMATION_EMPLOYEE_REQUIRED", assertThrows(RuntimeAutomationException.class,
                     () -> service.retry(plan, onDemand.id(), editor)).code());
         }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import Dashboard from './Dashboard.vue'
+import { createEmptyRunOpsOverview } from './dashboardModel'
 import { defaultConsoleLayout } from './widgetRegistry'
 
 const mocks = vi.hoisted(() => ({
@@ -15,7 +16,7 @@ vi.mock('@/api/workflow', () => ({
   listWorkflows: (...args: unknown[]) => mocks.workflows(...args),
   getAgentStatistics: (...args: unknown[]) => mocks.stats(...args),
 }))
-vi.mock('@/api/runops', () => ({ getRecentRunOps: (...args: unknown[]) => mocks.runs(...args) }))
+vi.mock('@/api/runops', () => ({ getRunOpsOverview: (...args: unknown[]) => mocks.runs(...args) }))
 vi.mock('@/api/request', () => ({
   controlRequest: { get: (...args: unknown[]) => mocks.health(...args) },
   modelRequest: { get: (...args: unknown[]) => mocks.models(...args) },
@@ -39,7 +40,7 @@ function ready() {
   mocks.agents.mockResolvedValue({ data: [] })
   mocks.workflows.mockResolvedValue({ data: [] })
   mocks.stats.mockResolvedValue({ data: { totalAgents: 0, enabledAgents: 0, workflowToolAgents: 0, activeWorkflowTools: 0 } })
-  mocks.runs.mockResolvedValue({ data: [] })
+  mocks.runs.mockResolvedValue({ data: createEmptyRunOpsOverview(1) })
   mocks.health.mockResolvedValue({ data: { services: Object.fromEntries(['runtime', 'capability', 'knowledge', 'model'].map(name => [name, { status: 'UP' }])) } })
 }
 function deniedOverview() {
@@ -51,11 +52,24 @@ function populated() {
   mocks.agents.mockResolvedValue({ data: [{ id: 'allowed-agent', name: '授权订单助手', projectCode: 'ALLOWED', enabled: true, activeConfigVersionId: 8 }] })
   mocks.workflows.mockResolvedValue({ data: [{ id: 'allowed-workflow', name: '授权查询', status: 'ACTIVE' }] })
   mocks.stats.mockResolvedValue({ data: { totalAgents: 2, enabledAgents: 1, workflowToolAgents: 1, activeWorkflowTools: 1 } })
-  mocks.runs.mockResolvedValue({ data: [{ traceId: 'allowed-trace', runType: 'AGENT', status: 'COMPLETED', projectCode: 'ALLOWED',
-    agentId: 'allowed-agent', agentName: '授权订单助手', userId: 'allowed-user', startedAt: new Date().toISOString(), tokenCost: 128 }] })
+  mocks.runs.mockResolvedValue({
+    data: {
+      ...createEmptyRunOpsOverview(1),
+      totalRuns: 1,
+      agentRuns: 1,
+      completedRuns: 1,
+      distinctUsers: 1,
+      identifiedRuns: 1,
+      recordedTokens: 128,
+      recordedTokenRuns: 1,
+      trendBuckets: [{ key: '2026-12-23T12:00', label: '12:00', runs: 1, tokens: 128, users: 1, completed: 1, terminal: 1 }],
+      topAgents: [{ key: 'allowed-agent', agentId: 'allowed-agent', agentName: '授权订单助手', projectCode: 'ALLOWED', runs: 1, completed: 1, terminal: 1 }],
+      projects: [{ projectCode: 'ALLOWED', runs: 1, users: 1, tokens: 128, recordedTokenRuns: 1, completed: 1, terminal: 1, runSeries: [1] }],
+    },
+  })
 }
 function includeHealthWidget() {
-  localStorage.setItem('reachai.dashboard.consoleLayout.local.v1.user.55', JSON.stringify({ ...defaultConsoleLayout,
+  localStorage.setItem('reachai.dashboard.consoleLayout.local.v2.user.55', JSON.stringify({ ...defaultConsoleLayout,
     items: [...defaultConsoleLayout.items, { instanceId: 'health-test', widgetKey: 'service.data-source-status',
       rect: { x: 0, y: 13, w: 4, h: 3 }, config: {} }] }))
 }
@@ -110,7 +124,7 @@ describe('Dashboard 部分授权', () => {
     }
     if (domain === 'agents' || domain === 'projects') {
       expect(wrapper.get('[data-grid-item="projects.operations-cards#default"]').text()).toContain('读取受限')
-      expect(wrapper.find('.ops-project-card').exists()).toBe(false)
+        expect(wrapper.get('[data-grid-item="projects.operations-cards#default"]').find('.ops-project-cards').exists()).toBe(false)
     }
     if (domain === 'health') {
       expect(wrapper.get('[data-grid-item="health-test"]').text()).toContain('服务数据源状态读取受限')
@@ -195,7 +209,7 @@ describe('Dashboard 部分授权', () => {
 
   it.each([false, true])('旧域请求不能覆盖当前范围的允许/拒绝状态：新请求403=%s', async newDenied => {
     populated()
-    let completeOld!: (response: { data: unknown[] }) => void
+    let completeOld!: (response: { data: unknown }) => void
     let rejectOld!: (error: unknown) => void
     mocks.runs.mockImplementationOnce(() => new Promise((resolve, reject) => { completeOld = resolve; rejectOld = reject }))
     const wrapper = render()
@@ -203,7 +217,7 @@ describe('Dashboard 部分授权', () => {
     if (newDenied) mocks.runs.mockRejectedValue(forbidden())
     await wrapper.findAll('.ops-range button')[1]!.trigger('click')
     await flushPromises()
-    if (newDenied) completeOld({ data: [{ traceId: 'old-range', agentName: '旧范围数据', status: 'COMPLETED' }] })
+    if (newDenied) completeOld({ data: { ...createEmptyRunOpsOverview(1), totalRuns: 9, agentRuns: 9, topAgents: [{ key: 'old-range', agentName: '旧范围数据', runs: 9, completed: 9, terminal: 9 }] } })
     else rejectOld(forbidden())
     await flushPromises()
     const card = wrapper.get('[data-grid-item="kpi.business-runs#default"]')
@@ -218,12 +232,12 @@ describe('Dashboard 部分授权', () => {
     populated()
     const wrapper = render()
     await flushPromises()
-    let completeOld!: (response: { data: unknown[] }) => void
+    let completeOld!: (response: { data: unknown }) => void
     mocks.runs.mockImplementationOnce(() => new Promise(resolve => { completeOld = resolve }))
     await wrapper.findAll('.ops-range button')[1]!.trigger('click')
     mocks.setSession('')
     await flushPromises()
-    completeOld({ data: [{ traceId: 'old-session', agentName: '旧身份范围数据', status: 'COMPLETED' }] })
+    completeOld({ data: { ...createEmptyRunOpsOverview(7), totalRuns: 5, agentRuns: 5, topAgents: [{ key: 'old-session', agentName: '旧身份范围数据', runs: 5, completed: 5, terminal: 5 }] } })
     await flushPromises()
     expect(wrapper.text()).not.toContain('旧身份范围数据')
     expect(wrapper.find('.ops-last-updated').exists()).toBe(false)
@@ -244,8 +258,8 @@ describe('Dashboard 真实会话的受限入口', () => {
     expect(wrapper.text()).not.toContain('尚未接入业务系统')
     expect(wrapper.text()).not.toContain('部分数据暂不可用：Agent')
     const links = wrapper.findAll('.ops-project-entry a')
-    expect(links.map(link => link.attributes('href'))).toEqual(['/business-capabilities', '/workflows'])
-    expect(links.map(link => link.text())).toEqual(['业务能力', 'Workflow'])
+    expect(links.map(link => link.attributes('href'))).toEqual(['/registry/projects', '/workflows'])
+    expect(links.map(link => link.text())).toEqual(['项目管理', 'Workflow'])
   })
 
   it('定时与切回页面不触发请求，显式刷新可以重新检查', async () => {
@@ -285,7 +299,7 @@ describe('Dashboard 真实会话的受限入口', () => {
     const wrapper = render()
     await flushPromises()
     expect(wrapper.text()).not.toContain('当前账号仅具项目范围')
-    expect(wrapper.text()).toContain('当前账号没有可用的业务能力或 Workflow 入口')
+    expect(wrapper.text()).toContain('当前账号没有可用的项目管理或 Workflow 入口')
     expect(wrapper.findAll('.ops-project-entry a')).toHaveLength(0)
   })
 
@@ -331,23 +345,29 @@ describe('Dashboard 真实会话的受限入口', () => {
 })
 
 describe('Dashboard 按项目授权', () => {
-  it('只有项目授权的开发人员按每个授权项目读取并合并，而不是请求全量列表', async () => {
+  it.each(['PROJECT', 'RESOURCE', 'MIXED', 'GLOBAL'])('统一读取服务端按授权过滤的列表和统计 %s', async mode => {
     const permissions = ['agent:read', 'workflow:read', 'runops:read']
     mocks.setPrincipal({
       userId: 56, username: 'two-projects', permissions,
-      permissionGrants: ['ERP', 'CRM'].flatMap(scopeValue =>
-        permissions.map(permissionCode => ({ permissionCode, scopeType: 'PROJECT', scopeValue }))),
+      permissionGrants: permissions.flatMap(permissionCode => [
+        ...(mode === 'GLOBAL' ? [{ permissionCode, scopeType: 'GLOBAL', scopeValue: '*' }] : []),
+        ...(mode === 'PROJECT' || mode === 'MIXED' ? ['ERP', 'CRM'].map(scopeValue =>
+          ({ permissionCode, scopeType: 'PROJECT', scopeValue })) : []),
+        ...(mode === 'RESOURCE' || mode === 'MIXED' ? [{ permissionCode, scopeType: 'RESOURCE', scopeValue: 'personal' }] : []),
+      ]),
     })
-    mocks.agents.mockImplementation((params?: { projectCode?: string }) =>
-      Promise.resolve({ data: [{ id: `${params?.projectCode}-agent`, name: 'a', projectCode: params?.projectCode, enabled: true }] }))
+    mocks.agents.mockResolvedValue({ data: [{ id: 'personal', name: '助手', enabled: true }] })
     mocks.stats.mockResolvedValue({ data: { totalAgents: 1, enabledAgents: 1, workflowToolAgents: 0, activeWorkflowTools: 0 } })
 
     const wrapper = render()
     await flushPromises()
 
-    expect(mocks.agents.mock.calls.map(call => call[0])).toEqual([{ projectCode: 'ERP' }, { projectCode: 'CRM' }])
-    expect(mocks.stats).toHaveBeenCalledTimes(2)
-    expect(mocks.runs.mock.calls.map(call => call[0]?.projectCode)).toEqual(['ERP', 'CRM'])
+    for (const request of [mocks.agents, mocks.stats, mocks.workflows]) {
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(request).toHaveBeenCalledWith(undefined, { errorFeedback: 'local' })
+    }
+    expect(mocks.runs).toHaveBeenCalledTimes(1)
+    expect(mocks.runs).toHaveBeenCalledWith({ days: 1 }, { errorFeedback: 'local' })
     expect(wrapper.text()).not.toContain('平台总览不可查看')
   })
 })

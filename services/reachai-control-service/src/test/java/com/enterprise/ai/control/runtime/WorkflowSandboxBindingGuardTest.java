@@ -32,22 +32,22 @@ class WorkflowSandboxBindingGuardTest {
                 "packageManifestJson", "{}", "hasScripts", true);
         when(catalog.assemble(eq(request), anyMap(), eq("sales"))).thenReturn(Map.of("skills", List.of(catalogRow)));
         String graph = """
-                {"nodes":[{"type":"SKILL","config":{"skillConfig":{"skillId":3,"skillVersionId":4,
-                   "mode":"SCRIPT","skillSnapshot":{"publisher":"forged"}},"scriptApproved":true}}]}
+                {"schemaVersion":2,"nodes":[{"id":"report","type":"SKILL","config":{"skillId":3,"skillVersionId":4,
+                   "mode":"SCRIPT","skillSnapshot":{"publisher":"forged"},"scriptApproved":true}}]}
                 """;
-        var saved = guard.guardConsoleWorkflowPayload(request, Map.of("graphSpecJson",graph,"projectCode","other"), "sales");
+        var saved = guard.guardConsoleWorkflowPayload(request, Map.of("graphSpecJson",graph,"projectCode","other"), "sales", "wf");
         var config = mapper.readTree(saved.get("graphSpecJson").toString()).at("/nodes/0/config");
-        assertFalse(config.path("skillConfig").has("skillSnapshot"));
+        assertFalse(config.has("scriptApproved"));
         assertEquals("team", config.at("/skillSnapshot/publisher").asText());
         assertTrue(config.at("/skillSnapshot/scriptApproved").asBoolean());
         verify(auth).requireGlobalPermission(session, "skill:script:approve");
-        guard.revalidate(request, saved, "sales");
+        guard.revalidate(request, saved, "sales", "wf");
         verify(auth, times(2)).requireGlobalPermission(session, "skill:script:approve");
     }
 
     @Test
     void aiCodingCannotChooseWorkerOrExecuteDynamicCode() {
-        for (var node : List.of(Map.of("type","CODE","config",Map.of("codeConfig",Map.of("executionMode","SANDBOX"))),
+        for (var node : List.of(Map.of("type","CODE","config",Map.of("executionMode","SANDBOX")),
                 Map.of("type","SKILL","config",Map.of("environmentId","finance")))) {
             var ex = assertThrows(ResponseStatusException.class,
                     () -> guard.guardAiCodingWorkflowPayload(Map.of("node", node), "sales"));
@@ -57,8 +57,32 @@ class WorkflowSandboxBindingGuardTest {
     }
 
     @Test
-    void legacyGraphIsUnchanged() {
-        var graph = Map.<String,Object>of("graphSpecJson", "{ \"nodes\": [{\"type\": \"CODE\"}] }");
+    void rejectsNestedAndConflictingSandboxConfigBeforeAttestation() {
+        for (var node : List.of(
+                Map.of("type", "CODE", "config", Map.of("codeConfig", Map.of("executionMode", "SANDBOX"))),
+                Map.of("type", "SKILL", "config", Map.of("skillId", 1, "skillVersionId", 2,
+                        "skillConfig", Map.of("skillId", 3, "skillVersionId", 4))))) {
+            var error = assertThrows(ResponseStatusException.class,
+                    () -> guard.guardAiCodingWorkflowPayload(Map.of("node", node), "sales"));
+            assertEquals(400, error.getStatusCode().value());
+        }
+        verifyNoInteractions(catalog);
+    }
+
+    @Test
+    void rejectsWrappedOrUnreadableWorkingCopies() {
+        var request = new MockHttpServletRequest();
+        for (var current : List.of(Map.of("data", Map.of("graphSpecJson", "{}")), Map.of("graphSpecJson", "{"))) {
+            assertThrows(ResponseStatusException.class, () -> guard.revalidate(request, current, "sales", "wf"));
+        }
+        verifyNoInteractions(catalog);
+    }
+
+    @Test
+    void directLightCodeNeedsNoSandboxPermission() {
+        var graph = Map.<String,Object>of("graphSpecJson",
+                "{\"schemaVersion\":2,\"nodes\":[{\"id\":\"calc\",\"type\":\"CODE\",\"config\":{\"executionMode\":\"LIGHT\"}}]}");
         assertEquals(graph, guard.guardAiCodingWorkflowPayload(graph, "sales"));
+        verifyNoInteractions(auth);
     }
 }

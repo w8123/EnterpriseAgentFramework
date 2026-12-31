@@ -37,8 +37,7 @@ public class RuntimeExecutableDebugSessionService {
     private static final long DEBUG_STREAM_TIMEOUT_MS = 600_000L;
     private static final long DEFAULT_HEARTBEAT_INTERVAL_MS = 8_000L;
     private static final Set<String> TARGET_TYPES = Set.of(
-            "WORKFLOW_WORKING_COPY", "WORKFLOW_VERSION", "AGENT_WORKING_COPY",
-            "EXECUTABLE_WORKING_COPY");
+            "WORKFLOW_WORKING_COPY", "WORKFLOW_VERSION");
 
     private static final String REQUEST_PARAMS = "__requestParams";
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
@@ -71,14 +70,6 @@ public class RuntimeExecutableDebugSessionService {
         this.debugStreamHeartbeatIntervalMs = debugStreamHeartbeatIntervalMs > 0
                 ? debugStreamHeartbeatIntervalMs
                 : DEFAULT_HEARTBEAT_INTERVAL_MS;
-    }
-
-    /** 测试构造：默认 heartbeat 周期与调度器。 */
-    public RuntimeExecutableDebugSessionService(RuntimeExecutableDebugSessionMapper mapper,
-                                                RuntimeWorkflowDebugService workflowDebugService,
-                                                ObjectMapper objectMapper,
-                                                RuntimeDebugExecutionLifecycle executionLifecycle) {
-        this(new RuntimeDebugSessionStore(mapper, objectMapper, executionLifecycle), workflowDebugService, objectMapper, new SseHeartbeatSupport(), DEFAULT_HEARTBEAT_INTERVAL_MS);
     }
 
     public SessionView create(RuntimeDebugSessionOwner owner, CreateRequest request) {
@@ -490,8 +481,7 @@ public class RuntimeExecutableDebugSessionService {
         return new RuntimeGraphSpecExecutionEventSink() {
             @Override
             public void onExecutionEvent(RuntimeExecutionEvent event) {
-                // Additive V1 channel for new consumers. Legacy node.* callbacks stay unchanged
-                // during rolling upgrades and public message deltas are never inferred here.
+                // The ordered execution trace is distinct from live node output and public message deltas.
                 sendQuietly(sink, "runtime.execution.v1", event);
             }
 
@@ -542,39 +532,11 @@ public class RuntimeExecutableDebugSessionService {
     }
 
     /**
-     * 生产路径与单测共用的 SSE 写出接口：streamCreate/streamSubmit 的 emitSessionEvents 必须走此 sink。
+     * streamCreate 和 streamSubmit 共用的 SSE 写出接口。
      */
     @FunctionalInterface
     interface DebugSessionSseSink {
         void send(String eventName, Object data) throws IOException;
-    }
-
-    /**
-     * 将会话终态写为 SSE 事件。包内可见，供测试捕获真实事件名与 payload（非辅助函数旁路）。
-     * <p>
-     * 注意：流式路径已在执行中实时发出 node.*，此处默认只发终态，避免结束后重放重复节点。
-     * 兼容旧测试可传 {@code replayNodes=true}。
-     */
-    void emitSessionEvents(SessionView view, DebugSessionSseSink sink) throws IOException {
-        emitSessionEvents(view, sink, false);
-    }
-
-    void emitSessionEvents(SessionView view, DebugSessionSseSink sink, boolean replayNodes) throws IOException {
-        if (replayNodes) {
-            List<RuntimeWorkflowDebugService.DebugStepResult> steps =
-                    view.steps() == null ? List.of() : view.steps();
-            for (RuntimeWorkflowDebugService.DebugStepResult step : steps) {
-                Map<String, Object> nodePayload = new LinkedHashMap<>();
-                putIfText(nodePayload, "nodeId", step.nodeId());
-                putIfText(nodePayload, "nodeType", step.nodeType());
-                putIfText(nodePayload, "nodeName", step.nodeName());
-                putIfText(nodePayload, "status", step.status());
-                sink.send("node.started", nodePayload);
-                String nodeEvent = nodeEventName(step.status());
-                sink.send(nodeEvent, nodePayload);
-            }
-        }
-        emitTerminalSessionEvents(view, sink);
     }
 
     void emitTerminalSessionEvents(SessionView view, DebugSessionSseSink sink) throws IOException {
@@ -625,17 +587,6 @@ public class RuntimeExecutableDebugSessionService {
         }
         return "turn.completed";
     }
-    private String nodeEventName(String status) {
-        if (!StringUtils.hasText(status)) {
-            return "node.completed";
-        }
-        return switch (status.trim().toUpperCase()) {
-            case "WAITING", "WAITING_USER" -> "node.waiting";
-            case "ERROR", "FAILED" -> "node.failed";
-            default -> "node.completed";
-        };
-    }
-
     private void completeStreamError(SseEmitter emitter, Exception ex) {
         try {
             sendEvent(emitter, "turn.failed", Map.of(
@@ -650,12 +601,6 @@ public class RuntimeExecutableDebugSessionService {
     private void sendEvent(SseEmitter emitter, String event, Object data) throws IOException {
         synchronized (emitter) {
             emitter.send(SseEmitter.event().name(event).data(data, MediaType.APPLICATION_JSON));
-        }
-    }
-
-    private void putIfText(Map<String, Object> map, String key, String value) {
-        if (StringUtils.hasText(value)) {
-            map.put(key, value);
         }
     }
 
@@ -692,16 +637,12 @@ public class RuntimeExecutableDebugSessionService {
     }
 
     private String graphSpecJson(Map<String, Object> workingCopy) {
+        if (workingCopy.containsKey("graphSpec")) {
+            throw new IllegalArgumentException("Use graphSpecJson for the working copy");
+        }
         Object graphSpecJson = workingCopy.get("graphSpecJson");
         if (graphSpecJson instanceof String text && StringUtils.hasText(text)) {
             return text;
-        }
-        Object graphSpec = workingCopy.get("graphSpec");
-        if (graphSpec instanceof String text && StringUtils.hasText(text)) {
-            return text;
-        }
-        if (graphSpec != null) {
-            return writeJson(graphSpec);
         }
         return null;
     }
@@ -958,10 +899,6 @@ public class RuntimeExecutableDebugSessionService {
                                 Map<String, Object> inputParams,
                                 Map<String, Object> debugOptions,
                                 String idempotencyKey) {
-        public CreateRequest(String targetType, Map<String, Object> workingCopyDefinition,
-                             String message, Map<String, Object> inputParams, Map<String, Object> debugOptions) {
-            this(targetType, workingCopyDefinition, message, inputParams, debugOptions, null);
-        }
     }
 
     public record SubmitRequest(String action,
@@ -969,9 +906,6 @@ public class RuntimeExecutableDebugSessionService {
                                 String message,
                                 String interactionId,
                                 String idempotencyKey) {
-        public SubmitRequest(String action, Map<String, Object> values, String message) {
-            this(action, values, message, null, null);
-        }
     }
 
     public record MessageView(String id,

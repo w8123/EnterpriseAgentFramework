@@ -2,14 +2,14 @@ package com.enterprise.ai.capability.registry;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.AbstractDataSource;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import com.enterprise.ai.common.testing.DatabaseFixture;
+import com.enterprise.ai.database.DatabaseVendor;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.net.URI;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -24,7 +24,8 @@ import java.util.regex.Pattern;
 
 /** Shared opt-in registry fixture; SQL is confined to uniquely owned empty table clones. */
 final class RegistryMysqlTestDatabase extends AbstractDataSource implements AutoCloseable {
-    private static final String DEVELOPMENT_SERVER = "d68937fe-df9e-11f0-ad94-00163e10c3b6";
+    static final List<String> ENROLLMENT_TABLES = List.of("capability_retired_project", "capability_scan_project",
+            "capability_registry_project_credential", "capability_registry_enrollment_token");
     private final HikariDataSource delegate;
     private final Map<String, String> tables = new LinkedHashMap<>();
     private final Map<String, Long> originalRows = new LinkedHashMap<>();
@@ -35,21 +36,17 @@ final class RegistryMysqlTestDatabase extends AbstractDataSource implements Auto
     }
 
     static RegistryMysqlTestDatabase enrollment() throws SQLException {
-        return new RegistryMysqlTestDatabase("reachai.mysql.enrollmentVerification", "enrollment", List.of(
-                "capability_scan_project", "capability_registry_project_credential", "capability_registry_enrollment_token"));
+        return new RegistryMysqlTestDatabase("reachai.mysql.enrollmentVerification", "enrollment", ENROLLMENT_TABLES);
     }
 
     private RegistryMysqlTestDatabase(String option, String domain, List<String> originals) throws SQLException {
         if (!Boolean.getBoolean(option)) throw new IllegalStateException("MySQL fixture must be explicitly enabled");
         String prefix = "audit_registry_" + domain + "_" + UUID.randomUUID().toString().replace("-", "");
         for (int i = 0; i < originals.size(); i++) tables.put(originals.get(i), prefix + "_" + i);
-        String url = System.getenv("AI_MYSQL_URL");
-        URI target = URI.create(url.substring("jdbc:".length()));
-        if (!"39.106.238.224".equals(target.getHost()) || target.getPort() != 33106
-                || !"/reach_ai".equals(target.getPath()) || target.getUserInfo() != null) {
-            throw new IllegalStateException("MySQL fixture target is not the reviewed development database");
+        var source = DatabaseFixture.source();
+        if (DatabaseVendor.forUrl(source.getUrl()) != DatabaseVendor.MYSQL) {
+            throw new IllegalArgumentException("MySQL registry verification requires a dedicated MySQL test schema");
         }
-        var source = new DriverManagerDataSource(url, System.getenv("AI_MYSQL_USER"), System.getenv("AI_MYSQL_PASSWORD"));
         var options = new Properties(); options.setProperty("connectTimeout", "10000");
         options.setProperty("socketTimeout", "15000"); options.setProperty("characterEncoding", "UTF-8");
         source.setConnectionProperties(options);
@@ -67,16 +64,15 @@ final class RegistryMysqlTestDatabase extends AbstractDataSource implements Auto
                 if (!first.isValid(5) || !second.isValid(5)) throw new SQLException("MySQL fixture sessions are not ready");
             }
             var admin = new JdbcTemplate(delegate);
-            if (!DEVELOPMENT_SERVER.equals(admin.queryForObject("SELECT @@server_uuid", String.class))
-                    || !"reach_ai".equals(admin.queryForObject("SELECT DATABASE()", String.class))) {
-                throw new IllegalStateException("MySQL fixture server identity mismatch");
+            if (!System.getenv("REACHAI_DB_TEST_SCHEMA").equals(admin.queryForObject("SELECT DATABASE()", String.class))) {
+                throw new IllegalStateException("MySQL registry fixture requires the verified test schema");
             }
             for (var item : tables.entrySet()) {
                 originalRows.put(item.getKey(), admin.queryForObject("SELECT COUNT(*) FROM " + item.getKey(), Long.class));
-                // Live tables provide schema and counts only; test data stays in empty, isolated clones.
+                // Use empty table clones so concurrent tests never share instance or enrollment state.
                 System.out.println("MYSQL_REGISTRY_FIXTURE_ALLOCATED " + item.getValue());
-                created.add(item.getValue());
                 admin.execute("CREATE TABLE `" + item.getValue() + "` LIKE `" + item.getKey() + "`");
+                created.add(item.getValue());
                 System.out.println("MYSQL_REGISTRY_FIXTURE_CREATED " + item.getValue());
             }
         } catch (RuntimeException | SQLException failure) {
@@ -144,7 +140,7 @@ final class RegistryMysqlTestDatabase extends AbstractDataSource implements Auto
                 String table = item.getValue();
                 if (!created.contains(table)) continue;
                 try {
-                    if (!table.matches("audit_registry_(?:instance|enrollment)_[0-9a-f]{32}_[0-2]")) throw new IllegalStateException("Unexpected scratch table name");
+                    if (!table.matches("audit_registry_(?:instance|enrollment)_[0-9a-f]{32}_[0-9]+")) throw new IllegalStateException("Unexpected scratch table name");
                     admin.execute("DROP TABLE IF EXISTS `" + table + "`");
                     created.remove(table);
                     Long remaining = admin.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?", Long.class, table);

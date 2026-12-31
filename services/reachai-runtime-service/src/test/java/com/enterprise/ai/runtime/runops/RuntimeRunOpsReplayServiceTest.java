@@ -22,16 +22,26 @@ class RuntimeRunOpsReplayServiceTest {
     private final RuntimeRunOpsQueryService queryService = mock(RuntimeRunOpsQueryService.class);
     private final RuntimeRunReplayExecutionPort executionService = mock(RuntimeRunReplayExecutionPort.class);
     private final RuntimeRunOpsReplayService service = new RuntimeRunOpsReplayService(queryService, executionService);
+    private final WorkflowExecutionIdentity operator =
+            WorkflowExecutionIdentity.fromAgent("operator-tenant", null, null, "platform:7:operator");
+
+    @Test
+    void missingAndUntrustedIdentitiesCannotReadOrReplayRuns() {
+        var command = new RuntimeRunOpsReplayService.ReplayRequest("replacement", null, List.of());
+        assertThrows(IllegalArgumentException.class, () -> service.replay("trace", command, null));
+        assertThrows(IllegalArgumentException.class, () -> service.replay("trace", command, WorkflowExecutionIdentity.untrustedDebug()));
+        org.mockito.Mockito.verifyNoInteractions(queryService, executionService);
+    }
 
     @Test
     void replayUsesMessageOverrideAndExactPublishedConfigWithoutSnapshotSwitch() {
         assertEquals(
-                List.of("messageOverride", "sessionId", "userId", "roles"),
+                List.of("messageOverride", "sessionId", "roles"),
                 java.util.Arrays.stream(RuntimeRunOpsReplayService.ReplayRequest.class.getRecordComponents())
                         .map(java.lang.reflect.RecordComponent::getName)
                         .toList());
         when(queryService.detail("trace-1")).thenReturn(detail("查询班组信息", 11L));
-        when(executionService.executePublishedAgent(eq("agent-1"), eq(11L), any()))
+        when(executionService.executePublishedAgent(eq("agent-1"), eq(11L), any(), eq(operator)))
                 .thenReturn(Map.of(
                         "success", true,
                         "answer", "第一条班组信息",
@@ -40,7 +50,7 @@ class RuntimeRunOpsReplayServiceTest {
         RuntimeRunOpsReplayService.ReplayResult result = service.replay(
                 "trace-1",
                 new RuntimeRunOpsReplayService.ReplayRequest(
-                        "替代输入", "session-replay", "user-replay", List.of("operator")));
+                        "替代输入", "session-replay", List.of("operator")), operator);
 
         assertEquals("trace-replay", result.replayTraceId());
         assertEquals(11L, result.agentConfigVersionId());
@@ -50,7 +60,7 @@ class RuntimeRunOpsReplayServiceTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> requestCaptor = ArgumentCaptor.forClass(Map.class);
         verify(executionService).executePublishedAgent(
-                eq("agent-1"), eq(11L), requestCaptor.capture());
+                eq("agent-1"), eq(11L), requestCaptor.capture(), eq(operator));
         Map<String, Object> request = requestCaptor.getValue();
         assertEquals("REPLAY", request.get("entryType"));
         assertEquals("trace-1", request.get("replayOfTraceId"));
@@ -71,7 +81,7 @@ class RuntimeRunOpsReplayServiceTest {
         when(executionService.executePublishedAgent(eq("agent-1"), eq(11L), any(), eq(identity)))
                 .thenReturn(Map.of("success", true, "answer", "2", "metadata", Map.of("traceId", "replay-2")));
         var result = service.replay("trace-1", new RuntimeRunOpsReplayService.ReplayRequest(
-                "只读查询", "replay-session", "forged-business-user", List.of("PROJECT_OWNER")), identity);
+                "只读查询", "replay-session", List.of("PROJECT_OWNER")), identity);
         assertEquals("platform:7:operator", result.userId());
         assertEquals(11L, result.agentConfigVersionId());
         ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
@@ -87,7 +97,7 @@ class RuntimeRunOpsReplayServiceTest {
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> service.replay("trace-1", new RuntimeRunOpsReplayService.ReplayRequest(
-                        null, null, null, List.of())));
+                        null, null, List.of()), operator));
 
         assertEquals("Replay input is not persisted; provide messageOverride to replay this run", ex.getMessage());
     }
@@ -97,19 +107,32 @@ class RuntimeRunOpsReplayServiceTest {
         when(queryService.detail("trace-1")).thenReturn(detail("hello", null));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> service.replay("trace-1", null));
+                () -> service.replay("trace-1", null, operator));
 
         assertEquals("Replay source has no published Agent config version: trace-1", ex.getMessage());
     }
 
+    @Test
+    void personalRunCannotBeReplayedEvenWithReplacementText() {
+        when(queryService.detail("trace-1")).thenReturn(detail("omitted", 11L, "PERSONAL_APP"));
+        var error = assertThrows(IllegalArgumentException.class, () -> service.replay("trace-1",
+                new RuntimeRunOpsReplayService.ReplayRequest("new question", null, null), operator));
+        assertEquals("个人应用需要由当前员工重新发起，不能从运行记录重放", error.getMessage());
+        org.mockito.Mockito.verifyNoInteractions(executionService);
+    }
+
     private RuntimeRunOpsDetailView detail(String inputSummary, Long configVersionId) {
+        return detail(inputSummary, configVersionId, "DEBUG");
+    }
+
+    private RuntimeRunOpsDetailView detail(String inputSummary, Long configVersionId, String entry) {
         RuntimeRunOpsSummaryView summary = new RuntimeRunOpsSummaryView(
                 "trace-1",
                 "AGENT",
-                "DEBUG",
+                entry,
                 "COMPLETED",
                 null,
-                "qmssmp",
+                "demoqa",
                 "tenant-1",
                 "session-1",
                 "user-1",

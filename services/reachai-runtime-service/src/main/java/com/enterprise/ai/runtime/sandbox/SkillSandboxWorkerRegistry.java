@@ -20,6 +20,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -44,33 +45,32 @@ import java.util.regex.Pattern;
 public class SkillSandboxWorkerRegistry {
 
     public static final String INSPECT_PATH = "/v1/admin/inspect";
-    private static final String LEGACY_HEALTH_PATH = "/healthz";
     private static final int MAX_INSPECT_RESPONSE_BYTES = 1_048_576;
     private static final long COMPONENT_CACHE_TTL_MS = 30_000L;
     private static final Pattern WORKER_ID_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9_-]{0,31}$");
     private static final Set<String> VALID_COMPONENT_KINDS = Set.of("language", "python", "node", "system");
 
     private static final List<CatalogComponentSpec> BUILTIN_CATALOG = List.of(
-            new CatalogComponentSpec("python", "Python 3", "language", "Python 3 隔离脚本与 Workflow 代码节点运行时", false),
-            new CatalogComponentSpec("node", "Node.js", "language", "Node.js 隔离脚本运行时（ESM / CommonJS）", false),
-            new CatalogComponentSpec("shell", "POSIX Shell", "language", "POSIX Shell / Bash 隔离脚本运行时", false),
-            new CatalogComponentSpec("openpyxl", "openpyxl", "python", "Excel (.xlsx) 工作簿读写与图表生成", true),
-            new CatalogComponentSpec("pandas", "pandas", "python", "表格数据分析、透视汇总与清洗", true),
-            new CatalogComponentSpec("python-docx", "python-docx", "python", "Word (.docx) 文档读写与排版生成", true),
-            new CatalogComponentSpec("python-pptx", "python-pptx", "python", "PowerPoint (.pptx) 演示文稿生成与编辑", true),
-            new CatalogComponentSpec("matplotlib", "matplotlib", "python", "数据可视化与静态统计图表渲染", true),
-            new CatalogComponentSpec("pillow", "Pillow", "python", "Python 图像处理、裁剪缩放与格式转换", false),
-            new CatalogComponentSpec("pymupdf", "PyMuPDF", "python", "PDF 文本提取、页面渲染与文档解析", false),
-            new CatalogComponentSpec("numpy", "NumPy", "python", "多维数组与数值矩阵科学计算基础库", false),
-            new CatalogComponentSpec("dayjs", "Day.js", "node", "轻量级日期时间解析、计算与格式化", false),
-            new CatalogComponentSpec("exceljs", "ExcelJS", "node", "Node.js Excel 工作簿与流式电子表格读写", false),
-            new CatalogComponentSpec("sharp", "sharp", "node", "基于 libvips 的高性能图像缩放与转换", false),
-            new CatalogComponentSpec("lodash", "Lodash", "node", "JavaScript 集合、对象与函数式工具库", false),
-            new CatalogComponentSpec("libreoffice", "LibreOffice", "system", "无头办公文档排版与 PDF 格式转换引擎", false),
-            new CatalogComponentSpec("ffmpeg", "FFmpeg", "system", "音视频编解码、转码与媒体流处理工具", false),
-            new CatalogComponentSpec("chromium", "Chromium", "system", "无头浏览器网页渲染、截图与 PDF 导出", false),
-            new CatalogComponentSpec("tesseract", "Tesseract OCR", "system", "离线光学字符识别（OCR）文字提取引擎", false),
-            new CatalogComponentSpec("noto-cjk", "Noto CJK 字体", "system", "中日韩开源字库，保障图表与文档中文无乱码", true));
+            new CatalogComponentSpec("python", "Python 3", "language", "Python 3 隔离脚本与 Workflow 代码节点运行时"),
+            new CatalogComponentSpec("node", "Node.js", "language", "Node.js 隔离脚本运行时（ESM / CommonJS）"),
+            new CatalogComponentSpec("shell", "POSIX Shell", "language", "POSIX Shell / Bash 隔离脚本运行时"),
+            new CatalogComponentSpec("openpyxl", "openpyxl", "python", "Excel (.xlsx) 工作簿读写与图表生成"),
+            new CatalogComponentSpec("pandas", "pandas", "python", "表格数据分析、透视汇总与清洗"),
+            new CatalogComponentSpec("python-docx", "python-docx", "python", "Word (.docx) 文档读写与排版生成"),
+            new CatalogComponentSpec("python-pptx", "python-pptx", "python", "PowerPoint (.pptx) 演示文稿生成与编辑"),
+            new CatalogComponentSpec("matplotlib", "matplotlib", "python", "数据可视化与静态统计图表渲染"),
+            new CatalogComponentSpec("pillow", "Pillow", "python", "Python 图像处理、裁剪缩放与格式转换"),
+            new CatalogComponentSpec("pymupdf", "PyMuPDF", "python", "PDF 文本提取、页面渲染与文档解析"),
+            new CatalogComponentSpec("numpy", "NumPy", "python", "多维数组与数值矩阵科学计算基础库"),
+            new CatalogComponentSpec("dayjs", "Day.js", "node", "轻量级日期时间解析、计算与格式化"),
+            new CatalogComponentSpec("exceljs", "ExcelJS", "node", "Node.js Excel 工作簿与流式电子表格读写"),
+            new CatalogComponentSpec("sharp", "sharp", "node", "基于 libvips 的高性能图像缩放与转换"),
+            new CatalogComponentSpec("lodash", "Lodash", "node", "JavaScript 集合、对象与函数式工具库"),
+            new CatalogComponentSpec("libreoffice", "LibreOffice", "system", "无头办公文档排版与 PDF 格式转换引擎"),
+            new CatalogComponentSpec("ffmpeg", "FFmpeg", "system", "音视频编解码、转码与媒体流处理工具"),
+            new CatalogComponentSpec("chromium", "Chromium", "system", "无头浏览器网页渲染、截图与 PDF 导出"),
+            new CatalogComponentSpec("tesseract", "Tesseract OCR", "system", "离线光学字符识别（OCR）文字提取引擎"),
+            new CatalogComponentSpec("noto-cjk", "Noto CJK 字体", "system", "中日韩开源字库，保障图表与文档中文无乱码"));
 
     private final SkillSandboxProperties baseProperties;
     private final ObjectMapper objectMapper;
@@ -79,6 +79,7 @@ public class SkillSandboxWorkerRegistry {
     private final Map<String, WorkerDefinition> workersById;
     private final Map<String, SkillSandboxExecutor> executorsById;
     private final Map<String, CachedInspection> inspectionCache = new ConcurrentHashMap<>();
+    private final Path verifiedImagesFile;
     private volatile CachedOpenSandboxProbe cachedOpenSandboxProbe;
 
     @Autowired
@@ -127,6 +128,8 @@ public class SkillSandboxWorkerRegistry {
 
         this.workersById = Collections.unmodifiableMap(builtWorkers);
         this.executorsById = Collections.unmodifiableMap(builtExecutors);
+        this.verifiedImagesFile = resolveVerifiedImagesFile(adminProperties);
+        loadPersistedAttestedImages();
     }
 
     public SkillSandboxProperties baseProperties() {
@@ -197,13 +200,15 @@ public class SkillSandboxWorkerRegistry {
         return false;
     }
 
-    // Limit local leases across environments sharing a Worker. Older Workers still
-    // enforce their own capacity when they don't advertise a concurrency limit.
-    int capacity(String workerId) {
+    // Share the reported Worker capacity across all environments that use it.
+    int capacity(String workerId, String runtime) {
         String backend = baseProperties.backend();
         if (!"sidecar".equals(backend) && !"opensandbox".equals(backend)) return Integer.MAX_VALUE;
-        Integer capacity = currentInspection(workerId).view().maxConcurrency();
-        return capacity != null && capacity > 0 ? capacity : Integer.MAX_VALUE;
+        WorkerStatusView view = currentInspection(workerId).view();
+        if (!"UP".equals(view.status()) || view.allowedRuntimes() == null
+                || !view.allowedRuntimes().contains(runtime)) return 0;
+        Integer capacity = view.maxConcurrency();
+        return capacity != null && capacity > 0 ? capacity : 0;
     }
 
     WorkerInspectionResult currentInspection(String workerId) {
@@ -219,10 +224,6 @@ public class SkillSandboxWorkerRegistry {
     /**
      * Checks whether all {@code requiredComponents} are reported as {@code available=true} on {@code workerId}.
      */
-    public List<String> findMissingRequiredComponents(String workerId, List<String> requiredComponents) {
-        return findMissingRequiredComponents(workerId, "", requiredComponents);
-    }
-
     public List<String> findMissingRequiredComponents(String workerId,
                                                       String imageOverride,
                                                       List<String> requiredComponents) {
@@ -238,10 +239,6 @@ public class SkillSandboxWorkerRegistry {
             return List.copyOf(requiredComponents);
         }
         return missingComponents(def, imageOverride, requiredComponents, false);
-    }
-
-    List<String> missingComponents(WorkerDefinition def, List<String> requiredComponents, boolean refresh) {
-        return missingComponents(def, "", requiredComponents, refresh);
     }
 
     List<String> missingComponents(WorkerDefinition def,
@@ -393,11 +390,6 @@ public class SkillSandboxWorkerRegistry {
             }
 
             if (status == 404) {
-                WorkerInspectionResult legacy = probeLegacyHealthz(def);
-                if (legacy != null) {
-                    inspectionCache.put(def.id(), new CachedInspection(legacy, clock.millis()));
-                    return legacy;
-                }
                 return new WorkerInspectionResult(
                         new WorkerStatusView(def.id(), "DOWN", "Worker 未提供管理探测端点（HTTP 404）",
                                 null, null, null, null, null),
@@ -543,14 +535,127 @@ public class SkillSandboxWorkerRegistry {
     }
 
     // Connectivity is not evidence that an image exists or includes a component.
+    private static final String VERIFIED_IMAGES_FILE_NAME = "sandbox-verified-images.json";
     private final Map<ImageKey, ImageInspection> verifiedImages = new ConcurrentHashMap<>();
+    private final Map<ImageKey, List<String>> attestedImages = new ConcurrentHashMap<>();
+    private final Object verifiedImagesPersistLock = new Object();
     private final java.util.concurrent.Semaphore probeSlot = new java.util.concurrent.Semaphore(1);
     private record ImageKey(String worker, String image) {}
+    private record PersistedVerifiedImage(String worker, String image, List<String> components) {}
+
+    private static Path resolveVerifiedImagesFile(SkillSandboxAdminProperties adminProperties) {
+        if (adminProperties == null || !StringUtils.hasText(adminProperties.getAdminDirectory())) {
+            return null;
+        }
+        try {
+            return Path.of(adminProperties.getAdminDirectory().trim())
+                    .toAbsolutePath()
+                    .normalize()
+                    .resolve(VERIFIED_IMAGES_FILE_NAME);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void loadPersistedAttestedImages() {
+        if (verifiedImagesFile == null || !java.nio.file.Files.isRegularFile(verifiedImagesFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try {
+            if (java.nio.file.Files.size(verifiedImagesFile) > 512 * 1024) {
+                return;
+            }
+            PersistedVerifiedImage[] entries = objectMapper.readValue(
+                    java.nio.file.Files.readAllBytes(verifiedImagesFile), PersistedVerifiedImage[].class);
+            if (entries == null) return;
+            for (PersistedVerifiedImage entry : entries) {
+                if (entry == null || !StringUtils.hasText(entry.worker()) || !StringUtils.hasText(entry.image())
+                        || entry.components() == null || entry.components().isEmpty()) {
+                    continue;
+                }
+                String worker = entry.worker().trim();
+                String image = entry.image().trim();
+                if (!WORKER_ID_PATTERN.matcher(worker).matches()
+                        || !SandboxAdminConfigStore.OCI_IMAGE_PATTERN.matcher(image).matches()) {
+                    continue;
+                }
+                List<String> cleanComps = entry.components().stream()
+                        .filter(StringUtils::hasText)
+                        .map(s -> s.trim().toLowerCase(Locale.ROOT))
+                        .distinct()
+                        .toList();
+                if (!cleanComps.isEmpty() && attestedImages.size() < 64) {
+                    attestedImages.put(new ImageKey(worker, image), cleanComps);
+                }
+            }
+        } catch (Exception ignored) {
+            // Best-effort cache restore; missing or stale cache falls back to probing.
+        }
+    }
+
+    private void persistAttestedImagesQuietly() {
+        if (verifiedImagesFile == null) {
+            return;
+        }
+        synchronized (verifiedImagesPersistLock) {
+            Path parent = verifiedImagesFile.getParent();
+            if (parent == null || java.nio.file.Files.isSymbolicLink(parent)) {
+                return;
+            }
+            Path temp = null;
+            try {
+                java.nio.file.Files.createDirectories(parent);
+                List<PersistedVerifiedImage> list = attestedImages.entrySet().stream()
+                        .limit(64)
+                        .map(e -> new PersistedVerifiedImage(e.getKey().worker(), e.getKey().image(), e.getValue()))
+                        .toList();
+                byte[] bytes = objectMapper.writeValueAsBytes(list);
+                temp = java.nio.file.Files.createTempFile(parent, "sandbox-verified-images-", ".tmp");
+                java.nio.file.Files.write(temp, bytes);
+                try {
+                    java.nio.file.Files.move(temp, verifiedImagesFile,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                    java.nio.file.Files.move(temp, verifiedImagesFile,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (Exception ignored) {
+                // Best-effort cache persistence.
+            } finally {
+                if (temp != null) {
+                    try {
+                        java.nio.file.Files.deleteIfExists(temp);
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        }
+    }
 
     ImageInspection cachedImage(WorkerDefinition def, String override) {
         String image = StringUtils.hasText(override) ? override.trim() : def.image();
         ImageInspection result = verifiedImages.get(new ImageKey(def.id(), image));
         return result != null && result.expiresAt() > clock.millis() ? result : null;
+    }
+
+    List<String> attestedComponents(WorkerDefinition def, String override) {
+        if (def == null) {
+            return List.of();
+        }
+        String image = StringUtils.hasText(override) ? override.trim() : def.image();
+        if (!StringUtils.hasText(image)) {
+            return List.of();
+        }
+        ImageInspection live = cachedImage(def, override);
+        if (live != null) {
+            return live.components().stream()
+                    .filter(c -> c != null && c.available() && StringUtils.hasText(c.id()))
+                    .map(c -> c.id().trim().toLowerCase(Locale.ROOT))
+                    .distinct()
+                    .toList();
+        }
+        return attestedImages.getOrDefault(new ImageKey(def.id(), image), List.of());
     }
 
     List<ImageInspection> imageInspections() {
@@ -584,11 +689,27 @@ public class SkillSandboxWorkerRegistry {
                         .ifPresent(old -> verifiedImages.remove(new ImageKey(old.worker(), old.image())));
             }
             verifiedImages.put(key, result);
+            List<String> availableIds = result.components().stream()
+                    .filter(c -> c != null && c.available() && StringUtils.hasText(c.id()))
+                    .map(c -> c.id().trim().toLowerCase(Locale.ROOT))
+                    .distinct()
+                    .toList();
+            if (!availableIds.isEmpty()) {
+                if (attestedImages.size() >= 64 && !attestedImages.containsKey(key)) {
+                    attestedImages.keySet().stream().findFirst().ifPresent(attestedImages::remove);
+                }
+                attestedImages.put(key, availableIds);
+            } else {
+                attestedImages.remove(key);
+            }
+            persistAttestedImagesQuietly();
             return result;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw SandboxAdminException.unavailable("镜像检测被中断");
         } catch (IOException | IllegalArgumentException failure) {
+            attestedImages.remove(key);
+            persistAttestedImagesQuietly();
             throw SandboxAdminException.badRequest("镜像检测失败，请检查镜像拉取权限、启动命令、execd 和 /workspace 读写权限");
         } finally {
             probeSlot.release();
@@ -658,56 +779,6 @@ public class SkillSandboxWorkerRegistry {
         }
     }
 
-    private WorkerInspectionResult probeLegacyHealthz(WorkerDefinition def) {
-        try {
-            URI healthUri = URI.create(def.url() + LEGACY_HEALTH_PATH);
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(healthUri)
-                    .timeout(Duration.ofMillis(3_000L))
-                    .header("Accept", "application/json")
-                    .GET()
-                    .build();
-            HttpResponse<InputStream> response = httpClient.send(
-                    request, HttpResponse.BodyHandlers.ofInputStream());
-            if (response.statusCode() != 200) {
-                return null;
-            }
-            byte[] bytes;
-            try (InputStream stream = response.body()) {
-                bytes = readBounded(stream, 65_536);
-            }
-            if (bytes == null || bytes.length == 0) {
-                return null;
-            }
-            JsonNode json = objectMapper.readTree(bytes);
-            if (json == null || !json.isObject()) {
-                return null;
-            }
-            String status = normalizeWorkerStatus(textOrNull(json, "status"));
-            String profile = textOrNull(json, "profile");
-            Integer activeExec = intOrNull(json, "activeExecutions");
-            Integer maxConc = intOrNull(json, "maxConcurrency");
-            List<String> allowed = parseAllowedRuntimes(json.get("allowedRuntimes"), def.allowedRuntimes());
-            return new WorkerInspectionResult(
-                    new WorkerStatusView(
-                            def.id(),
-                            status,
-                            "旧版 Worker 未提供组件探测接口，建议同步升级镜像",
-                            profile,
-                            activeExec,
-                            maxConc,
-                            allowed,
-                            null),
-                    List.of(),
-                    false);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return null;
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
     private WorkerInspectionResult parseInspectJson(WorkerDefinition def, JsonNode json) {
         String status = normalizeWorkerStatus(textOrNull(json, "status"));
         String message = textOrNull(json, "message");
@@ -715,6 +786,10 @@ public class SkillSandboxWorkerRegistry {
         Integer activeExec = intOrNull(json, "activeExecutions");
         Integer maxConc = intOrNull(json, "maxConcurrency");
         List<String> allowedRuntimes = parseAllowedRuntimes(json.get("allowedRuntimes"), def.allowedRuntimes());
+        if (maxConc == null || maxConc < 1 || allowedRuntimes.isEmpty()) {
+            status = "DOWN";
+            message = "Worker 未报告有效并发或可用运行语言";
+        }
 
         JsonNode componentsNode = json.get("components");
         boolean hasComponents = componentsNode != null && componentsNode.isArray();
@@ -785,7 +860,7 @@ public class SkillSandboxWorkerRegistry {
 
     private static List<String> parseAllowedRuntimes(JsonNode arrayNode, Set<String> fallback) {
         if (arrayNode == null || !arrayNode.isArray()) {
-            return orderedRuntimes(fallback);
+            return List.of();
         }
         Set<String> parsed = new LinkedHashSet<>();
         for (JsonNode item : arrayNode) {
@@ -801,10 +876,10 @@ public class SkillSandboxWorkerRegistry {
 
     private static String normalizeWorkerStatus(String raw) {
         if (!StringUtils.hasText(raw)) {
-            return "UP";
+            return "UNKNOWN";
         }
         String upper = raw.trim().toUpperCase(Locale.ROOT);
-        if ("UP".equals(upper) || "OK".equals(upper)) {
+        if ("UP".equals(upper)) {
             return "UP";
         }
         if ("DOWN".equals(upper)) {
@@ -1057,8 +1132,7 @@ public class SkillSandboxWorkerRegistry {
             String id,
             String name,
             String kind,
-            String description,
-            boolean inOfficeBaseline) {
+            String description) {
     }
 
     private record CachedOpenSandboxProbe(
@@ -1078,17 +1152,6 @@ public class SkillSandboxWorkerRegistry {
             Set<String> explicitComponents,
             String cpu,
             String memory) {
-
-        public WorkerDefinition(
-                String id,
-                String url,
-                String sharedSecret,
-                Set<String> allowedRuntimes,
-                int maxTimeoutMs,
-                int maxOutputBytes) {
-            this(id, url, sharedSecret, allowedRuntimes, maxTimeoutMs, maxOutputBytes,
-                    "", "", Set.of(), "", "");
-        }
 
         public boolean allowsRuntime(String runtime) {
             return StringUtils.hasText(runtime)

@@ -1,13 +1,16 @@
 import { execFileSync } from 'node:child_process'
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { BASELINE_SCRIPTS, SCHEMA_MANIFEST } from '../database/migration-evidence.mjs'
+import { checkListenerJar } from './check-listener-jar.mjs'
 
 const SERVICE_PORTS = new Map([
   ['reachai-model-service', 18601],
   ['reachai-knowledge-service', 18602],
   ['reachai-capability-service', 18605],
   ['reachai-runtime-service', 18604],
-  ['reachai-control-service', 18603]
+  ['reachai-control-service', 18603],
+  ['reachai-document-service', 18609]
 ])
 
 const options = parseArgs(process.argv.slice(2))
@@ -17,9 +20,26 @@ if (options.help) {
 }
 
 const workspaceRoot = path.resolve(options.root || process.cwd())
+// Every service packages reachai-database, even for a SQL-only change.
+let latestSchema = null
+for (const file of [...BASELINE_SCRIPTS, SCHEMA_MANIFEST, 'sql/database/upgrade.sql', 'sql/database/dm/upgrade.sql']) {
+  const resource = path.join(workspaceRoot, file)
+  const info = await stat(resource).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (!info?.isFile()) {
+    console.error('missing schema resource: ' + file)
+    process.exit(1)
+  }
+  latestSchema = newer(latestSchema, { path: resource, mtimeMs: info.mtimeMs })
+}
+let latestCommon = latestSchema
+for (const module of ['ai-common', 'reachai-database']) {
+  latestCommon = newer(latestCommon, await latestFile(path.join(workspaceRoot, 'shared', module, 'src/main')))
+}
 const serviceNames = options.services.length > 0
   ? options.services
-  : [...SERVICE_PORTS.keys()]
+  : [...SERVICE_PORTS.keys()].filter(name => name !== 'reachai-document-service')
 const processSnapshot = options.checkRunning
   ? readWindowsProcessSnapshot(serviceNames)
   : new Map()
@@ -52,9 +72,13 @@ async function inspectService(serviceName) {
   const moduleRoot = path.join(workspaceRoot, 'services', serviceName)
   const sourceRoot = path.join(moduleRoot, 'src', 'main')
   const targetRoot = path.join(moduleRoot, 'target')
-  const latestSource = await latestFile(sourceRoot)
-  if (!latestSource) {
+  const serviceSource = await latestFile(sourceRoot)
+  if (!serviceSource) {
     return failure(serviceName, `no source or resource file found below ${relative(sourceRoot)}`)
+  }
+  let latestSource = newer(serviceSource, latestCommon)
+  if (serviceName === 'reachai-runtime-service') {
+    latestSource = newer(latestSource, await latestFile(path.join(workspaceRoot, 'shared/ai-runtime-contract/src/main')))
   }
   const jar = await latestServiceJar(targetRoot, serviceName)
   if (!jar) {
@@ -74,14 +98,6 @@ async function inspectService(serviceName) {
   if (!running) {
     return failure(serviceName, `port ${SERVICE_PORTS.get(serviceName)} is not listening`)
   }
-  const expectedJar = normalizeWindowsPath(jar.path)
-  const commandLine = normalizeWindowsPath(running.commandLine || '')
-  if (!commandLine.includes(expectedJar)) {
-    return failure(
-      serviceName,
-      `listener pid=${running.pid} does not use ${relative(jar.path)}`
-    )
-  }
   const startedMs = Date.parse(running.startedAt)
   if (!Number.isFinite(startedMs)) {
     return failure(serviceName, `could not parse start time for listener pid=${running.pid}`)
@@ -92,6 +108,8 @@ async function inspectService(serviceName) {
       `listener pid=${running.pid} started at ${formatTime(startedMs)} before jar build ${formatTime(jar.mtimeMs)}`
     )
   }
+  const issue = await checkListenerJar(workspaceRoot, serviceName, jar.path, running.commandLine, startedMs)
+  if (issue) return failure(serviceName, `listener pid=${running.pid}: ${issue}`)
   return success(
     serviceName,
     `pid=${running.pid} started=${formatTime(startedMs)} jar=${relative(jar.path)} built=${formatTime(jar.mtimeMs)}`
@@ -150,6 +168,7 @@ function readWindowsProcessSnapshot(serviceNamesToRead) {
   }))
   const ports = requested.map(item => item.port).join(',')
   const command = [
+    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
     `$ports=@(${ports})`,
     '$rows=@()',
     "$listeners=netstat -ano -p tcp | Select-String 'LISTENING' | ForEach-Object { $_.Line.Trim() }",
@@ -228,10 +247,6 @@ function relative(filePath) {
   return path.relative(workspaceRoot, filePath) || '.'
 }
 
-function normalizeWindowsPath(value) {
-  return String(value).replaceAll('/', '\\').toLowerCase()
-}
-
 function formatTime(value) {
   return new Date(value).toISOString()
 }
@@ -239,13 +254,13 @@ function formatTime(value) {
 function printHelp() {
   console.log(`Usage: node scripts/dev/check-local-service-artifact-freshness.mjs [options]
 
-Checks that each local physical service JAR is newer than every src/main file.
-On Windows, --check-running also verifies the expected JAR command line and
-requires the listener process to have started after the JAR was built.
+Checks each service JAR against its src/main, shared sources and packaged SQL resources.
+On Windows, --check-running verifies the -jar argument and process start time.
+Copies staged by dev.ps1 in .reachai/run must also match the target JAR digest.
 
 Options:
   --root <path>         Workspace root (defaults to cwd)
-  --services <csv>     Restrict the physical service modules
-  --check-running      Check fixed local ports 18601-18605 and process start time
+  --services <csv>     Default five core services. Select reachai-document-service explicitly
+  --check-running      Check local ports 18601-18605 or 18609 and process start time
   --help               Show this help`)
 }

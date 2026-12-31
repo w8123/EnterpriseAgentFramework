@@ -19,16 +19,16 @@
           @update:model-value="write({ toolName: String($event || '') })"
         />
       </el-form-item>
-      <el-form-item label="服务备注 / 引用（可选）">
+      <el-form-item label="服务引用（可选）">
         <el-input
           :model-value="config.serverRef || ''"
-          placeholder="可选：标识该外部 MCP 服务名称"
+          placeholder="未设置服务地址时使用该引用连接 MCP 服务"
           @update:model-value="write({ serverRef: String($event || '') })"
         />
       </el-form-item>
     </ConfigSection>
 
-    <ConfigSection title="调用参数" description="按 key = 表达式 绑定 JSON-RPC tools/call arguments">
+    <ConfigSection title="调用参数" description="使用 JSON 对象绑定 JSON-RPC tools/call 参数">
       <div class="field-table-head">
         <strong>入参映射</strong>
         <StudioVariableInsertButton :variable-options="variableOptions" @insert="insertIntoMapping" />
@@ -38,7 +38,7 @@
           v-model="inputMappingText"
           type="textarea"
           :rows="5"
-          placeholder="query = {{ params.question }}&#10;limit = 5"
+          placeholder='例如 { "query": "{{ params.question }}", "limit": 5 }'
           @blur="commitInputMapping"
           @change="commitInputMapping"
         />
@@ -84,10 +84,12 @@
 </template>
 
 <script setup lang="ts">
+import { defaultMcpConfig } from '@/utils/studio/defaults'
 import ConfigSection from './ConfigSection.vue'
 import CredentialSelect from './CredentialSelect.vue'
 import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
 import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import type { CanvasNodeData, McpNodeConfig, StudioVariableOption } from '@/types/studio'
 import type { WorkflowCredential } from '@/types/workflowCredential'
 import { formatMap, parseMap } from './panelUtils'
@@ -104,54 +106,50 @@ defineEmits<{
   credentialCreated: [credential: WorkflowCredential]
 }>()
 
-const DEFAULT_CONFIG: McpNodeConfig = {
-  serverUrl: '',
-  serverRef: '',
-  toolName: '',
-  credentialRef: '',
-  timeoutMs: 30000,
-  headers: {},
-  inputMapping: {},
-}
-
-const config = computed<McpNodeConfig>(() => props.data.mcpConfig || DEFAULT_CONFIG)
+const config = computed<McpNodeConfig>(() => props.data.mcpConfig ?? defaultMcpConfig())
 const inputMappingText = ref('')
 const headersText = ref('')
 
 watch(
-  () => props.data,
-  () => {
-    inputMappingText.value = formatMap(config.value.inputMapping)
-    headersText.value = formatMap(config.value.headers || {})
-  },
+  [() => props.data, () => config.value.inputMapping],
+  () => { inputMappingText.value = formatInputMapping() },
+  { immediate: true },
+)
+watch(
+  [() => props.data, () => config.value.headers],
+  () => { headersText.value = formatMap(config.value.headers) },
   { immediate: true },
 )
 
 function ensureConfig(): McpNodeConfig {
-  if (!props.data.mcpConfig) {
-    props.data.mcpConfig = {
-      serverUrl: '',
-      serverRef: '',
-      toolName: '',
-      credentialRef: '',
-      timeoutMs: 30000,
-      headers: {},
-      inputMapping: {},
-    }
-  }
-  return props.data.mcpConfig
+  return props.data.mcpConfig ??= defaultMcpConfig()
 }
 
 function write(patch: Partial<McpNodeConfig>) {
   Object.assign(ensureConfig(), patch)
 }
 
+function formatInputMapping() {
+  return JSON.stringify(config.value.inputMapping ?? {}, null, 2)
+}
+
+function readInputMapping(): Record<string, unknown> | undefined {
+  try {
+    const mapping = JSON.parse(inputMappingText.value.trim() || '{}')
+    if (mapping && typeof mapping === 'object' && !Array.isArray(mapping)) return mapping
+  } catch { /* Restore the last valid mapping below. */ }
+  inputMappingText.value = formatInputMapping()
+  ElMessage.warning('请输入 JSON 对象，已恢复原参数映射')
+}
+
 function commitInputMapping() {
-  write({ inputMapping: parseMap(inputMappingText.value) })
+  if (inputMappingText.value === formatInputMapping()) return
+  const inputMapping = readInputMapping()
+  if (inputMapping) write({ inputMapping })
 }
 
 function commitHeaders() {
-  write({ headers: parseMap(headersText.value) })
+  if (headersText.value !== formatMap(config.value.headers)) write({ headers: parseMap(headersText.value) })
 }
 
 function insertIntoUrl(token: string) {
@@ -159,10 +157,12 @@ function insertIntoUrl(token: string) {
 }
 
 function insertIntoMapping(token: string) {
-  inputMappingText.value = inputMappingText.value
-    ? `${inputMappingText.value}\narg = ${token}`
-    : `arg = ${token}`
-  commitInputMapping()
+  const inputMapping = readInputMapping()
+  if (!inputMapping) return
+  let key = 'arg'
+  for (let i = 2; Object.prototype.hasOwnProperty.call(inputMapping, key); i++) key = 'arg' + i
+  inputMapping[key] = token
+  write({ inputMapping })
 }
 
 function insertIntoHeaders(token: string) {

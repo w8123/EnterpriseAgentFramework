@@ -4,9 +4,13 @@
 
 ## 资产与来源
 
-SDK、OpenAPI 文档和 API 市场提供来源。平台接纳后形成业务方法或 HTTP API 资产，Tool 是从资产派生的调用描述。Workflow 引用资产，发布时固定契约，运行时按该版本执行并留下轨迹。
+SDK 和 OpenAPI 文档可形成业务方法或系统 HTTP API，Tool 是从资产派生的调用描述。Workflow 引用资产，发布时固定契约，运行时按该版本执行并留下轨迹。独立工作流可在 HTTP 请求节点选择[获准的市场连接](developer/openapi-import.md#给应用挂载市场-api)。连接与市场操作在 GraphSpec 中固定，执行目标取自已核验的目录版本。
 
-来源拥有类型、参数、路由、响应、说明和副作用声明。平台维护接纳、允许的使用配置与业务分类。完整清单才能判定成员移除；身份歧义、未知或不完整来源应明确报出。分类是项目共享的可选元数据，人工移除或清空后不由同步自动覆盖。分类不授予权限，也不改变发布依赖。
+独立工作流需要查询多个业务系统时，先保存流程，再请各系统负责人向该流程[授权内部只读操作](admin/accounts-and-roles.md)。在每个工具节点的 **业务系统查询** 中指定来源和操作，按接口契约映射输入。切换来源后重新填写映射。用业务方确认的商品和仓库标识连接订单与库存，避免按显示名匹配。必需查询失败时停止生成依赖它的结论，只有成功返回的零值才能解释为零库存。
+
+GraphSpec 的 `businessBinding` 固定系统 ID、编码、操作键和版本，布局不参与授权。发布和调用时都复核来源。此类流程只允许只读查询和本地处理节点，不允许外发、写入或暂停恢复。通过上级流程调用时仍要检查固定版本和逐级使用权。员工使用应用的授权不会使其直接获得内部操作权限。个人入口的同步流程向当次调用者返回结果，执行记录只保留状态，停用断点快照和结果导出。
+
+来源拥有类型、参数、路由、响应、说明和副作用声明。平台维护接纳、允许的使用配置与业务归属。完整清单才能判定成员移除；身份歧义、未知或不完整来源应明确报出。所有项目在业务资源管理中维护正式主归属。模块归属和引用均不授予权限，也不改变已经固定的发布依赖。
 
 ## 试调用与连接
 
@@ -29,7 +33,7 @@ HTTP API 生效连接取单 API 有效覆盖，否则取项目与环境的默认
 
 Handler 注册表、发布校验、Studio 可配置节点与 AI 编辑共用能力边界。枚举存在不等于节点已经可用。新增节点必须同时实现执行、校验、配置和必要恢复语义。
 
-发布校验由 [RuntimeWorkflowReleaseValidationService](../services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/workflow/RuntimeWorkflowReleaseValidationService.java)编排，图结构、节点配置、交互与资源各自维护校验规则。发布端与执行端通过 [GraphSpecLoopConfig](../services/reachai-runtime-service/src/main/java/com/enterprise/ai/agent/graph/GraphSpecLoopConfig.java)共用 LOOP 的新旧配置解析、循环体识别与迭代上限，避免两端解释不同。
+发布校验由 [RuntimeWorkflowReleaseValidationService](../services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/workflow/RuntimeWorkflowReleaseValidationService.java)编排，图结构、节点配置、交互与资源各自维护校验规则。发布端与执行端通过 [GraphSpecLoopConfig](../services/reachai-runtime-service/src/main/java/com/enterprise/ai/agent/graph/GraphSpecLoopConfig.java)共用 LOOP 的配置解析、循环体识别与迭代上限，避免两端解释不同。
 
 ### 模型节点的文字识别和语音调用
 
@@ -60,6 +64,20 @@ AI 编辑先读工作副本，携带相同基准修订预览并保存变更。�
 
 ## 节点配置
 
+GraphSpec 节点只在 `config` 顶层保存执行参数。Studio 编辑状态中的 `approvalConfig`、`interactionConfig`、`loopConfig` 等对象不进入执行图。Studio 读取、代码导出、草稿保存、SDK 同步、发布校验和 Runtime 编译都会拒绝对应节点的旧配置副本。日常保存草稿不改写已发布快照。
+
+- 普通 HTTP 请求直接配置 `method`、`url` 等。市场操作的 `httpConfig` 只保存 `marketBinding`、`pathParams`、`queryParams`，禁止混入普通请求的目标地址、凭据等字段。导出 SDK 定义时保留这份绑定。
+- `TOOL` 的引用与版本固定信息放在 `node.ref`。优先使用 `ref.qualifiedName`，未声明完整名称时才使用 `ref.name`。本地执行器找不到已声明的完整名称时直接报错。`config` 顶层不接受 `qualifiedName`、`ref`、`toolName` 或 `arguments`。业务查询的 `businessBinding` 和 `MCP_CALL` 的 `toolName` 仍有独立用途。
+- `TOOL` 和普通 `PAGE_ACTION` 先使用非空的 `inputMapping`，否则使用 `args`。两者必须是对象，互不合并，参数内部的同名键不受限制。两者都未提供时传空对象。要传递上一步输出，显式配置 `"inputMapping":{"input":"{{ lastOutput }}"}`。
+- `PAGE_ACTION` 使用字符串 `routePattern` 和布尔值 `confirm`，停用 `route` 和 `confirmRequired`。节点未要求确认时仍遵守目录的确认要求。受信页面草稿始终需要确认，`inputMapping` 必须与已审核字段逐项匹配，`args` 只能省略或为空对象。Java、Python、Node.js 本地执行器都不会执行页面动作。
+- `INTERACTION` 只用 `interactionType` 指定交互类型，省略或空白时按 `COLLECT_INPUT` 校验字段并等待输入。用 `component` 指定组件，用 `protectedAction` 标明需确认的动作。发布时拒绝顶层 `mode`、`type`、`renderer` 和 `actionKey`，保留 `behavior`、`renderSchema` 及 `presentation.mode`。
+- 人工审批用 `approverMode`、`approverUsers` 和 `approverRoles` 确定审批人。省略 `timeoutSeconds` 时，指定审批人默认等待 24 小时，发起人确认默认等待 1 小时。显式时长以秒为单位。超时策略 `onTimeout` 只接受 `fail`（默认）或 `route_timeout`，后者必须配置 `route:timeout` 出边。
+- 循环使用 `collection` 和 `outputAlias`，停用 `itemExpression` 和 `loopKey`。
+- 知识写入使用 `knowledgeBaseCode`、`titleExpression`、`contentExpression` 和 `mode`。知识检索必须显式写入 `config.evidencePolicy`。Studio 和 SDK 新建时使用 `REQUIRED`，发布前须连接 `route:evidence` 与 `route:no_evidence` 两个分支，无证据分支连接确定性 `ANSWER` 节点。允许无证据继续时显式选 `OPTIONAL`。
+- 对话型 `LLM` 节点按 `messages` 顺序发送启用的消息，保留多条系统指令。缺少可发送的用户消息时取当前用户输入。简易编辑和消息列表操作同一份数据。采样参数写入 `modelParams`，节点顶层不再接受 `systemPrompt`、`userPrompt`、`prompt`、`options` 或分散的采样参数。
+
+遇到 `GRAPH_NODE_CONFIG_UNSUPPORTED` 或 `RUNTIME_GRAPH_NODE_CONFIG_UNSUPPORTED` 时，根据节点 ID 和错误中的字段检查配置。
+
 环境变量来自 GraphSpec 的 `env`，执行前写入 `env` 命名空间，请求参数不能覆盖。`sys.now`、`sys.today`、`sys.channel`、`sys.runId` 在缺省时由 Runtime 补齐。统一解析器支持 `hits.0.content` 和 `hits[0].content`、安全过滤器及有界 `if` / `for` 模板块。
 
 | 节点 | 关键字段与边界 |
@@ -71,8 +89,8 @@ AI 编辑先读工作副本，携带相同基准修订预览并保存变更。�
 | `MCP_CALL` | 经受控的 `WorkflowHttpClient` 用 Streamable HTTP 调用外部 `tools/call`。检查目标与凭据，非幂等自动重试须显式声明 `retryAllowNonIdempotent` |
 | `KNOWLEDGE_RETRIEVAL` | 可按文件名、类型、ID、知识库编码、元素类型、章节路径和标题组合 `AND` / `OR` 过滤。仍须满足已验证的项目绑定和[知识库可见范围](data.md#知识库) |
 | `DOCUMENT_EXTRACT` | 文本、HTML、Markdown、CSV、JSON 可在内存归一化。PDF、Office 文档和图片可通过临时文件引用交给知识服务的无持久化 Docling 接口 |
-| `ANSWER` | `config.answerConfig.template` 指定回复，`continueAfterAnswer` 允许输出后继续。`directAnswer` 另受 [Agent 直达条件](agent.md#直达流程与推理沉淀)约束 |
-| `VARIABLE_ASSIGN` | 支持覆盖、`append`、`extend`、`clear`、`increment`、`decrement`、`multiply`、`divide` |
+| `ANSWER` | `config.template` 指定回复，`continueAfterAnswer` 允许输出后继续。`directAnswer` 另受 [Agent 直达条件](agent.md#直达流程与推理沉淀)约束 |
+| `VARIABLE_ASSIGN` | 不重复的简单赋值可用 `assignments`，各项从节点输入快照读取。有顺序依赖、重复目标或使用 `append`、`extend`、`clear`、`increment`、`decrement`、`multiply`、`divide` 时，统一用 `operations` 按列表顺序执行，包括其中的 `set`。两种配置不能同时非空。 |
 
 ### 代码节点委派分析
 
@@ -106,9 +124,44 @@ AI 编辑先读工作副本，携带相同基准修订预览并保存变更。�
 | 状态归并 | `stateSchema.reducers` 按字段选 `last_value`、`append`、`add_messages`、`sum`、`min`、`max`、`merge_dict`、`deep_merge` |
 | 子流程 | `SUB_WORKFLOW` 配置 `allowPause=true` 时可透传交互与审批挂起，恢复至子流程等待节点 |
 
+### 作为智能体的 SOP
+
+只有[智能执行](agent.md#智能体主引擎与流程策略)会为本次调用创建决策会话。SDK 直接执行工作流、单流程 API、普通工具、严格和监督执行都走标准图。Studio 的[智能执行约束](developer/first-workflow.md#智能执行约束)写入 GraphSpec 节点的 `config.sopRequirement`。同一版本的画布布局不会改变约束。
+
+| 要求 | 运行时行为 |
+| --- | --- |
+| `RECOMMENDED` 建议执行 | 可提出跳过、提前执行、重试或调整开放参数。仍有后续依赖时禁止跳过 |
+| `REQUIRED` 必须执行 | 禁止跳过。仍须通过依赖、读写风险和参数检查才能调整 |
+| `FIXED` 固定执行 | 只按已发布图执行。审批、业务写入、交互和控制节点不能降级。影响受保护节点的上游步骤也会锁定 |
+
+执行器从已发布快照提取顺序、节点要求和数据依赖。允许调整的业务方法须能再次核实为只读。模型仅能对候选步骤提议 `FOLLOW`、`SKIP`、`ADVANCE`、`RETRY`、`ADJUST`。只允许已开放的查询、分页或数量参数，不能重写工具名、凭据、权限或身份。重试最多回看 4 步，同一步最多执行 3 次，内核最多处理 24 次决策。调整被拒时保留标准路径，超时和取消仍由执行器处理。
+
+普通 Workflow 等待时保存原图的检查点。恢复要求检查点版本 1 和引擎 `RUNTIME_KERNEL_V2`，逐项核对载荷大小、摘要、图快照和挂起节点。恢复时必须沿用原调用标识和嵌套路径，避免改变写入幂等键。缺失或不一致时停止恢复。Agent 输入、监督审批和托管执行审批各自按来源处理。提交后核对执行身份、版本和授权，从原等待位置恢复。恢复中的图沿用固定路径，不再生成新的节点调整。外层计划仍可继续下一个已记录的工作流。受保护的写入结果不明确时不能自动重放。
+
+运行详情中 `sopRuns` 按顺序保存各次调用的受控记录。记录只含节点与版本标识、动作、接受状态、原因类别、计数与固定提示。[流程改进](manager/evolution.md)在有权限的嵌入运行中按流程版本、节点和动作统计，同一运行重复出现只计一次。建议由人复核。由工作台生成的草稿在 Studio 中编辑后仍保留来源，发布前要对当前修订完成[改进评测](manager/evolution.md#评测发布与观察)，保存新修订会使原评测结果失效。
+
+[写入与审批演练](manager/evolution.md#写入与审批演练)复用 GraphSpec 的字段映射、模板和分支选择。服务端根据评测快照固定工具契约和读写类型。隔离执行器只接受已验证的本地节点、模拟决定与模拟工具结果，不注册线上派发器，评测数据不能创建真实审批。发布时比对当前修订、在用版本、固定后的图与契约，并复查每条演练明细。
+
 ### 等待用户与恢复
 
 `INTERACTION` 的 `PRESENT_OUTPUT` 只展示内容。`COLLECT_INPUT`、`USER_CHOICE`、`CONFIRM_ACTION`、`REVIEW_EDIT` 需要等待响应，自动化、MCP 执行、单流程对外 API 和评测不支持这些阻塞式交互。`CUSTOM` 未开放。`REVIEW_EDIT` 可从 `dataExpression` 或字段源预填 `uiRequest.prefilled`，`submit` 校验后回写，`reject` 只走拒绝分支。
+
+已有节点可直接使用 [A2UI](agent.md#对话中的-a2ui)。Runtime 为符合条件的请求附带标准消息，保留原交互 ID、字段类型、校验、路由和快照。无需重画流程或转换历史数据。旧客户端仍按原组件展示。
+
+- `COLLECT_INPUT` 支持 1–6 个简单文本或数值字段，可预填。`USER_CHOICE` 支持最多 12 项的简单单选。
+- `PRESENT_OUTPUT` 支持最多 6 个标量字段的详情，或 1–12 行、最多 6 列的标量表格。配置渲染方案后最多 48 行，按每页 6 行查看。展示不挂起流程。
+- 审阅、复杂表单、多选、确认和审批通过客户端适配器复用目录控件。文件内容保留在原上传控件中，确认与撤回仍走原处理器。审批内容不完整时禁止确认。文档面板复用字段和按钮，点击仍只回填草稿。自定义渲染、仅文本及无法完整表达的内容保留原组件。
+
+在「列表」节点的「默认视图」选择表格、单据、柱状图、折线图或业务组件。单据使用 `{"type":"document"}`，每条记录按字段展示，保留表格切换。GraphSpec 在 `renderSchema` 中保存配置，例如以下按组比较时长的柱状图。
+
+```json
+{
+  "columns": ["team", "duration"],
+  "resultView": { "type": "bar", "labelIndex": 0, "valueIndex": 1 }
+}
+```
+
+列序号从 0 起，分类和数值应指向不同的展示列。至少两行、分类唯一、数值可比较且单位相同才适合绘图。有序序列可用 `line`。流程作者选择图表即声明两列可比较。单位冲突仍会禁用图表，留空时只展示表格。使用 `{"type":"component","key":"team.capacity"}` 时由[宿主注册只读业务组件](developer/embed-chat.md#注册只读业务组件)。
 
 进入 `WAITING` 时保存图、状态、所有者和执行上下文。提交时复核身份与原交互，原子领取恢复权，支持幂等重放。缺少快照时在派发前失败，不能从当前草稿推测或再次执行已完成的外部副作用。
 
@@ -119,7 +172,14 @@ AI 编辑先读工作副本，携带相同基准修订预览并保存变更。�
 | 入口 | 调用者与版本 | 需要注意 |
 | --- | --- | --- |
 | 项目签名接口 | 业务系统精确签名，驱动本项目已发布的 Workflow | 支持同步、流式、异步、批量、信号恢复、断点、检查点与轨迹。`businessKey` 映射到 `sys.businessKey`，可按单号反查。`idempotencyKey` 跨实例去重，同键异参返回 409 |
+| [个人空间](business/my-portal.md) | 登录员工通过「我的应用」同步运行已发布且获准使用的独立流程 | 员工直接运行与智能体调用分别授权。此入口不提供目标系统身份，不支持等待交互或人工审批。需要模型时先配置[应用限额](data.md#模型) |
 | 单流程对外 API | 为指定 Workflow 启用密钥，以 `WORKFLOW_EXTERNAL_API` 身份运行。默认当前有效版本，可指定 `versionId` | 密钥需独立轮换、限流和吊销。文件、执行查询、取消和幂等按流程隔离。不支持需要人工响应的交互与审批 |
-| [自动化](manager/automations.md) | 按 `CRON`、`ONCE` 或 `WEBHOOK` 触发。每次按固定版本的授权人重新核验业务账号。要求员工身份时核验失败会停止，允许回退时才使用服务账号 | 入站事件要校验来源、映射字段并去重。设计无人值守流程时避开阻塞式交互 |
+| [自动化](manager/automations.md) | 按 `CRON`、`ONCE` 或 `WEBHOOK` 触发。按固定版本核验授权人。员工委托与服务账号分开，核验失败时停止 | 入站事件要校验来源、映射字段并去重。设计无人值守流程时避开阻塞式交互 |
+
+外发工作流回调和审批通知带有 `X-ReachAI-Delivery-Id`，接收端可按该标识去重。只有连接尚未建立或对端明确限流（HTTP 429）时最多重试一次。收到 5xx、响应超时或连接中断后，先按交付标识核对对端记录。HTTP 2xx 表示接收端已受理，不能证明收件人已查阅。
+
+项目签名与单流程对外 API 的同步、异步和流式入口共用幂等记录。相同键要保持单号、会话、断点、超时和回调配置等执行条件一致。会话标识为 1 至 60 位英文字母、数字、点、下划线、冒号或连字符。遇到 409 先查询原执行并核对请求条件。流式重复请求返回原执行的终态或等待事件，执行中返回一次 `execution.snapshot`，可用其中的 `executionId` 继续查询。无法核实共享存储时停止新派发，先检查原执行状态。
+
+执行中的取消请求先进入 `CANCELLING`。执行实例在节点派发和重试前检查共享状态，处理完在途调用后确认 `CANCELLED`。已发出的调用可能在外部系统继续执行。长时间停在取消中时，需要核对执行实例、业务回执和运行记录。已完成的执行保留原结果，选择终点检查点也不会重放末步。需要重跑时用分叉并核对写入影响。
 
 具体地址、认证头、临时文件限额和 Webhook 签名见[公共路由](contracts/public-routes.md)。业务系统编程接入见 [Java 定义与调用](developer/java-definitions.md)。修补检查点、分叉和崩溃恢复时，先确认外部副作用是否已经发生。

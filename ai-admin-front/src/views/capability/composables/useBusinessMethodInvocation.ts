@@ -21,6 +21,9 @@ const STORAGE_PREFIX = 'reachai.businessMethodInvocation.refs.v1'
 
 export interface UseBusinessMethodInvocationOptions {
   methodName: MaybeRefOrGetter<string>
+  projectId: MaybeRefOrGetter<number>
+  projectCode: MaybeRefOrGetter<string>
+  qualifiedName: MaybeRefOrGetter<string>
   contextKey: MaybeRefOrGetter<string>
   /** Stable project owner for persisted query handles; request generations must not survive reload. */
   referenceContextKey?: MaybeRefOrGetter<string>
@@ -116,12 +119,22 @@ export function useBusinessMethodInvocation(options: UseBusinessMethodInvocation
   let activePost: Promise<boolean> | null = null
   let activePostAttempt = 0
 
+  const owner = computed(() => ({
+    projectId: toValue(options.projectId),
+    projectCode: toValue(options.projectCode),
+    qualifiedName: toValue(options.qualifiedName),
+  }))
+  function belongsToMethod(value: { projectId?: number | null; projectCode?: string | null; qualifiedName?: string | null }) {
+    return value.projectId === owner.value.projectId && value.projectCode === owner.value.projectCode
+      && value.qualifiedName === owner.value.qualifiedName
+  }
   const scopeKey = computed(() => {
     const actorId = toValue(options.actorId)
     const contextKey = String(toValue(options.contextKey) || '').trim()
     const methodName = String(toValue(options.methodName) || '').trim()
-    return actorId && contextKey && methodName
-      ? `actor:${actorId}|${contextKey}|method:${methodName}`
+    const { projectId, projectCode, qualifiedName } = owner.value
+    return actorId && contextKey && methodName && projectId > 0 && projectCode?.trim() && qualifiedName?.trim()
+      ? `actor:${actorId}|${contextKey}|method:${methodName}|owner:${projectId}:${projectCode}:${qualifiedName}`
       : ''
   })
   const referenceScopeKey = computed(() => {
@@ -232,7 +245,7 @@ export function useBusinessMethodInvocation(options: UseBusinessMethodInvocation
     try {
       const { data } = await getBusinessMethodInvocationContext(methodName)
       if (!stillInScope(expectedScope, expectedScopeEpoch) || contextSequence !== request) return false
-      if (!validContext(data, methodName)) {
+      if (!validContext(data, methodName) || !belongsToMethod(data)) {
         context.value = null
         contextError.value = '业务方法调用条件无效，当前不能试调用。'
         return false
@@ -303,7 +316,7 @@ export function useBusinessMethodInvocation(options: UseBusinessMethodInvocation
         })
         if (!ownsAttempt(expectedScope, expectedScopeEpoch, expectedAttempt, invocationId)) return false
         const normalized = normalizeInvocationOutcome(data, invocationId)
-        if (normalized) {
+        if (normalized && belongsToMethod(normalized)) {
           outcome.value = normalized
           clientState.value = 'IDLE'
           return true
@@ -357,7 +370,7 @@ export function useBusinessMethodInvocation(options: UseBusinessMethodInvocation
       const { data } = await getBusinessMethodInvocation(invocationId)
       if (!ownsAttempt(expectedScope, expectedScopeEpoch, expectedAttempt, invocationId) || querySequence !== request) return false
       const normalized = normalizeInvocationOutcome(data, invocationId)
-      if (!normalized) {
+      if (!normalized || !belongsToMethod(normalized)) {
         clientState.value = 'OUTCOME_UNCONFIRMED'
         actionError.value = '调用记录响应无效，无法确认结果。请稍后使用同一调用 ID 再次查询。'
         return false

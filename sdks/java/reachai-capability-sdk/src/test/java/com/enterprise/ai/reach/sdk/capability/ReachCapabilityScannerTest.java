@@ -295,11 +295,11 @@ class ReachCapabilityScannerTest {
         List<ReachCapabilityParameter> params = descriptors.get(0).getParameters();
         assertEquals(6, params.size());
         assertEquals("number", paramByName(params, "count").getType());
-        assertEquals("object", paramByName(params, "status").getType());
+        assertEquals("string", paramByName(params, "status").getType());
         assertEquals("string", paramByName(params, "text").getType());
         assertEquals("number", paramByName(params, "amount").getType());
-        assertEquals("object", paramByName(params, "date").getType());
-        assertEquals("object", paramByName(params, "created").getType());
+        assertEquals("string", paramByName(params, "date").getType());
+        assertEquals("string", paramByName(params, "created").getType());
         assertNull(paramByName(params, "status.code"));
     }
 

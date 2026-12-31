@@ -159,6 +159,12 @@ describe('personnelExcel parsing and security bounds', () => {
     expect(parsed.rows[0]?.cells[0]).toBe('10240')
     expect(parsed.rows[0]?.cells[1]).toBe('林知夏')
     expect(parsed.rows[0]?.cells[26]).toBe('核心研发团队')
+    const missing = unzipSync(archive)
+    missing['xl/worksheets/sheet1.xml'] = missing['xl/worksheets/sheet2.xml']
+    delete missing['xl/worksheets/sheet2.xml']
+    expect(() => parsePersonnelExcelBytes(zipSync(missing), 'missing.xlsx')).toThrow('未找到第一张工作表数据')
+    delete missing['xl/_rels/workbook.xml.rels']
+    expect(() => parsePersonnelExcelBytes(zipSync(missing), 'no-rels.xlsx')).toThrow('缺少工作簿或工作表关系')
   })
 
   it('accepts 500 data rows and rejects 501 data rows', () => {
@@ -203,7 +209,9 @@ describe('personnelExcel parsing and security bounds', () => {
       /压缩条目过多/,
     )
 
+    const workbook = unzipSync(createPersonnelWorkbookBytes([PERSONNEL_TEMPLATE_HEADERS]))
     const xxeZip = zipSync({
+      ...workbook,
       'xl/worksheets/sheet1.xml': strToU8(
         '<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">]><worksheet><sheetData/></worksheet>',
       ),
@@ -211,6 +219,7 @@ describe('personnelExcel parsing and security bounds', () => {
     expect(() => parsePersonnelExcelBytes(xxeZip, 'xxe.xlsx')).toThrow(/不受支持的 XML 声明/)
 
     const sparseColZip = zipSync({
+      ...workbook,
       'xl/worksheets/sheet1.xml': strToU8(
         '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="XFD1" t="inlineStr"><is><t>工号</t></is></c></row></sheetData></worksheet>',
       ),
@@ -222,6 +231,7 @@ describe('personnelExcel parsing and security bounds', () => {
       + ' '.repeat(MAX_SINGLE_XML_BYTES + 1024)
       + '</sheetData></worksheet>'
     const hugeXmlZip = zipSync({
+      ...workbook,
       'xl/worksheets/sheet1.xml': strToU8(hugeXmlText),
     })
     expect(() => parsePersonnelExcelBytes(hugeXmlZip, 'xmlbomb.xlsx')).toThrow(/过大|安全上限/)
@@ -229,6 +239,24 @@ describe('personnelExcel parsing and security bounds', () => {
 })
 
 describe('personnelExcel header mapping and field validation', () => {
+  it('matches the Control directory length limits and requires an organization for a position', () => {
+    const name = '人'.repeat(128)
+    const unit = '甲'.repeat(96)
+    const path = Array(16).fill(unit).join('/')
+    const check = (cells: string[]) => validateAndBuildPersonnelRows(
+      [{ rowNumber: 2, cells }], autoMatchPersonnelColumns(PERSONNEL_TEMPLATE_HEADERS), 5,
+    )
+    expect(check(['A', name, path, unit, unit]).valid).toBe(true)
+    for (const cells of [
+      ['A', name + '乙', path, unit, unit],
+      ['A', name, path + '/甲', unit, unit],
+      ['A', name, unit + '乙', unit, unit],
+      ['A', name, path, unit + '乙', unit],
+      ['A', name, path, unit, unit + '乙'],
+      ['A', name, '', unit, unit],
+    ]) expect(check(cells).valid).toBe(false)
+  })
+
   it('auto-matches shuffled header aliases and validates required, orgPath, single-value, and blank-retention rules', () => {
     const headers = ['备注', '所属团队', '员工姓名 *', '部门路径', '员工编号', '主岗位']
     const mapping = autoMatchPersonnelColumns(headers)

@@ -1,4 +1,5 @@
 const SIDE_EFFECT_LABELS: Record<string, string> = {
+  REVIEW_REQUIRED: '待核实',
   READ: '只读',
   READ_ONLY: '只读',
   IDEMPOTENT_WRITE: '幂等写入',

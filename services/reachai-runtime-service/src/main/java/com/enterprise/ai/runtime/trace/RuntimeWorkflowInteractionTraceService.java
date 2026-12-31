@@ -71,7 +71,7 @@ public class RuntimeWorkflowInteractionTraceService {
             if (!StringUtils.hasText(nodeId) || status == null || !(TERMINAL.contains(status) || "WAITING_USER".equals(status))) continue;
             var child = new RuntimeTraceSpanEntity();
             child.setTraceId(parent.getTraceId()); child.setSpanId(UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-            child.setParentSpanId(parent.getSpanId()); child.setSpanType("WORKFLOW_NODE"); child.setRuntimeType("LANGGRAPH4J");
+            child.setParentSpanId(parent.getSpanId()); child.setSpanType("WORKFLOW_NODE"); child.setRuntimeType("GRAPH_SPEC");
             child.setAgentId(parent.getAgentId()); child.setAgentName(parent.getAgentName()); child.setModelInstanceId(parent.getModelInstanceId());
             child.setProjectCode(parent.getProjectCode()); child.setTenantId(parent.getTenantId()); child.setAppId(parent.getAppId()); child.setPageInstanceId(parent.getPageInstanceId());
             child.setNodeId(nodeId); child.setToolName(text(node.get("qualifiedName"))); child.setStatus(status);

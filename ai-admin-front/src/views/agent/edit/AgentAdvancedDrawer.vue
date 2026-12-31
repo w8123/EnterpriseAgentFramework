@@ -7,50 +7,20 @@
     append-to-body
   >
     <div class="form-grid two">
-      <el-form-item label="运行时">
+      <el-form-item label="运行时引擎" class="wide">
         <el-input model-value="AgentScope Java" disabled />
       </el-form-item>
-      <el-form-item label="可调用 Workflow">
-        <el-input model-value="仅限当前已添加的 Workflow" disabled />
-      </el-form-item>
-      <el-form-item label="权限与风险策略" class="wide">
-        <el-select v-model="supervisor.policyProfile">
-          <el-option label="标准策略" value="STANDARD" />
-          <el-option label="研发模式（放宽租户与权限检查）" value="DEV_ALLOW_ALL" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="最多执行步骤">
-        <el-input-number v-model="supervisor.maxPlanSteps" :min="1" :max="20" />
-      </el-form-item>
-      <el-form-item label="计划内调用上限">
-        <el-input-number v-model="supervisor.maxWorkflowCalls" :min="1" :max="20" />
-      </el-form-item>
-      <el-form-item label="最多重新规划">
-        <el-input-number v-model="supervisor.maxReplans" :min="0" :max="10" />
-      </el-form-item>
-      <el-form-item label="总超时（秒）">
-        <el-input-number v-model="totalTimeoutSeconds" :min="10" :max="600" />
-      </el-form-item>
-      <el-form-item label="Workflow 超时（秒）">
+      <el-form-item label="单次 Workflow 超时（秒）">
         <el-input-number v-model="workflowTimeoutSeconds" :min="5" :max="300" />
       </el-form-item>
-      <el-form-item label="页面操作超时（秒）">
+      <el-form-item label="页面动作执行超时（秒）">
         <el-input-number v-model="pageBridgeTimeoutSeconds" :min="5" :max="120" />
-      </el-form-item>
-      <el-form-item label="可同时执行只读 Workflow" class="wide">
-        <el-switch v-model="supervisor.parallelReadOnly" active-text="允许" inactive-text="串行" />
       </el-form-item>
     </div>
     <LiquidGlassNotice
       class="advanced-settings-note"
-      :type="supervisor.policyProfile === 'DEV_ALLOW_ALL' ? 'warning' : 'success'"
-      :title="policyProfileHint"
-      source="backdrop"
-    />
-    <LiquidGlassNotice
-      class="advanced-settings-note"
       type="info"
-      title="主回答、工具执行、压缩和补答共用本轮总超时。等待用户确认后开始新一轮。Workflow、A2A、托管执行器和 Agent 移交共用计划内调用上限。"
+      title="执行步数、计划调用上限、总超时与运行策略已在「对话与决策」面板统一维护。"
       source="backdrop"
     />
 
@@ -76,11 +46,8 @@ import { LiquidGlassNotice, LiquidGlassButton } from '@/components/common/liquid
 const {
   advancedSettingsVisible,
   policyText,
-  supervisor,
-  totalTimeoutSeconds,
   workflowTimeoutSeconds,
   pageBridgeTimeoutSeconds,
-  policyProfileHint,
 } = useAgentEditorContext()
 
 </script>

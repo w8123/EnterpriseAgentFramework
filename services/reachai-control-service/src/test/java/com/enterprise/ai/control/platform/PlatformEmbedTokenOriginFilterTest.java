@@ -59,6 +59,30 @@ class PlatformEmbedTokenOriginFilterTest {
     }
 
     @Test
+    void hostedAudienceNeverWorksForLegacyEndpointsOrWithoutAnExactOrigin() throws Exception {
+        var props = new PlatformEmbedTokenProperties();
+        props.setSecret("test-origin-signing-key");
+        var tokens = new PlatformEmbedTokenService(new ObjectMapper(), props, mock(PlatformEmbedBusinessSessionRevocation.class));
+        var command = PlatformEmbedTokenIssueCommand.builder()
+                .hostUserId(7L).hostChannel("EMBED").appId("hosted:" + "a".repeat(32))
+                .projectCode("erp").agentId("bot").pageInstanceId("page").origin("https://erp.example")
+                .businessSessionId("s".repeat(32))
+                .principal(new PlatformEmbedTokenIssueCommand.BusinessPrincipal("user","user","User",List.of(),Map.of()))
+                .build();
+        assertThrows(PlatformEmbedTokenException.class, () -> tokens.issue(command));
+        command.setBusinessSessionExpiresAt(java.time.Instant.now().plusSeconds(300).getEpochSecond());
+        String token = tokens.issue(command).token();
+        assertEquals(7L, tokens.verifyHosted(token).getHostUserId());
+        assertThrows(PlatformEmbedTokenException.class, () -> tokens.verify(token));
+        assertThrows(PlatformEmbedTokenException.class, () -> tokens.verify(token.substring("hosted.".length())));
+        var filter = new PlatformEmbedTokenOriginFilter(tokens);
+        String path = "/api/embed/chat/sessions";
+        assertEquals(200, call(filter, "POST", path, token, "https://erp.example"));
+        assertEquals(403, call(filter, "POST", path, token, "https://other.example"));
+        assertEquals(403, call(filter, "POST", path, token, null));
+    }
+
+    @Test
     void rejectsMultipleOriginHeaders() throws Exception {
         var properties = new PlatformEmbedTokenProperties(); properties.setSecret("test-origin-signing-key");
         var tokens = new PlatformEmbedTokenService(new ObjectMapper(), properties);

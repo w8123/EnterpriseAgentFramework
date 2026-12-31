@@ -3,7 +3,6 @@ package com.enterprise.ai.runtime.execution.kernel;
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
-import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import org.springframework.util.StringUtils;
 
 import java.util.Optional;
@@ -17,6 +16,17 @@ final class RuntimeNodeRetryPolicy {
         this.ioNodeHandlers = ioNodeHandlers;
     }
 
+    static boolean isVerifiedRead(Object sideEffect) {
+        return "READ_ONLY".equals(sideEffect) || "READ".equals(sideEffect) || "NONE".equals(sideEffect);
+    }
+
+    static boolean blocksRecovery(String type, RuntimeGraphSpecExecutionResult failure) {
+        var metadata = failure.metadata();
+        return Boolean.TRUE.equals(metadata.get("nonRecoverableWrite"))
+                || "TOOL".equals(type) && (!isVerifiedRead(metadata.get("sideEffect"))
+                        || Boolean.TRUE.equals(metadata.get("sideEffectCommitted")));
+    }
+
     boolean allowsRetry(GraphSpec.Node node, String nodeType, RuntimeGraphSpecExecutionResult failure) {
         GraphSpec.RetryPolicy retry = node.getRetry();
         if (retry == null || !Boolean.TRUE.equals(retry.getEnabled())) {
@@ -26,7 +36,6 @@ final class RuntimeNodeRetryPolicy {
         if (failure != null) {
             if (failure.success()
                     || failure.isWaitingUser()
-                    || WorkflowInteractionCodes.WAITING.equals(failure.code())
                     || "RUNTIME_GRAPH_CANCELLED".equals(failure.code())) {
                 return false;
             }
@@ -55,6 +64,8 @@ final class RuntimeNodeRetryPolicy {
         if (failure == null || !StringUtils.hasText(failure.code())) {
             return false;
         }
+        String normalizedType = AgentGraphNodeType.normalize(nodeType);
+        if (blocksRecovery(normalizedType, failure)) return false;
         String code = failure.code();
         if (code.startsWith("RUNTIME_HTTP_EGRESS_")
                 || "RUNTIME_HTTP_CREDENTIAL_DENIED".equals(code)
@@ -77,20 +88,12 @@ final class RuntimeNodeRetryPolicy {
                 || code.contains("UNAVAILABLE")
                 || code.contains("INVALID")
                 || code.contains("PROTECTED")
-                || "RUNTIME_KNOWLEDGE_USER_IDENTITY_REQUIRED".equals(code)
-                || "RUNTIME_MODEL_REQUIRED".equals(code)
-                || "RUNTIME_TOOL_REF_REQUIRED".equals(code)
-                || code.startsWith("RUNTIME_KNOWLEDGE_") && code.endsWith("_REQUIRED")
-                || code.endsWith("_CLIENT_UNAVAILABLE")
                 || code.contains("PERMISSION")
                 || code.contains("ACL")) {
             return false;
         }
-        Object retryableFlag = failure.metadata() == null ? null : failure.metadata().get("retryableFailure");
-        if (Boolean.TRUE.equals(retryableFlag)) {
-            return true;
-        }
-        String normalizedType = AgentGraphNodeType.normalize(nodeType);
+        Object retryableFlag = failure.metadata().get("retryableFailure");
+        if (retryableFlag instanceof Boolean retryable) return retryable;
         if ("HTTP_REQUEST".equals(normalizedType) || "MCP_CALL".equals(normalizedType)) {
             if (code.startsWith("RUNTIME_HTTP_STATUS_")) {
                 try {

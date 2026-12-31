@@ -38,6 +38,9 @@ class ReachAiEmbedTokenClientTest {
                 Collections.<String>emptyList(), Collections.<String, Object>emptyMap(), session, 2000000000L);
         new ReachAiEmbedTokenClient(properties(), transport).exchange(
                 new ReachAiEmbedTokenRequest("agent", "page", "instance", "/", "http://localhost", principal));
+        Map<?, ?> identity = (Map<?, ?>) transport.body.get("principal");
+        assertEquals(false, identity.containsKey("businessSessionId"));
+        assertEquals(false, identity.containsKey("businessSessionExpiresAt"));
         assertEquals(session, transport.body.get("businessSessionId"));
         assertEquals(2000000000, transport.body.get("businessSessionExpiresAt"));
         assertEquals(ReachAiProjectRequestSigner.bodySha256Hex(transport.bodyBytes),
@@ -106,16 +109,17 @@ class ReachAiEmbedTokenClientTest {
     }
 
     @Test
-    void acceptsLegacyTopLevelTokenShape() {
-        RecordingTransport transport = new RecordingTransport(
-                "{\"token\":\"legacy-jwt\",\"expiresIn\":300}");
-        ReachAiEmbedTokenClient client =
-                new ReachAiEmbedTokenClient(properties(), transport);
-
-        ReachAiEmbedTokenResult result = client.exchange(request());
-
-        assertEquals("legacy-jwt", result.getToken());
-        assertEquals(300L, result.getExpiresIn());
+    void rejectsMissingOrAmbiguousSuccessEnvelope() {
+        String payload = "{\"token\":\"secret\",\"expiresIn\":300}";
+        for (String invalid : java.util.Arrays.asList(payload, "{\"code\":200,\"token\":\"secret\",\"expiresIn\":300}",
+                "{\"code\":\"200\",\"data\":" + payload + "}", "{\"code\":200.5,\"data\":" + payload + "}",
+                "{\"code\":4294967496,\"data\":" + payload + "}", "{\"data\":" + payload + "}",
+                "{\"code\":200,\"data\":{\"token\":123,\"expiresIn\":300}}",
+                "{\"code\":200,\"data\":{\"token\":\"secret\",\"expiresIn\":300.5}}")) {
+            ReachAiEmbedTokenClient client = new ReachAiEmbedTokenClient(properties(), new RecordingTransport(invalid));
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> client.exchange(request()));
+            assertEquals(false, error.getMessage().contains("secret"));
+        }
     }
 
     @Test

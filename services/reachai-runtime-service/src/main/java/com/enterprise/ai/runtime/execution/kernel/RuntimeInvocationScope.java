@@ -1,5 +1,7 @@
 package com.enterprise.ai.runtime.execution.kernel;
 
+import com.enterprise.ai.runtime.execution.checkpoint.WorkflowCheckpointException;
+
 import java.util.Map;
 import java.util.UUID;
 
@@ -21,14 +23,14 @@ record RuntimeInvocationScope(String runId, String path) {
     }
 
     static RuntimeInvocationScope restore(Object value) {
+        // A fresh UUID here would change write idempotency keys on replay.
         if (value instanceof Map<?, ?> map && map.get("runId") instanceof String runId
-                && map.get("path") instanceof String path && path.length() <= 4096) {
-            try {
-                return new RuntimeInvocationScope(UUID.fromString(runId).toString(), path);
-            } catch (IllegalArgumentException ignored) {
-                // Legacy checkpoints can continue with a fresh run scope.
-            }
+                && runId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+                && map.get("path") instanceof String path && path.length() <= 4096
+                && (path.isEmpty() || path.startsWith("/"))) {
+            return new RuntimeInvocationScope(runId, path);
         }
-        return new RuntimeInvocationScope(UUID.randomUUID().toString(), "");
+        throw new WorkflowCheckpointException("RUNTIME_CHECKPOINT_SCOPE_INVALID",
+                "Workflow checkpoint invocation scope is missing or invalid");
     }
 }

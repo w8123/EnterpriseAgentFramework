@@ -28,7 +28,8 @@ class McpProtocolExceptionHandlerTest {
                 new McpProtocolRequestGuard(properties), service, properties, objectMapper,
                 new McpAuditPayloadSanitizer(objectMapper, properties),
                 mock(com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.class),
-                mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolService.class));
+                mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolService.class),
+                new McpApprovalApp("", ""), mock(com.enterprise.ai.control.identity.PlatformAiManagedCardService.class));
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new McpProtocolExceptionHandler(service))
                 .build();

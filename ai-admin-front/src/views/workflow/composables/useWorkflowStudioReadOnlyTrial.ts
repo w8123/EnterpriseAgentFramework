@@ -53,8 +53,7 @@ export function nodeTypeLabel(type: string): string {
 
 function qualifiedNameOf(node: any): string {
   const ref = node?.ref || {}
-  const config = node?.config || {}
-  return String(ref.qualifiedName || ref.toolName || config.qualifiedName || config.toolName || '').trim()
+  return String(ref.qualifiedName || ref.name || '').trim()
 }
 
 /** 已保存 GraphSpec 中的业务方法 / API 节点、可见的副作用节点和 Workflow 输入字段。 */
@@ -101,7 +100,7 @@ function trialInputFields(graph: any, nodes: any[]): ReadOnlyTrialInputField[] {
     }))
   }
   const input = nodes.find((node) => String(node?.type || '').toUpperCase() === 'USER_INPUT')
-  const fields: any[] = input?.config?.fields || input?.config?.userInputConfig?.fields || []
+  const fields: any[] = Array.isArray(input?.config?.fields) ? input.config.fields : []
   return fields.filter((field) => typeof field?.name === 'string' && field.name.trim()).map((field) => ({
     name: field.name.trim(), label: field.name.trim(), required: field.required === true,
     type: scalarType(field.type), description: field.description || undefined,

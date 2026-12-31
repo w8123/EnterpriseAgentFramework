@@ -443,12 +443,6 @@ final class RuntimeWorkflowGraphValidator {
      */
     void validateImplicitDagFanOut(Map<String, GraphSpec.Node> byId,
                                    List<GraphSpec.Edge> edges,
-                                   RuntimeWorkflowReleaseValidationResult.Builder report) {
-        validateImplicitDagFanOut(byId, edges, List.of(), report);
-    }
-
-    void validateImplicitDagFanOut(Map<String, GraphSpec.Node> byId,
-                                   List<GraphSpec.Edge> edges,
                                    List<String> exitNodeIds,
                                    RuntimeWorkflowReleaseValidationResult.Builder report) {
         if (byId.isEmpty() || edges.isEmpty()) {
@@ -558,7 +552,7 @@ final class RuntimeWorkflowGraphValidator {
             return false;
         }
         if ("INTERACTION".equals(sourceType)) {
-            Map<String, Object> config = WorkflowInteractionUiRequestFactory.configOf(source);
+            Map<String, Object> config = source.configOrEmpty();
             WorkflowInteractionType type = WorkflowInteractionType.resolve(config);
             if (type == WorkflowInteractionType.PRESENT_OUTPUT) {
                 return RuntimeWorkflowValidationSupport.hasRouteEdge(edges, source.getId(), "continue");

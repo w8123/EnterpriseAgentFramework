@@ -29,13 +29,14 @@ test('uses the execution-scoped bearer token for the complete Runtime worker lif
         schema: 'reachai.managed-executor.claim.v1',
         executionId,
         objective: 'Inspect and patch the repository.',
-        objectiveSha256: 'a'.repeat(64),
+        objectiveSha256: createHash('sha256').update('Inspect and patch the repository.').digest('hex'),
         workspaceProfile: 'WORKSPACE_PATCH',
         executorProvider: 'CODEX',
         modelRef: null,
-        acceptanceProfile: 'default',
+        acceptanceProfile: 'PROJECT_DEFAULT',
         maxWallTimeMs: 300_000,
         approvalTimeoutMs: 30_000,
+        approvalWaitBudgetMs: 7_200_000,
         leaseExpiresAt: '2026-08-24T12:00:00.000Z',
       });
     }
@@ -59,12 +60,13 @@ test('uses the execution-scoped bearer token for the complete Runtime worker lif
         scanStatus: 'CLEAN',
       });
     }
-    if (request.url?.endsWith(':complete')) return mutation(response, 1, 'FINALIZING');
+    if (request.url?.endsWith(':complete')) return mutation(response, 1, 'CANCELLED');
     return json(response, 404, { code: 'NOT_FOUND' });
   }, async (baseUrl) => {
     const client = runtimeClient(baseUrl, true);
     const claim = await client.claim();
     assert.equal(claim.executionId, executionId);
+    assert.equal(claim.approvalWaitBudgetMs, 7_200_000);
     await client.heartbeat();
     await client.appendEvents([event()]);
     const commands = await client.commands(0);
@@ -78,15 +80,15 @@ test('uses the execution-scoped bearer token for the complete Runtime worker lif
       content: patch,
     });
     assert.equal(uploaded.validationStatus, 'VERIFIED');
-    const completed = await client.complete('SUCCEEDED', { artifacts: [] });
-    assert.equal(completed.status, 'FINALIZING');
+    const completed = await client.complete('CANCELLED', { errorCode: 'MANAGED_EXECUTION_CANCELLED' });
+    assert.equal(completed.status, 'CANCELLED');
     assert.match(client.toString(), /auth=<redacted>/);
     assert.doesNotMatch(client.toString(), new RegExp(workerToken));
   });
 
   assert.equal(requests.length, 6);
   assert.deepEqual(requests[2]?.body, { events: [event()] });
-  assert.deepEqual(requests[5]?.body, { outcome: 'SUCCEEDED', artifacts: [] });
+  assert.deepEqual(requests[5]?.body, { outcome: 'CANCELLED', errorCode: 'MANAGED_EXECUTION_CANCELLED', artifacts: [] });
 });
 
 test('uses a Unix broker socket without placing a bearer token in the worker request', {
@@ -102,13 +104,14 @@ test('uses a Unix broker socket without placing a bearer token in the worker req
       schema: 'reachai.managed-executor.claim.v1',
       executionId,
       objective: 'Inspect the repository.',
-      objectiveSha256: 'a'.repeat(64),
+      objectiveSha256: createHash('sha256').update('Inspect the repository.').digest('hex'),
       workspaceProfile: 'ANALYZE_READONLY',
       executorProvider: 'CODEX',
       modelRef: null,
       acceptanceProfile: 'PROJECT_DEFAULT',
       maxWallTimeMs: 300_000,
       approvalTimeoutMs: 30_000,
+      approvalWaitBudgetMs: 7_200_000,
       leaseExpiresAt: '2026-08-24T12:00:00.000Z',
     });
   });
@@ -247,8 +250,8 @@ function mutation(response: ServerResponse, lastEventSequence: number, status = 
     executionId,
     status,
     lastEventSequence,
-    cancelRequested: false,
-    leaseExpiresAt: '2026-08-24T12:00:00.000Z',
+    cancelRequested: status === 'CANCELLED',
+    leaseExpiresAt: status === 'CANCELLED' ? null : '2026-08-24T12:00:00.000Z',
   };
   json(response, 200, body);
 }

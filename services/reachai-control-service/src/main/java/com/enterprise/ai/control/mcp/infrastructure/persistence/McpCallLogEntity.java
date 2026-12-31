@@ -16,7 +16,6 @@ public class McpCallLogEntity {
     private Long publicationId;
     private Long clientId;
     private String clientName;
-    private Long remoteServerId;
     private String method;
     private String toolName;
     private Long projectId;

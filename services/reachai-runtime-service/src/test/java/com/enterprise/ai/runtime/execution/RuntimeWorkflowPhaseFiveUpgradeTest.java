@@ -49,7 +49,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper, modelClient,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         String graph = """
                 {
@@ -57,7 +57,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
                   "entryNodeId": "llm_1",
                   "exitNodeIds": ["ans"],
                   "nodes": [
-                    {"id": "llm_1", "type": "LLM", "config": {"modelInstanceId": "m-1", "userPrompt": "Hi {{ params.user }}"}},
+                    {"id": "llm_1", "type": "LLM", "config": {"modelInstanceId": "m-1", "messages":[{"role":"user","content":"Hi {{ params.user }}"}]}},
                     {"id": "ans", "type": "ANSWER", "config": {"template": "OUT={{ nodeOutput.llm_1.summary }}|U={{ params.user }}"}}
                   ],
                   "edges": [{"from": "llm_1", "to": "ans", "condition": "always"}]
@@ -130,7 +130,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
         });
 
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
-                objectMapper, modelClient, capClient, mock(RuntimeControlCatalogClient.class));
+                objectMapper, modelClient, capClient, mock(RuntimeControlCatalogClient.class), null, null, null);
 
         String graph = """
                 {
@@ -143,7 +143,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
                       "type": "LLM",
                       "config": {
                         "modelInstanceId": "m-1",
-                        "userPrompt": "查询订单 ORD-88 状态",
+                        "messages":[{"role":"user","content":"查询订单 ORD-88 状态"}],
                         "agentTools": ["erp:order.query", "erp:order.cancel"],
                         "maxToolIterations": 3
                       }
@@ -207,7 +207,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
         });
 
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
-                objectMapper, modelClient, capClient, mock(RuntimeControlCatalogClient.class));
+                objectMapper, modelClient, capClient, mock(RuntimeControlCatalogClient.class), null, null, null);
         String graph = """
                 {
                   "schemaVersion": 2,
@@ -219,7 +219,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
                       "type": "LLM",
                       "config": {
                         "modelInstanceId": "m-1",
-                        "userPrompt": "查询订单",
+                        "messages":[{"role":"user","content":"查询订单"}],
                         "agentTools": ["erp:order.query"]
                       }
                     }
@@ -241,8 +241,8 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
                   "entryNodeId": "fetch",
                   "exitNodeIds": ["reply"],
                   "nodes": [
-                    {"id": "fetch", "type": "TOOL", "ref": {"qualifiedName": "erp:order.query"}, "config": {"arguments": {"id": "{{ params.id }}"}}},
-                    {"id": "llm_1", "type": "LLM", "config": {"modelInstanceId": "m-locked", "userPrompt": "旧提示词", "temperature": 0.7}},
+                    {"id": "fetch", "type": "TOOL", "ref": {"qualifiedName": "erp:order.query"}, "config": {"inputMapping": {"id": "{{ params.id }}"}}},
+                    {"id": "llm_1", "type": "LLM", "config": {"modelInstanceId": "m-locked", "messages":[{"role":"user","content":"旧提示词"}], "modelParams":{"temperature": 0.7}}},
                     {"id": "reply", "type": "ANSWER", "config": {"template": "结果：{{ nodeOutput.llm_1 }}"}}
                   ],
                   "edges": [
@@ -279,7 +279,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
         assertEquals(1, reapplied.survivingOverrides().size());
         assertTrue(reapplied.survivingOverrides().containsKey("llm_1"));
 
-        // 4) Out-of-range numeric values are rejected, and scoreThreshold normalizes to similarityThreshold.
+        // 4) Out-of-range numeric values are rejected, and similarityThreshold reaches the retrieval config.
         var badTemp = assertThrows(RuntimeWorkflowEditingException.class, () ->
                 RuntimeSdkWorkflowHotTuneSupport.validateAndApply(baseGraph,
                         Map.of("llm_1", Map.of("temperature", 3.5)), objectMapper));
@@ -291,18 +291,17 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
                   "entryNodeId": "kb_1",
                   "exitNodeIds": ["kb_1"],
                   "nodes": [
-                    {"id": "kb_1", "type": "KNOWLEDGE_RETRIEVAL", "config": {"knowledgeConfig": {"knowledgeBaseCodes": ["policy"], "topK": 5}}}
+                    {"id": "kb_1", "type": "KNOWLEDGE_RETRIEVAL", "config": {"evidencePolicy":"OPTIONAL","knowledgeBaseCodes": ["policy"], "topK": 5}}
                   ],
                   "edges": []
                 }
                 """;
         String kbTuned = RuntimeSdkWorkflowHotTuneSupport.validateAndApply(kbGraph,
-                Map.of("kb_1", Map.of("topK", 8, "scoreThreshold", 0.65)), objectMapper);
+                Map.of("kb_1", Map.of("topK", 8, "similarityThreshold", 0.65)), objectMapper);
         var kbNode = objectMapper.readTree(kbTuned).at("/nodes/0/config");
         assertEquals(8, kbNode.path("topK").asInt());
-        assertEquals(8, kbNode.path("knowledgeConfig").path("topK").asInt());
+        assertFalse(kbNode.has("knowledgeConfig"));
         assertEquals(0.65, kbNode.path("similarityThreshold").asDouble(), 0.0001);
-        assertEquals(0.65, kbNode.path("knowledgeConfig").path("similarityThreshold").asDouble(), 0.0001);
     }
 
     @Test
@@ -316,7 +315,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper, modelClient,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
         String graph = """
                 {
                   "schemaVersion": 2,
@@ -324,8 +323,8 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
                   "exitNodeIds": ["ans"],
                   "nodes": [
                     {"id": "start", "type": "USER_INPUT", "config": {"fields": [{"name": "q", "type": "string"}]}},
-                    {"id": "branch_a", "type": "LLM", "config": {"modelInstanceId": "m-1", "userPrompt": "A={{ params.q }}"}},
-                    {"id": "branch_b", "type": "LLM", "config": {"modelInstanceId": "m-1", "userPrompt": "B={{ params.q }}"}},
+                    {"id": "branch_a", "type": "LLM", "config": {"modelInstanceId": "m-1", "messages":[{"role":"user","content":"A={{ params.q }}"}]}},
+                    {"id": "branch_b", "type": "LLM", "config": {"modelInstanceId": "m-1", "messages":[{"role":"user","content":"B={{ params.q }}"}]}},
                     {"id": "ans", "type": "ANSWER", "config": {"template": "A={{ nodeOutput.branch_a.val }}|B={{ nodeOutput.branch_b }}"}}
                   ],
                   "edges": [
@@ -351,7 +350,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
                 objectMapper,
                 req -> new ModelChatResult(200, "ok", new ModelChatData("ok", "m", "openai", null, null, null, "stop")),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
         String graph = """
                 {
                   "schemaVersion": 2,
@@ -361,7 +360,7 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
                     {"id": "cond", "type": "IF_ELSE", "config": {
                       "conditionGroups": [
                         {"id": "high", "logic": "AND", "conditions": [
-                          {"variable": "{{ params.amount }}", "operator": "gte", "value": 1000}
+                          {"left": "{{ params.amount }}", "operator": "gte", "right": 1000}
                         ]}
                       ],
                       "defaultRoute": "else"

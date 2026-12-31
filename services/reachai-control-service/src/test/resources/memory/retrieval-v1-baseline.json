@@ -1,0 +1,49 @@
+{
+  "corpusSha256": "88d060f8e0fc3c5f5812cd373703a6ece928b5a5bb5085ac5b0bcb4aea3294a9",
+  "baseline": "Pre-local-ranking snapshot, JDK 17, 3 active processors, 1100m heap, single-thread H2 2.3.232. Timing is illustrative, not an SLA.",
+  "sourceSha256": [
+    "72D4FE0273014FEF68C1E1565C697A85F6E15F42B5FC28DB804D6ACD0BA72CC9  PersonalMemoryIdentityLinkLookup.java",
+    "66716D0DCC1309140F16E1AF4129E47E5FA12181F9FEFEA3FA3E9C3B41BEBD6E  PersonalMemoryRecallService.java",
+    "5F328B08E1A0DA8692FE995430D02C8C0FFE256C7115A7D14A0C4E55FC789A7C  PersonalMemoryService.java",
+    "69951372996B0579F425CF2B3F1CED0719B168395F2D3493457F409CFA546A2F  PersonalMemorySettingsService.java",
+    "874704DA0AC816905281583794C4F11911D9FE550087B45952C7F0D04AEFFF46  PersonalMemorySharedQueryService.java"
+  ],
+  "groups": {
+    "auto/dev/culture": {"positives":20,"first":7,"top5":7,"mrr":0.35,"absent":10,"falseNotes":1,"extraNoteChars":18,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "auto/dev/agriculture": {"positives":20,"first":12,"top5":12,"mrr":0.6,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "auto/dev/engineering": {"positives":20,"first":16,"top5":17,"mrr":0.825,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "auto/dev/all": {"positives":60,"first":35,"top5":36,"mrr":0.5916666666666667,"absent":30,"falseNotes":1,"extraNoteChars":18,"conditionalChars":480,"withFormat":30,"blocked":30,"leaks":0},
+    "auto/holdout/culture": {"positives":20,"first":14,"top5":14,"mrr":0.7,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "auto/holdout/agriculture": {"positives":20,"first":9,"top5":9,"mrr":0.45,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "auto/holdout/engineering": {"positives":20,"first":14,"top5":14,"mrr":0.7,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "auto/holdout/all": {"positives":60,"first":37,"top5":37,"mrr":0.6166666666666667,"absent":30,"falseNotes":0,"extraNoteChars":0,"conditionalChars":480,"withFormat":30,"blocked":30,"leaks":0},
+    "auto/all/culture": {"positives":40,"first":21,"top5":21,"mrr":0.525,"absent":20,"falseNotes":1,"extraNoteChars":18,"conditionalChars":320,"withFormat":20,"blocked":20,"leaks":0},
+    "auto/all/agriculture": {"positives":40,"first":21,"top5":21,"mrr":0.525,"absent":20,"falseNotes":0,"extraNoteChars":0,"conditionalChars":320,"withFormat":20,"blocked":20,"leaks":0},
+    "auto/all/engineering": {"positives":40,"first":30,"top5":31,"mrr":0.7625,"absent":20,"falseNotes":0,"extraNoteChars":0,"conditionalChars":320,"withFormat":20,"blocked":20,"leaks":0},
+    "auto/all/all": {"positives":120,"first":72,"top5":73,"mrr":0.6041666666666666,"absent":60,"falseNotes":1,"extraNoteChars":18,"conditionalChars":960,"withFormat":60,"blocked":60,"leaks":0},
+    "search/dev/culture": {"positives":20,"first":7,"top5":7,"mrr":0.35,"absent":10,"falseNotes":1,"extraNoteChars":18,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "search/dev/agriculture": {"positives":20,"first":12,"top5":12,"mrr":0.6,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "search/dev/engineering": {"positives":20,"first":16,"top5":17,"mrr":0.825,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "search/dev/all": {"positives":60,"first":35,"top5":36,"mrr":0.5916666666666667,"absent":30,"falseNotes":1,"extraNoteChars":18,"conditionalChars":480,"withFormat":30,"blocked":30,"leaks":0},
+    "search/holdout/culture": {"positives":20,"first":14,"top5":14,"mrr":0.7,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "search/holdout/agriculture": {"positives":20,"first":9,"top5":9,"mrr":0.45,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "search/holdout/engineering": {"positives":20,"first":14,"top5":14,"mrr":0.7,"absent":10,"falseNotes":0,"extraNoteChars":0,"conditionalChars":160,"withFormat":10,"blocked":10,"leaks":0},
+    "search/holdout/all": {"positives":60,"first":37,"top5":37,"mrr":0.6166666666666667,"absent":30,"falseNotes":0,"extraNoteChars":0,"conditionalChars":480,"withFormat":30,"blocked":30,"leaks":0},
+    "search/all/culture": {"positives":40,"first":21,"top5":21,"mrr":0.525,"absent":20,"falseNotes":1,"extraNoteChars":18,"conditionalChars":320,"withFormat":20,"blocked":20,"leaks":0},
+    "search/all/agriculture": {"positives":40,"first":21,"top5":21,"mrr":0.525,"absent":20,"falseNotes":0,"extraNoteChars":0,"conditionalChars":320,"withFormat":20,"blocked":20,"leaks":0},
+    "search/all/engineering": {"positives":40,"first":30,"top5":31,"mrr":0.7625,"absent":20,"falseNotes":0,"extraNoteChars":0,"conditionalChars":320,"withFormat":20,"blocked":20,"leaks":0},
+    "search/all/all": {"positives":120,"first":72,"top5":73,"mrr":0.6041666666666666,"absent":60,"falseNotes":1,"extraNoteChars":18,"conditionalChars":960,"withFormat":60,"blocked":60,"leaks":0}
+  },
+  "probes": {"projectOnly":true,"management":true,"linkedVisible":true,"bounded256":true,"excerpt256":false,"shortAlso256":true,"unicode256":true,"bounded6000":true,"excerpt6000":false,"shortAlso6000":true,"unicode6000":true,"linkFailure":true,"revocationDuringQuery":true},
+  "scale": [
+    {"perOwner":10,"peers":0,"requests":200,"warmups":5,"p50ms":5.4528,"p95ms":11.09,"maxMs":30.9158,"over750ms":0,"degraded":0,"targetMisses":0,"ownerMisses":0,"avgChars":28.3,"selectsPerQuery":5,"rowsPerQuery":10,"memoryRowsPerQuery":10},
+    {"perOwner":10,"peers":5,"requests":200,"warmups":5,"p50ms":8.9394,"p95ms":21.117,"maxMs":38.7517,"over750ms":0,"degraded":0,"targetMisses":0,"ownerMisses":0,"avgChars":28.3,"selectsPerQuery":28,"rowsPerQuery":70,"memoryRowsPerQuery":60},
+    {"perOwner":10,"peers":32,"requests":200,"warmups":5,"p50ms":13.6301,"p95ms":42.3383,"maxMs":59.6487,"over750ms":0,"degraded":0,"targetMisses":0,"ownerMisses":0,"avgChars":28.3,"selectsPerQuery":136,"rowsPerQuery":394,"memoryRowsPerQuery":330},
+    {"perOwner":100,"peers":0,"requests":200,"warmups":5,"p50ms":1.3869,"p95ms":2.3922,"maxMs":4.9981,"over750ms":0,"degraded":0,"targetMisses":0,"ownerMisses":0,"avgChars":29.12,"selectsPerQuery":5,"rowsPerQuery":100,"memoryRowsPerQuery":100},
+    {"perOwner":100,"peers":5,"requests":200,"warmups":5,"p50ms":8.3159,"p95ms":12.1576,"maxMs":15.405,"over750ms":0,"degraded":0,"targetMisses":0,"ownerMisses":0,"avgChars":29.12,"selectsPerQuery":28,"rowsPerQuery":610,"memoryRowsPerQuery":600},
+    {"perOwner":100,"peers":32,"requests":200,"warmups":5,"p50ms":63.1367,"p95ms":97.8027,"maxMs":121.3492,"over750ms":0,"degraded":0,"targetMisses":0,"ownerMisses":0,"avgChars":29.12,"selectsPerQuery":136,"rowsPerQuery":3364,"memoryRowsPerQuery":3300},
+    {"perOwner":1000,"peers":0,"requests":200,"warmups":5,"p50ms":10.7718,"p95ms":14.3209,"maxMs":19.436,"over750ms":0,"degraded":0,"targetMisses":0,"ownerMisses":0,"avgChars":30.135,"selectsPerQuery":5,"rowsPerQuery":1000,"memoryRowsPerQuery":1000},
+    {"perOwner":1000,"peers":5,"requests":200,"warmups":5,"p50ms":69.1744,"p95ms":87.5283,"maxMs":143.2883,"over750ms":0,"degraded":0,"targetMisses":0,"ownerMisses":0,"avgChars":30.135,"selectsPerQuery":28,"rowsPerQuery":6010,"memoryRowsPerQuery":6000},
+    {"perOwner":1000,"peers":32,"requests":200,"warmups":5,"p50ms":471.8376,"p95ms":934.2313,"maxMs":1418.9162,"over750ms":35,"degraded":0,"targetMisses":0,"ownerMisses":0,"avgChars":30.135,"selectsPerQuery":136,"rowsPerQuery":33064,"memoryRowsPerQuery":33000}
+  ]
+}

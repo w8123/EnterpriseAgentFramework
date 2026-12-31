@@ -28,7 +28,7 @@ class RuntimeInventoryAlertThresholdTest {
 
     private final RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(new ObjectMapper(),
             mock(RuntimeModelServiceClient.class), mock(RuntimeCapabilityCatalogClient.class),
-            mock(RuntimeControlCatalogClient.class));
+            mock(RuntimeControlCatalogClient.class), null, null, null);
 
     @Test
     void inventoryFilterUsesCallerThresholdAndDefaultWhenOmitted() {

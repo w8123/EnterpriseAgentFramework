@@ -19,7 +19,7 @@ class ManagedWorkerProtocolSecurityTest {
     void controlManagedExecutionRoutesUseHmacButWorkerRoutesUseTheirScopedToken() throws Exception {
         InternalServiceAuthFilter filter = new InternalServiceAuthFilter(
                 mock(InternalServiceAuthVerifier.class),
-                new InternalServiceAuthProperties("development-secret", 300, 600, 100, 1_048_576));
+                new InternalServiceAuthProperties("development-secret", "", 300, 600, 100, 1_048_576, new org.springframework.mock.env.MockEnvironment()));
 
         MockHttpServletRequest controlRequest = new MockHttpServletRequest(
                 "POST", "/internal/runtime/managed-executions");
@@ -42,7 +42,7 @@ class ManagedWorkerProtocolSecurityTest {
     @Test
     void workerBodyFilterRejectsOversizedPayloadBeforeJsonDeserialization() throws Exception {
         ManagedExecutorProperties properties = new ManagedExecutorProperties(
-                false, false, "", "ANALYZE_READONLY", 0,
+                false, false, "", "ANALYZE_READONLY", "CODEX", 0,
                 14_400, 90, 65_535, 100, 262_144, 4_096);
         ManagedWorkerBodyLimitFilter filter = new ManagedWorkerBodyLimitFilter(properties);
         MockHttpServletRequest request = new MockHttpServletRequest(
@@ -61,7 +61,7 @@ class ManagedWorkerProtocolSecurityTest {
     @Test
     void workerBodyFilterBypassesCachingOnlyForTheExactPutArtifactRoute() throws Exception {
         ManagedExecutorProperties properties = new ManagedExecutorProperties(
-                false, false, "", "ANALYZE_READONLY", 0,
+                false, false, "", "ANALYZE_READONLY", "CODEX", 0,
                 14_400, 90, 65_535, 100, 262_144, 4_096);
         ManagedWorkerBodyLimitFilter filter = new ManagedWorkerBodyLimitFilter(properties);
         byte[] oversized = "x".repeat(4_097).getBytes(StandardCharsets.UTF_8);

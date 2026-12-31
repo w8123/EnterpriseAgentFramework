@@ -7,11 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace ReachAI.AspNetCore;
 
-internal sealed record CapabilityHandler(Type ServiceType, MethodInfo Method, ReachCapabilityAttribute Declaration)
-{
-    public bool IsBusinessIndexResolver => Method.GetCustomAttribute<ReachBusinessIndexResolverAttribute>() != null || UnwrappedResult == typeof(ReachBusinessIndexResolution) || Method.GetParameters().Any(p => p.ParameterType == typeof(ReachBusinessIndexResolverRequest));
-    private Type UnwrappedResult => Method.ReturnType.IsGenericType && (Method.ReturnType.GetGenericTypeDefinition() == typeof(Task<>) || Method.ReturnType.GetGenericTypeDefinition() == typeof(ValueTask<>)) ? Method.ReturnType.GetGenericArguments()[0] : Method.ReturnType;
-}
+internal sealed record CapabilityHandler(Type ServiceType, MethodInfo Method, ReachCapabilityAttribute Declaration);
 internal sealed class ReachAiCapabilityTypes { public List<Type> Types { get; } = []; }
 
 internal sealed class CapabilityCatalog
@@ -32,12 +28,6 @@ internal sealed class CapabilityCatalog
             if (!Regex.IsMatch(capability.Name, "^[A-Za-z0-9_.-]{1,192}$") || !handlers.TryAdd(capability.Name, new(type, method, capability)))
                 throw new InvalidOperationException($"Invalid or duplicate capability: {capability.Name}");
             if (method.ContainsGenericParameters || method.GetParameters().Any(p => p.ParameterType.IsByRef)) throw new InvalidOperationException("Generic and by-ref capability methods are unsupported");
-            if (handlers[capability.Name].IsBusinessIndexResolver && (!capability.BusinessIdentityRequired || Unwrap(method.ReturnType) != typeof(ReachBusinessIndexResolution) || method.GetParameters().Count(p => p.ParameterType == typeof(ReachBusinessIndexResolverRequest)) != 1 || method.GetParameters().Count(p => p.ParameterType != typeof(CancellationToken)) != 1)) throw new InvalidOperationException("Business index resolver must require identity and declare the typed request and result");
-            if (handlers[capability.Name].IsBusinessIndexResolver)
-            {
-                var request = method.GetParameters().Single(p => p.ParameterType == typeof(ReachBusinessIndexResolverRequest));
-                if ((request.GetCustomAttribute<ReachParamAttribute>()?.Name ?? request.Name) != "request") throw new InvalidOperationException("Business index resolver parameter must be named request");
-            }
             _ = Registration(handlers[capability.Name]); // Fail closed before any full inventory is sent.
         }
     }
@@ -56,8 +46,7 @@ internal sealed class CapabilityCatalog
             ["methodName"] = h.Method.Name, ["invokeProtocol"] = "REACHAI_CAPABILITY_HTTP",
             ["timeoutMs"] = 0, ["retryLimit"] = -1
         };
-        if (h.IsBusinessIndexResolver) metadata["tags"] = new[] { "business-index-resolver" };
-        if (returnType != typeof(void) && !h.IsBusinessIndexResolver)
+        if (returnType != typeof(void))
         {
             var info = Nullability.Create(h.Method.ReturnParameter);
             if (h.Method.ReturnType.IsGenericType && (h.Method.ReturnType.GetGenericTypeDefinition() == typeof(Task<>) || h.Method.ReturnType.GetGenericTypeDefinition() == typeof(ValueTask<>))) info = info.GenericTypeArguments[0];
@@ -119,7 +108,7 @@ internal sealed class CapabilityCatalog
             throw new InvalidOperationException($"Dictionary capability DTO types are unsupported: {type}");
         var enumerable = type.GetInterfaces().Append(type).FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IEnumerable<>));
         if (enumerable != null) return new() { ["type"] = "array", ["items"] = Schema(enumerable.GetGenericArguments()[0], stack, info?.GenericTypeArguments.FirstOrDefault(), input) };
-        if (type == typeof(object) || typeof(IDictionary).IsAssignableFrom(type) || type.IsAbstract || type.IsInterface || !stack.Add(type)) throw new InvalidOperationException($"Unsupported capability DTO type: {type}");
+        if (type == typeof(object) || type.IsAbstract || type.IsInterface || !stack.Add(type)) throw new InvalidOperationException($"Unsupported capability DTO type: {type}");
         try
         {
             var properties = new Dictionary<string, object?>(); var required = new List<string>();
@@ -137,9 +126,6 @@ internal sealed class CapabilityCatalog
         }
         finally { stack.Remove(type); }
     }
-    public static async Task<object?> InvokeAsync(CapabilityHandler handler, IServiceProvider provider, JsonElement arguments, CancellationToken ct)
-        => await InvokeBoundAsync(handler, provider, BindArguments(handler, arguments, ct));
-
     /// <summary>Validates and deserializes the request before any business code runs, so bad input is never reported as an execution failure.</summary>
     public static object?[] BindArguments(CapabilityHandler handler, JsonElement arguments, CancellationToken ct)
     {

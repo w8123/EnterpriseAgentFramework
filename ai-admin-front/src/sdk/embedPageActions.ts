@@ -30,6 +30,11 @@ interface ReachAiWindowPageBridge {
   list?: (pageKey?: string) => unknown[]
 }
 
+export function targetsCurrentPage(request: unknown, bridge: EafPageBridge): boolean {
+  const target = (request as PageActionDispatchRequest | null)?.target
+  return target?.pageInstanceId == null || target.pageInstanceId === bridge.pageInstanceId
+}
+
 export function pageActionQueueFromResponse(response: EafChatMessageResponse): PageActionDispatchRequest[] {
   const raw = response.metadata?.pageActionQueue
   if (!Array.isArray(raw)) return []
@@ -47,8 +52,7 @@ export function normalizePageActionRequest(value: unknown, fallbackPageKey?: str
   const metadata = record.metadata && typeof record.metadata === 'object'
     ? { ...record.metadata as Record<string, unknown> }
     : {}
-  const pageKey = typeof record.pageKey === 'string' ? record.pageKey : fallbackPageKey
-  if (pageKey && !metadata.pageKey) metadata.pageKey = pageKey
+  if (fallbackPageKey && !metadata.pageKey) metadata.pageKey = fallbackPageKey
   return {
     type: 'page.action.requested',
     protocolVersion: typeof record.protocolVersion === 'string' ? record.protocolVersion : undefined,
@@ -88,7 +92,7 @@ export async function dispatchPageActionExactlyOnce(options: {
 }): Promise<void> {
   if (options.isActive?.() === false) return
   const normalized = normalizePageActionRequest(options.request, pageKeyFromMetadata(options.responseMetadata))
-  if (!normalized?.requestId) return
+  if (!normalized?.requestId || !targetsCurrentPage(normalized, options.bridge)) return
   const requestId = normalized.requestId
 
   if (
@@ -101,14 +105,24 @@ export async function dispatchPageActionExactlyOnce(options: {
     return
   }
 
+  async function deliver(result: PageActionResult) {
+    try {
+      await deliverPageActionResult(options, result)
+      options.pendingPageActionResults?.delete(result.requestId)
+      notifyDelivered(options, result)
+    } catch (error) {
+      // A conflicting terminal state cannot accept this result. Keep the request handled.
+      if (hasStatus(error, 409)) options.pendingPageActionResults?.delete(result.requestId)
+      if (options.isActive?.() !== false) options.onError?.(error)
+    }
+  }
+
   const work = (async () => {
     const pendingResult =
       options.pendingPageActionResults?.get(requestId)
     if (options.handledPageActions.has(requestId)) {
       if (!pendingResult) return
-      const acknowledged = await deliverPageActionResult(options, pendingResult)
-      options.pendingPageActionResults?.delete(requestId)
-      notifyDelivered(options, pendingResult, acknowledged)
+      await deliver(pendingResult)
       return
     }
     // 先认领，防止并发第二进入 Bridge
@@ -134,7 +148,6 @@ export async function dispatchPageActionExactlyOnce(options: {
         normalized,
         options.bridge,
         options.responseMetadata,
-        new Set(), // 已认领，内部不再二次 gated
         beforeExecute,
         options.isActive,
         options.isCurrentPage,
@@ -147,19 +160,10 @@ export async function dispatchPageActionExactlyOnce(options: {
         return
       }
       if (isTechnicalPageActionFailure(result.status)) {
-        options.onError?.(new Error(result.error || `Page action ${result.status}: ${normalized.actionKey}`))
+        options.onError?.(new Error(result.error || result.message || `Page action ${result.status}: ${normalized.actionKey}`))
       }
       options.pendingPageActionResults?.set(requestId, result)
-      try {
-        const acknowledged = await deliverPageActionResult(options, result)
-        options.pendingPageActionResults?.delete(requestId)
-        notifyDelivered(options, result, acknowledged)
-      } catch (error) {
-        if (hasStatus(error, 409)) {
-          options.pendingPageActionResults?.delete(requestId)
-        }
-        throw error
-      }
+      await deliver(result)
     } catch (error) {
       // A failed claim may never have reached Control. Let a later delivery
       // retry; if Control did receive it, its atomic claim returns 409 and
@@ -258,9 +262,8 @@ async function deliverPageActionResult(
 function notifyDelivered(
   options: { onDelivered?: (result: PageActionResultDelivered) => void; onError?: (error: unknown) => void; isActive?: () => boolean },
   result: PageActionResult,
-  acknowledged: boolean,
 ) {
-  if (!acknowledged || options.isActive?.() === false) return
+  if (options.isActive?.() === false) return
   try {
     options.onDelivered?.({ requestId: result.requestId, actionKey: result.actionKey,
       status: result.status, userConfirmed: result.userConfirmed === true })
@@ -275,7 +278,6 @@ async function runPageActionBridge(
   normalized: PageActionDispatchRequest,
   bridge: EafPageBridge,
   responseMetadata: Record<string, unknown> | undefined,
-  handledPageActions: Set<string>,
   beforeExecute?: PageActionBeforeExecute,
   isActive?: () => boolean,
   isCurrentPage?: () => boolean,
@@ -287,13 +289,10 @@ async function runPageActionBridge(
   const result = await bridge.handleEvent(normalized, {
     beforeExecute, isActive, isCurrentPage, signal,
     fallbackHandler: typeof globalBridge?.execute === 'function'
-      ? async () => executeWindowPageBridgeAction(normalized, responseMetadata, globalBridge)
+      ? (args) => executeWindowPageBridgeAction(normalized, args, responseMetadata, globalBridge)
       : undefined,
   })
   if (isActive?.() === false) return null
-  if (result) {
-    handledPageActions.add(normalized.requestId)
-  }
   return result
 }
 
@@ -341,58 +340,24 @@ export async function processMessagePageActionQueue(options: {
   }
 }
 
-async function executeWindowPageBridgeAction(
+// Reuse the registered handler's argument snapshot and result parser.
+function executeWindowPageBridgeAction(
   request: PageActionDispatchRequest,
-  responseMetadata?: Record<string, unknown>,
-  globalBridge?: ReachAiWindowPageBridge,
-): Promise<PageActionResult | null> {
-  if (!globalBridge || typeof globalBridge.execute !== 'function') return null
+  args: Record<string, unknown>,
+  responseMetadata: Record<string, unknown> | undefined,
+  globalBridge: ReachAiWindowPageBridge,
+): unknown {
   const pageKey = pageKeyFromRequest(request) || pageKeyFromMetadata(responseMetadata)
-  if (!pageKey) {
+  if (!pageKey || typeof globalBridge.execute !== 'function') {
     return {
-      protocolVersion: request.protocolVersion || '1.0',
-      type: 'page.action.result',
-      requestId: request.requestId,
-      actionKey: request.actionKey,
       status: 'ACTION_NOT_FOUND',
-      error: 'Page action pageKey is missing for window.__REACHAI_PAGE_BRIDGE__ fallback',
+      error: 'Page action pageKey or window bridge is missing',
     }
   }
-  try {
-    const raw = await globalBridge.execute(pageKey, request.actionKey, request.args || {}, {
-      confirmed: request.confirm === true,
-      requestId: request.requestId,
-    })
-    const record = raw && typeof raw === 'object' ? raw as Record<string, unknown> : { data: raw }
-    const rawStatus = String(record.status || 'SUCCESS').trim().toUpperCase()
-    const status = normalizeWindowBridgeStatus(rawStatus)
-    const error = record.error && typeof record.error === 'object'
-      ? String((record.error as Record<string, unknown>).message || record.message || '')
-      : String(record.message || '')
-    return {
-      protocolVersion: request.protocolVersion || '1.0',
-      type: 'page.action.result',
-      requestId: request.requestId,
-      actionKey: request.actionKey,
-      status,
-      data: record.data ?? raw,
-      message: typeof record.message === 'string' && record.message.trim()
-        ? record.message.trim()
-        : undefined,
-      error: isTechnicalPageActionFailure(status)
-        ? error || `Page action returned ${rawStatus}`
-        : undefined,
-    }
-  } catch (error) {
-    return {
-      protocolVersion: request.protocolVersion || '1.0',
-      type: 'page.action.result',
-      requestId: request.requestId,
-      actionKey: request.actionKey,
-      status: 'FAILED',
-      error: error instanceof Error ? error.message : String(error),
-    }
-  }
+  return globalBridge.execute(pageKey, request.actionKey, args, {
+    confirmed: request.confirm === true,
+    requestId: request.requestId,
+  })
 }
 
 function isTechnicalPageActionFailure(status: PageActionResult['status']): boolean {
@@ -400,30 +365,6 @@ function isTechnicalPageActionFailure(status: PageActionResult['status']): boole
     || status === 'TIMEOUT'
     || status === 'ACTION_NOT_FOUND'
     || status === 'FORBIDDEN'
-}
-
-function normalizeWindowBridgeStatus(rawStatus: string): PageActionResult['status'] {
-  switch (rawStatus) {
-    case 'SUCCESS':
-    case 'NO_DATA':
-    case 'PRECONDITION_FAILED':
-    case 'USER_CANCELLED':
-    case 'FAILED':
-    case 'CANCELLED':
-    case 'ACTION_NOT_FOUND':
-    case 'FORBIDDEN':
-    case 'TIMEOUT':
-      return rawStatus
-    // Legacy page bridge templates expose WARN / ERROR. Preserve their business
-    // meaning on the public Embed boundary instead of treating a warning as a
-    // transport failure.
-    case 'WARN':
-      return 'PRECONDITION_FAILED'
-    case 'ERROR':
-      return 'FAILED'
-    default:
-      return 'FAILED'
-  }
 }
 
 function pageKeyFromRequest(request: PageActionDispatchRequest): string | undefined {
@@ -436,7 +377,7 @@ export function pageKeyFromMetadata(metadata?: Record<string, unknown>): string 
   return typeof pageKey === 'string' && pageKey.trim() ? pageKey.trim() : undefined
 }
 
-export async function postPageActionResult(
+async function postPageActionResult(
   apiBase: string,
   sessionId: string,
   token: string,
@@ -451,9 +392,9 @@ export async function postPageActionResult(
     fetchImpl,
     signal,
   )
-  return accepted?.requestId === result.requestId
-    && accepted?.actionKey === result.actionKey
-    && accepted?.status === result.status
+  if (accepted?.requestId !== result.requestId || accepted.actionKey !== result.actionKey || accepted.status !== result.status) {
+    throw new Error('Page action result was not acknowledged: ' + result.requestId)
+  }
 }
 
 async function claimPageActionExecutionDetails(
@@ -464,16 +405,20 @@ async function claimPageActionExecutionDetails(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
 ): Promise<{ claimed: boolean; traceId?: string }> {
-  const response = await postJson<{ claimed?: boolean; requestId?: string; actionKey?: string; traceId?: unknown }>(
+  const response = await postJson<{ status?: string; claimed?: boolean; requestId?: string; actionKey?: string; traceId?: unknown }>(
     `${apiBase}/chat/sessions/${encodeURIComponent(sessionId)}/page-actions/${encodeURIComponent(request.requestId)}/claim`,
     { requestId: request.requestId, actionKey: request.actionKey },
     token,
     fetchImpl,
     signal,
   )
-  return { claimed: response.claimed === true,
-    traceId: response.requestId === request.requestId && response.actionKey === request.actionKey
-      && typeof response.traceId === 'string' && /^[a-f0-9]{32}$/i.test(response.traceId)
+  if (response.claimed !== true || response.requestId !== request.requestId
+      || response.actionKey !== request.actionKey || response.status !== 'EXECUTING') {
+    return { claimed: false }
+  }
+  return {
+    claimed: true,
+    traceId: typeof response.traceId === 'string' && /^[a-f0-9]{32}$/i.test(response.traceId)
       ? response.traceId : undefined }
 }
 
@@ -483,7 +428,6 @@ export async function pollPendingPageActions(options: {
   sessionId: string
   bridge: EafPageBridge
   handledPageActions: Set<string>
-  pendingPageActions: Set<string>
   inFlightPageActions?: Map<string, Promise<void>>
   pendingPageActionResults?: Map<string, PageActionResult>
   context?: Record<string, unknown>
@@ -496,7 +440,10 @@ export async function pollPendingPageActions(options: {
   isCurrentPage?: () => boolean
   signal?: AbortSignal
 }) {
-  if (options.isActive?.() === false) return
+  // A new page owns its token and pending requests. Never refresh or claim
+  // from a delayed poll on the source page after a navigation.
+  const current = () => options.isActive?.() !== false && options.isCurrentPage?.() !== false
+  if (!current()) return
   const fetchImpl = options.fetchImpl || fetch
   const inFlight = options.inFlightPageActions || new Map<string, Promise<void>>()
   const pendingUrl = `${options.apiBase}/chat/sessions/${encodeURIComponent(options.sessionId)}/page-actions/pending?limit=10`
@@ -511,13 +458,15 @@ export async function pollPendingPageActions(options: {
   try {
     requests = await getJson(pendingUrl, activeToken, fetchImpl, options.signal)
   } catch (error) {
+    if (!current()) return
     if (!isUnauthorized(error) || !refreshToken) throw error
     await refreshToken()
+    if (!current()) return
     requests = await getJson(pendingUrl, activeToken, fetchImpl, options.signal)
   }
   const listedRequestIds = new Set<string>()
   for (const request of requests) {
-    if (options.isActive?.() === false) return
+    if (!current()) return
     if (!request?.requestId) continue
     listedRequestIds.add(request.requestId)
     await dispatchPageActionExactlyOnce({
@@ -544,7 +493,7 @@ export async function pollPendingPageActions(options: {
   for (const [requestId, result] of [
     ...(options.pendingPageActionResults?.entries() || []),
   ]) {
-    if (options.isActive?.() === false) return
+    if (!current()) return
     if (listedRequestIds.has(requestId)) continue
     options.handledPageActions.add(requestId)
     await dispatchPageActionExactlyOnce({
@@ -582,11 +531,7 @@ async function postJson<T>(url: string, body: unknown, token: string, fetchImpl:
     },
     body: JSON.stringify(body),
   })
-  const payload = await response.json().catch(() => ({}))
-  if (!response.ok || (payload.code && payload.code !== 200 && payload.code !== 0)) {
-    throw requestError(payload.message || `Request failed: ${response.status}`, response.status)
-  }
-  return (payload.data ?? payload) as T
+  return readPageActionResponse<T>(response)
 }
 
 async function getJson<T>(url: string, token: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<T> {
@@ -597,11 +542,15 @@ async function getJson<T>(url: string, token: string, fetchImpl: typeof fetch, s
       Authorization: `Bearer ${token}`,
     },
   })
-  const payload = await response.json().catch(() => ({}))
-  if (!response.ok || (payload.code && payload.code !== 200 && payload.code !== 0)) {
-    throw requestError(payload.message || `Request failed: ${response.status}`, response.status)
+  return readPageActionResponse<T>(response)
+}
+
+async function readPageActionResponse<T>(response: Response): Promise<T> {
+  const payload = await response.json().catch(() => null)
+  if (!response.ok || payload?.code !== 200 || payload.data == null) {
+    throw requestError(payload?.message || `Request failed: ${response.status}`, response.status)
   }
-  return (payload.data ?? payload) as T
+  return payload.data as T
 }
 
 function requestError(message: string, status: number): Error & { status?: number } {

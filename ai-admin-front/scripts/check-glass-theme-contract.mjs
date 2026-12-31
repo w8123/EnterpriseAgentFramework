@@ -36,10 +36,6 @@ function read(relativePath) {
   return readFileSync(absolutePath, 'utf8')
 }
 
-function expectIncludes(source, needle, message) {
-  if (!source.includes(needle)) failures.push(message)
-}
-
 function forbiddenLegacySpacingTokenFailures(source, label) {
   return FORBIDDEN_LEGACY_SPACING_TOKENS.filter((token) => source.includes(token)).map(
     (token) => `${label} must not use deprecated spacing token ${token}`,
@@ -58,7 +54,7 @@ function themeImportOrderFailure(source) {
 }
 
 function runFinalSpacingMutationProofs() {
-  const cleanSemantic = ':root { --reachai-workbench-title-height: var(--layout-page-header-height-emphasis); }'
+  const cleanSemantic = ':root { --reachai-workbench-title-radius: var(--radius-lg); }'
   if (forbiddenLegacySpacingTokenFailures(cleanSemantic, 'synthetic semantic').length !== 0) {
     failures.push('final spacing mutation baseline unexpectedly rejects retained visual tokens')
   }
@@ -72,7 +68,7 @@ function runFinalSpacingMutationProofs() {
 
   const validTheme = EXPECTED_THEME_IMPORTS.join('\n')
   if (themeImportOrderFailure(validTheme) !== null) {
-    failures.push('theme import mutation baseline unexpectedly rejects the canonical six imports')
+    failures.push(`theme import mutation baseline unexpectedly rejects the canonical ${EXPECTED_THEME_IMPORTS.length} imports`)
   }
   for (const [name, mutatedTheme] of [
     ['missing layout import', validTheme.replace("@use './tokens/layout';\n", '')],
@@ -276,10 +272,6 @@ function normalizedSha256(value) {
   return createHash('sha256').update(normalized).digest('hex')
 }
 
-function balancedBlockSource(block) {
-  return block === null ? null : `${block.header} {${block.body}}`
-}
-
 function enumerateTopLevelRules(source, label) {
   const stripped = stripComments(source)
   const rules = []
@@ -345,9 +337,6 @@ function enumerateTopLevelRules(source, label) {
     } else if (character === '{' && parenthesesDepth === 0) {
       if (braceDepth === 0) {
         const header = normalizeWhitespace(stripped.slice(statementStart, index))
-        if (parenthesesDepth !== 0) {
-          failures.push(`${label} rule header ${header || '(empty)'} has unbalanced parentheses`)
-        }
         if (!header) {
           failures.push(`${label} contains a top-level rule with an empty header`)
         }
@@ -1653,11 +1642,7 @@ const semanticRuleOracles = [
       "--liquid-specular-light": "none",
       "--liquid-specular-dark": "none",
       "--brand-page-bg": "var(--surface-page-background)",
-      "--brand-page-frame-border": "var(--border-subtle)",
-      "--brand-glass-bg": "var(--surface-glass-shell)",
-      "--brand-glass-card-bg": "var(--surface-glass-panel)",
       "--brand-soft-bg": "rgb(var(--brand-primary-rgb) / 0.1)",
-      "--brand-decorative-grid": "linear-gradient(135deg, rgb(var(--brand-primary-rgb) / 0.18), rgb(var(--brand-hover-rgb) / 0.1)), linear-gradient(rgb(var(--brand-primary-rgb) / 0.14) 1px, transparent 1px), linear-gradient(90deg, rgb(var(--brand-hover-rgb) / 0.12) 1px, transparent 1px)",
       "--bg-primary": "var(--surface-solid-page)",
       "--bg-secondary": "var(--surface-solid-panel)",
       "--bg-tertiary": "var(--surface-solid-control)",
@@ -1668,18 +1653,12 @@ const semanticRuleOracles = [
       "--accent-gradient": "var(--brand-primary-gradient)",
       "--accent-color": "var(--brand-primary)",
       "--accent-light": "rgb(var(--brand-primary-rgb) / 0.12)",
-      "--success-color": "var(--status-success)",
       "--warning-color": "var(--status-warning)",
-      "--danger-color": "var(--status-danger)",
-      "--info-color": "var(--status-info)",
-      "--glow-primary": "0 0 20px rgb(var(--brand-primary-rgb) / 0.24)",
       "--glow-card": "0 0 30px rgb(var(--brand-primary-rgb) / 0.08)",
       "--shadow-card": "var(--shadow-panel)",
       "--shadow-card-hover": "var(--shadow-active)",
       "--transition-fast": "var(--motion-duration-fast) ease",
       "--transition-normal": "var(--motion-duration-normal) ease",
-      "--transition-slow": "var(--motion-duration-slow) var(--motion-easing-standard)",
-      "--reachai-workbench-title-height": "var(--layout-page-header-height-emphasis)",
       "--reachai-workbench-title-radius": "var(--radius-lg)",
     },
   },
@@ -1776,7 +1755,6 @@ const densityRuleOracles = [
       '--density-comfortable-row-height': '48px',
       '--density-comfortable-section-gap': '16px',
       '--density-comfortable-panel-padding': '16px',
-      '--density-comfortable-table-cell-padding-y': '8px',
       '--density-spacious-control-height': '44px',
       '--density-spacious-row-height': '56px',
       '--density-spacious-section-gap': '20px',
@@ -2070,8 +2048,37 @@ for (const file of ['src/components/common/LiquidGlassSelect.vue', 'src/componen
     failures.push(`${file}: native field decoration belongs to LiquidGlassControl.vue`)
   }
 }
-if (/\.liquid-glass-(?:control|input|select)[^{]*\.(?:el-input__wrapper|el-select__wrapper)\b/.test(stripComments(read('src/styles/_components.scss')))) {
+const components = stripComments(read('src/styles/_components.scss'))
+if (/\.liquid-glass-(?:control|input|select)[^{]*\.(?:el-input__wrapper|el-select__wrapper)\b/.test(components)) {
   failures.push('src/styles/_components.scss: do not duplicate LiquidGlassControl native field decoration')
+}
+
+const componentRules = enumerateTopLevelRules(components, 'src/styles/_components.scss').rules
+const popoverVariables = {
+  '--el-popover-bg-color': 'var(--surface-glass-overlay)',
+  '--el-popover-border-color': 'var(--border-subtle)',
+}
+const popoverSelector = '.el-popover.el-popper'
+const popoverRules = componentRules.filter(({ header }) =>
+  splitSelectorBranches(header, 'popover selectors').includes(popoverSelector),
+)
+if (popoverRules.length !== 1) {
+  failures.push('src/styles/_components.scss must define exactly one shared popover rule')
+} else {
+  const declarations = directDeclarationEntries(popoverRules[0].body, popoverSelector)
+  for (const [property, value] of Object.entries(popoverVariables)) {
+    expectExactDirectDeclaration(declarations, property, value, popoverSelector)
+  }
+  expectExactDirectDeclaration(declarations, 'background', popoverVariables['--el-popover-bg-color'], popoverSelector)
+  expectExactDirectDeclaration(declarations, 'border-color', popoverVariables['--el-popover-border-color'], popoverSelector)
+}
+
+for (const density of ['compact', 'spacious']) {
+  const selector = `html[data-density='${density}'] .el-table .el-table__cell`
+  const padding = `var(--density-${density}-table-cell-padding-y)`
+  const rules = componentRules.filter(({ header }) => header === selector)
+  if (rules.length !== 1) failures.push(`${selector} must have one table padding rule`)
+  else expectExactDeclarations(rules[0].body, { 'padding-top': padding, 'padding-bottom': padding }, selector)
 }
 
 const elementPlus = read('src/styles/_element-plus.scss')
@@ -2328,14 +2335,6 @@ const componentElementPlusMappings = [
     },
   },
   {
-    selector: '.el-popover.el-popper',
-    label: 'Element Plus popover mapping',
-    declarations: {
-      '--el-popover-bg-color': 'var(--surface-solid-overlay)',
-      '--el-popover-border-color': 'var(--border-readable)',
-    },
-  },
-  {
     selector: '.el-drawer',
     label: 'Element Plus drawer mapping',
     declarations: {
@@ -2502,14 +2501,10 @@ const extractedThemeDeclarations = new Set([
   '--accent-gradient',
   '--accent-color',
   '--accent-light',
-  '--success-color',
   '--warning-color',
-  '--danger-color',
-  '--info-color',
   '--text-primary',
   '--text-secondary',
   '--text-muted',
-  '--glow-primary',
   '--glow-card',
   '--shadow-card',
   '--shadow-card-hover',
@@ -2520,12 +2515,10 @@ const extractedThemeDeclarations = new Set([
   '--reachai-workbench-breadcrumb-height',
   '--reachai-workbench-title-gap',
   '--reachai-workbench-page-padding',
-  '--reachai-workbench-title-height',
   '--reachai-workbench-title-padding',
   '--reachai-workbench-title-radius',
   '--transition-fast',
   '--transition-normal',
-  '--transition-slow',
   '--brand-primary',
   '--brand-hover',
   '--brand-active',
@@ -2537,17 +2530,14 @@ const extractedThemeDeclarations = new Set([
   '--brand-selected-rgb',
   '--brand-page-bg',
   '--brand-page-bg-size',
-  '--brand-page-frame-border',
-  '--brand-glass-bg',
-  '--brand-glass-card-bg',
   '--brand-soft-bg',
-  '--brand-decorative-grid',
   '--brand-primary-gradient',
   '--el-tooltip-bg-color',
   '--el-loading-spinner-color',
   '--el-loading-bg-color',
   '--el-select-border-color-hover',
   ...Object.keys(rootElementPlusMappings),
+  ...Object.keys(popoverVariables),
   ...componentElementPlusMappings.flatMap(({ declarations }) =>
     Object.keys(declarations).filter((property) => property.startsWith('--')),
   ),
@@ -2620,7 +2610,7 @@ expectExactTopLevelStatements(
 )
 expectClosedWorldTopLevelRules(
   pageBackgroundRules,
-  ['.app-page-background', '.app-page-background.is-local'],
+  ['.app-page-background'],
   'AppPageBackground.vue scoped style',
 )
 expectExactDeclarationOracle(
@@ -2640,11 +2630,6 @@ expectExactDeclarationOracle(
       'background var(--motion-duration-normal) ease, box-shadow var(--motion-duration-normal) ease',
   },
   'AppPageBackground semantic canvas',
-)
-expectExactDeclarationOracle(
-  topLevelRuleBody(pageBackgroundRules, '.app-page-background.is-local'),
-  { 'border-radius': 'inherit' },
-  'AppPageBackground local radius',
 )
 for (const forbiddenSelector of [':global(', '[data-theme', '[data-brand']) {
   if (pageBackgroundStyleWithoutComments.includes(forbiddenSelector)) {
@@ -2691,19 +2676,15 @@ function isForbiddenSidebarRootSurfaceProperty(property) {
 const appSidebarInternalCustomProperties = {
   '--sb-radius': 'var(--radius-lg)',
   '--sb-title': 'var(--text-primary)',
-  '--sb-subtitle': 'var(--text-muted)',
   '--sb-caption': 'var(--text-muted)',
   '--sb-text': 'var(--text-secondary)',
   '--sb-child': 'var(--text-muted)',
   '--sb-icon': 'var(--text-muted)',
   '--sb-divider': 'var(--border-divider)',
   '--sb-hover-bg': 'rgb(var(--brand-primary-rgb) / 0.08)',
-  '--sb-parent-active-bg': 'rgb(var(--brand-primary-rgb) / 0.1)',
   '--sb-parent-active-text': 'var(--brand-on-surface)',
-  '--sb-child-active-bg': 'rgb(var(--brand-primary-rgb) / 0.12)',
   '--sb-child-active-text': 'var(--brand-on-surface)',
   '--sb-active-icon': 'var(--brand-on-surface)',
-  '--sb-rail': 'var(--brand-primary)',
 }
 
 function isCanonicalAppSidebarRootRule(documentLabel, selector) {

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -23,6 +24,48 @@ from reachai_fastapi import (
 from reachai_fastapi.protocol import body_signature
 
 
+@pytest.mark.asyncio
+async def test_project_clients_close_only_their_own_http_pool():
+    args = ("https://control.example.com/", "erp", "example", "fixture")
+    async with ReachAiClient(*args) as client:
+        pool = client.resources.http
+        assert pool is client.workflows.http
+        await client.resources.close()
+        await client.workflows.close()
+        assert not pool.is_closed
+    assert pool.is_closed
+
+    async with httpx.AsyncClient() as external:
+        async with ReachAiClient(*args, http=external) as client:
+            assert client.resources.http is client.workflows.http is external
+        assert not external.is_closed
+
+
+def test_invalid_project_is_rejected_before_creating_http_pool(monkeypatch):
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: pytest.fail("unexpected HTTP pool"))
+    with pytest.raises(ValueError, match="project_code"):
+        ReachAiClient("https://control.example.com", "INVALID", "example", "fixture")
+
+
+@pytest.mark.asyncio
+async def test_graph_registration_and_evidence_routes_are_explicit():
+    builder = ReachGraph.workflow("faq").revision(3).retrieve("kb", "faq", "params.query")
+    runner = LocalGraphRunner(knowledge_bridge=lambda kb, query, top_k, threshold: ["hit"] if query == "known" else [])
+    assert (await runner.run(builder, {"query": "known"})).code == "LOCAL_GRAPH_INVALID"
+    graph = (builder.answer("yes", "found").answer("no", "missing")
+             .edge("kb", "yes", "route:evidence").edge("kb", "no", "route:no_evidence").exits("yes", "no"))
+    assert graph.to_definition_dict()["sourceRevision"] == 3
+    with pytest.raises(ValueError):
+        graph.revision(0)
+    assert (await runner.run(graph, {"query": "known"})).answer == "found"
+    assert (await runner.run(graph, {"query": "unknown"})).answer == "missing"
+    llm = ReachGraph.workflow("chat").llm("text", "old", messages=[{"role": "user", "content": "new"}])
+    assert llm.to_definition_dict()["sourceRevision"] == 1
+    cfg = llm.to_dict()["nodes"][0]["config"]
+    assert cfg["messages"] == [{"role": "user", "content": "new"}]
+    assert "userPrompt" not in cfg and "systemPrompt" not in cfg
+
+
 class OrderSummary(BaseModel):
     summary: str
     refund_amount: float
@@ -34,8 +77,85 @@ def lookup_order(order_id: str, include_items: bool = False) -> dict:
 
 
 @pytest.mark.asyncio
+async def test_reject_retired_config_before_execution_and_keep_market_http_on_platform():
+    calls = []
+    runner = LocalGraphRunner(mock_http=lambda *args: calls.append(args))
+    first = {"id": "first", "type": "HTTP_REQUEST", "config": {"url": "https://example.invalid"}}
+    last = {"id": "last", "type": "ANSWER", "config": {"template": "current", "answerConfig": {"template": "old"}}}
+    invalid = await runner.run({"entryNodeId": "first", "nodes": [first, last]})
+    assert invalid.code == "LOCAL_GRAPH_INVALID"
+    assert invalid.visited_node_ids == []
+    assert "answerConfig" in invalid.error_message
+
+    first["config"] = {"httpConfig": {"url": "https://example.invalid"}}
+    spec = {"entryNodeId": "first", "nodes": [first]}
+    assert (await runner.run(spec)).code == "LOCAL_GRAPH_INVALID"
+    binding = {"connectionId": 1, "connectionRevision": 2, "operationId": 3, "sourceRevision": "a" * 64}
+    first["config"] = {"httpConfig": {"marketBinding": binding}}
+    assert (await runner.run(spec)).code == "LOCAL_GRAPH_PLATFORM_GOVERNANCE_REQUIRED"
+    assert not calls
+
+
+@pytest.mark.asyncio
+async def test_reject_unsupported_node_fields_on_run_resume_and_replay():
+    runner = LocalGraphRunner()
+    graph = {"entryNodeId": "one", "nodes": [{"id": "one", "type": "ANSWER", "config": {"template": "current"}}]}
+    paused = await runner.run(graph, interrupt_before=["one"])
+    spec = paused.checkpoint.spec
+    for node_type, fields in {
+        "LOOP": ("itemExpression", "loopKey", "errorMode"),
+        "KNOWLEDGE_RETRIEVAL": ("knowledgeBaseId", "knowledgeBaseGroupId", "knowledgeBaseCodes", "knowledgeBaseCode", "minScore"),
+        "CODE": ("language",), "DOCUMENT_EXTRACT": ("source",), "IF_ELSE": ("conditions", "groups", "cases"),
+        "TEMPLATE": ("content",), "VARIABLE_AGGREGATOR": ("mode",), "INTENT_CLASSIFIER": ("categories", "input"),
+        "PARAMETER_EXTRACT": ("parameters", "mode", "input", "extractMode"),
+        "MCP_CALL": ("arguments", "args"), "SUB_WORKFLOW": ("workflowCode", "inputMapping"),
+        "INTERACTION": ("type", "mode", "renderer", "actionKey"),
+        "TOOL": ("qualifiedName", "ref", "toolName", "arguments"),
+        "PAGE_ACTION": ("route", "confirmRequired", "confirm", "inputMapping", "args"),
+        "KNOWLEDGE_WRITE": ("mode", "tags"),
+        "HUMAN_APPROVAL": ("assigneeMode", "approvers", "approverUserIds", "approverRoleCodes", "timeoutAction"),
+    }.items():
+        for field in fields:
+            current = {
+                "TEMPLATE": {"template": "current"}, "VARIABLE_AGGREGATOR": {"aggregateMode": "object"},
+                "IF_ELSE": {"conditionGroups": []}, "INTENT_CLASSIFIER": {"classes": [], "inputExpression": "params.question"},
+                "PARAMETER_EXTRACT": {"extractMode": "expression", "fields": [], "inputExpression": "input"},
+                "KNOWLEDGE_RETRIEVAL": {"knowledgeBaseCodes": ["faq"], "similarityThreshold": 0.4},
+                "KNOWLEDGE_WRITE": {"knowledgeBaseCode": "faq", "contentExpression": "input"},
+                "HUMAN_APPROVAL": {"approverUsers": ["alice"], "approverRoles": ["OWNER"]},
+            }
+            spec["nodes"][0] = {"id": "one", "type": node_type, "config": {**current.get(node_type, {}), field: "old"}}
+            for result in (
+                await runner.run(spec),
+                await runner.resume(paused),
+                await runner.fork_and_replay(spec, paused.step_checkpoints[0]),
+            ):
+                assert result.code == "LOCAL_GRAPH_INVALID", field
+                assert "config." + field in result.error_message
+                assert not result.visited_node_ids
+
+
+@pytest.mark.asyncio
+async def test_tool_uses_only_declared_ref_and_a_single_argument_source():
+    calls = []
+    runner = LocalGraphRunner(read_only_tools={"query": calls.append})
+    ref = {"qualifiedName": "erp:query", "name": "query"}
+    config = {"inputMapping": {"n": "params.n"}, "args": {"extra": True}}
+    graph = {"entryNodeId": "one", "nodes": [{"id": "one", "type": "TOOL", "ref": ref, "config": config}]}
+    assert not (await runner.run(graph)).success
+    assert not calls
+    del ref["qualifiedName"]
+    assert (await runner.run(graph, {"n": 0})).success
+    config["inputMapping"] = {}
+    assert (await runner.run(graph)).success
+    assert calls == [{"n": 0}, {"extra": True}]
+
+
+@pytest.mark.asyncio
 async def test_reachai_client_resources_streaming_workflows_and_definition_sync():
     captured_paths: list[str] = []
+    received_agents: list[dict] = []
+    invalid_receipt = None
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = request.content
@@ -153,7 +273,16 @@ async def test_reachai_client_resources_streaming_workflows_and_definition_sync(
             return httpx.Response(200, content=sse.encode("utf-8"), headers={"content-type": "text/event-stream"})
 
         if request.url.path in ("/api/registry/projects/erp/agent-graphs/sync", "/api/registry/projects/erp/agents/sync"):
-            return httpx.Response(200, json={"code": 200, "data": {"received": 1, "status": "OK"}})
+            assert ("apply" in payload) == ("graphs" in payload)
+            if invalid_receipt:
+                return httpx.Response(200, json=invalid_receipt)
+            if "graphs" in payload:
+                return httpx.Response(200, json={"received": 1, "items": [{"graphCode": "refund-flow"}]})
+            received_agents.extend(payload["agents"])
+            return httpx.Response(200, json={"items": [
+                {"code": a["code"], "revision": a["revision"], "status": "CREATED" if a["revision"] == 1 else "UPDATED"}
+                for a in payload["agents"]
+            ]})
 
         raise AssertionError(f"Unexpected path: {request.url.path}")
 
@@ -171,7 +300,7 @@ async def test_reachai_client_resources_streaming_workflows_and_definition_sync(
             "assistant",
             [
                 ChatMessage.system("你是售后助手"),
-                ChatMessage.user_with_images("查询 ORD-88", ["https://img.internal/1.png"]),
+                ChatMessage.user("查询 ORD-88", image_urls=["https://img.internal/1.png"]),
             ],
             ChatOptions(temperature=0.1, tools=[tool_def]),
         )
@@ -229,7 +358,49 @@ async def test_reachai_client_resources_streaming_workflows_and_definition_sync(
         )
         assert agent.to_dict()["workflows"] == ["refund-flow"]
         assert (await client.sync_workflows([wf]))["received"] == 1
-        assert (await client.sync_agents([agent]))["received"] == 1
+        for kind, config in (
+            ("KNOWLEDGE_WRITE", {"mode": "draft"}), ("KNOWLEDGE_WRITE", {"tags": []}),
+            ("HUMAN_APPROVAL", {"approverUsers": ["alice"], "approvers": []}),
+        ):
+            definition = wf.to_definition_dict()
+            definition["graphSpec"]["nodes"][0] = {"id": "one", "type": kind, "config": config}
+            with pytest.raises(ValueError, match="invalid config"):
+                await client.sync_workflows([definition])
+        with pytest.raises(TypeError):
+            await client.sync_agents([agent], apply=False)
+        assert (await client.sync_agents([agent]))["items"][0]["status"] == "CREATED"
+        dependencies = {
+            "businessDiscovery": {
+                "sourceVersion": 2, "ownerEnabled": False,
+                "systems": [{"projectId": 8, "projectCode": "orders",
+                             "scope": {"projectCode": "orders", "mode": "ALL", "follow": "READ"}}],
+                "writeRequests": [{"projectId": 8, "projectCode": "orders",
+                                   "sourceKind": "CAPABILITY", "sourceRef": "orders.refund"}],
+            },
+            "marketTools": [{"connectionId": 11, "connectionRevision": 2,
+                             "operationId": 13, "sourceRevision": "a" * 64}],
+        }
+        next_revision = {**agent.to_dict(), "revision": 2, "skills": {}, **dependencies}
+        assert (await client.sync_agents([next_revision]))["items"][0]["revision"] == 2
+        builder = (ReachAgent.define("refund-agent").name("售后智能体").instructions("处理售后退款请求")
+                   .model("assistant").workflow(wf).revision(2).business_discovery(dependencies["businessDiscovery"])
+                   .market_tools(dependencies["marketTools"]))
+        built = builder.build()
+        assert built.to_dict() == next_revision
+        await client.sync_agents([built])
+        assert received_agents == [agent.to_dict(), next_revision, next_revision]
+        with pytest.raises(ValueError, match="Duplicate"):
+            builder.market_tools(dependencies["marketTools"] * 2).build()
+        invalid_receipt = {"code": 200, "data": {"received": 1, "items": []}}
+        with pytest.raises(RuntimeError, match="sync response"):
+            await client.sync_workflows([wf])
+        with pytest.raises(RuntimeError, match="sync response"):
+            await client.sync_agents([agent])
+        invalid_receipt = {"items": [{"code": agent.code, "revision": 1, "status": "UPDATED"}]}
+        with pytest.raises(RuntimeError, match="Agent receipt"):
+            await client.sync_agents([built])
+        invalid_receipt = {"items": [{"code": agent.code, "revision": 3, "status": "SUPERSEDED"}]}
+        assert (await client.sync_agents([built]))["items"][0]["revision"] == 3
 
 
 @pytest.mark.asyncio
@@ -348,7 +519,7 @@ async def test_local_graph_runner_fail_closed_review_edit_pause_resume_and_mocks
         tool_aware_llm_bridge=mock_llm,
         mock_http=lambda m, u, h, q, b: {"rate": 7.2 if q.get("ccy") == "USD" else 1.0},
         mock_mcp=lambda s, t, a: {"ok": True, "sku": a["sku"]},
-        sub_workflows={"tax-child": child},
+        sub_workflows={"tax-child": {**child.to_dict(), "versionId": 1}},
     )
 
     res = await full_runner.run(parent, {"orderId": "ORD-900", "ccy": "USD", "sku": "SKU-1", "amount": 200})
@@ -359,3 +530,90 @@ async def test_local_graph_runner_fail_closed_review_edit_pause_resume_and_mocks
     assert "tool_call.started" in phases
     assert "tool_call.completed" in phases
     assert "schema_repair.retry" in phases
+
+
+def test_cross_entry_workflow_contract():
+    with pytest.raises(TypeError):
+        ReachGraph.workflow("mcp").mcp_call("id", "https://example.invalid", "x", {}, arguments={})
+    fixture = Path(__file__).resolve().parents[3] / "scripts/fixtures/workflow-contract.json"
+    definition = (
+        ReachGraph.workflow("policy").revision(3)
+        .retrieve("kb", "faq", "params.query")
+        .llm("llm", "question", system_prompt="one",
+             model_params={"temperature": 0.2, "topP": 0.8, "maxTokens": 128})
+        .human_approval("review", "Review", "Accept?", timeout_seconds=125, on_timeout="route_timeout")
+        .tool("lookup", "demo:lookup", {"id": 42, "active": False, "info": {"flag": True}, "values": [1, 2]})
+        .answer("stop", "stop")
+        .edge("kb", "llm", "route:evidence").edge("kb", "stop", "route:no_evidence")
+        .edge("llm", "review", "always")
+        .edge("review", "lookup", "route:approved").edge("review", "stop", "route:rejected")
+        .edge("review", "stop", "route:timeout").exits("lookup", "stop").to_definition_dict()
+    )
+    assert definition == json.loads(fixture.read_text(encoding="utf-8"))
+
+
+@pytest.mark.asyncio
+async def test_required_evidence_is_decided_per_knowledge_base():
+    fixture = Path(__file__).resolve().parents[3] / "scripts/fixtures/workflow-evidence.json"
+    for case in json.loads(fixture.read_text(encoding="utf-8")):
+        results = {f"kb{i}": value for i, value in enumerate(case["results"])}
+        def retrieve(kb, query, top_k, threshold):
+            assert threshold == 0.75
+            return results[kb]
+
+        runner = LocalGraphRunner(knowledge_bridge=retrieve)
+        graph = (ReachGraph.workflow("faq").retrieve("kb", list(results), "params.query", similarity_threshold=0.75)
+                 .answer("yes", "HIT").answer("no", "MISS")
+                 .edge("kb", "yes", "route:evidence").edge("kb", "no", "route:no_evidence").exits("yes", "no"))
+        result = await runner.run(graph, {"query": "test"})
+        assert result.success and result.answer == case["expected"], case["name"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_resources_and_scoped_tools_never_call_local_handler():
+    calls = []
+    runner = LocalGraphRunner(
+        knowledge_bridge=lambda *args: calls.append(args), code_runner=lambda *args: calls.append(args),
+        read_only_tools={"lookup": calls.append},
+        tool_aware_llm_bridge=lambda *_: LocalLlmTurn.call_tools([LocalToolCall("1", "erp_lookup", {})]),
+        sub_workflows={"child": {"versionId": 2, **ReachGraph.workflow("child").answer("done", "ok").to_dict()}},
+    )
+
+    async def run(kind, config):
+        return await runner.run({"entryNodeId": "one", "nodes": [{"id": "one", "type": kind, "config": config}]})
+
+    for lang in ("js", "py", "python3"):
+        assert (await run("CODE", {"language": lang})).code == "LOCAL_GRAPH_INVALID"
+    for cfg in (None, {}, {"instruction": "extract", "modelInstanceId": "m"}, {"extractMode": "auto"}):
+        assert (await run("PARAMETER_EXTRACT", cfg)).code == "LOCAL_GRAPH_INVALID"
+    for cfg in (None, {"evidencePolicy": "OPTIONAL"}, {"knowledgeBaseCodes": "faq"},
+                {"knowledgeBaseCodes": ["faq"], "similarityThreshold": 1.1}, {"knowledgeBaseCodes": ["faq"], "minScore": 0}):
+        assert (await run("KNOWLEDGE_RETRIEVAL", cfg)).code == "LOCAL_GRAPH_INVALID"
+    assert not (await run("SUB_WORKFLOW", {"workflowId": "child", "versionId": 1})).success
+    assert not (await run("LLM", {"agentTools": ["erp:lookup"]})).success
+    assert not calls
+
+
+@pytest.mark.asyncio
+async def test_foreach_preserves_failure_positions_and_propagates_governance_refusal():
+    def step(args):
+        if args["n"] < 0:
+            raise ValueError("private data")
+        return args["n"]
+
+    runner = LocalGraphRunner(read_only_tools={"next": step})
+
+    async def run(mode, kind="TOOL"):
+        return await runner.run({"entryNodeId": "loop", "nodes": [
+            {"id": "loop", "type": "LOOP", "config": {"collection": "params.items", "bodyEntry": "step", "errorMode": mode}},
+            {"id": "step", "type": kind, "ref": {"name": "next"}, "config": {"inputMapping": {"n": "var.item"}}},
+        ]}, {"items": [-1, 1, -2, 2]})
+
+    assert (await run("CONTINUE")).code == "LOCAL_GRAPH_INVALID"
+    assert not (await run("TERMINATE")).success
+    assert (await run("SKIP")).node_outputs["loop"] == [1, 2]
+    kept = (await run("KEEP")).node_outputs["loop"]
+    assert [v["index"] if isinstance(v, dict) else v for v in kept] == [0, 1, 2, 2]
+    assert kept[0]["error"] == "LOCAL_GRAPH_NODE_FAILED"
+    assert "private data" not in str(kept)
+    assert (await run("KEEP", "HUMAN_APPROVAL")).code == "LOCAL_GRAPH_PLATFORM_GOVERNANCE_REQUIRED"

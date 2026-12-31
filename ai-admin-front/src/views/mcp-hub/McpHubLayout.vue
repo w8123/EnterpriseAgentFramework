@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { DocumentChecked, Monitor, Promotion, User } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import { LiquidGlassNav } from '@/components/common/liquid-glass'
-import { listMcpWriteApprovals } from '@/api/mcp'
+import { usePersonalWork } from '@/store/personalWork'
 
 const route = useRoute()
 const isPublicationDetail = computed(() => route.name === 'McpHubPublicationDetail')
 const helpOpen = ref(false)
-const pendingCount = ref<number | null>(null)
+const work = usePersonalWork()
+const pendingCount = computed(() => work.summary?.byKind.mcp)
 const items = [
   { path: '/mcp-hub/publications', label: 'MCP 服务', icon: Promotion },
   { path: '/mcp-hub/employee-connections', label: '员工连接', icon: User },
@@ -24,17 +25,6 @@ const activePath = computed(() => {
   return items.find((item) => path.startsWith(item.path))?.path ?? '/mcp-hub/publications'
 })
 
-watch(() => route.path, async (path, _previous, onCleanup) => {
-  if (path === '/mcp-hub/write-approvals') return
-  let current = true
-  onCleanup(() => { current = false })
-  try {
-    const { data } = await listMcpWriteApprovals({ state: 'PENDING', limit: 1, offset: 0 })
-    if (current) pendingCount.value = data.pendingCount
-  } catch {
-    if (current) pendingCount.value = null
-  }
-}, { immediate: true })
 </script>
 
 <template>
@@ -65,13 +55,13 @@ watch(() => route.path, async (path, _previous, onCleanup) => {
       <div id="mcp-hub-actions" class="hub-actions" />
     </div>
 
-    <router-view @pending-count="pendingCount = $event" @help="helpOpen = true" />
+    <router-view @help="helpOpen = true" />
 
     <AppDialog v-model="helpOpen" title="MCP 开放使用说明" width="min(600px, 94vw)">
       <div class="hub-help">
-        <p>将业务方法和已发布 Workflow 组成 MCP 服务，供员工自己的 AI 工具和经授权的第三方智能体调用。</p>
+        <p>将业务方法、已接纳的 HTTP API 和已发布的 Workflow 组成 MCP 服务，供员工自己的 AI 工具和经授权的第三方智能体调用。</p>
         <h3>创建并发布服务</h3>
-        <p>新建 MCP 服务，选择业务方法或已发布 Workflow，检查通过后发布。</p>
+        <p>新建 MCP 服务，选择业务方法、已接纳的 HTTP API 或已发布的 Workflow，检查通过后发布。</p>
         <h3>选择接入方式</h3>
         <p>员工使用：在服务详情开通「员工使用」，员工从业务系统的 AI 对话面板连接自己的 AI 工具。</p>
         <p>客户端接入：在服务详情创建客户端凭证，按接入配置连接。API Key 只在创建或轮换时显示一次。</p>

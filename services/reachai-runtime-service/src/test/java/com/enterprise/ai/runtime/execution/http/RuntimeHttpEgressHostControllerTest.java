@@ -22,7 +22,7 @@ class RuntimeHttpEgressHostControllerTest {
         var added = new RuntimeHttpEgressHostEntity();
         added.setId(7L);
         added.setHost("approved.example");
-        when(service.add("approved.example", "ERP", "admin")).thenReturn(added);
+        when(service.add("approved.example", null, null, "ERP", "admin")).thenReturn(added);
         var mvc = MockMvcBuilders.standaloneSetup(new RuntimeHttpEgressHostController(service, policy)).build();
 
         mvc.perform(get("/api/platform/http-egress-hosts").accept(MediaType.APPLICATION_JSON)).andExpect(status().isOk())
@@ -35,7 +35,7 @@ class RuntimeHttpEgressHostControllerTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.host").value("approved.example"));
-        verify(service).add("approved.example", "ERP", "admin");
+        verify(service).add("approved.example", null, null, "ERP", "admin");
         mvc.perform(delete("/api/platform/http-egress-hosts/7").accept(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.removed").value(true));
         verify(service).remove(7L);

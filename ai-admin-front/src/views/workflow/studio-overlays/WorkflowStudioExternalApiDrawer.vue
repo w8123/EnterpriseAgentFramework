@@ -26,7 +26,7 @@
         v-if="!access.hasPublishedVersion"
         type="warning"
         source="backdrop"
-        title="该工作流还没有已发布版本：可以提前开启并保存秘钥，但在发布至少一个版本之前，外部调用会返回 409 未发布。"
+        title="该工作流还没有已发布版本：可以提前创建 Key，但在发布至少一个版本之前，外部调用会返回 409 未发布。"
       />
 
       <LiquidGlassNotice
@@ -41,7 +41,7 @@
           <div>
             <div class="ext-api-card-title">API 开放状态</div>
             <div class="ext-api-card-desc">
-              开启后，外部系统可通过工作流 ID 与请求头秘钥调用当前工作流的已发布版本；关闭后立即拒绝所有外部调用。
+              开启后，员工可按权限访问，外部系统须持有有效 API Key。关闭后两个入口均停用，已签发的 Key 保留。
             </div>
           </div>
           <div class="ext-api-switch-wrap">
@@ -55,7 +55,7 @@
             <el-switch
               :model-value="access.enabled"
               :loading="toggling"
-              :disabled="!canManage || rotating"
+              :disabled="!canManage"
               aria-label="启用对外 API"
               @change="handleToggleEnabled"
             />
@@ -71,7 +71,7 @@
             <span class="ext-api-meta-label">已发布版本</span>
             <span class="ext-api-meta-value">
               <template v-if="access.hasPublishedVersion">
-                v{{ access.activeVersionNo ?? access.activeVersionId }}（ID: {{ access.activeVersionId }}）
+                {{ access.activeVersion || '未提供版本标签' }}（ID: {{ access.activeVersionId }}）
               </template>
               <template v-else>未发布</template>
             </span>
@@ -108,7 +108,7 @@
           <div>
             <div class="ext-api-card-title">多 API Key 管理（按调用方分权与限流）</div>
             <div class="ext-api-card-desc">
-              为不同业务系统或环境签发独立命名的 API Key，支持过期时间、单 Key 每分钟限流配额与单独吊销；所有 Key 共享上方「API 开放状态」总开关。
+              为每个调用方创建独立的 API Key，可单独设置有效期和每分钟限额。轮换时先创建新 Key，确认调用方切换后再吊销旧 Key。
             </div>
           </div>
           <el-tag size="small" effect="plain" :type="keysLoadError ? 'danger' : 'info'">
@@ -201,34 +201,13 @@
           </div>
         </div>
         <div v-else class="ext-api-empty-secret">
-          尚未创建命名 API Key。可直接在上方新建，或继续使用下方的默认兼容秘钥。
-        </div>
-      </LiquidGlassCard>
-
-      <LiquidGlassCard class="ext-api-card">
-        <div class="ext-api-card-head">
-          <div>
-            <div class="ext-api-card-title">默认访问秘钥（兼容单秘钥）</div>
-            <div class="ext-api-card-desc">
-              服务端仅保存 SHA-256 摘要，不存明文。首次开启自动生成秘钥；需要轮换时点击「重置秘钥」，旧秘钥会立即失效。
-            </div>
-          </div>
-          <LiquidGlassButton
-            v-if="canManage && access.hasSecret"
-            size="small"
-            type="warning"
-            :loading="rotating"
-            :disabled="toggling"
-            @click="handleRotateSecret"
-          >
-            重置秘钥
-          </LiquidGlassButton>
+          尚未创建 API Key。外部系统需使用单独签发的 Key 调用。
         </div>
 
         <div v-if="revealedSecret" class="ext-api-secret-reveal" role="alert">
           <div class="ext-api-secret-reveal-head">
             <strong>请立即保存本次生成的明文秘钥</strong>
-            <span>关闭本抽屉或刷新页面后无法再次查看明文；若遗忘请点击「重置秘钥」。</span>
+            <span>明文只显示一次。关闭抽屉后无法再次查看。</span>
           </div>
           <div class="ext-api-copy-row">
             <el-input
@@ -253,27 +232,6 @@
           </div>
         </div>
 
-        <div v-if="access.hasSecret" class="ext-api-meta-grid">
-          <div class="ext-api-meta-item">
-            <span class="ext-api-meta-label">当前秘钥摘要</span>
-            <code class="ext-api-mono">{{ access.secretHint || 'rwk_***' }}</code>
-          </div>
-          <div class="ext-api-meta-item">
-            <span class="ext-api-meta-label">秘钥版本</span>
-            <span class="ext-api-meta-value">v{{ access.secretVersion }}</span>
-          </div>
-          <div class="ext-api-meta-item">
-            <span class="ext-api-meta-label">最近生成 / 重置</span>
-            <span class="ext-api-meta-value">{{ formatTime(access.secretRotatedAt) }}</span>
-          </div>
-          <div class="ext-api-meta-item">
-            <span class="ext-api-meta-label">最近外部调用</span>
-            <span class="ext-api-meta-value">{{ formatTime(access.lastUsedAt) }}</span>
-          </div>
-        </div>
-        <div v-else class="ext-api-empty-secret">
-          尚未生成访问秘钥。打开上方「API 开放状态」开关后会自动生成。
-        </div>
       </LiquidGlassCard>
 
       <LiquidGlassCard class="ext-api-card">
@@ -408,7 +366,7 @@
         </LiquidGlassTabs>
 
         <div class="ext-api-notes">
-          <span>支持字段：<code>inputs</code>（输入对象）、<code>message</code>（主消息）、<code>versionId</code>（指定已发布版本 ID）、<code>idempotencyKey</code>（幂等键）、<code>businessKey</code>（业务单号）、<code>timeoutMs</code>（超时毫秒）、<code>callbackUrl</code> / <code>callbackSecret</code> / <code>webhookFormat</code>（完成回调）。默认启用单工作流滑动窗口限流（触发时返回 <code>429</code> 与 <code>Retry-After</code> 响应头）。</span>
+          <span>支持字段：<code>inputs</code>（输入对象）、<code>message</code>（主消息）、<code>versionId</code>（指定已发布版本 ID）、<code>idempotencyKey</code>（幂等键）、<code>businessKey</code>（业务单号）、<code>timeoutMs</code>（超时毫秒）、<code>callbackUrl</code> / <code>callbackSecret</code> / <code>webhookFormat</code>（完成回调）。按 Key 启用滑动窗口限流（触发时返回 <code>429</code> 与 <code>Retry-After</code> 响应头）。</span>
         </div>
       </LiquidGlassCard>
     </div>
@@ -430,16 +388,16 @@ import {
   getWorkflowExternalApiAccess,
   listWorkflowExternalApiKeys,
   revokeWorkflowExternalApiKey,
-  rotateWorkflowExternalApiSecret,
   updateWorkflowExternalApiEnabled,
+  listWorkflowVersions,
 } from '@/api/workflow'
+import { publishedInputProperties } from '../publishedWorkflowInputs'
 import type { WorkflowExternalApiAccess, WorkflowExternalApiKey } from '@/types/workflow'
 
 const props = defineProps<{
   workflowId: string
   workflowName?: string | null
   canManage: boolean
-  sampleInputs?: Record<string, unknown> | null
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
@@ -447,7 +405,6 @@ const open = defineModel<boolean>('open', { required: true })
 const loading = ref(false)
 const loadError = ref('')
 const toggling = ref(false)
-const rotating = ref(false)
 const access = ref<WorkflowExternalApiAccess | null>(null)
 const apiKeys = ref<WorkflowExternalApiKey[]>([])
 const keysLoadError = ref('')
@@ -465,6 +422,8 @@ const activeKeysCount = computed(() => apiKeys.value.filter((k) => k.active).len
 
 let requestGeneration = 0
 let keysRequestGeneration = 0
+let drawerGeneration = 0
+let revealedKeyId: string | undefined
 
 const displayWorkflowName = computed(
   () => access.value?.workflowName || props.workflowName || props.workflowId || '-',
@@ -483,16 +442,26 @@ const secretPlaceholder = computed(() => (
     : '<YOUR_WORKFLOW_SECRET>'
 ))
 
-const sampleRequestBody = computed(() => {
-  const payload: Record<string, unknown> = {}
-  if (props.sampleInputs && Object.keys(props.sampleInputs).length > 0) {
-    payload.inputs = props.sampleInputs
-  } else {
-    payload.inputs = {}
-    payload.message = '请输入请求内容'
-  }
-  return JSON.stringify(payload, null, 2)
+const sampleInputs = ref<Record<string, unknown>>({})
+watch([open, () => access.value?.activeVersionId, () => props.workflowId], async ([visible, versionId, workflowId], _, onCleanup) => {
+  sampleInputs.value = {}
+  if (!visible || !workflowId || !versionId) return
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const { data } = await listWorkflowVersions(workflowId)
+    if (!current) return
+    const version = data.find(v => v.id === versionId && v.workflowId === workflowId && v.status === 'ACTIVE')
+    const fields = publishedInputProperties(version)
+    sampleInputs.value = Object.fromEntries(Object.entries(fields).map(([key, field]) => [
+      key, field?.default !== undefined ? field.default
+        : field?.type === 'boolean' ? false : ['number', 'integer'].includes(field?.type || '') ? 0 : '',
+    ]))
+  } catch { /* 没有已发布的输入契约时只展示通用示例。 */ }
 })
+
+const sampleRequestBody = computed(() => JSON.stringify(Object.keys(sampleInputs.value).length
+  ? { inputs: sampleInputs.value } : { inputs: {}, message: '请输入请求内容' }, null, 2).replace(/'/g, "'\"'\"'"))
 
 const employeePortalShareUrl = computed(() => (
   `${apiOrigin.value}/my/ai-tools?tab=workflows&workflowId=${encodeURIComponent(access.value?.workflowId || props.workflowId)}`
@@ -554,9 +523,12 @@ const uploadCurlSnippet = computed(() => [
 watch(
   [open, () => props.workflowId],
   ([isOpen, wfId], [, prevWfId]) => {
+    drawerGeneration++
+    creatingKey.value = false
+    revokingKeyId.value = null
+    toggling.value = false
+    dismissRevealedSecret()
     if (wfId !== prevWfId) {
-      revealedSecret.value = null
-      includeSecretInExamples.value = false
       access.value = null
       apiKeys.value = []
       loadError.value = ''
@@ -637,13 +609,8 @@ async function handleToggleEnabled(nextValue: string | number | boolean) {
   try {
     const res = await updateWorkflowExternalApiEnabled(props.workflowId, enabled)
     if (generation !== requestGeneration) return
-    access.value = res.data.access
-    if (res.data.secret) {
-      revealedSecret.value = res.data.secret
-      ElMessage.success('已开启对外 API 并生成访问秘钥，请立即复制保存')
-    } else {
-      ElMessage.success(enabled ? '已开启对外 API 访问' : '已关闭对外 API 访问')
-    }
+    access.value = res.data
+    ElMessage.success(enabled ? '已开启对外 API 访问' : '已关闭对外 API 访问')
   } catch (err) {
     if (generation !== requestGeneration) return
     ElMessage.error(extractErrorMessage(err, '更新对外 API 开关失败'))
@@ -654,42 +621,9 @@ async function handleToggleEnabled(nextValue: string | number | boolean) {
   }
 }
 
-async function handleRotateSecret() {
-  if (!props.canManage || !props.workflowId || rotating.value) return
-  try {
-    await ElMessageBox.confirm(
-      '重置后旧秘钥将立即失效，所有使用旧秘钥的外部调用都会返回 401。确定生成新秘钥吗？',
-      '重置访问秘钥',
-      {
-        confirmButtonText: '确认重置',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-
-  const generation = ++requestGeneration
-  rotating.value = true
-  try {
-    const res = await rotateWorkflowExternalApiSecret(props.workflowId)
-    if (generation !== requestGeneration) return
-    access.value = res.data.access
-    revealedSecret.value = res.data.secret
-    ElMessage.success('已生成新秘钥，旧秘钥已失效，请立即复制保存')
-  } catch (err) {
-    if (generation !== requestGeneration) return
-    ElMessage.error(extractErrorMessage(err, '重置访问秘钥失败'))
-  } finally {
-    if (generation === requestGeneration) {
-      rotating.value = false
-    }
-  }
-}
-
 function dismissRevealedSecret() {
   revealedSecret.value = null
+  revealedKeyId = undefined
   includeSecretInExamples.value = false
 }
 
@@ -697,6 +631,7 @@ async function handleCreateKey() {
   if (!props.canManage || !props.workflowId || creatingKey.value) return
   const name = newKeyName.value.trim()
   if (!name) return
+  const generation = drawerGeneration
   creatingKey.value = true
   try {
     const res = await createWorkflowExternalApiKey(props.workflowId, {
@@ -704,7 +639,12 @@ async function handleCreateKey() {
       expiresInDays: newKeyExpiresDays.value ?? null,
       rateLimitPerMinute: newKeyRateLimit.value ?? null,
     })
-    apiKeys.value = [res.data.key, ...apiKeys.value]
+    if (generation !== drawerGeneration || !open.value) return
+    ++keysRequestGeneration
+    keysLoading.value = false
+    apiKeys.value = [res.data.key, ...apiKeys.value.filter(k => k.keyId !== res.data.key.keyId)]
+    includeSecretInExamples.value = false
+    revealedKeyId = res.data.key.keyId
     keysLoadError.value = ''
     revealedSecret.value = res.data.secret
     newKeyName.value = ''
@@ -712,14 +652,15 @@ async function handleCreateKey() {
     newKeyRateLimit.value = undefined
     ElMessage.success(`已创建 API Key「${res.data.key.name}」，请立即复制保存明文秘钥`)
   } catch (err) {
-    ElMessage.error(extractErrorMessage(err, '创建 API Key 失败'))
+    if (generation === drawerGeneration) ElMessage.error(extractErrorMessage(err, '创建 API Key 失败'))
   } finally {
-    creatingKey.value = false
+    if (generation === drawerGeneration) creatingKey.value = false
   }
 }
 
 async function handleRevokeKey(item: WorkflowExternalApiKey) {
   if (!props.canManage || !props.workflowId || revokingKeyId.value) return
+  const generation = drawerGeneration
   try {
     await ElMessageBox.confirm(
       `吊销后，使用「${item.name}」（${item.secretHint}）的外部调用将立即返回 401。确定吊销吗？`,
@@ -733,15 +674,20 @@ async function handleRevokeKey(item: WorkflowExternalApiKey) {
   } catch {
     return
   }
+  if (generation !== drawerGeneration || !open.value) return
   revokingKeyId.value = item.keyId
   try {
     const res = await revokeWorkflowExternalApiKey(props.workflowId, item.keyId)
+    if (generation !== drawerGeneration) return
+    ++keysRequestGeneration
+    keysLoading.value = false
+    if (revealedKeyId === item.keyId) dismissRevealedSecret()
     apiKeys.value = apiKeys.value.map((k) => (k.keyId === item.keyId ? res.data : k))
     ElMessage.success(`已吊销 API Key「${item.name}」`)
   } catch (err) {
     ElMessage.error(extractErrorMessage(err, '吊销 API Key 失败'))
   } finally {
-    revokingKeyId.value = null
+    if (generation === drawerGeneration) revokingKeyId.value = null
   }
 }
 

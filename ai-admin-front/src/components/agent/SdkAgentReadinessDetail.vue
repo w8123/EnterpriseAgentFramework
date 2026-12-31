@@ -41,7 +41,7 @@
             </LiquidGlassButton>
           </div>
           <p v-if="detail.model.status !== 'AVAILABLE'" class="readiness-muted">
-            请平台管理员核对该项目的模型别名和启用的模型实例，再刷新状态。
+            请核对模型实例是否启用，以及别名是否已授权「代码定义的 Agent / Workflow」，再刷新状态。
           </p>
         </li>
         <li v-for="flow in detail.workflows" :key="flow.code">
@@ -67,7 +67,7 @@
               <span>业务方法</span><code>{{ method.reference || '引用缺失' }}</code><span>节点 {{ method.nodeId }} · {{ statusLabel(method.status) }}</span>
               <router-link
                 v-if="['PENDING_REVIEW', 'CONTRACT_MISMATCH', 'DISABLED'].includes(method.status)"
-                :to="reviewLocation"
+                :to="reviewLocation(method.reference)"
               >
                 核对契约变化
               </router-link>
@@ -101,7 +101,7 @@ import {
 import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import type { SdkAgentReadiness } from '@/types/agent'
-import { projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
+import { methodReviewQuery, projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 import MethodRevisionCoverage from '@/views/registry/components/MethodRevisionCoverage.vue'
 
 const props = withDefaults(defineProps<{
@@ -123,7 +123,10 @@ const emit = defineEmits<{
 }>()
 
 const scope = computed(() => ({ projectCode: props.projectCode, projectId: String(props.projectId) }))
-const reviewLocation = computed(() => projectCapabilityWorkspaceLocation({ id: props.projectId, projectCode: props.projectCode }))
+function reviewLocation(reference?: string | null) {
+  const base = projectCapabilityWorkspaceLocation({ id: props.projectId, projectCode: props.projectCode })
+  return { ...base, query: { ...base.query, ...methodReviewQuery(props.projectCode, reference) } }
+}
 const permitted = (permission: string) => hasPlatformResourcePermission(
   platformSessionUser.value?.permissionGrants,
   permission,

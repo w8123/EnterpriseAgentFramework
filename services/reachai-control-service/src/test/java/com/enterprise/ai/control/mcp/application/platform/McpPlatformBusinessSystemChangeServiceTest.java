@@ -26,7 +26,7 @@ class McpPlatformBusinessSystemChangeServiceTest {
         verifyNoInteractions(approvals);
 
         when(systems.admits(actor.session(), Change.UPDATE, 5L)).thenReturn(true);
-        doReturn(ResponseEntity.ok(project("http://orders", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, null, Map.of());
+        doReturn(ResponseEntity.ok(project("http://orders", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, Map.of());
         service.request(actor, Change.UPDATE, 5L, Map.of("baseUrl", "http://orders-v2"), "00000000-0000-0000-0000-000000000001");
         var frozen = frozen();
         @SuppressWarnings("unchecked") var after = (Map<String, Object>) frozen.get("after");
@@ -38,16 +38,16 @@ class McpPlatformBusinessSystemChangeServiceTest {
 
     @Test void changedSystemIsRefusedBeforeDispatchAndApprovedChangeRunsOnce() {
         when(systems.admits(any(), any(), any())).thenReturn(true);
-        doReturn(ResponseEntity.ok(project("http://orders", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, null, Map.of());
+        doReturn(ResponseEntity.ok(project("http://orders", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, Map.of());
         service.request(actor, Change.UPDATE, 5L, Map.of("baseUrl", "http://orders-v2"), "00000000-0000-0000-0000-000000000001");
         claim("BUSINESS_SYSTEM:5", frozen());
 
-        doReturn(ResponseEntity.ok(project("http://changed", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, null, Map.of());
+        doReturn(ResponseEntity.ok(project("http://changed", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, Map.of());
         assertEquals(409, service.execute(actor, "approval", null).getStatusCode().value());
         verify(approvals).finish(actor, "approval", "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
         verify(systems, never()).change(any(), any(), any(), any());
 
-        doReturn(ResponseEntity.ok(project("http://orders", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, null, Map.of());
+        doReturn(ResponseEntity.ok(project("http://orders", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, Map.of());
         doReturn(ResponseEntity.ok(Map.of("id", 5, "name", "订单系统"))).when(systems).change(eq(actor.session()), eq(Change.UPDATE), eq(5L), any());
         assertEquals(200, service.execute(actor, "approval", null).getStatusCode().value());
         verify(approvals).finish(actor, "approval", "SUCCEEDED", null);
@@ -60,7 +60,7 @@ class McpPlatformBusinessSystemChangeServiceTest {
 
     @Test void credentialApprovalKeepsOnlyAFingerprintAndNeedsTheSameSecretToRun() {
         when(systems.admits(any(), any(), any())).thenReturn(true);
-        doReturn(ResponseEntity.ok(project("http://orders", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, null, Map.of());
+        doReturn(ResponseEntity.ok(project("http://orders", false))).when(systems).read(actor.session(), Operation.PROJECT, 5L, Map.of());
         service.requestCredential(actor, 5L, "orders-app", "s3cret-value", "00000000-0000-0000-0000-000000000003");
         var frozen = frozen();
         assertFalse(frozen.toString().contains("s3cret-value"));
@@ -78,7 +78,7 @@ class McpPlatformBusinessSystemChangeServiceTest {
 
     @Test void blockedDeleteFailsWithTheStableCode() {
         when(systems.admits(any(), any(), any())).thenReturn(true);
-        doReturn(ResponseEntity.ok(project("http://orders", true))).when(systems).read(actor.session(), Operation.PROJECT, 5L, null, Map.of());
+        doReturn(ResponseEntity.ok(project("http://orders", true))).when(systems).read(actor.session(), Operation.PROJECT, 5L, Map.of());
         service.request(actor, Change.DELETE, 5L, null, "00000000-0000-0000-0000-000000000004");
         claim("BUSINESS_SYSTEM:5", frozen());
         doReturn(ResponseEntity.status(409).body(Map.of("code", "BUSINESS_SYSTEM_OPERATION_BLOCKED")))

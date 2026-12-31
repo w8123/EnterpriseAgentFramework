@@ -51,7 +51,7 @@ public interface RuntimeAgentSkillCatalogClient {
             com.fasterxml.jackson.databind.JsonNode riskReport) {
     }
 
-    record ExecutionReference(Long skillId, Long skillVersionId, String sourceSha256) {
+    record ExecutionReference(Long skillId, Long skillVersionId, String sourceSha256, boolean independent) {
     }
 
     record ExecutionResolution(Long skillId,

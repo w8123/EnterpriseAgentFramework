@@ -23,7 +23,10 @@
         </thead>
         <tbody>
           <tr v-for="row in rows" :key="row.id" data-testid="credential-row">
-            <td class="ai-credentials__name" :title="row.name"><strong>{{ row.name }}</strong></td>
+            <td class="ai-credentials__name" :title="row.name">
+              <span v-if="$slots.activeAction" class="ai-credentials__muted">#{{ row.id }} · </span>
+              <strong>{{ row.name }}</strong>
+            </td>
             <td>{{ aiToolLabel(row.toolKind) }}</td>
             <td><code>{{ row.keyHint }}</code></td>
             <td class="ai-credentials__scope" :title="row.scope">{{ row.scope }}</td>
@@ -53,6 +56,7 @@
                     :disabled="busyId !== null && (busyId !== row.id || busyAction !== 'sync')"
                     @click="emit('syncPermissions', row)"
                   >同步最新权限</LiquidGlassButton>
+                  <slot name="activeAction" :row="row" />
                   <LiquidGlassButton
                     link
                     type="danger"

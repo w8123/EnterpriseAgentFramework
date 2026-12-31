@@ -12,7 +12,6 @@ import {
   businessMethodOutputFields,
   businessMethodOutputPorts,
   isSelectableBusinessMethod,
-  missingBusinessMethodMappings,
   reconcileBusinessMethodInputMapping,
 } from './businessMethodWorkflow'
 
@@ -152,7 +151,7 @@ describe('Workflow Studio business-method mapping helpers', () => {
       added: 1,
       removed: 1,
     })
-    expect(missingBusinessMethodMappings(targets, { criteria: '' })).toEqual(['criteria'])
+    expect(businessMethodMappingIssue('', true, [])).toContain('必填')
   })
 
   it('offers declared downstream fields to graph analysis and accepts only same-project READY business methods', () => {
@@ -340,25 +339,21 @@ describe('Workflow Studio business-method mapping helpers', () => {
     ]
 
     expect(businessMethodMappingIssue(
-      'criteria',
       'nodeOutput.legacy-tool.dynamic.payload.id',
       true,
       availableValues,
     )).toBe('')
     expect(businessMethodMappingIssue(
-      'criteria',
       'var.query_result.dynamic.payload.id',
       true,
       availableValues,
     )).toBe('')
     expect(businessMethodMappingIssue(
-      'criteria',
       'nodeOutput.removed.dynamic.payload.id',
       true,
       availableValues,
     )).toContain('已不存在')
     expect(businessMethodMappingIssue(
-      'criteria',
       'var.renamed.dynamic.payload.id',
       true,
       availableValues,

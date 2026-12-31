@@ -1,134 +1,92 @@
 {
   "java": [
     {
-      "version": "1.1.1",
+      "version": "2.0.1",
       "protocol": 1,
       "runtime": "SDK 和 Starter 使用 Java 8+，Workflow JVM 使用 Java 17+",
-      "dependencies": "沿用 1.1.0 的 Spring、Jackson 和 SLF4J 依赖",
-      "notes": "优化活动采集的邮箱脱敏匹配，避免长文本重复扫描。",
-      "upgrade": "按所用模块将版本统一升级至 1.1.1。协议不变。",
+      "dependencies": "Spring 和 MVC 由宿主提供。核心包、Starter 与 JVM 运行器使用相同版本。",
+      "notes": "核心 SDK、Spring Boot 2 Starter 和 Workflow JVM 的 JAR 随附 MIT 许可证，消费 POM 标明授权。",
+      "upgrade": "三个模块同步升级到 2.0.1。核心 SDK 和 Starter 支持 Java 8，Workflow JVM 使用 Java 17 或以上。",
       "requirements": {
         "SDK / Starter": "Java 8+",
         "jackson-databind": "2.21.10",
         "slf4j-api": "1.7.36",
+        "jackson-datatype-jsr310": "2.21.10",
         "Workflow JVM": "Java 17+"
       },
       "sha256": {
-        "reachai-capability-sdk-1.1.1.jar": "f868dc2cfd0659a588c2e2a818ee01a1bf26516c5e94e020bb71967285290297",
-        "reachai-capability-sdk-1.1.1.pom": "d818c3dce6c5631b7bf52053d650c228f9da8b8276df26c1369659cb3b518ee5",
-        "reachai-spring-boot2-starter-1.1.1.jar": "edc683065ddcbc52e4e412b3c2a5964431b9b9c7d4099e14f3b2f8d0835fb09f",
-        "reachai-spring-boot2-starter-1.1.1.pom": "62277f16451e3235879083fa084e06bd46be2d8097a12d39278f762f70a6aa58",
-        "reachai-workflow-jvm-1.1.1.jar": "23689f60ee25b20170ef2368f62658bf861bd85f1847a8e4ad97dd34ea4296a0",
-        "reachai-workflow-jvm-1.1.1.pom": "bfd5e97a8133d9c0f5def285efd611ffc3f274a0b3e8deb0389a58180fff6524"
+        "reachai-capability-sdk-2.0.1.jar": "fca9cf9582d61971e8a12bcb7d6b1cd4db6f1a8688ff2815ce67596943a3c5ce",
+        "reachai-capability-sdk-2.0.1.pom": "24b4e5eec38ea226e12aac4897a3e2e02809fc756d180ab5d7d12827f757a1be",
+        "reachai-spring-boot2-starter-2.0.1.jar": "52ef2fbc609f437216f59a48befe95310c50fb5a0e6bcd4d271749c5a6a6722b",
+        "reachai-spring-boot2-starter-2.0.1.pom": "c0758ff1a2002bc072797f8579bab804e94eaac1e939b18104555322d65303a7",
+        "reachai-workflow-jvm-2.0.1.jar": "0d32f0f237377eb8e389dc756b24258c0966f8e8de80495c3569b6411b9ba939",
+        "reachai-workflow-jvm-2.0.1.pom": "4012a688e516c5d7459c3fc56a0bf4e5edff0a666551e30e09a8f71f03c4c61b"
       }
     },
     {
-      "version": "1.1.0",
+      "version": "2.0.0",
       "protocol": 1,
-      "runtime": "Java 8+ · Spring Boot 2.7 / 3.x",
-      "dependencies": "Boot 3 和可选的 Workflow JVM 需 Java 17+。业务项目提供 Spring MVC、日志实现和 YAML 解析器。",
-      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
-      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。Java 核心包、Starter 与可选运行器同步升级。",
+      "runtime": "SDK 和 Starter 使用 Java 8+，Workflow JVM 使用 Java 17+",
+      "dependencies": "Spring 和 MVC 由宿主提供。核心包、Starter 与 JVM 运行器使用相同版本。",
+      "notes": "项目注册、心跳和完整能力清单同步采用统一协议。Workflow 定义使用正整数来源修订号。首次声明默认为 1，变更图时显式递增。助手登记直接写草稿，仅 Workflow 登记支持预览。",
+      "upgrade": "核心包、Starter 和可选 Workflow JVM 使用同一版本。按当前节点配置重新生成工作流和检查点。 业务索引的回源操作使用显式授权的只读业务方法。 VARIABLE_ASSIGN 节点只选用 assignments 或 operations。需要顺序执行时将所有赋值写入 operations。 注册、心跳与能力同步使用顶层回执。嵌入换票使用数值成功码和 data 对象。 业务方法用专用 DTO 限制返回字段。需要区分检索有无证据时，请用图定义显式声明两条分支。 CODE 节点的语言填写 javascript 或 python。",
       "requirements": {
         "SDK / Starter": "Java 8+",
         "jackson-databind": "2.21.10",
         "slf4j-api": "1.7.36",
+        "jackson-datatype-jsr310": "2.21.10",
         "Workflow JVM": "Java 17+"
       },
       "sha256": {
-        "reachai-capability-sdk-1.1.0.jar": "7c8add3668e1a887395c623aa496baf3912edcbf813e67f3643250a556bfd2fd",
-        "reachai-capability-sdk-1.1.0.pom": "a05943b39eee40533f9f57b21ccd5e6794d350272c186a192aff982483dbc422",
-        "reachai-spring-boot2-starter-1.1.0.jar": "7df11741e7c8b36fc7cd7590981248c503ab5373ba2eab2b6aa1ba327d22e0e0",
-        "reachai-spring-boot2-starter-1.1.0.pom": "b24b3d05d8866bed576e0341b28313156fd80bab8c123369ac655b54a598401d",
-        "reachai-workflow-jvm-1.1.0.jar": "47179fe88256fcd67b614dbcef10d9cddd6bce8bf44e987b8b8cb18d64133baa",
-        "reachai-workflow-jvm-1.1.0.pom": "a07409fbfc8484706a4ffdedf0bb90e199b52118fe20bd2ab1a343a6c929fbc4"
-      }
-    },
-    {
-      "version": "1.0.0",
-      "protocol": 1,
-      "runtime": "Java 8+ · Spring Boot 2.7 / 3.x",
-      "dependencies": "Boot 3 和可选的 Workflow JVM 需 Java 17+。业务项目提供 Spring MVC、日志实现和 YAML 解析器。",
-      "notes": "核心包、Starter 和可选运行器首次采用独立版本，Starter 心跳上报实际包版本。",
-      "upgrade": "从快照迁移时同步更新所有 ReachAI Maven 依赖，保留业务项目的框架版本。升级后验证注册、心跳和回调。",
-      "requirements": {
-        "SDK / Starter": "Java 8+",
-        "jackson-databind": "2.21.10",
-        "slf4j-api": "1.7.36",
-        "Workflow JVM": "Java 17+"
-      },
-      "sha256": {
-        "reachai-capability-sdk-1.0.0.jar": "e925db28fa916c00adc635da98a8c03ad6e627bae6bc1f7c012b24c933a8e7d9",
-        "reachai-capability-sdk-1.0.0.pom": "81918a878330d6e45c034901cd814a243189b4f0e99a2137c241b640a56a848b",
-        "reachai-spring-boot2-starter-1.0.0.jar": "8a5c50633c5f4cbc6f64be8e8ca79755b1e640a15adc5bbd4f450b3e64b6570a",
-        "reachai-spring-boot2-starter-1.0.0.pom": "3e1406b4e87abd5c5908b2f8ae05d5fb578d3f10c828df373940711a83434303",
-        "reachai-workflow-jvm-1.0.0.jar": "419baad516a6d57147cd470061f0d91243e1ac93f8076039dd85faa3d4fe1763",
-        "reachai-workflow-jvm-1.0.0.pom": "55952b16e36b3be9be5cb0afd126ff15644551966a79c607d5e05dc74cf5c3da"
-      }
-    },
-    {
-      "version": "1.0.0-SNAPSHOT",
-      "protocol": 1,
-      "runtime": "Java 8+ · Spring Boot 2.7 / 3.x",
-      "dependencies": "Boot 3 和可选的 Workflow JVM 需 Java 17+。业务项目提供 Spring MVC、日志实现和 YAML 解析器。",
-      "notes": "最后一次开发快照，仅用于核对旧项目的安装文件。",
-      "upgrade": "快照曾多次更新。回退前先核对原始摘要，避免混用不同构建。",
-      "requirements": {
-        "SDK / Starter": "Java 8+",
-        "jackson-databind": "2.21.10",
-        "slf4j-api": "1.7.36",
-        "Workflow JVM": "Java 17+"
-      },
-      "sha256": {
-        "reachai-capability-sdk-1.0.0-SNAPSHOT.jar": "53b0fdbea51f8c37045e24ef0344825f7e41259b3ad2bddf8a12377f4c0afabc",
-        "reachai-capability-sdk-1.0.0-SNAPSHOT.pom": "11d08ddad48de82b33e687c63176e8bedb9c1114ed17ec154ae81cd81146d387",
-        "reachai-spring-boot2-starter-1.0.0-SNAPSHOT.jar": "8da7c2e5046d3f41452cc5a628ef923c9d4a3d2734e08149fd85ba879ebe8e98",
-        "reachai-spring-boot2-starter-1.0.0-SNAPSHOT.pom": "7f22384ceb60ccf6e12ff709f979adf72ffe3b299bce4c04724a41f6b3dadc8a",
-        "reachai-workflow-jvm-1.0.0-SNAPSHOT.jar": "c27c234495c0085eb922c340318b4b79befef43e0e025e5e473c14f24b358385",
-        "reachai-workflow-jvm-1.0.0-SNAPSHOT.pom": "a38bdef0124d88bef1b7a1ccde54dfa79545b2c9cf21593c8c8f7d08fb6becab"
+        "reachai-capability-sdk-2.0.0.jar": "5920b880ef8e24326ef55e4212a62fb078b03071f1d31235c1c8513d1042c4b1",
+        "reachai-capability-sdk-2.0.0.pom": "787111b87ebb63dddff7eb1fad90cdb95d962945a77eb36dd1b7bb04699d013b",
+        "reachai-spring-boot2-starter-2.0.0.jar": "232154ca4a6ea29bebf94289fa64c7e80b750a432ed281111eb28f5e5850efe2",
+        "reachai-spring-boot2-starter-2.0.0.pom": "cf6276357ef7b63029ab2c224bdb48f7d88b0a35c03d673c343c6effebdd5259",
+        "reachai-workflow-jvm-2.0.0.jar": "4e6991f64149d1038534c02972f62c6f159f725e6a8df1268d3672e18797507f",
+        "reachai-workflow-jvm-2.0.0.pom": "a5a471c355a0e9ece10d72d4cc045df7e98b45c309add8036d4540acfd3ddd52"
       }
     }
   ],
   "csharp": [
     {
-      "version": "1.1.0",
+      "version": "2.0.1",
       "protocol": 1,
       "runtime": ".NET 10 · ASP.NET Core 10",
       "dependencies": "启动项目提供 ASP.NET Core 共享框架。",
-      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
-      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
+      "notes": "NuGet 包随附 MIT 许可证及许可元数据。",
+      "upgrade": "更新 ReachAI.AspNetCore 到 2.0.1，保留原有 ASP.NET Core 10 配置。",
       "requirements": {
         "TargetFramework": "net10.0",
         "Microsoft.AspNetCore.App": "shared"
       },
       "sha256": {
-        "ReachAI.AspNetCore.1.1.0.nupkg": "1382beb3a6eaabaef9da172b901d62751467dc3f3c15c12c72c167acc1be26e6"
+        "ReachAI.AspNetCore.2.0.1.nupkg": "bd671a271a614599032bd7c4283a8f47ed6b262cc581ab7f1a6ac8f2f960cc97"
       }
     },
     {
-      "version": "1.0.0",
+      "version": "2.0.0",
       "protocol": 1,
       "runtime": ".NET 10 · ASP.NET Core 10",
       "dependencies": "启动项目提供 ASP.NET Core 共享框架。",
-      "notes": "收录现有 NuGet 包，保留业务能力注册和回调接口。",
-      "upgrade": "核对目标框架，将包放入项目的本地 NuGet 源。还原依赖后验证注册和回调。",
+      "notes": "项目注册、心跳和完整能力清单同步采用统一协议。业务索引按版本同步，回源时由宿主按员工权限读取可见记录。",
+      "upgrade": "使用安装页提供的 NuGet 包，确认启动项目已配置 ASP.NET Core 共享框架。 业务索引的回源操作使用显式授权的只读业务方法。 注册、心跳与能力同步使用顶层回执。嵌入换票使用数值成功码和 data 对象。",
       "requirements": {
         "TargetFramework": "net10.0",
         "Microsoft.AspNetCore.App": "shared"
       },
       "sha256": {
-        "ReachAI.AspNetCore.1.0.0.nupkg": "2ca6ddee63a6f2ed38ea10a8bf30bd3b9a55384fc8a33ba4dc5e77f3c9b6daa6"
+        "ReachAI.AspNetCore.2.0.0.nupkg": "5980cd4abfd26dbb2bb38cf6b4c2fcf0a8d55509d3599c77af91fb076c6444b8"
       }
     }
   ],
   "python": [
     {
-      "version": "1.1.0",
+      "version": "2.0.1",
       "protocol": 1,
       "runtime": "Python 3.10–3.13 · FastAPI 0.115+（低于 1.0）",
       "dependencies": "使用 Pydantic 2 和 httpx。在业务虚拟环境内检查依赖约束。",
-      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
-      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
+      "notes": "Wheel 随附 MIT 许可证并声明许可标识，可在隔离环境离线核验。",
+      "upgrade": "在原虚拟环境升级至 2.0.1，重新核对制品摘要和依赖。",
       "requirements": {
         "Python": "<3.14,>=3.10",
         "fastapi": "<1,>=0.115",
@@ -137,16 +95,16 @@
         "cryptography": "<52,>=42"
       },
       "sha256": {
-        "reachai_fastapi-1.1.0-py3-none-any.whl": "e96822b9b93b3b7730ad946dafc6406f73f71180a7ead0a28ccd58963bde9684"
+        "reachai_fastapi-2.0.1-py3-none-any.whl": "65ea46271329e0cdd1b361cf98bbab0d7cce97a428ca7b2ba2ad937afe83797d"
       }
     },
     {
-      "version": "1.0.0",
+      "version": "2.0.0",
       "protocol": 1,
       "runtime": "Python 3.10–3.13 · FastAPI 0.115+（低于 1.0）",
       "dependencies": "使用 Pydantic 2 和 httpx。在业务虚拟环境内检查依赖约束。",
-      "notes": "收录现有 FastAPI wheel，保留路由和注册接口。",
-      "upgrade": "在独立环境试装并执行 pip check，核对路由后再更新项目锁文件。",
+      "notes": "项目注册、心跳和完整能力清单同步采用统一协议。Workflow 定义使用正整数来源修订号。首次声明默认为 1，变更图时显式递增。助手登记直接写草稿，仅 Workflow 登记支持预览。",
+      "upgrade": "在业务虚拟环境中安装校验过的 wheel，核对依赖。按当前节点配置重新生成工作流和检查点。 业务索引的回源操作使用显式授权的只读业务方法。 VARIABLE_ASSIGN 节点只选用 assignments 或 operations。需要顺序执行时将所有赋值写入 operations。 注册、心跳与能力同步使用顶层回执。嵌入换票使用数值成功码和 data 对象。 CODE 节点的语言填写 javascript 或 python。",
       "requirements": {
         "Python": "<3.14,>=3.10",
         "fastapi": "<1,>=0.115",
@@ -155,18 +113,37 @@
         "cryptography": "<52,>=42"
       },
       "sha256": {
-        "reachai_fastapi-1.0.0-py3-none-any.whl": "4193b95c3f6b02055e1c353c394a5704876cdf04bf5fa77504c084fca83ade26"
+        "reachai_fastapi-2.0.0-py3-none-any.whl": "08055356ce8dd6f00cd5fdc6b52347f0757d9c08e3329e93ba7b77883a3b6ac0"
       }
     }
   ],
   "node": [
     {
-      "version": "1.1.1",
+      "version": "2.0.1",
       "protocol": 1,
       "runtime": "Node.js 20+，Express 4.18–5.x",
-      "dependencies": "同步路由使用 express-rate-limit，文本提取使用 htmlparser2。",
-      "notes": "增加注册回调限速，改进 URL、模板和 HTML 提取处理。",
-      "upgrade": "同步更新依赖锁文件。按可信代理配置来源 IP，遇到 429 按 Retry-After 重试。",
+      "dependencies": "宿主提供 Express，包内包含 parse5 和 entities",
+      "notes": "HTML 提取采用流式分词并保留实体文本、脚本和样式过滤规则。",
+      "upgrade": "使用 2.0.1 的 TGZ 更新项目依赖和锁文件，重新验证 Express 接入和 HTML 提取结果。",
+      "requirements": {
+        "node": ">=20",
+        "@types/express": ">=4.17.21 <6",
+        "express": ">=4.18 <6",
+        "ajv": "^8.17.1",
+        "ajv-formats": "^3.0.1",
+        "express-rate-limit": "8.7.6"
+      },
+      "sha256": {
+        "reachai-node-sdk-2.0.1.tgz": "b76343259f01c0c5621eb831ae7dbb6c6381d93ea20c75d734443100b53dc9f9"
+      }
+    },
+    {
+      "version": "2.0.0",
+      "protocol": 1,
+      "runtime": "Node.js 20+，Express 4.18–5.x",
+      "dependencies": "宿主提供 Express",
+      "notes": "项目注册、心跳和完整能力清单同步采用统一协议。Workflow 定义使用正整数来源修订号。首次声明默认为 1，变更图时显式递增。助手登记直接写草稿，仅 Workflow 登记支持预览。",
+      "upgrade": "在宿主项目中安装校验过的压缩包，更新锁文件。按当前节点配置重新生成工作流和检查点。 业务索引的回源操作使用显式授权的只读业务方法。 VARIABLE_ASSIGN 节点只选用 assignments 或 operations。需要顺序执行时将所有赋值写入 operations。 注册、心跳与能力同步使用顶层回执。嵌入换票使用数值成功码和 data 对象。 CODE 节点的语言填写 javascript 或 python。",
       "requirements": {
         "node": ">=20",
         "@types/express": ">=4.17.21 <6",
@@ -177,84 +154,34 @@
         "htmlparser2": "10.1.0"
       },
       "sha256": {
-        "reachai-node-sdk-1.1.1.tgz": "ba47a8da67c23cab1a5c0ed15ba918bdec186eebb5329968d98d0aa04a5f40e0"
-      }
-    },
-    {
-      "version": "1.1.0",
-      "protocol": 1,
-      "runtime": "Node.js 20+ · Express 4.18–5.x",
-      "dependencies": "由宿主提供 Express，TypeScript 项目使用匹配的 @types/express。",
-      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
-      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
-      "requirements": {
-        "node": ">=20",
-        "express": ">=4.18 <6",
-        "@types/express": ">=4.17.21 <6",
-        "ajv": "^8.17.1",
-        "ajv-formats": "^3.0.1"
-      },
-      "sha256": {
-        "reachai-node-sdk-1.1.0.tgz": "d72e538cbc9a5a79249c63276ff13b25a3dd823ce10eb106eda829d75c2ccd99"
-      }
-    },
-    {
-      "version": "1.0.0",
-      "protocol": 1,
-      "runtime": "Node.js 20+ · Express 4.18–5.x",
-      "dependencies": "由宿主提供 Express，TypeScript 项目使用匹配的 @types/express。",
-      "notes": "收录现有 npm 包，支持 Express 4 和 5。",
-      "upgrade": "安装本地压缩包后核对锁文件，编译并验证回调路由。",
-      "requirements": {
-        "node": ">=20",
-        "express": ">=4.18 <6",
-        "@types/express": ">=4.17.21 <6",
-        "ajv": "^8.17.1",
-        "ajv-formats": "^3.0.1"
-      },
-      "sha256": {
-        "reachai-node-sdk-1.0.0.tgz": "9207085ca939f306a9ec9d22ff34005a09a5399924769260a529486c7314f006"
+        "reachai-node-sdk-2.0.0.tgz": "6bb40258bb9d3415606430eb7cea851589d2ed0b485e05676be7a4a0835b63a2"
       }
     }
   ],
   "go": [
     {
-      "version": "1.1.0",
+      "version": "2.0.0",
       "protocol": 1,
       "runtime": "Go 1.22+ · net/http",
-      "dependencies": "使用 Go 标准库，业务项目通过本地 replace 引用解压目录。",
-      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
-      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
+      "dependencies": "Go 模块路径使用 /v2，依赖 Go 标准库。",
+      "notes": "项目注册、心跳和完整能力清单同步采用统一协议。业务索引按版本同步，回源时由宿主按员工权限读取可见记录。",
+      "upgrade": "导入、依赖和本地替换的模块路径均使用 /v2，更新 go.mod 并验证构建。 业务索引的回源操作使用显式授权的只读业务方法。 注册、心跳与能力同步使用顶层回执。嵌入换票使用数值成功码和 data 对象。",
       "requirements": {
         "Go": ">=1.22"
       },
       "sha256": {
-        "reachai-go-sdk-1.1.0.zip": "44201077348dbc287be0995d623bdabfaad055d1f42838a358b7193feaa089f8"
-      }
-    },
-    {
-      "version": "1.0.0",
-      "protocol": 1,
-      "runtime": "Go 1.22+ · net/http",
-      "dependencies": "使用 Go 标准库，业务项目通过本地 replace 引用解压目录。",
-      "notes": "收录现有 Go 模块源码包，保留 net/http 接入方式。",
-      "upgrade": "保留旧目录，切换 go.mod 中的引用，执行 go test ./... 后再部署。",
-      "requirements": {
-        "Go": ">=1.22"
-      },
-      "sha256": {
-        "reachai-go-sdk-1.0.0.zip": "d4ae541fc40e0971ed6a1311f91c497d2cedf3784047f1076b68a7731f5d6ca7"
+        "reachai-go-sdk-2.0.0.zip": "f2d4e60de26174c7b354142027e8a1dac5c89bf54fd4b2020ae0a2efd2a71c00"
       }
     }
   ],
   "php": [
     {
-      "version": "1.1.0",
+      "version": "2.0.0",
       "protocol": 1,
       "runtime": "PHP 7.4–8.4",
       "dependencies": "需要 curl、json 和 openssl 扩展。可用 Composer 或手动加载。",
-      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
-      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
+      "notes": "项目注册、心跳和完整能力清单同步采用统一协议。业务索引按版本同步，回源时由宿主按员工权限读取可见记录。",
+      "upgrade": "按清单核验 ZIP，通过 Composer 的 artifact 仓库安装或解压后手动加载。 业务索引的回源操作使用显式授权的只读业务方法。 注册、心跳与能力同步使用顶层回执。嵌入换票使用数值成功码和 data 对象。",
       "requirements": {
         "php": ">=7.4 <8.5",
         "ext-curl": "*",
@@ -262,24 +189,7 @@
         "ext-openssl": "*"
       },
       "sha256": {
-        "reachai-php-sdk-1.1.0.zip": "ab51f8973bec2ae5c770ee2cb894ad355d113439cd3eeeb499c33159646b29c4"
-      }
-    },
-    {
-      "version": "1.0.0",
-      "protocol": 1,
-      "runtime": "PHP 7.4–8.4",
-      "dependencies": "需要 curl、json 和 openssl 扩展。可用 Composer 或手动加载。",
-      "notes": "收录现有 PHP 源码包，保留原生和框架接入方式。",
-      "upgrade": "备份旧包和锁文件，更新本地包后验证自动加载和回调路由。",
-      "requirements": {
-        "php": ">=7.4 <8.5",
-        "ext-curl": "*",
-        "ext-json": "*",
-        "ext-openssl": "*"
-      },
-      "sha256": {
-        "reachai-php-sdk-1.0.0.zip": "260a25a195ad06c67baa5c50a5949f837dd5ddfefcd55cb954aa02ab34d10d77"
+        "reachai-php-sdk-2.0.0.zip": "89026fe0c3e11d195eade00c91854010e7a5f0225d0f0d16f8ee4fa6849c20b2"
       }
     }
   ]

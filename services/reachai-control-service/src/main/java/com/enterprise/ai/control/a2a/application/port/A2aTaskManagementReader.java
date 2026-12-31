@@ -88,7 +88,6 @@ public interface A2aTaskManagementReader {
             String resourceType,
             String resourceId,
             String safeSummary,
-            Long runtimeSequence,
             String traceId,
             LocalDateTime createdAt) {
     }
@@ -114,8 +113,6 @@ public interface A2aTaskManagementReader {
             List<String> mediaTypes,
             String contentClassification,
             String safeSummary,
-            int appendRevision,
-            boolean lastChunk,
             boolean contentAvailable,
             LocalDateTime retentionExpiresAt,
             LocalDateTime updatedAt) {

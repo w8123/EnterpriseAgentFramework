@@ -43,14 +43,14 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeAgentView agent = agent("agent-a");
 
         RuntimeSessionMemoryKey tenantA = service.resolve(
-                agent, "session-1", WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                agent, "session-1", WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
         RuntimeSessionMemoryKey tenantB = service.resolve(
-                agent, "session-1", WorkflowExecutionIdentity.fromAgent("tenant-b", 7L, "p", "user-1"));
+                agent, "session-1", WorkflowExecutionIdentity.fromAgent("tenant-b", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
         RuntimeSessionMemoryKey anotherAgent = service.resolve(
                 agent("agent-b"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
         RuntimeSessionMemoryKey untrusted = service.resolve(
-                agent, "session-1", WorkflowExecutionIdentity.untrustedDebug());
+                agent, "session-1", WorkflowExecutionIdentity.untrustedDebug(), RuntimeAgentMemoryPolicy.DEFAULT);
 
         assertTrue(tenantA.persistent());
         assertFalse(untrusted.persistent());
@@ -70,12 +70,12 @@ class RuntimeSessionMemoryServiceTest {
                 "PROJECT", null, true, null, null, null, null, "AGENTSCOPE", 0, null, null, null, null, null, null, null);
         var first = WorkflowExecutionIdentity.fromEmbedSession("tenant-a", 7L, "p", "1");
         var second = WorkflowExecutionIdentity.fromEmbedSession("tenant-a", 8L, "other", "1");
-        var a = service.resolve(firstAgent, "session-1", first);
-        var b = service.resolve(secondAgent, "session-1", second);
+        var a = service.resolve(firstAgent, "session-1", first, RuntimeAgentMemoryPolicy.DEFAULT);
+        var b = service.resolve(secondAgent, "session-1", second, RuntimeAgentMemoryPolicy.DEFAULT);
         assertNotEquals(a.stateUserKey(), b.stateUserKey());
-        assertThrows(IllegalArgumentException.class, () -> service.resolve(firstAgent, "session-1", second));
+        assertThrows(IllegalArgumentException.class, () -> service.resolve(firstAgent, "session-1", second, RuntimeAgentMemoryPolicy.DEFAULT));
         assertThrows(IllegalArgumentException.class, () -> service.resolve(firstAgent, "session-1",
-                WorkflowExecutionIdentity.fromEmbedSession("tenant-a", null, null, "1")));
+                WorkflowExecutionIdentity.fromEmbedSession("tenant-a", null, null, "1"), RuntimeAgentMemoryPolicy.DEFAULT));
 
         var row = existingSession("tenant-a", "session-1", "1", "agent-a");
         row.setIdentitySource("EMBED_SESSION");
@@ -83,9 +83,9 @@ class RuntimeSessionMemoryServiceTest {
         row.setStateUserKey("legacy-unverified-key");
         row.setStateSessionKey(a.stateSessionKey());
         when(mapper.selectOne(any(Wrapper.class))).thenReturn(row);
-        assertThrows(RuntimeSessionOwnershipException.class, () -> service.prepare(a, firstAgent, 1L));
+        assertThrows(RuntimeSessionOwnershipException.class, () -> service.acquireTurn(a, firstAgent, 1L));
         row.setStateUserKey(a.stateUserKey());
-        assertThrows(RuntimeSessionOwnershipException.class, () -> service.prepare(b, secondAgent, 1L));
+        assertThrows(RuntimeSessionOwnershipException.class, () -> service.acquireTurn(b, secondAgent, 1L));
         store.save(a.stateUserKey(), a.stateSessionKey(), RuntimeSessionMemoryService.STATE_NAME,
                 AgentState.builder().userId(a.stateUserKey()).sessionId(a.stateSessionKey()).build());
         assertEquals("RUNTIME_SESSION_NOT_FOUND", assertThrows(RuntimeSessionRetentionException.class,
@@ -94,6 +94,7 @@ class RuntimeSessionMemoryServiceTest {
                 () -> service.clear("session-1", WorkflowExecutionIdentity.fromEmbedSession(
                         "tenant-a", null, null, "1"))).code());
         assertTrue(store.exists(a.stateUserKey(), a.stateSessionKey()));
+        when(mapper.update(any(), any(Wrapper.class))).thenReturn(1);
         service.clear("session-1", first);
         assertFalse(store.exists(a.stateUserKey(), a.stateSessionKey()));
     }
@@ -104,7 +105,7 @@ class RuntimeSessionMemoryServiceTest {
 
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
                 () -> service.resolve(agent("agent-a"), "s".repeat(129),
-                        WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1")));
+                        WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT));
     }
 
     @Test
@@ -113,7 +114,7 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeSessionMemoryService first = service(sharedStore);
         RuntimeSessionMemoryKey key = first.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
         AgentState state = AgentState.builder()
                 .sessionId(key.stateSessionKey())
                 .userId(key.stateUserKey())
@@ -142,7 +143,7 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeSessionMemoryService service = service(sharedStore, sessionMapper);
         RuntimeSessionMemoryKey key = service.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
         AgentState state = AgentState.builder()
                 .sessionId(key.stateSessionKey()).userId(key.stateUserKey()).build();
         sharedStore.save(key.stateUserKey(), key.stateSessionKey(), RuntimeSessionMemoryService.STATE_NAME, state);
@@ -156,10 +157,17 @@ class RuntimeSessionMemoryServiceTest {
         service.clear("session-1", WorkflowExecutionIdentity.untrustedDebug());
         assertTrue(sharedStore.exists(key.stateUserKey(), key.stateSessionKey()));
 
-        service.clear("session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+        var owner = WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1");
+        row.setLegalHold(true);
+        assertThrows(RuntimeSessionRetentionException.class, () -> service.clear("session-1", owner));
+        row.setLegalHold(false);
+        assertThrows(RuntimeSessionRetentionException.class, () -> service.clear("session-1", owner));
+        assertTrue(sharedStore.exists(key.stateUserKey(), key.stateSessionKey()));
+
+        when(sessionMapper.update(any(), any(Wrapper.class))).thenReturn(1);
+        service.clear("session-1", owner);
         assertFalse(sharedStore.exists(key.stateUserKey(), key.stateSessionKey()));
-        verify(sessionMapper).update(any(), any(Wrapper.class));
+        verify(sessionMapper, org.mockito.Mockito.times(3)).update(any(), any(Wrapper.class));
     }
 
     @Test
@@ -175,11 +183,11 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeSessionMemoryService service = service(new InMemoryAgentStateStore(), sessionMapper);
         RuntimeSessionMemoryKey attacker = service.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "attacker"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "attacker"), RuntimeAgentMemoryPolicy.DEFAULT);
 
         org.junit.jupiter.api.Assertions.assertThrows(
                 RuntimeSessionOwnershipException.class,
-                () -> service.prepare(attacker, agent("agent-a"), 1L));
+                () -> service.acquireTurn(attacker, agent("agent-a"), 1L));
     }
 
     @Test
@@ -191,11 +199,11 @@ class RuntimeSessionMemoryServiceTest {
         var service = service(store, mapper);
         var platform = WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "1");
         var embed = WorkflowExecutionIdentity.fromEmbedSession("tenant-a", 7L, "p", "1");
-        var key = service.resolve(agent("agent-a"), "session-1", platform);
+        var key = service.resolve(agent("agent-a"), "session-1", platform, RuntimeAgentMemoryPolicy.DEFAULT);
         store.save(key.stateUserKey(), key.stateSessionKey(), RuntimeSessionMemoryService.STATE_NAME,
                 AgentState.builder().userId(key.stateUserKey()).sessionId(key.stateSessionKey()).build());
         row.setStateUserKey(key.stateUserKey()); row.setStateSessionKey(key.stateSessionKey());
-        var other = service.resolve(agent("agent-a"), "session-1", embed);
+        var other = service.resolve(agent("agent-a"), "session-1", embed, RuntimeAgentMemoryPolicy.DEFAULT);
         assertThrows(RuntimeSessionOwnershipException.class,
                 () -> service.acquireTurn(other, agent("agent-a"), 7L));
         service.clear("session-1", embed);
@@ -229,7 +237,7 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeSessionMemoryService service = service(new InMemoryAgentStateStore(), sessionMapper);
         RuntimeSessionMemoryKey key = service.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
 
         org.junit.jupiter.api.Assertions.assertThrows(
                 RuntimeSessionBusyException.class,
@@ -249,8 +257,11 @@ class RuntimeSessionMemoryServiceTest {
                 new InMemoryAgentStateStore(), sessionMapper, eventMapper);
         RuntimeSessionMemoryKey key = service.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
 
+        assertThrows(IllegalArgumentException.class, () -> service.recordTurn(
+                key, agent("agent-a"), 7L, "trace-1", "turn-1", "question", "answer",
+                "OK", true, false, false, null));
         org.junit.jupiter.api.Assertions.assertThrows(
                 RuntimeSessionBusyException.class,
                 () -> service.recordTurn(
@@ -271,6 +282,7 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeConversationEventMapper eventMapper = mock(RuntimeConversationEventMapper.class);
         RuntimeConversationSessionEntity session = existingSession("tenant-a", "session-1", "user-1", "agent-a");
         when(sessionMapper.selectOne(any(Wrapper.class))).thenReturn(session);
+        when(sessionMapper.update(any(), any(Wrapper.class))).thenReturn(1);
         List<RuntimeConversationEventEntity> inserted = new ArrayList<>();
         when(eventMapper.selectCount(any(Wrapper.class))).thenReturn(0L, 0L, 2L);
         org.mockito.Mockito.doAnswer(invocation -> {
@@ -281,14 +293,14 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeSessionMemoryService service = service(stateStore, sessionMapper, eventMapper);
         RuntimeSessionMemoryKey key = service.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
 
         service.recordTurn(key, agent("agent-a"), 7L, "trace-1", "turn-1",
-                "第一次", "等待确认", "WAITING", false, true, false);
+                "第一次", "等待确认", "WAITING", false, true, false, "turn-owner");
         service.recordTurn(key, agent("agent-a"), 7L, "trace-1", "turn-2",
-                "确认", "已完成", "COMPLETED", true, false, false);
+                "确认", "已完成", "COMPLETED", true, false, false, "turn-owner");
         service.recordTurn(key, agent("agent-a"), 7L, "trace-1", "turn-2",
-                "确认", "已完成", "COMPLETED", true, false, false);
+                "确认", "已完成", "COMPLETED", true, false, false, "turn-owner");
 
         assertEquals(4, inserted.size());
         assertEquals(List.of("turn-1", "turn-1", "turn-2", "turn-2"),
@@ -304,16 +316,17 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeConversationEventMapper eventMapper = mock(RuntimeConversationEventMapper.class);
         RuntimeConversationSessionEntity session = existingSession("tenant-a", "session-1", "user-1", "agent-a");
         when(sessionMapper.selectOne(any(Wrapper.class))).thenReturn(session);
+        when(sessionMapper.update(any(), any(Wrapper.class))).thenReturn(1);
         when(eventMapper.selectCount(any(Wrapper.class))).thenReturn(0L);
         RuntimeSessionMemoryService service = service(stateStore, sessionMapper, eventMapper);
         RuntimeSessionMemoryKey key = service.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
 
         service.recordTurn(key, agent("agent-a"), 7L, "trace-1", "turn-1",
-                "继续", "第一步完成", "OK", true, false, false);
+                "继续", "第一步完成", "OK", true, false, false, "turn-owner");
         service.recordTurn(key, agent("agent-a"), 7L, "trace-2", "turn-2",
-                "继续", "第二步完成", "OK", true, false, false);
+                "继续", "第二步完成", "OK", true, false, false, "turn-owner");
 
         assertEquals(List.of("继续", "第一步完成", "继续", "第二步完成"),
                 service.history(key).stream().map(Msg::getTextContent).toList());
@@ -330,11 +343,12 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeConversationEventMapper eventMapper = mock(RuntimeConversationEventMapper.class);
         RuntimeConversationSessionEntity session = existingSession("tenant-a", "session-1", "user-1", "agent-a");
         when(sessionMapper.selectOne(any(Wrapper.class))).thenReturn(session);
+        when(sessionMapper.update(any(), any(Wrapper.class))).thenReturn(1);
         when(eventMapper.selectCount(any(Wrapper.class))).thenReturn(0L);
         RuntimeSessionMemoryService service = service(stateStore, sessionMapper, eventMapper);
         RuntimeSessionMemoryKey key = service.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
         stateStore.save(key.stateUserKey(), key.stateSessionKey(), RuntimeSessionMemoryService.STATE_NAME,
                 AgentState.builder()
                         .sessionId(key.stateSessionKey())
@@ -347,7 +361,7 @@ class RuntimeSessionMemoryServiceTest {
                         .build());
 
         service.recordTurn(key, agent("agent-a"), 7L, "trace-1", "turn-2",
-                "Interaction response: confirm", "已完成", "COMPLETED", true, false, true);
+                "Interaction response: confirm", "已完成", "COMPLETED", true, false, true, "turn-owner");
 
         assertEquals(List.of("原始请求", "请确认", "Interaction response: confirm", "已完成"),
                 service.history(key).stream().map(Msg::getTextContent).toList());
@@ -371,10 +385,11 @@ class RuntimeSessionMemoryServiceTest {
                 sessionMapper,
                 eventMapper,
                 new RuntimeSessionMemoryProperties(
-                        true, "in-memory", "", "", "", false, 4, 65_535, 600));
+                        true, "in-memory", "", "", "", false, 4, 65_535, 600),
+                mock(RuntimeSessionRetentionStore.class), mock(RuntimeSessionStateEraser.class));
         RuntimeSessionMemoryKey key = service.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), new RuntimeAgentMemoryPolicy(true, 4, false, "OFF"));
         stateStore.save(key.stateUserKey(), key.stateSessionKey(), RuntimeSessionMemoryService.STATE_NAME,
                 AgentState.builder()
                         .sessionId(key.stateSessionKey())
@@ -388,12 +403,12 @@ class RuntimeSessionMemoryServiceTest {
                                 msg(MsgRole.ASSISTANT, "a3")))
                         .build());
 
-        service.acquireTurn(key, agent("agent-a"), 7L);
+        var owner = service.acquireTurn(key, agent("agent-a"), 7L);
 
         assertEquals(List.of("u2", "a2", "u3", "a3"), persistedContext(stateStore, key));
 
         service.recordTurn(key, agent("agent-a"), 7L, "trace-4", "turn-4",
-                "u4", "a4", "COMPLETED", true, false, false);
+                "u4", "a4", "COMPLETED", true, false, false, owner);
 
         assertEquals(List.of("u3", "a3", "u4", "a4"), persistedContext(stateStore, key));
     }
@@ -410,7 +425,10 @@ class RuntimeSessionMemoryServiceTest {
         RuntimeSessionMemoryService service = new RuntimeSessionMemoryService(
                 stateStore, sessionMapper, eventMapper,
                 new RuntimeSessionMemoryProperties(
-                        true, "in-memory", "", "", "", false, 40, 65_535, 600));
+                        true, "in-memory", "", "", "", false, 40, 65_535, 600),
+                new RuntimeSessionRetentionStore(sessionMapper, eventMapper, mock(RuntimeSessionRetentionPolicyMapper.class),
+                        mock(RuntimeSessionRetentionAuditMapper.class), new RuntimeSessionRetentionProperties(true, 30, 24, 10, 300)),
+                new RuntimeSessionStateEraser(stateStore, mock(RuntimeToolResultArtifactService.class)));
         WorkflowExecutionIdentity identity = WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1");
 
         RuntimeSessionMemoryKey off = service.resolve(agent("agent-a"), "session-1", identity,
@@ -439,6 +457,50 @@ class RuntimeSessionMemoryServiceTest {
     }
 
     @Test
+    void persistentHistoryRespectsSmallOddAndDefaultMessageWindows() {
+        for (int window : List.of(4, 5, 6, 40)) {
+            InMemoryAgentStateStore store = new InMemoryAgentStateStore();
+            RuntimeConversationSessionMapper sessions = mock(RuntimeConversationSessionMapper.class);
+            when(sessions.selectOne(any(Wrapper.class)))
+                    .thenReturn(existingSession("tenant-a", "session-1", "user-1", "agent-a"));
+            when(sessions.update(any(), any(Wrapper.class))).thenReturn(1);
+            var service = service(store, sessions, mock(RuntimeConversationEventMapper.class));
+            var identity = WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1");
+            var key = service.resolve(agent("agent-a"), "session-1", identity,
+                    new RuntimeAgentMemoryPolicy(true, window, false, "OFF", true));
+            var context = java.util.stream.IntStream.range(0, 44)
+                    .mapToObj(i -> msg(i % 2 == 0 ? MsgRole.USER : MsgRole.ASSISTANT, "turn-" + i)).toList();
+            store.save(key.stateUserKey(), key.stateSessionKey(), RuntimeSessionMemoryService.STATE_NAME,
+                    AgentState.builder().userId(key.stateUserKey()).sessionId(key.stateSessionKey()).context(context).build());
+            service.acquireTurn(key, agent("agent-a"), 7L);
+            var visible = persistedContext(store, key);
+            assertEquals(window, visible.size());
+            assertEquals("turn-43", visible.get(window - 1));
+        }
+    }
+
+    @Test
+    void aWindowCuttingOffAnAssistantCallAlsoDropsItsOrphanToolResults() {
+        var store = new InMemoryAgentStateStore();
+        var sessions = mock(RuntimeConversationSessionMapper.class);
+        when(sessions.selectOne(any(Wrapper.class)))
+                .thenReturn(existingSession("tenant-a", "session-1", "user-1", "agent-a"));
+        when(sessions.update(any(), any(Wrapper.class))).thenReturn(1);
+        var service = service(store, sessions);
+        var key = service.resolve(agent("agent-a"), "session-1",
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"),
+                new RuntimeAgentMemoryPolicy(true, 4, false, "OFF"));
+        var context = List.of(msg(MsgRole.USER, "old request"), msg(MsgRole.ASSISTANT, "calls"),
+                msg(MsgRole.TOOL, "result one"), msg(MsgRole.TOOL, "result two"),
+                msg(MsgRole.USER, "request"), msg(MsgRole.ASSISTANT, "answer"));
+        store.save(key.stateUserKey(), key.stateSessionKey(), RuntimeSessionMemoryService.STATE_NAME,
+                AgentState.builder().userId(key.stateUserKey()).sessionId(key.stateSessionKey()).context(context).build());
+        assertEquals(List.of("request", "answer"), service.history(key).stream().map(Msg::getTextContent).toList());
+        service.acquireTurn(key, agent("agent-a"), 7L);
+        assertEquals(List.of("request", "answer"), persistedContext(store, key));
+    }
+
+    @Test
     void agentScopeStateSaveIsFencedByTheExactActiveTurnOwner() {
         InMemoryAgentStateStore stateStore = new InMemoryAgentStateStore();
         RuntimeConversationSessionMapper sessionMapper = mock(RuntimeConversationSessionMapper.class);
@@ -446,7 +508,7 @@ class RuntimeSessionMemoryServiceTest {
                 stateStore, sessionMapper, mock(RuntimeConversationEventMapper.class));
         RuntimeSessionMemoryKey key = service.resolve(
                 agent("agent-a"), "session-1",
-                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"));
+                WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "p", "user-1"), RuntimeAgentMemoryPolicy.DEFAULT);
         AgentState state = AgentState.builder()
                 .sessionId(key.stateSessionKey())
                 .userId(key.stateUserKey())
@@ -486,7 +548,10 @@ class RuntimeSessionMemoryServiceTest {
                 sessionMapper,
                 eventMapper,
                 new RuntimeSessionMemoryProperties(
-                        true, "in-memory", "", "", "", false, 40, 65_535, 600));
+                        true, "in-memory", "", "", "", false, 40, 65_535, 600),
+                new RuntimeSessionRetentionStore(sessionMapper, eventMapper, mock(RuntimeSessionRetentionPolicyMapper.class),
+                        mock(RuntimeSessionRetentionAuditMapper.class), new RuntimeSessionRetentionProperties(true, 30, 24, 10, 300)),
+                new RuntimeSessionStateEraser(stateStore, mock(RuntimeToolResultArtifactService.class)));
     }
 
     private static RuntimeConversationSessionEntity existingSession(

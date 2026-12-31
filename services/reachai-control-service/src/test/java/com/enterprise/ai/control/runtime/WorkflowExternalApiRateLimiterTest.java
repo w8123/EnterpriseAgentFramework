@@ -26,26 +26,26 @@ class WorkflowExternalApiRateLimiterTest {
         MutableClock clock = new MutableClock(1_000_000L);
         WorkflowExternalApiRateLimiter limiter = new WorkflowExternalApiRateLimiter(2, clock);
 
-        WorkflowExternalApiRateLimiter.Decision d1 = limiter.tryAcquire("wf_1");
+        WorkflowExternalApiRateLimiter.Decision d1 = limiter.tryAcquire("wf_1", null);
         assertTrue(d1.allowed());
         assertEquals(2, d1.limit());
         assertEquals(1, d1.remaining());
         assertEquals(0L, d1.retryAfterSeconds());
 
         clock.advanceMillis(10_000L);
-        WorkflowExternalApiRateLimiter.Decision d2 = limiter.tryAcquire("wf_1");
+        WorkflowExternalApiRateLimiter.Decision d2 = limiter.tryAcquire("wf_1", null);
         assertTrue(d2.allowed());
         assertEquals(0, d2.remaining());
 
         clock.advanceMillis(5_000L);
-        WorkflowExternalApiRateLimiter.Decision rejected = limiter.tryAcquire("wf_1");
+        WorkflowExternalApiRateLimiter.Decision rejected = limiter.tryAcquire("wf_1", null);
         assertFalse(rejected.allowed());
         assertEquals(0, rejected.remaining());
         assertEquals(45L, rejected.retryAfterSeconds());
 
         // Oldest timestamp (1_000_000) expires at 1_060_000
         clock.setMillis(1_060_000L);
-        WorkflowExternalApiRateLimiter.Decision allowedAgain = limiter.tryAcquire("wf_1");
+        WorkflowExternalApiRateLimiter.Decision allowedAgain = limiter.tryAcquire("wf_1", null);
         assertTrue(allowedAgain.allowed());
         assertEquals(0, allowedAgain.remaining());
     }
@@ -59,12 +59,12 @@ class WorkflowExternalApiRateLimiterTest {
         assertTrue(limiter.tryAcquire("k1", 2).allowed());
         assertFalse(limiter.tryAcquire("k1", 2).allowed());
 
-        assertTrue(limiter.tryAcquire("k2", 0).allowed());
-        assertTrue(limiter.tryAcquire("k2", 0).allowed());
-        assertEquals(1, limiter.trackedBucketCount());
+        assertTrue(limiter.tryAcquire("k2", null).allowed());
+        assertFalse(limiter.tryAcquire("k2", null).allowed());
+        assertEquals(2, limiter.trackedBucketCount());
 
         WorkflowExternalApiRateLimiter unlimited = WorkflowExternalApiRateLimiter.unlimited();
-        assertTrue(unlimited.tryAcquire("any").allowed());
+        assertTrue(unlimited.tryAcquire("any", null).allowed());
         assertEquals(0, unlimited.trackedBucketCount());
     }
 
@@ -74,18 +74,18 @@ class WorkflowExternalApiRateLimiterTest {
         WorkflowExternalApiRateLimiter limiter = new WorkflowExternalApiRateLimiter(5, clock);
 
         for (int i = 0; i < 50; i++) {
-            assertTrue(limiter.tryAcquire("idle-" + i).allowed());
+            assertTrue(limiter.tryAcquire("idle-" + i, null).allowed());
         }
         assertEquals(50, limiter.trackedBucketCount());
 
         // Before WINDOW_MILLIS elapses, buckets stay tracked
         clock.advanceMillis(WorkflowExternalApiRateLimiter.WINDOW_MILLIS - 1);
-        assertTrue(limiter.tryAcquire("active").allowed());
+        assertTrue(limiter.tryAcquire("active", null).allowed());
         assertEquals(51, limiter.trackedBucketCount());
 
         // Exactly at WINDOW_MILLIS from first sweep, idle-* buckets are swept while active remains
         clock.advanceMillis(1);
-        assertTrue(limiter.tryAcquire("active-2").allowed());
+        assertTrue(limiter.tryAcquire("active-2", null).allowed());
         assertEquals(2, limiter.trackedBucketCount());
 
         // After another WINDOW_MILLIS with no active requests (probe with unlimited/blank), all buckets are evicted
@@ -102,7 +102,7 @@ class WorkflowExternalApiRateLimiterTest {
         AtomicInteger allowed = new AtomicInteger();
         List<Callable<Boolean>> tasks = new ArrayList<>();
         for (int i = 0; i < 40; i++) {
-            tasks.add(() -> limiter.tryAcquire("shared-key").allowed());
+            tasks.add(() -> limiter.tryAcquire("shared-key", null).allowed());
         }
         List<Future<Boolean>> futures = pool.invokeAll(tasks);
         for (Future<Boolean> future : futures) {

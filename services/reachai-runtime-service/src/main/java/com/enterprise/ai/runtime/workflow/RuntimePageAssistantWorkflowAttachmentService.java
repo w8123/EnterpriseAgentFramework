@@ -1,6 +1,5 @@
 package com.enterprise.ai.runtime.workflow;
 
-import com.enterprise.ai.runtime.workflow.RuntimeWorkflowAgentAttachmentPort;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowAgentAttachmentPort.AttachmentResult;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowAgentAttachmentPort.PageAssistantAttachRequest;
 import lombok.RequiredArgsConstructor;
@@ -29,7 +28,7 @@ public class RuntimePageAssistantWorkflowAttachmentService {
                         request == null ? null : request.agentId(),
                         request == null ? null : request.modelInstanceId(),
                         request == null ? null : request.publishedBy(),
-                        request == null ? null : request.replaceWorkflowId())));
+                        request == null ? null : request.replaceWorkflowId(), null, false)));
     }
 
     /** People and AI share this path; the publisher comes from the signed actor, never from the body. */
@@ -45,7 +44,7 @@ public class RuntimePageAssistantWorkflowAttachmentService {
     private RuntimePageAssistantWorkflowAttachment view(AttachmentResult result) {
         String toolName = StringUtils.hasText(result.toolName())
                 ? result.toolName().trim()
-                : fallbackToolName(result.workflow().keySlug());
+                : RuntimeWorkflowAgentAttachmentPort.fallbackToolName(result.workflow().keySlug());
         return new RuntimePageAssistantWorkflowAttachment(
                 result.agent().id(),
                 result.agent().keySlug(),
@@ -57,19 +56,5 @@ public class RuntimePageAssistantWorkflowAttachmentService {
                 result.activeConfig().status(),
                 "ACTIVE".equalsIgnoreCase(result.activeConfig().status()),
                 result.replacedWorkflowId());
-    }
-
-    private static String fallbackToolName(String keySlug) {
-        String source = StringUtils.hasText(keySlug) ? keySlug.trim() : "workflow_tool";
-        String normalized = source.replaceAll("[^A-Za-z0-9_]", "_")
-                .replaceAll("_+", "_")
-                .replaceAll("^_+|_+$", "");
-        if (normalized.isEmpty() || !Character.isLetter(normalized.charAt(0))) {
-            normalized = "workflow_" + normalized;
-        }
-        if (normalized.length() < 2) {
-            normalized = "workflow_tool";
-        }
-        return normalized.length() <= 128 ? normalized : normalized.substring(0, 128);
     }
 }

@@ -6,6 +6,7 @@ import com.enterprise.ai.runtime.agent.RuntimeAgentEntity;
 import com.enterprise.ai.runtime.agent.RuntimeAgentMapper;
 import com.enterprise.ai.runtime.agent.RuntimeAgentPublishedConfigQuery;
 import com.enterprise.ai.runtime.agent.RuntimeAgentPublishedConfigReader;
+import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolMapper;
 import com.enterprise.ai.runtime.support.RuntimeQueryTestDatabase;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDefinitionEntity;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDefinitionMapper;
@@ -41,10 +42,12 @@ class RuntimePublishedTargetQueryPersistenceTest {
     @BeforeEach
     void owningQueriesWithActualPersistence() throws Exception {
         database = new RuntimeQueryTestDatabase(List.of("runtime_agent", "runtime_agent_config_version",
-                "runtime_workflow", "runtime_workflow_version"), RuntimeAgentMapper.class,
+                "runtime_agent_workflow_tool", "runtime_workflow", "runtime_workflow_version"),
+                RuntimeAgentMapper.class, RuntimeAgentWorkflowToolMapper.class,
                 RuntimeAgentConfigVersionMapper.class, RuntimeWorkflowDefinitionMapper.class, RuntimeWorkflowVersionMapper.class);
         context = new AnnotationConfigApplicationContext();
         context.registerBean(RuntimeAgentMapper.class, () -> database.mapper(RuntimeAgentMapper.class));
+        context.registerBean(RuntimeAgentWorkflowToolMapper.class, () -> database.mapper(RuntimeAgentWorkflowToolMapper.class));
         context.registerBean(RuntimeAgentConfigVersionMapper.class, () -> database.mapper(RuntimeAgentConfigVersionMapper.class));
         context.registerBean(RuntimeWorkflowDefinitionMapper.class, () -> database.mapper(RuntimeWorkflowDefinitionMapper.class));
         context.registerBean(RuntimeWorkflowVersionMapper.class, () -> database.mapper(RuntimeWorkflowVersionMapper.class));
@@ -68,13 +71,13 @@ class RuntimePublishedTargetQueryPersistenceTest {
         workflow = new RuntimeWorkflowDefinitionEntity();
         workflow.setId("workflow-1"); workflow.setKeySlug("workflow-one"); workflow.setName("Workflow One");
         workflow.setStatus("ACTIVE"); workflow.setProjectId(8L); workflow.setProjectCode("orders");
-        workflow.setExecutionEngine("LANGGRAPH4J"); workflow.setGraphSpecJson("{}");
+        workflow.setExecutionEngine("GRAPH_SPEC"); workflow.setGraphSpecJson("{}");
         workflows.insert(workflow);
         published = new RuntimeWorkflowVersionEntity();
         published.setId(21L); published.setWorkflowId("workflow-1"); published.setVersion("1.0.0");
         published.setStatus(" retired "); published.setPublishedAt(publishedAt);
         published.setGraphSpecSnapshotJson("{\"nodes\":[]}");
-        published.setSnapshotJson("{\"defaultModelInstanceId\":null}");
+        published.setSnapshotJson("{\"id\":\"workflow-1\",\"defaultModelInstanceId\":null}");
         versions.insert(published);
     }
 
@@ -104,6 +107,20 @@ class RuntimePublishedTargetQueryPersistenceTest {
         assertEquals("{\"nodes\":[]}", workflowTarget.version().getGraphSpecSnapshotJson());
         assertEquals(publishedAt, workflowTarget.version().getPublishedAt());
         assertEquals("Changed Agent", agentQuery.resolve("agent-1", 11L).name());
+    }
+
+    @Test
+    void writeOnlyProjectRequestsRequireAnInteractiveEmployeeEvenWithoutReadSources() {
+        config.setToolCatalogMode("PROJECT_CAPABILITIES");
+        config.setConfigJson("""
+                {"businessDiscovery":{"sourceVersion":2,"ownerEnabled":false,"systems":[],
+                "writeRequests":[{"projectId":9,"projectCode":"purchase","sourceKind":"CAPABILITY","sourceRef":"create"}]}}
+                """);
+        configs.updateById(config);
+        var target = agentQuery.resolve("agent-1", 11L);
+        assertTrue(target.employeeOnly());
+        assertTrue(target.interactive());
+        assertTrue(target.workflows().isEmpty());
     }
 
     @Test

@@ -1,5 +1,11 @@
 package com.enterprise.ai.control.a2a.api.protocol;
 
+import com.enterprise.ai.control.a2a.domain.A2aDomainException;
+import com.enterprise.ai.control.a2a.domain.trust.A2aTrustProfile;
+import org.springframework.mock.web.MockHttpServletRequest;
+import com.enterprise.ai.control.a2a.application.identity.A2aInboundRateLimiter;
+import com.enterprise.ai.control.a2a.application.identity.A2aInboundCallContext;
+import com.enterprise.ai.control.a2a.application.identity.A2aInboundAuthenticationService;
 import com.enterprise.ai.control.a2a.application.task.A2aTaskApplicationService;
 import com.enterprise.ai.control.a2a.application.task.A2aTaskCompletionWaiter;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,7 +14,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.containsString;
-import static org.mockito.Mockito.mock;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -19,6 +26,29 @@ import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standal
 class A2aHttpJsonContentNegotiationTest {
 
     private MockMvc mvc;
+
+    @Test
+    void requiresThePublishedVersionHeaderAndRetainsAuthenticatedContextOnSizeFailure() {
+        var auth = mock(A2aInboundAuthenticationService.class);
+        var rate = mock(A2aInboundRateLimiter.class);
+        var guard = new A2aProtocolRequestGuard(auth, rate);
+        var request = new MockHttpServletRequest();
+        request.setParameter("A2A-Version", "1.0");
+        assertEquals("A2A_VERSION_NOT_SUPPORTED", assertThrows(A2aDomainException.class,
+                () -> guard.open(request, false)).code());
+        verifyNoInteractions(auth);
+        request.addHeader("A2A-Version", "1.0");
+        request.setContentType("application/json");
+        request.setContent(new byte[2]);
+        var trust = mock(A2aTrustProfile.class);
+        when(trust.maxRequestBytes()).thenReturn(1L);
+        var context = new A2aInboundCallContext(null, null, trust);
+        when(auth.authenticate(any(), any())).thenReturn(context);
+        assertEquals("A2A_REQUEST_TOO_LARGE", assertThrows(A2aDomainException.class,
+                () -> guard.open(request, true)).code());
+        assertSame(context, request.getAttribute(A2aProtocolRequestGuard.CALL_CONTEXT_ATTRIBUTE));
+        verifyNoInteractions(rate);
+    }
 
     @BeforeEach
     void setUp() {

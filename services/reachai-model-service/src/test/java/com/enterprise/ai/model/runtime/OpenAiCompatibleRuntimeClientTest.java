@@ -111,7 +111,7 @@ class OpenAiCompatibleRuntimeClientTest {
                 reader,
                 objectMapper,
                 events::add,
-                graceTimers::incrementAndGet);
+                graceTimers::incrementAndGet, () -> false);
 
         assertEquals(2, readCount.get());
         assertEquals(1, graceTimers.get());
@@ -183,7 +183,7 @@ class OpenAiCompatibleRuntimeClientTest {
         OpenAiCompatibleRuntimeClient.SseTerminal terminal = OpenAiCompatibleRuntimeClient.drainOpenAiSse(
                 new BufferedReader(new StringReader(sse)),
                 objectMapper,
-                events::add);
+                events::add, () -> { }, () -> false);
 
         AtomicReference<Throwable> sinkError = new AtomicReference<>();
         List<ModelStreamEvent> afterTerminal = new ArrayList<>();
@@ -201,7 +201,6 @@ class OpenAiCompatibleRuntimeClientTest {
                 .block();
 
         List<ModelStreamEvent> all = new ArrayList<>(afterTerminal);
-        String serialized = objectMapper.writeValueAsString(all);
         String errorCode = all.stream()
                 .filter(e -> ModelStreamEvent.ERROR.equals(e.getType()))
                 .map(ModelStreamEvent::getCode)
@@ -218,7 +217,6 @@ class OpenAiCompatibleRuntimeClientTest {
                 terminal,
                 errorCode,
                 errorMessage,
-                serialized,
                 completed[0],
                 sinkError.get());
     }
@@ -229,7 +227,6 @@ class OpenAiCompatibleRuntimeClientTest {
             OpenAiCompatibleRuntimeClient.SseTerminal terminal,
             String errorCode,
             String errorMessage,
-            String serialized,
             boolean completedSink,
             Throwable sinkError) {
     }

@@ -137,7 +137,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 .build(), Set.of(oldKb.getId()));
 
         assertTrue(response.getItems().isEmpty());
-        verify(chunkRepository, never()).keywordCandidates(any(), any(), anyString(), org.mockito.ArgumentMatchers.anyInt());
+        verify(chunkRepository, never()).keywordCandidates(any(), any(), anyString(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
     }
 
     @Test
@@ -147,10 +147,11 @@ class KnowledgeRetrievalCoreBehaviorTest {
         kb.setRerankModelInstanceId(null);
         when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(kb));
         when(embeddingService.embed(anyString(), anyString())).thenReturn(List.of(0.1f));
-        when(vectorService.search(any())).thenReturn(List.of(result("v1", 0.7f, "f1", "same content")));
-        Chunk chunk = chunk(21L, kb.getId(), "f1", "same content", "v1");
+        when(vectorService.search(any())).thenReturn(List.of(result("reembedded_chunk_77", 0.7f, "f1", "same content")));
+        Chunk chunk = chunk(21L, kb.getId(), "f1", "same content", "reembedded_chunk_77");
+        chunk.setChunkIndex(null);
         when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection())).thenReturn(List.of(chunk));
-        when(chunkRepository.keywordCandidates(any(), any(), anyString(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(chunk));
+        when(chunkRepository.keywordCandidates(any(), any(), anyString(), any(), any(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(chunk));
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "a.md")));
 
         KnowledgeRetrievalCoreResponse response = core.retrieve(KnowledgeRetrievalCoreRequest.builder()
@@ -165,6 +166,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
 
         assertEquals(1, response.getItems().size());
         assertEquals("same content", response.getItems().get(0).getContent());
+        assertNull(response.getItems().get(0).getChunkIndex());
         assertNull(response.getItems().get(0).getRerankScore());
         assertEquals(0, response.getDiagnostics().get("rerankedCandidateCount"));
         assertEquals(1, response.getDiagnostics().get("vectorAcceptedCandidateCount"));
@@ -190,7 +192,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
         when(vectorService.search(any())).thenReturn(List.of(result("v1", 0.52f, "f1", "质量问题由卖方承担")));
         Chunk chunk = chunk(31L, kb.getId(), "f1", "质量问题由卖方承担", "v1");
         when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection())).thenReturn(List.of(chunk));
-        when(chunkRepository.keywordCandidates(any(), any(), anyString(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
+        when(chunkRepository.keywordCandidates(any(), any(), anyString(), any(), any(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "policy.md")));
 
         KnowledgeRetrievalCoreResponse response = core.retrieve(KnowledgeRetrievalCoreRequest.builder()
@@ -226,7 +228,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
             return List.of(result("v-ok", 0.95f, "f1", "ok-hit"));
         });
         stubChunkLookup(ok.getId(), "v-ok", "f1", "ok-hit", 31L);
-        when(chunkRepository.keywordCandidates(any(), any(), anyString(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
+        when(chunkRepository.keywordCandidates(any(), any(), anyString(), any(), any(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "a.md")));
 
         assertThrows(com.enterprise.ai.common.exception.BizException.class, () -> core.retrieve(KnowledgeRetrievalCoreRequest.builder()
@@ -345,6 +347,69 @@ class KnowledgeRetrievalCoreBehaviorTest {
         assertEquals("first", response.getItems().get(1).getContent());
         assertEquals(0.99f, response.getItems().get(0).getRerankScore());
         assertEquals(0.10f, response.getItems().get(1).getRerankScore());
+    }
+
+    @Test
+    void rerankDominatesWideCoarseScoreGapAndCalibratesPositionalImaHitsInMixedSearch() {
+        KnowledgeBase localKb = kb("kb_local");
+        localKb.setRerankEnabled(true);
+        localKb.setRerankModelInstanceId("rerank-1");
+
+        KnowledgeBase imaKb = new KnowledgeBase();
+        imaKb.setId(902L);
+        imaKb.setCode("kb_ima");
+        imaKb.setStatus(1);
+        imaKb.setSourceType("EXTERNAL");
+        imaKb.setExternalProvider("IMA");
+
+        DefaultKnowledgeRetrievalEngine engine = new DefaultKnowledgeRetrievalEngine(
+                new KnowledgeBaseLookup(knowledgeBaseRepository),
+                fileInfoRepository,
+                chunkRepository,
+                hitLogRepository,
+                embeddingService,
+                modelServiceClient,
+                vectorService);
+        org.springframework.test.util.ReflectionTestUtils.setField(engine, "vectorRetryDelayMs", 0L);
+        com.enterprise.ai.external.ExternalKnowledgeService extService = mock(com.enterprise.ai.external.ExternalKnowledgeService.class);
+        engine.setExternalKnowledgeService(extService);
+        KnowledgeRetrievalCore mixedCore = new KnowledgeRetrievalCore(engine);
+
+        when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(localKb, imaKb));
+        when(embeddingService.embed(anyString(), anyString())).thenReturn(List.of(0.1f));
+        // Coarse cosine favors distractor (0.86) over exact answer (0.58)
+        when(vectorService.search(any())).thenReturn(List.of(
+                result("v_distractor", 0.86f, "f1", "班车空调报修电话"),
+                result("v_exact", 0.58f, "f1", "周三夜班车 21:30 从北门发车")));
+        Chunk distractor = chunk(71L, localKb.getId(), "f1", "班车空调报修电话", "v_distractor");
+        Chunk exact = chunk(72L, localKb.getId(), "f1", "周三夜班车 21:30 从北门发车", "v_exact");
+        when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(localKb.getId()), anyCollection()))
+                .thenReturn(List.of(distractor, exact));
+        when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "班车通知.pdf")));
+        when(modelServiceClient.rerank(any())).thenReturn(ApiResult.ok(new ModelServiceClient.RerankResult(
+                "rerank-1",
+                "mock",
+                List.of(
+                        new ModelServiceClient.RerankItem(1, 0.94f, exact.getContent()),
+                        new ModelServiceClient.RerankItem(0, 0.15f, distractor.getContent())))));
+        // IMA returns a rank-0 positional 0.95 score on an unrelated document
+        when(extService.search(eq(imaKb), anyString(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyFloat()))
+                .thenReturn(List.of(new com.enterprise.ai.external.ExternalKnowledgeHit(
+                        "m1", "m1", "行政通讯录", "前台总机转接说明", 0.95f)));
+
+        KnowledgeRetrievalCoreResponse response = mixedCore.retrieve(KnowledgeRetrievalCoreRequest.builder()
+                .query("周三夜班车几点发车")
+                .knowledgeBaseCodes(List.of("kb_local", "kb_ima"))
+                .searchMode("vector")
+                .topK(3)
+                .scoreThreshold(0.5f)
+                .rerankEnabled(true)
+                .recordHit(false)
+                .userId("u1")
+                .build());
+
+        assertEquals(3, response.getItems().size());
+        assertEquals("周三夜班车 21:30 从北门发车", response.getItems().get(0).getContent());
     }
 
     @Test

@@ -26,9 +26,12 @@ public class CapabilityRegistryOperationsCompatibilityController {
                                          @RequestParam(defaultValue = "PENDING") String state,
                                          @RequestParam(defaultValue = "") String keyword,
                                          @RequestParam(defaultValue = "1") int current,
-                                         @RequestParam(defaultValue = "20") int size) {
+                                         @RequestParam(defaultValue = "20") int size,
+                                         @RequestParam(required = false) String qualifiedName,
+                                         @RequestParam(defaultValue = "false") boolean includePending) {
         try {
-            return ResponseEntity.ok(registryService.listChanges(projectCode, state, keyword, current, size));
+            return ResponseEntity.ok(registryService.listChanges(
+                    projectCode, state, keyword, current, size, qualifiedName, includePending));
         } catch (IllegalArgumentException invalid) {
             return ResponseEntity.badRequest().body(new ApiErrorResponse(invalid.getMessage()));
         }

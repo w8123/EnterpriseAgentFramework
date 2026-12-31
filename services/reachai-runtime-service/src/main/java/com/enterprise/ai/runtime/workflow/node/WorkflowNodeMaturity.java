@@ -5,8 +5,5 @@ package com.enterprise.ai.runtime.workflow.node;
  */
 public enum WorkflowNodeMaturity {
     STABLE,
-    BETA,
-    /** Runtime handler exists, but product openness is blocked pending code-gate tests. */
-    CODE_GATE_PENDING,
     PLANNED
 }

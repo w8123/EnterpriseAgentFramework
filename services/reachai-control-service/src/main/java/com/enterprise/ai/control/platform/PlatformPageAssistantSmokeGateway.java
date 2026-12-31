@@ -51,11 +51,11 @@ public class PlatformPageAssistantSmokeGateway implements ControlPageAssistantSm
             var claims = tokens.verify(rawToken.trim());
             Object rawContext = request == null ? null : request.get("runtimeContext");
             Map<?, ?> context = rawContext instanceof Map<?, ?> map ? map : Map.of();
-            String sessionId = firstText(context.get("embedSessionId"), context.get("sessionId"));
-            if (!StringUtils.hasText(sessionId)) {
+            Object value = context.get("embedSessionId");
+            if (!(value instanceof String sessionId) || !StringUtils.hasText(sessionId)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "runtimeContext.embedSessionId is required");
             }
-            var session = sessions.requireActiveSession(sessionId, claims);
+            var session = sessions.requireActiveSession(sessionId.trim(), claims);
             if (!expectedProject.equals(session.getProjectCode()) || !StringUtils.hasText(session.getTenantId())
                     || !StringUtils.hasText(session.getExternalUserId())) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "page session does not belong to the workflow project");
@@ -87,12 +87,5 @@ public class PlatformPageAssistantSmokeGateway implements ControlPageAssistantSm
         } catch (java.io.IOException failure) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "page smoke test service is unavailable");
         }
-    }
-
-    private static String firstText(Object first, Object second) {
-        for (Object value : new Object[]{first, second}) {
-            if (value instanceof String text && StringUtils.hasText(text)) return text.trim();
-        }
-        return null;
     }
 }

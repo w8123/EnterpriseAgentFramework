@@ -10,7 +10,6 @@ import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskContextV
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskContract;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskDescriptor;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskDetailView;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskEndpoints;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskEventView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskRequiredResource;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskTargetView;
@@ -212,6 +211,14 @@ class AiCodingTaskQueryService {
     }
 
     public TaskDetailView detail(String taskId) {
+        return detail(taskId, true);
+    }
+
+    TaskDetailView workbenchDetail(String taskId) {
+        return detail(taskId, false);
+    }
+
+    private TaskDetailView detail(String taskId, boolean includeEventPayload) {
         AiCodingTaskEntity task = stateChanges.requireTask(taskId);
         AiCodingTaskKindProvider provider = providerRegistry.require(task.getTaskKind());
         return new TaskDetailView(
@@ -220,7 +227,7 @@ class AiCodingTaskQueryService {
                         provider,
                         readModels.descriptor(task),
                         delivery.latestAppliedApplicationResult(task.getTaskId())),
-                events(taskId, null),
+                events(task, null, includeEventPayload),
                 questions(taskId, null),
                 artifacts(taskId));
     }
@@ -234,8 +241,6 @@ class AiCodingTaskQueryService {
                 descriptor.contextSnapshot(),
                 publicBaseUrl));
         TaskContract contract = provider.contract();
-        String taskRoot = trimTrailingSlash(publicBaseUrl)
-                + "/api/ai-coding/tasks/" + task.getTaskId();
         JsonNode scope = scope(task, descriptor.targets(), domainContext);
         ProjectView project = project(task, domainContext);
         return new TaskContextView(
@@ -251,13 +256,6 @@ class AiCodingTaskQueryService {
                         descriptor,
                         delivery.latestAppliedApplicationResult(task.getTaskId())),
                 questions(taskId, null),
-                new TaskEndpoints(
-                        taskRoot + "/context",
-                        taskRoot + "/heartbeat",
-                        taskRoot + "/events",
-                        taskRoot + "/questions",
-                        taskRoot + "/artifacts",
-                        taskRoot + "/verifications/{verificationKey}"),
                 new ArtifactContractView(
                         contract.resultContractKey(),
                         contract.resultContractVersion(),
@@ -266,13 +264,11 @@ class AiCodingTaskQueryService {
                         sanitizeReferencedSchemas(contractResourceLoader.referencedSchemas(
                                 contract.jsonSchema()))),
                 AiCodingTaskProtocolGuideFactory.create(
-                        objectMapper, sanitizer, task.getExecutorProvider(), contract),
+                        objectMapper, sanitizer, contract),
                 sanitizeRequiredResources(provider.requiredResources(
                         descriptor,
                         publicBaseUrl)),
-                sanitizeVerificationGuide(provider.verificationGuide(
-                        descriptor,
-                        taskRoot)),
+                sanitizeVerificationGuide(provider.verificationGuide(descriptor)),
                 domainContext);
     }
 
@@ -300,16 +296,24 @@ class AiCodingTaskQueryService {
     }
 
     public List<TaskEventView> events(String taskId, Long afterEventId) {
-        AiCodingTaskEntity task = stateChanges.requireTask(taskId);
-        return eventMapper.selectList(
-                        Wrappers.<AiCodingTaskEventEntity>lambdaQuery()
-                                .eq(AiCodingTaskEventEntity::getTaskId, task.getTaskId())
-                                .gt(afterEventId != null,
-                                        AiCodingTaskEventEntity::getId,
-                                        afterEventId)
-                                .orderByAsc(AiCodingTaskEventEntity::getId))
+        return events(stateChanges.requireTask(taskId), afterEventId, true);
+    }
+
+    private List<TaskEventView> events(AiCodingTaskEntity task, Long afterEventId, boolean includePayload) {
+        var query = Wrappers.<AiCodingTaskEventEntity>lambdaQuery()
+                .eq(AiCodingTaskEventEntity::getTaskId, task.getTaskId())
+                .gt(afterEventId != null, AiCodingTaskEventEntity::getId, afterEventId)
+                .orderByAsc(AiCodingTaskEventEntity::getId);
+        if (!includePayload) {
+            // Onboarding polls only show the timeline. An event can contain the entire SDK inventory.
+            query.select(AiCodingTaskEventEntity::getId, AiCodingTaskEventEntity::getClientEventId,
+                    AiCodingTaskEventEntity::getEventType, AiCodingTaskEventEntity::getExecutionStatusAfter,
+                    AiCodingTaskEventEntity::getMessage, AiCodingTaskEventEntity::getActorType,
+                    AiCodingTaskEventEntity::getActorName, AiCodingTaskEventEntity::getCreatedAt);
+        }
+        return eventMapper.selectList(query)
                 .stream()
-                .map(this::toEventView)
+                .map(event -> toEventView(event, includePayload))
                 .toList();
     }
 
@@ -342,10 +346,6 @@ class AiCodingTaskQueryService {
         return toTaskView(stateChanges.requireTask(taskId));
     }
 
-    public TaskDescriptor descriptor(String taskId) {
-        return readModels.descriptor(stateChanges.requireTask(taskId));
-    }
-
     TaskView toTaskView(AiCodingTaskEntity task) {
         return toTaskView(
                 task,
@@ -367,9 +367,7 @@ class AiCodingTaskQueryService {
                 task.getTaskKind(),
                 task.getProtocolVersion(),
                 task.getExecutorProvider(),
-                task.getExecutionMode() == null
-                        ? ExecutionMode.EXTERNAL_CLIENT.name()
-                        : task.getExecutionMode(),
+                task.getExecutionMode(),
                 task.getManagedExecutionId(),
                 task.getSandboxProfile(),
                 task.getManagedExecutionStatus(),
@@ -411,14 +409,14 @@ class AiCodingTaskQueryService {
         return externalConnection;
     }
 
-    private TaskEventView toEventView(AiCodingTaskEventEntity event) {
+    private TaskEventView toEventView(AiCodingTaskEventEntity event, boolean includePayload) {
         return new TaskEventView(
                 event.getId(),
                 event.getClientEventId(),
                 event.getEventType(),
                 event.getExecutionStatusAfter(),
                 event.getMessage(),
-                json.readNode(event.getPayloadJson()),
+                includePayload ? json.readNode(event.getPayloadJson()) : null,
                 event.getActorType(),
                 event.getActorName(),
                 event.getCreatedAt());
@@ -521,12 +519,5 @@ class AiCodingTaskQueryService {
 
     private static String text(JsonNode value) {
         return value == null || value.isNull() ? null : value.asText();
-    }
-
-    private static String trimTrailingSlash(String value) {
-        String normalized = AiCodingTaskValues.requiredText(value, "publicBaseUrl");
-        return normalized.endsWith("/")
-                ? normalized.substring(0, normalized.length() - 1)
-                : normalized;
     }
 }

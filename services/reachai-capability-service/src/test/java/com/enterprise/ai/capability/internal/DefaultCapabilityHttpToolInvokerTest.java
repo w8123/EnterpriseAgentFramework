@@ -51,7 +51,7 @@ class DefaultCapabilityHttpToolInvokerTest {
         server.start();
         try {
             var policy = new CapabilityOutboundTransportPolicy("DEVELOPMENT_PLAINTEXT",
-                    "http://runtime:18604", "http://model:18601", new MockEnvironment());
+                    "http://runtime:18604", new MockEnvironment());
             var invoker = new DefaultCapabilityHttpToolInvoker(new RestTemplateBuilder(), policy, new ObjectMapper());
             var result = invoker.invoke(new CapabilityHttpToolInvocation("GET",
                     "http://127.0.0.1:" + server.getAddress().getPort() + "/sdk", Map.of(), Map.of()));
@@ -113,10 +113,28 @@ class DefaultCapabilityHttpToolInvokerTest {
                 .thenReturn(json("N-A-1024"));
 
         Map<String, Object> result = new DefaultCapabilityHttpToolInvoker(builder, policy, new ObjectMapper()).invoke(
-                new CapabilityHttpToolInvocation("POST", "http://127.0.0.1/sdk", Map.of(), Map.of()));
+                new CapabilityHttpToolInvocation("POST", "http://127.0.0.1/sdk", Map.of(),
+                        Map.of("responseType", "java.lang.String")));
 
         assertEquals("N-A-1024", result.get("body"));
         verify(policy).requireAllowed("http://127.0.0.1/sdk");
+    }
+
+    @Test
+    void rejectsTruncatedOrTrailingJsonAndUndeclaredBareText() {
+        var builder = mock(RestTemplateBuilder.class, RETURNS_SELF);
+        var rest = mock(RestTemplate.class);
+        when(builder.build()).thenReturn(rest);
+        when(rest.exchange(eq(URI.create("http://127.0.0.1/sdk")), eq(HttpMethod.POST),
+                any(HttpEntity.class), eq(byte[].class)))
+                .thenReturn(json("{\"token\":\"private\""), json("[1"), json("true false"), json("N-A-1024"));
+        var invoker = new DefaultCapabilityHttpToolInvoker(builder, mock(CapabilityOutboundTransportPolicy.class), new ObjectMapper());
+        for (String type : java.util.List.of("java.lang.String", "json", "json", "json")) {
+            var error = assertThrows(CapabilityInvocationPolicyException.class, () -> invoker.invoke(
+                    new CapabilityHttpToolInvocation("POST", "http://127.0.0.1/sdk", Map.of(), Map.of("responseType", type))));
+            assertEquals("CAPABILITY_RESPONSE_INVALID", error.code());
+            assertEquals(false, error.getMessage().contains("private"));
+        }
     }
 
     @Test
@@ -173,7 +191,7 @@ class DefaultCapabilityHttpToolInvokerTest {
 
     @Test
     void rejectsAnExpiredDeadlineBeforeNetworkIo() {
-        assertThrows(IllegalStateException.class, () ->
+        assertThrows(CapabilityInvocationPolicyException.class, () ->
                 DefaultCapabilityHttpToolInvoker.remainingMillis(
                         Map.of("deadlineEpochMs", 99L), 100L));
     }

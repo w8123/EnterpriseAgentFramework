@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { git, policy, checkTree, checkHistory } from './check-open-source.mjs'
+import { git, policy, isExcludedPath, isLocalConfig, checkTree, checkHistory } from './check-open-source.mjs'
 
 function parseArgs(args) {
   const options = { apply: false }
@@ -45,10 +45,7 @@ function main() {
   try {
     const env = { ...process.env, GIT_INDEX_FILE: path.join(temporary, 'index') }
     git(target, ['read-tree', sourceRef], { env })
-    const excludedFiles = git(target, ['ls-files', '-z'], { env }).split('\0').filter(name => name && policy.excludedPaths.some(excluded => {
-      const value = name.toLowerCase()
-      return value === excluded.toLowerCase() || value.startsWith(`${excluded.toLowerCase()}/`)
-    }))
+    const excludedFiles = git(target, ['ls-files', '-z'], { env }).split('\0').filter(name => name && (isExcludedPath(name) || isLocalConfig(name)))
     if (excludedFiles.length) {
       git(target, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: `${excludedFiles.join('\0')}\0` })
     }

@@ -65,9 +65,9 @@ final class RuntimeSkillNodeSupport {
 
     String readBundledReferenceFile(Path skillRoot,
                                     Map<String, ManifestFileSpec> manifestFiles,
-                                    Map<String, Object> argsMap) {
+                                    List<String> referenceFiles, Map<String, Object> argsMap) {
         String relPath = WorkflowSandboxNodeContract.normalizeRelativeScriptPath(argsMap.get("path"));
-        if (relPath == null || !manifestFiles.containsKey(relPath)) {
+        if (relPath == null || !manifestFiles.containsKey(relPath) || !referenceFiles.contains(relPath)) {
             return toJsonString(Map.of("ok", false, "errorCode", "SKILL_FILE_NOT_FOUND",
                     "message", "文件未在 Skill 清单中登记"));
         }
@@ -393,8 +393,8 @@ final class RuntimeSkillNodeSupport {
             if (scope != null) {
                 try {
                     String runId = RuntimeInvocationScope.from(context).runId();
-                    List<OfficeWorkspaceStore.Artifact> stored = officeWorkspaceStore.publish(
-                            scope, outputs, snapshot.identity(), runId, List.of());
+                    List<OfficeWorkspaceStore.Artifact> stored = OfficeReports.publish(
+                            officeWorkspaceStore, identity, outputs, snapshot.identity(), runId);
                     List<Map<String, Object>> views = new ArrayList<>(stored.size());
                     for (OfficeWorkspaceStore.Artifact art : stored) {
                         Map<String, Object> item = new LinkedHashMap<>();
@@ -410,6 +410,7 @@ final class RuntimeSkillNodeSupport {
                     publishedArtifacts = List.copyOf(views);
                     published = !publishedArtifacts.isEmpty();
                 } catch (RuntimeException ignoredStoreDisabled) {
+                    if (identity.source() == WorkflowExecutionIdentity.Source.AUTOMATION_EMPLOYEE) throw ignoredStoreDisabled;
                     // When local/s3 office workspace root is not configured, structured fileViews remain available.
                 }
             }
@@ -488,9 +489,6 @@ final class RuntimeSkillNodeSupport {
             String expectedType = spec.getValue() == null ? "" : spec.getValue().trim().toLowerCase(Locale.ROOT);
             Object val = outputMap.get(field);
             if (val == null) {
-                if ("file".equals(expectedType) && outputMap.get("files") instanceof List<?> list && !list.isEmpty()) {
-                    continue;
-                }
                 return "Skill 脚本输出缺少契约声明的字段：" + field + " (" + expectedType + ")";
             }
             if (!matchesContractType(expectedType, val)) {

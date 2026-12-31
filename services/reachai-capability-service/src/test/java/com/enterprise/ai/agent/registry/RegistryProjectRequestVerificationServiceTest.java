@@ -61,6 +61,9 @@ class RegistryProjectRequestVerificationServiceTest {
         var service = new RegistryProjectRequestVerificationService(mapper, nonces, 300, 600, 1000);
         byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
         java.util.List<String> resourcePaths = java.util.List.of(
+                "/api/project-resources/orders/model/capabilities",
+                "/api/project-resources/orders/model/files",
+                "/api/project-resources/orders/model/media",
                 "/api/project-resources/orders/model/generate",
                 "/api/project-resources/orders/model/chat",
                 "/api/project-resources/orders/model/chat/stream",

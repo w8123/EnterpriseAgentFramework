@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
  *   <li>Enforces the 12 MiB UTF-8 byte ceiling (HTTP 413 on overflow).</li>
  *   <li>Requires non-empty {@code blocks} array where every block has {@code id}, {@code kind}, {@code text}.</li>
  *   <li>Blocks arbitrary raw HTML rendering fields/tags and credential storage while allowing
- *       original DOCX Base64 payloads inside document metadata.</li>
+ *       the original DOCX Base64 payload in content.originalDocx.</li>
  * </ul>
  */
 final class DocumentContentValidator {
@@ -112,6 +112,17 @@ final class DocumentContentValidator {
                 || !content.path("comments").isArray() || !content.path("suggestions").isArray())) {
             throw badRequest("PDF 正文或审阅记录不完整");
         }
+        if (content.has("originalDocx")) {
+            String original = content.get("originalDocx").textValue();
+            if (original == null || original.isEmpty() || original.length() % 4 != 0) {
+                throw badRequest("content.originalDocx 必须为非空 Base64 字符串");
+            }
+            try {
+                java.util.Base64.getDecoder().decode(original);
+            } catch (IllegalArgumentException invalid) {
+                throw badRequest("content.originalDocx 必须为标准 Base64 编码");
+            }
+        }
         validateBlocks(content.get("blocks"));
         validateOptionalArray(content, "comments");
         validateOptionalArray(content, "suggestions");
@@ -135,10 +146,7 @@ final class DocumentContentValidator {
             if (block == null || !block.isObject()) {
                 throw badRequest("content.blocks[" + i + "] 必须为 JSON 对象");
             }
-            String id = requireNonBlankSingleLine(block.get("id"), "content.blocks[" + i + "].id", MAX_BLOCK_ID_LENGTH);
-            if (id.isEmpty()) {
-                throw badRequest("content.blocks[" + i + "].id 不能为空");
-            }
+            requireNonBlankSingleLine(block.get("id"), "content.blocks[" + i + "].id", MAX_BLOCK_ID_LENGTH);
             String kind = requireNonBlankSingleLine(
                     block.get("kind"), "content.blocks[" + i + "].kind", MAX_BLOCK_KIND_LENGTH);
             if (!BLOCK_KIND_PATTERN.matcher(kind).matches()) {

@@ -12,6 +12,15 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 class ReachAiRegistryHeartbeatSchedulerTest {
 
     @Test
+    void onlyStructuredRegistryStatusIdentifiesCredentialFailures() {
+        for (int status : new int[]{401, 403, 500}) {
+            Exception failure = new IllegalStateException(new ReachAiRegistryHttpException(status, null));
+            assertEquals(status != 500, ReachAiRegistryHeartbeatScheduler.isCredentialError(failure));
+        }
+        assertEquals(false, ReachAiRegistryHeartbeatScheduler.isCredentialError(new Exception("status=401")));
+    }
+
+    @Test
     void startSchedulesHeartbeatUsingConfiguredInterval() {
         ReachAiRegistryProperties properties = configuredProperties();
         properties.getRegistry().setHeartbeatIntervalMs(15000L);
@@ -19,7 +28,8 @@ class ReachAiRegistryHeartbeatSchedulerTest {
         RecordingTaskScheduler scheduler = new RecordingTaskScheduler();
 
         ReachAiRegistryHeartbeatScheduler heartbeatScheduler =
-                new ReachAiRegistryHeartbeatScheduler(properties, client, scheduler);
+                new ReachAiRegistryHeartbeatScheduler(properties, client, scheduler,
+                        new ReachAiDefinitionRegistration(properties, new ReachAiAgentGraphClient(properties, new NoopTransport())));
 
         heartbeatScheduler.start();
 
@@ -36,7 +46,8 @@ class ReachAiRegistryHeartbeatSchedulerTest {
         RecordingTaskScheduler scheduler = new RecordingTaskScheduler();
 
         ReachAiRegistryHeartbeatScheduler heartbeatScheduler =
-                new ReachAiRegistryHeartbeatScheduler(properties, client, scheduler);
+                new ReachAiRegistryHeartbeatScheduler(properties, client, scheduler,
+                        new ReachAiDefinitionRegistration(properties, new ReachAiAgentGraphClient(properties, new NoopTransport())));
 
         heartbeatScheduler.start();
 
@@ -57,7 +68,8 @@ class ReachAiRegistryHeartbeatSchedulerTest {
         assertEquals(0, transport.successfulHeartbeats);
 
         ReachAiRegistryHeartbeatScheduler heartbeatScheduler =
-                new ReachAiRegistryHeartbeatScheduler(properties, client, scheduler);
+                new ReachAiRegistryHeartbeatScheduler(properties, client, scheduler,
+                        new ReachAiDefinitionRegistration(properties, new ReachAiAgentGraphClient(properties, new NoopTransport())));
         heartbeatScheduler.start();
         scheduler.lastTask.run();
 
@@ -79,7 +91,8 @@ class ReachAiRegistryHeartbeatSchedulerTest {
         RecordingTaskScheduler scheduler = new RecordingTaskScheduler();
 
         ReachAiRegistryHeartbeatScheduler heartbeatScheduler =
-                new ReachAiRegistryHeartbeatScheduler(properties, client, scheduler);
+                new ReachAiRegistryHeartbeatScheduler(properties, client, scheduler,
+                        new ReachAiDefinitionRegistration(properties, new ReachAiAgentGraphClient(properties, new NoopTransport())));
         heartbeatScheduler.start();
         heartbeatScheduler.destroy();
 

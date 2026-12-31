@@ -94,7 +94,6 @@ export interface ProjectRuleDraft {
 
 export interface ProjectRulePayload extends ProjectRuleDraft {
   id?: number
-  matchedIds?: number[]
 }
 
 export type ProjectMemberChangeAction = 'ADD' | 'REMOVE' | 'SUSPEND' | 'RESUME' | 'RULE'
@@ -148,45 +147,6 @@ export interface ProjectMemberViewRow {
   accessState: MemberAccessState
 }
 
-const ACTIVE_PERSON_STATUSES = new Set([
-  'ACTIVE',
-  'ENABLED',
-  'NORMAL',
-  'ON_JOB',
-  '在职',
-  '启用',
-  '正常',
-])
-
-const INACTIVE_PERSON_STATUSES = new Set([
-  'INACTIVE',
-  'DISABLED',
-  'SUSPENDED',
-  'RESIGNED',
-  'LEFT',
-  'OFFBOARDED',
-  'LOCKED',
-  'DELETED',
-  '已停用',
-  '已离职',
-  '停用',
-  '离职',
-])
-
-const PERSON_STATUS_LABELS: Record<string, string> = {
-  ACTIVE: '在职',
-  ENABLED: '在职',
-  NORMAL: '在职',
-  ON_JOB: '在职',
-  INACTIVE: '已停用',
-  DISABLED: '已停用',
-  SUSPENDED: '已暂停',
-  RESIGNED: '已离职',
-  LEFT: '已离职',
-  OFFBOARDED: '已离职',
-  LOCKED: '已锁定',
-}
-
 export function listManagedProjects(config?: AxiosRequestConfig) {
   return controlRequest.get<ProjectMemberProject[]>('/api/platform/project-members', config)
 }
@@ -208,83 +168,32 @@ export function submitProjectMemberChange(
   return controlRequest.post<void>('/api/platform/project-members/change', command, config)
 }
 
+/** Mirrors ProjectAccessService.DELEGABLE. Elevated roles require a direct platform-admin grant. */
+export function canGrantByRule(roleCode: string): boolean {
+  return roleCode === 'PROJECT_VIEWER' || roleCode === 'PROJECT_EDITOR'
+}
+
 export function canGrantProjectRole(roleCode: string, platformAdmin: boolean): boolean {
-  if (!roleCode) return false
-  if (roleCode === PROJECT_ADMIN_ROLE_CODE) return Boolean(platformAdmin)
-  return true
-}
-
-export function filterGrantableRoles(
-  roles: ProjectGrantableRole[],
-  platformAdmin: boolean,
-): ProjectGrantableRole[] {
-  return roles.filter((role) => canGrantProjectRole(role.code, platformAdmin))
-}
-
-function pad2(value: number): string {
-  return String(value).padStart(2, '0')
-}
-
-export function formatDateToLocalIso(date: Date): string {
-  return (
-    `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
-    + `T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
-  )
-}
-
-/**
- * 统一将时间输入规范化为本地 yyyy-MM-ddTHH:mm:ss（无时区后缀、无毫秒）。
- */
-export function normalizeLocalDateTime(
-  value: string | Date | null | undefined,
-): string | null {
-  if (value == null) return null
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : formatDateToLocalIso(value)
-  }
-  const raw = value.trim()
-  if (!raw) return null
-
-  const dateOnly = /^(\d{4}-\d{2}-\d{2})$/.exec(raw)
-  if (dateOnly) {
-    return `${dateOnly[1]}T23:59:59`
-  }
-
-  const localMinute = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})$/.exec(raw)
-  if (localMinute) {
-    return `${localMinute[1]}T${localMinute[2]}:00`
-  }
-
-  const localSecond = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?$/.exec(raw)
-  if (localSecond) {
-    return `${localSecond[1]}T${localSecond[2]}`
-  }
-
-  const parsed = new Date(raw)
-  if (!Number.isNaN(parsed.getTime())) {
-    return formatDateToLocalIso(parsed)
-  }
-  return raw
+  return canGrantByRule(roleCode)
+    || (platformAdmin && [PROJECT_ADMIN_ROLE_CODE, 'DEVELOPER', 'MANAGER'].includes(roleCode))
 }
 
 export function parseLocalDateTime(value: string | null | undefined): Date | null {
-  const normalized = normalizeLocalDateTime(value)
-  if (!normalized) return null
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/.exec(normalized)
-  if (match) {
-    const [, y, m, d, hh, mm, ss] = match
-    const date = new Date(
-      Number(y),
-      Number(m) - 1,
-      Number(d),
-      Number(hh),
-      Number(mm),
-      Number(ss),
-    )
-    return Number.isNaN(date.getTime()) ? null : date
-  }
-  const fallback = new Date(normalized)
-  return Number.isNaN(fallback.getTime()) ? null : fallback
+  if (typeof value !== 'string') return null
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?$/.exec(value)
+  if (!match) return null
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number)
+  const ms = Number((match[7] ?? '').padEnd(3, '0').slice(0, 3))
+  const date = new Date(year, month - 1, day, hour, minute, second, ms)
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day
+      || date.getHours() !== hour || date.getMinutes() !== minute || date.getSeconds() !== second) return null
+  return date
+}
+
+export function normalizeLocalDateTime(value: string | null | undefined): string | null {
+  if (value == null || value === '') return null
+  if (!parseLocalDateTime(value)) throw new Error('授权期限无效，请重新选择日期和时间')
+  return value
 }
 
 export function isDateTimeExpired(
@@ -293,7 +202,7 @@ export function isDateTimeExpired(
 ): boolean {
   if (!expiresAt) return false
   const parsed = parseLocalDateTime(expiresAt)
-  if (!parsed) return false
+  if (!parsed) return true
   return parsed.getTime() <= now.getTime()
 }
 
@@ -301,26 +210,19 @@ export function formatDisplayDateTime(
   value: string | null | undefined,
   fallback = '长期有效',
 ): string {
-  const normalized = normalizeLocalDateTime(value)
-  if (!normalized) return fallback
-  return normalized.replace('T', ' ').slice(0, 19)
+  if (!value) return fallback
+  if (!parseLocalDateTime(value)) return '授权期限无效'
+  return value.replace('T', ' ').slice(0, 19)
 }
 
 export function isPersonActive(person: ProjectDirectoryPerson | null | undefined): boolean {
-  if (!person) return false
-  const raw = (person.status ?? '').trim()
-  if (!raw) return true
-  const upper = raw.toUpperCase()
-  if (ACTIVE_PERSON_STATUSES.has(raw) || ACTIVE_PERSON_STATUSES.has(upper)) return true
-  if (INACTIVE_PERSON_STATUSES.has(raw) || INACTIVE_PERSON_STATUSES.has(upper)) return false
-  return false
+  return person?.status === 'ACTIVE'
 }
 
 export function formatPersonStatusLabel(status: string | null | undefined): string {
-  const raw = (status ?? '').trim()
-  if (!raw) return '在职'
-  const upper = raw.toUpperCase()
-  return PERSON_STATUS_LABELS[upper] ?? raw
+  if (status === 'ACTIVE') return '在职'
+  if (status === 'INACTIVE') return '已停用'
+  return '状态待核实'
 }
 
 export function buildUnitMap(
@@ -464,15 +366,11 @@ export function computeRuleMatchedPeople(
 export function resolveRuleMatchedPeople(
   rule: ProjectAutoGrantRule,
   people: ProjectDirectoryPerson[],
-  units: ProjectDirectoryUnit[],
 ): ProjectDirectoryPerson[] {
-  if (Array.isArray(rule.matchedIds)) {
-    const peopleMap = new Map(people.map((person) => [person.id, person]))
-    return rule.matchedIds
-      .map((id) => peopleMap.get(id))
-      .filter((person): person is ProjectDirectoryPerson => Boolean(person))
-  }
-  return computeRuleMatchedPeople(people, units, rule)
+  const peopleMap = new Map(people.map((person) => [person.id, person]))
+  return rule.matchedIds
+    .map((id) => peopleMap.get(id))
+    .filter((person): person is ProjectDirectoryPerson => Boolean(person))
 }
 
 export function formatRuleCondition(
@@ -537,7 +435,8 @@ export function formatPersonTeams(
 }
 
 export function formatGrantSourceLabel(source: string): string {
-  if (!source || source === DIRECT_GRANT_SOURCE) return '直接授权'
+  if (!source?.trim()) return '来源未知'
+  if (source === DIRECT_GRANT_SOURCE) return '直接授权'
   return `规则：${source}`
 }
 
@@ -558,10 +457,10 @@ export function resolveMemberAccessState(
   person: ProjectDirectoryPerson | undefined,
   now: Date = new Date(),
 ): MemberAccessState {
-  if (person && !isPersonActive(person)) {
+  if (!isPersonActive(person)) {
     return {
       code: 'INACTIVE',
-      label: formatPersonStatusLabel(person.status),
+      label: formatPersonStatusLabel(person?.status),
       tagType: 'danger',
     }
   }
@@ -601,7 +500,7 @@ export function buildMemberViewRows(
       person,
       displayName: person?.name || `用户 #${member.userId}`,
       username: person?.username || String(member.userId),
-      personActive: person ? isPersonActive(person) : true,
+      personActive: isPersonActive(person),
       personStatusLabel: person ? formatPersonStatusLabel(person.status) : '未知状态',
       appointmentsText: formatPersonAppointments(person, unitMap),
       teamsText: formatPersonTeams(person, unitMap),

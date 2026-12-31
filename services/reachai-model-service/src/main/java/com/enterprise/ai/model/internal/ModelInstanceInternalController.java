@@ -49,14 +49,17 @@ public class ModelInstanceInternalController {
     private Map<String, Object> toCatalogItem(ModelInstanceResponse item) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", item.getId());
-        body.put("keySlug", item.getId());
-        body.put("displayName", item.getName());
         body.put("name", item.getName());
         body.put("provider", item.getProvider());
         body.put("modelName", item.getModelName());
         body.put("modelType", item.getModelType());
         body.put("projectCode", item.getProjectCode());
         body.put("capabilities", item.getCapabilities());
+        body.put("capabilitySources", item.getCapabilitySources());
+        body.put("capabilityLimits", item.getCapabilityLimits());
+        body.put("capabilityMode", item.getCapabilityMode());
+        body.put("capabilityTests", item.getCapabilityTests());
+        body.put("capabilityTestTimes", item.getCapabilityTestTimes());
         body.put("status", item.getStatus());
         body.put("lastTestStatus", item.getLastTestStatus());
         body.put("lastTestAt", item.getLastTestAt());

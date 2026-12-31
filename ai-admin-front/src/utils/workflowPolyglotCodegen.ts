@@ -1,3 +1,8 @@
+import { actionInputs } from './studio/values'
+import { variableAssignmentFields } from './studio/fromGraphNode'
+import { graphLoopConfig, graphParallelConfig } from './studio/defaults'
+import { workflowInputSchema, workflowMediaOptions, workflowSdkExport } from './workflowSdkExport'
+
 export interface PolyglotCodegenOptions {
   code?: string | null
   name?: string | null
@@ -22,13 +27,6 @@ interface RawGraphSpec {
   conversationVariables?: Array<Record<string, unknown>>
   nodes?: Array<Record<string, unknown>>
   edges?: Array<Record<string, unknown>>
-}
-
-interface NormalizedInputField {
-  name: string
-  type: string
-  required: boolean
-  description?: string
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -60,17 +58,6 @@ function num(value: unknown): number | undefined {
   return undefined
 }
 
-function mergedNodeConfig(rawConfig: Record<string, unknown>, nestedKey?: string): Record<string, unknown> {
-  if (!nestedKey) return rawConfig
-  const nested = asRecord(rawConfig[nestedKey])
-  if (!Object.keys(nested).length) return rawConfig
-  const merged: Record<string, unknown> = { ...nested }
-  for (const [k, v] of Object.entries(rawConfig)) {
-    if (k !== nestedKey && v !== undefined && v !== null) merged[k] = v
-  }
-  return merged
-}
-
 function parseGraphSpec(input: string | Record<string, unknown>): RawGraphSpec {
   const parsed = typeof input === 'string' ? JSON.parse(input) : input
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -79,59 +66,15 @@ function parseGraphSpec(input: string | Record<string, unknown>): RawGraphSpec {
   return parsed as RawGraphSpec
 }
 
-function extractInputFields(rawSchema: unknown): NormalizedInputField[] {
-  if (!rawSchema) return []
-  if (Array.isArray(rawSchema)) {
-    return rawSchema
-      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
-      .map((item) => {
-        const name = str(item.name || item.key).trim()
-        const desc = str(item.description).trim()
-        return {
-          name,
-          type: str(item.type).trim() || 'string',
-          required: item.required !== false,
-          ...(desc ? { description: desc } : {}),
-        }
-      })
-      .filter((item) => Boolean(item.name))
-  }
-  if (typeof rawSchema === 'object') {
-    const schemaObj = rawSchema as Record<string, unknown>
-    if (Array.isArray(schemaObj.fields)) {
-      return extractInputFields(schemaObj.fields)
-    }
-    const properties = asRecord(schemaObj.properties)
-    if (Object.keys(properties).length) {
-      const hasExplicitRequired = Array.isArray(schemaObj.required)
-      const requiredSet = new Set(asList(schemaObj.required).map((item) => str(item).trim()).filter(Boolean))
-      return Object.entries(properties)
-        .map(([rawKey, rawProp]) => {
-          const name = rawKey.trim()
-          const prop = asRecord(rawProp)
-          const desc = str(prop.description || prop.title).trim()
-          return {
-            name,
-            type: str(prop.type).trim() || 'string',
-            required: hasExplicitRequired ? requiredSet.has(name) : prop.required === true,
-            ...(desc ? { description: desc } : {}),
-          }
-        })
-        .filter((item) => Boolean(item.name))
-    }
-  }
-  return []
-}
-
-function resolveSampleInputs(spec: RawGraphSpec, schemaFields: NormalizedInputField[]): Record<string, unknown> {
+function resolveSampleInputs(spec: RawGraphSpec, schema: Record<string, unknown> | undefined): Record<string, unknown> {
   const sampleInputs: Record<string, unknown> = {}
-  for (const field of schemaFields) {
-    if (field.name) sampleInputs[field.name] = `<${field.name}>`
+  for (const name of Object.keys(asRecord(schema?.properties))) {
+    sampleInputs[name] = `<${name}>`
   }
   if (Object.keys(sampleInputs).length) return sampleInputs
   for (const node of asList(spec.nodes).map(asRecord)) {
     if (str(node.type).trim().toUpperCase() !== 'USER_INPUT') continue
-    const cfg = mergedNodeConfig(asRecord(node.config), 'userInputConfig')
+    const cfg = asRecord(node.config)
     for (const field of asList(cfg.fields).map(asRecord)) {
       const fname = str(field.name).trim()
       if (fname) sampleInputs[fname] = `<${fname}>`
@@ -141,27 +84,7 @@ function resolveSampleInputs(spec: RawGraphSpec, schemaFields: NormalizedInputFi
 }
 
 function resolveKnowledgeBaseCodes(cfg: Record<string, unknown>): string[] {
-  const codes = asList(cfg.knowledgeBaseCodes).map((item) => str(item).trim()).filter(Boolean)
-  if (codes.length) return codes
-  const fallback = str(cfg.knowledgeBaseCode || cfg.knowledgeBaseGroupId || cfg.knowledgeBaseId).trim()
-  return fallback ? [fallback] : []
-}
-
-function resolveToolArguments(cfg: Record<string, unknown>): Record<string, unknown> {
-  if (hasEntries(cfg.inputMapping)) return asRecord(cfg.inputMapping)
-  if (Object.prototype.hasOwnProperty.call(cfg, 'args') && cfg.args && typeof cfg.args === 'object' && !Array.isArray(cfg.args)) {
-    return asRecord(cfg.args)
-  }
-  if (hasEntries(cfg.arguments)) return asRecord(cfg.arguments)
-  return asRecord(cfg.inputMapping)
-}
-
-function resolveConditionGroups(cfg: Record<string, unknown>): unknown[] {
-  if (Array.isArray(cfg.conditionGroups)) return cfg.conditionGroups
-  if (Array.isArray(cfg.groups)) return cfg.groups
-  if (Array.isArray(cfg.cases)) return cfg.cases
-  if (Array.isArray(cfg.conditions)) return cfg.conditions
-  return []
+  return asList(cfg.knowledgeBaseCodes).map((item) => str(item).trim()).filter(Boolean)
 }
 
 const INTERNAL_FILE_NODE_KEYS = new Set([
@@ -174,11 +97,7 @@ const INTERNAL_FILE_NODE_KEYS = new Set([
   'description',
   'fileConfig',
   'sourceExpression',
-  'source',
-  'fileRef',
   'fileName',
-  'fileNameExpression',
-  'contentExpression',
 ])
 
 function hasMeaningfulInteractionBinding(raw: unknown): boolean {
@@ -194,18 +113,9 @@ function hasMeaningfulInteractionBinding(raw: unknown): boolean {
 }
 
 function resolveApprovalOptions(cfg: Record<string, unknown>) {
-  const approverUsers = asList(cfg.approverUsers).length
-    ? asList(cfg.approverUsers)
-    : asList(cfg.approverUserIds).length
-      ? asList(cfg.approverUserIds)
-      : asList(cfg.assignees)
-  const approverRoles = asList(cfg.approverRoles).length
-    ? asList(cfg.approverRoles)
-    : asList(cfg.approverRoleCodes)
-  const rawMode = str(cfg.approverMode || cfg.assigneeMode).trim().toUpperCase()
-  const approverMode = rawMode === 'ASSIGNED' || (!rawMode && (approverUsers.length > 0 || approverRoles.length > 0))
-    ? 'ASSIGNED'
-    : 'RUNNER'
+  const approverUsers = asList(cfg.approverUsers)
+  const approverRoles = asList(cfg.approverRoles)
+  const approverMode = str(cfg.approverMode)
   const timeoutSeconds = num(cfg.timeoutSeconds)
   const onTimeout = str(cfg.onTimeout).trim()
   const defaultRoute = str(cfg.defaultRoute).trim()
@@ -259,11 +169,12 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
   const warnings: string[] = []
   let needsOsImport = false
   const spec = parseGraphSpec(options.graphSpec)
-  const slug = toSlug(options.code)
+  const workflowCode = options.code?.trim() || 'custom-workflow'
+  const slug = toSlug(workflowCode)
   const fnName = `build_${slug.replace(/-/g, '_')}`
-  const name = options.name?.trim() || slug
+  const name = options.name?.trim() || workflowCode
   const desc = options.description?.trim() || ''
-  const schemaFields = extractInputFields(spec.inputSchema)
+  const inputSchema = workflowInputSchema(spec.inputSchema)
 
   const lines: string[] = [
     'from reachai_fastapi import ReachGraph',
@@ -271,18 +182,11 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
     '',
     `def ${fnName}() -> ReachGraph:`,
     `    graph = (`,
-    `        ReachGraph.workflow(${pyLit(slug)}, name=${pyLit(name)}${desc ? `, description=${pyLit(desc)}` : ''})`,
+    `        ReachGraph.workflow(${pyLit(workflowCode)}, name=${pyLit(name)}${desc ? `, description=${pyLit(desc)}` : ''})`,
+    '        .revision(1)  # 修改声明后请递增修订号',
   ]
 
-  for (const field of schemaFields) {
-    const args = [
-      pyLit(field.name),
-      pyLit(field.type),
-      `required=${field.required ? 'True' : 'False'}`,
-    ]
-    if (field.description) args.push(`description=${pyLit(field.description)}`)
-    lines.push(`        .input_field(${args.join(', ')})`)
-  }
+  if (inputSchema) lines.push(`        .input_schema(${pyLit(inputSchema)})`)
 
   for (const [k, v] of Object.entries(asRecord(spec.env))) {
     lines.push(`        .env(${pyLit(k)}, ${pyLit(v)})`)
@@ -305,7 +209,8 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
     lines.push(`        .state_reducer(${pyLit(cleanField)}, ${pyLit(cleanStrategy)})`)
   }
 
-  for (const rawNode of asList(spec.nodes).map(asRecord)) {
+  const resources = workflowSdkExport(asList(spec.nodes).map(asRecord), str(options.defaultModelInstanceId).trim(), warnings)
+  for (const rawNode of resources.nodes) {
     const id = str(rawNode.id).trim()
     if (!id) continue
     const type = str(rawNode.type).trim().toUpperCase()
@@ -314,7 +219,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
 
     switch (type) {
       case 'USER_INPUT': {
-        const cfg = mergedNodeConfig(rawCfg, 'userInputConfig')
+        const cfg = rawCfg
         const fields = asList(cfg.fields)
         const alias = str(cfg.outputAlias).trim() || 'params'
         const args = [pyLit(id), `fields=${pyLit(fields)}`]
@@ -323,10 +228,9 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'LLM': {
-        const cfg = mergedNodeConfig(rawCfg, 'llmConfig')
-        const args = [pyLit(id), pyLit(str(cfg.userPrompt) || '{{ input }}')]
-        if (str(cfg.systemPrompt).trim()) args.push(`system_prompt=${pyLit(cfg.systemPrompt)}`)
-        const model = str(cfg.modelInstanceId).trim() || str(options.defaultModelInstanceId).trim()
+        const cfg = rawCfg
+        const args = [pyLit(id), pyLit('{{ input }}')]
+        const model = str(cfg.modelInstanceId).trim()
         if (model) args.push(`model_instance_id=${pyLit(model)}`)
         if (cfg.visionEnabled && Array.isArray(cfg.visionInputs) && cfg.visionInputs.length) {
           args.push(`vision_inputs=${pyLit(cfg.visionInputs)}`)
@@ -372,10 +276,13 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
           args.push(`model_params=${pyLit(cfg.modelParams)}`)
         }
         lines.push(`        .llm(${args.join(', ')})`)
+        for (const key of workflowMediaOptions(cfg)) {
+          lines.push(`        .config(${pyLit(key)}, ${pyLit(cfg[key])})`)
+        }
         break
       }
       case 'KNOWLEDGE_RETRIEVAL': {
-        const cfg = mergedNodeConfig(rawCfg, 'knowledgeConfig')
+        const cfg = rawCfg
         const codes = resolveKnowledgeBaseCodes(cfg)
         const args = [
           pyLit(id),
@@ -388,7 +295,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         if (threshold !== undefined) args.push(`similarity_threshold=${threshold}`)
         if (str(cfg.searchMode).trim()) args.push(`search_mode=${pyLit(str(cfg.searchMode).trim())}`)
         if (typeof cfg.rerankEnabled === 'boolean') args.push(`rerank_enabled=${pyLit(cfg.rerankEnabled)}`)
-        args.push(`evidence_policy=${pyLit(str(cfg.evidencePolicy).trim() || 'OPTIONAL')}`)
+        args.push(`evidence_policy=${pyLit(str(cfg.evidencePolicy).trim() || 'REQUIRED')}`)
         if (Array.isArray(cfg.metadataFilters) && cfg.metadataFilters.length) {
           args.push(`metadata_filters=${pyLit(cfg.metadataFilters)}`)
           if (str(cfg.metadataFilterLogic).trim()) {
@@ -414,27 +321,24 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'KNOWLEDGE_WRITE': {
-        const cfg = mergedNodeConfig(rawCfg, 'knowledgeWriteConfig')
-        const kbCode = str(cfg.knowledgeBaseCode || cfg.knowledgeBaseGroupId).trim()
-        const titleExpr = str(cfg.titleExpression || cfg.title) || '工作流写入'
-        const contentExpr = str(cfg.contentExpression || cfg.content) || 'lastOutput'
-        const mode = str(cfg.writeMode || cfg.mode).trim() || 'draft'
+        const cfg = rawCfg
+        const kbCode = str(cfg.knowledgeBaseCode).trim()
+        const titleExpr = str(cfg.titleExpression) || '工作流写入'
+        const contentExpr = str(cfg.contentExpression) || 'lastOutput'
         const args = [
           pyLit(id),
           pyLit(kbCode),
           `title=${pyLit(titleExpr)}`,
           `content=${pyLit(contentExpr)}`,
-          `mode=${pyLit(mode)}`,
         ]
-        if (Array.isArray(cfg.tags) && cfg.tags.length) args.push(`tags=${pyLit(cfg.tags)}`)
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
         lines.push(`        .knowledge_write(${args.join(', ')})`)
         break
       }
       case 'TOOL': {
-        const cfg = mergedNodeConfig(rawCfg, 'toolConfig')
-        const cap = str(ref.qualifiedName || ref.name || cfg.qualifiedName || cfg.ref || cfg.toolName).trim() || 'capability'
-        const inputMap = resolveToolArguments(cfg)
+        const cfg = rawCfg
+        const cap = str(ref.qualifiedName || ref.name).trim() || 'capability'
+        const inputMap = actionInputs(cfg)
         const args = [pyLit(id), pyLit(cap), `input_mapping=${pyLit(inputMap)}`]
         if (str(cfg.credentialRef).trim()) args.push(`credential_ref=${pyLit(str(cfg.credentialRef).trim())}`)
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
@@ -442,7 +346,11 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'HTTP_REQUEST': {
-        const cfg = mergedNodeConfig(rawCfg, 'httpConfig')
+        const cfg = rawCfg
+        if (cfg.httpConfig) {
+          lines.push(`        .node(${pyLit(id)}, ${pyLit(type)}, ${pyLit(cfg)})`)
+          break
+        }
         const args = [pyLit(id), pyLit(str(cfg.method).trim().toUpperCase() || 'GET'), pyLit(str(cfg.url))]
         if (hasEntries(cfg.queryParams)) args.push(`query_params=${pyLit(cfg.queryParams)}`)
         if (hasEntries(cfg.headers)) args.push(`headers=${pyLit(cfg.headers)}`)
@@ -458,11 +366,11 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'MCP_CALL': {
-        const cfg = mergedNodeConfig(rawCfg, 'mcpConfig')
+        const cfg = rawCfg
         const serverUrl = str(cfg.serverUrl || cfg.serverRef).trim()
         const serverRef = str(cfg.serverRef).trim()
         const toolName = str(cfg.toolName).trim()
-        const inputMap = hasEntries(cfg.inputMapping) ? asRecord(cfg.inputMapping) : asRecord(cfg.arguments)
+        const inputMap = asRecord(cfg.inputMapping)
         const args = [pyLit(id), pyLit(serverUrl), pyLit(toolName), `input_mapping=${pyLit(inputMap)}`]
         if (serverRef) args.push(`server_ref=${pyLit(serverRef)}`)
         if (hasEntries(cfg.headers)) args.push(`headers=${pyLit(cfg.headers)}`)
@@ -475,10 +383,10 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'DOCUMENT_EXTRACT': {
-        const cfg = mergedNodeConfig(rawCfg, 'documentExtractConfig')
+        const cfg = rawCfg
         const args = [
           pyLit(id),
-          pyLit(str(cfg.sourceExpression || cfg.source) || 'params.file'),
+          pyLit(str(cfg.sourceExpression) || 'lastOutput'),
           `format=${pyLit(str(cfg.format) || 'text')}`,
         ]
         if (Array.isArray(cfg.fields) && cfg.fields.length) args.push(`fields=${pyLit(cfg.fields)}`)
@@ -489,10 +397,10 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'PARAMETER_EXTRACT': {
-        const cfg = mergedNodeConfig(rawCfg, 'parameterConfig')
-        const fields = Array.isArray(cfg.fields) ? cfg.fields : asList(cfg.parameters)
-        const mode = str(cfg.extractMode || cfg.mode).trim() || 'expression'
-        const inputExpr = str(cfg.inputExpression || cfg.input).trim() || 'input'
+        const cfg = rawCfg
+        const fields = asList(cfg.fields)
+        const mode = str(cfg.extractMode)
+        const inputExpr = str(cfg.inputExpression).trim() || 'input'
         const args = [
           pyLit(id),
           `fields=${pyLit(fields)}`,
@@ -509,10 +417,10 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'INTENT_CLASSIFIER': {
-        const cfg = mergedNodeConfig(rawCfg, 'classifierConfig')
-        const classes = Array.isArray(cfg.classes) ? cfg.classes : asList(cfg.categories)
+        const cfg = rawCfg
+        const classes = asList(cfg.classes)
         const strategy = str(cfg.strategy).trim() || 'KEYWORD'
-        const inputExpr = str(cfg.inputExpression || cfg.input).trim() || 'input'
+        const inputExpr = str(cfg.inputExpression).trim() || 'input'
         const defaultRoute = str(cfg.defaultRoute).trim() || 'else'
         const args = [
           pyLit(id),
@@ -530,8 +438,8 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'IF_ELSE': {
-        const cfg = mergedNodeConfig(rawCfg, 'conditionConfig')
-        const groups = resolveConditionGroups(cfg)
+        const cfg = rawCfg
+        const groups = asList(cfg.conditionGroups)
         const defaultRoute = str(cfg.defaultRoute).trim() || 'else'
         lines.push(
           `        .if_else(${pyLit(id)}, condition_groups=${pyLit(groups)}, default_route=${pyLit(defaultRoute)})`,
@@ -539,14 +447,17 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'VARIABLE_ASSIGN': {
-        lines.push(
-          `        .variable_assign(${pyLit(id)}, assignments=${pyLit(asRecord(rawCfg.assignments))}${Array.isArray(rawCfg.operations) && rawCfg.operations.length ? `, operations=${pyLit(rawCfg.operations)}` : ''})`,
-        )
+        const fields = variableAssignmentFields(rawCfg)
+        const args = [pyLit(id), fields.operations
+          ? `operations=${pyLit(fields.operations)}`
+          : `assignments=${pyLit(fields.assignments)}`]
+        if (str(rawCfg.outputAlias).trim()) args.push(`output_alias=${pyLit(rawCfg.outputAlias)}`)
+        lines.push(`        .variable_assign(${args.join(', ')})`)
         break
       }
       case 'VARIABLE_AGGREGATOR': {
-        const cfg = mergedNodeConfig(rawCfg, 'aggregateConfig')
-        const mode = str(cfg.aggregateMode || cfg.mode).trim() || 'object'
+        const cfg = rawCfg
+        const mode = str(cfg.aggregateMode).trim() || 'object'
         const items = asList(cfg.items)
         const args = [pyLit(id), `items=${pyLit(items)}`, `aggregate_mode=${pyLit(mode)}`]
         if (str(cfg.template).trim()) args.push(`template=${pyLit(cfg.template)}`)
@@ -555,13 +466,18 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'TEMPLATE': {
-        const args = [pyLit(id), pyLit(str(rawCfg.template || rawCfg.content))]
+        const args = [pyLit(id), pyLit(str(rawCfg.template))]
         if (str(rawCfg.outputAlias).trim()) args.push(`output_alias=${pyLit(rawCfg.outputAlias)}`)
         lines.push(`        .template(${args.join(', ')})`)
         break
       }
+      case 'SKILL':
       case 'CODE': {
-        const cfg = mergedNodeConfig(rawCfg, 'codeConfig')
+        const cfg = rawCfg
+        if (type === 'SKILL' || cfg.executionMode === 'MANAGED' || cfg.executionMode === 'SANDBOX') {
+          lines.push('        .node(' + pyLit(id) + ', ' + pyLit(type) + ', ' + pyLit(cfg) + ')')
+          break
+        }
         const args = [
           pyLit(id),
           pyLit(str(cfg.code)),
@@ -573,13 +489,15 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         if (timeoutMs !== undefined && timeoutMs > 0) args.push(`timeout_ms=${Math.round(timeoutMs)}`)
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
         lines.push(`        .code(${args.join(', ')})`)
+        if (cfg.executionMode === 'LIGHT') lines.push('        .config("executionMode", "LIGHT")')
+        if (cfg.pluginProcess === true) lines.push('        .config("pluginProcess", True)')
         break
       }
       case 'LIST_OPERATOR': {
-        const cfg = mergedNodeConfig(rawCfg, 'listConfig')
+        const cfg = rawCfg
         const args = [
           pyLit(id),
-          pyLit(str(cfg.source || cfg.input) || 'lastOutput'),
+          pyLit(str(cfg.source) || 'lastOutput'),
           `operations=${pyLit(asList(cfg.operations))}`,
         ]
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
@@ -587,7 +505,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'LOOP': {
-        const cfg = mergedNodeConfig(rawCfg, 'loopConfig')
+        const cfg = graphLoopConfig(rawCfg)
         const mode = str(cfg.mode).trim().toUpperCase() === 'WHILE' ? 'WHILE' : 'FOREACH'
         const bodyEntry = str(cfg.bodyEntry).trim()
         const bodyExit = str(cfg.bodyExit).trim() || bodyEntry
@@ -598,9 +516,12 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
           `body_entry=${pyLit(bodyEntry)}`,
           `body_exit=${pyLit(bodyExit)}`,
           `body_node_ids=${pyLit(bodyNodeIds)}`,
+          `item_alias=${pyLit(cfg.itemAlias)}`,
+          `index_alias=${pyLit(cfg.indexAlias)}`,
+          `body_output=${pyLit(cfg.bodyOutput)}`,
         ]
         if (mode === 'FOREACH') {
-          args.push(`collection=${pyLit(str(cfg.collection || cfg.itemExpression))}`)
+          args.push(`collection=${pyLit(cfg.collection)}`)
           const parallelism = num(cfg.parallelism)
           if (parallelism !== undefined && parallelism > 1) args.push(`parallelism=${Math.round(parallelism)}`)
           if (str(cfg.errorMode).trim()) args.push(`error_mode=${pyLit(str(cfg.errorMode).trim())}`)
@@ -618,7 +539,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'PARALLEL': {
-        const cfg = mergedNodeConfig(rawCfg, 'parallelConfig')
+        const cfg = graphParallelConfig(rawCfg)
         const maxConcurrency = Math.round(num(cfg.maxConcurrency) ?? 4)
         const failureMode = str(cfg.failureMode).trim() || 'FAIL_FAST'
         if (str(cfg.mode).trim().toUpperCase() === 'DYNAMIC_MAP') {
@@ -633,20 +554,19 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
             `failure_mode=${pyLit(failureMode)}`,
           ]
           if (str(cfg.joinNodeId).trim()) args.push(`join_node_id=${pyLit(str(cfg.joinNodeId).trim())}`)
-          if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
+          if (str(rawCfg.outputAlias).trim()) args.push(`output_alias=${pyLit(rawCfg.outputAlias)}`)
           lines.push(`        .dynamic_parallel(${args.join(', ')})`)
         } else {
           const args = [pyLit(id), `max_concurrency=${maxConcurrency}`, `failure_mode=${pyLit(failureMode)}`]
-          if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
+          if (str(rawCfg.outputAlias).trim()) args.push(`output_alias=${pyLit(rawCfg.outputAlias)}`)
           lines.push(`        .parallel(${args.join(', ')})`)
         }
         break
       }
       case 'SUB_WORKFLOW': {
-        const cfg = mergedNodeConfig(rawCfg, 'subWorkflowConfig')
-        const versionId = num(cfg.versionId)
+        const cfg = rawCfg
         const args = [pyLit(id), pyLit(str(cfg.workflowId))]
-        if (versionId !== undefined && versionId > 0) args.push(`version_id=${Math.round(versionId)}`)
+        args.push('version_id=' + pyLit(cfg.versionId))
         args.push(`inputs=${pyLit(asRecord(cfg.inputs))}`)
         if (cfg.allowPause === true) args.push('allow_pause=True')
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
@@ -654,7 +574,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'HUMAN_APPROVAL': {
-        const cfg = mergedNodeConfig(rawCfg, 'approvalConfig')
+        const cfg = rawCfg
         const approval = resolveApprovalOptions(cfg)
         const args = [
           pyLit(id),
@@ -680,10 +600,10 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'INTERACTION': {
-        const cfg = mergedNodeConfig(rawCfg, 'interactionConfig')
+        const cfg = rawCfg
         const args = [
           pyLit(id),
-          pyLit(str(cfg.interactionType).trim() || 'PRESENT_OUTPUT'),
+          pyLit(str(cfg.interactionType).trim() || 'COLLECT_INPUT'),
           `title=${pyLit(str(cfg.title) || str(rawNode.name) || id)}`,
         ]
         if (str(cfg.message).trim()) args.push(`message=${pyLit(cfg.message)}`)
@@ -710,25 +630,24 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'PAGE_ACTION': {
-        const cfg = mergedNodeConfig(rawCfg, 'pageActionConfig')
+        const cfg = rawCfg
         const args = [
           pyLit(id),
           pyLit(str(cfg.actionKey).trim()),
         ]
         if (str(cfg.pageKey).trim()) args.push(`page_key=${pyLit(str(cfg.pageKey).trim())}`)
         if (str(cfg.projectCode).trim()) args.push(`project_code=${pyLit(str(cfg.projectCode).trim())}`)
-        if (str(cfg.routePattern || cfg.route).trim()) args.push(`route_pattern=${pyLit(str(cfg.routePattern || cfg.route).trim())}`)
+        if (str(cfg.routePattern).trim()) args.push(`route_pattern=${pyLit(str(cfg.routePattern).trim())}`)
         if (str(cfg.title).trim()) args.push(`title=${pyLit(str(cfg.title).trim())}`)
         if (cfg.confirm !== undefined) args.push(`confirm=${pyLit(cfg.confirm === true)}`)
-        const actionArgs = hasEntries(cfg.args) ? asRecord(cfg.args) : asRecord(cfg.inputMapping)
-        if (Object.keys(actionArgs).length) args.push(`args=${pyLit(actionArgs)}`)
+        args.push(`input_mapping=${pyLit(actionInputs(cfg))}`)
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
         lines.push(`        .page_action(${args.join(', ')})`)
         break
       }
       case 'FILE_INPUT': {
-        const cfg = mergedNodeConfig(rawCfg, 'fileConfig')
-        const sourceExpr = str(cfg.sourceExpression || cfg.source || cfg.fileRef).trim() || 'params.file'
+        const cfg = rawCfg
+        const sourceExpr = str(cfg.sourceExpression).trim() || 'params.file'
         const args = [pyLit(id), pyLit(sourceExpr)]
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(str(cfg.outputAlias).trim())}`)
         for (const [ek, ev] of Object.entries(cfg)) {
@@ -741,9 +660,9 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'FILE_OUTPUT': {
-        const cfg = mergedNodeConfig(rawCfg, 'fileConfig')
-        const fileName = str(cfg.fileName || cfg.fileNameExpression).trim() || 'report.txt'
-        const sourceExpr = str(cfg.sourceExpression || cfg.contentExpression || cfg.source).trim() || 'lastOutput'
+        const cfg = rawCfg
+        const fileName = str(cfg.fileName).trim() || 'report.txt'
+        const sourceExpr = str(cfg.sourceExpression).trim() || 'lastOutput'
         const args = [pyLit(id), pyLit(fileName), pyLit(sourceExpr)]
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(str(cfg.outputAlias).trim())}`)
         for (const [ek, ev] of Object.entries(cfg)) {
@@ -756,8 +675,8 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         break
       }
       case 'ANSWER': {
-        const cfg = mergedNodeConfig(rawCfg, 'answerConfig')
-        const tpl = str(cfg.template || cfg.answer || cfg.content) || '{{ lastOutput }}'
+        const cfg = rawCfg
+        const tpl = str(cfg.template)
         const args = [pyLit(id), pyLit(tpl)]
         if (cfg.continueAfterAnswer) args.push('continue_after_answer=True')
         if (cfg.directAnswer) args.push('direct_answer=True')
@@ -827,7 +746,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
   }
   lines.push('    )', '    return graph')
 
-  const sampleInputs = resolveSampleInputs(spec, schemaFields)
+  const sampleInputs = resolveSampleInputs(spec, inputSchema)
 
   const clientSnippet = [
     'import asyncio',
@@ -841,7 +760,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
     '        app_secret="your-app-secret",',
     '    ) as client:',
     `        result = await client.run(`,
-    `            ${pyLit(slug)},`,
+    `            ${pyLit(workflowCode)},`,
     `            inputs=${pyLit(sampleInputs)},`,
     '            options=WorkflowRunOptions(',
     '                idempotency_key="req-001",',
@@ -875,25 +794,23 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
 export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions): PolyglotCodegenResult {
   const warnings: string[] = []
   const spec = parseGraphSpec(options.graphSpec)
-  const slug = toSlug(options.code)
+  const workflowCode = options.code?.trim() || 'custom-workflow'
+  const slug = toSlug(workflowCode)
   const camel = slug.replace(/[-_]+([a-z0-9])/g, (_, ch: string) => ch.toUpperCase())
   const fnName = `build${camel.charAt(0).toUpperCase()}${camel.slice(1)}Workflow`
-  const name = options.name?.trim() || slug
+  const name = options.name?.trim() || workflowCode
   const desc = options.description?.trim() || ''
-  const schemaFields = extractInputFields(spec.inputSchema)
+  const inputSchema = workflowInputSchema(spec.inputSchema)
 
   const lines: string[] = [
     "import { ReachGraph } from '@reachai/node-sdk';",
     '',
     `export function ${fnName}(): ReachGraph {`,
-    `  return ReachGraph.workflow(${tsLit(slug)}, ${tsLit(name)}${desc ? `, ${tsLit(desc)}` : ''})`,
+    `  return ReachGraph.workflow(${tsLit(workflowCode)}, ${tsLit(name)}${desc ? `, ${tsLit(desc)}` : ''})`,
+    '    .revision(1) // 修改声明后请递增修订号',
   ]
 
-  for (const field of schemaFields) {
-    lines.push(
-      `    .inputField(${tsLit(field.name)}, ${tsLit(field.type)}, ${field.required}${field.description ? `, ${tsLit(field.description)}` : ''})`,
-    )
-  }
+  if (inputSchema) lines.push(`    .setInputSchema(${tsLit(inputSchema)})`)
 
   for (const [k, v] of Object.entries(asRecord(spec.env))) {
     lines.push(`    .env(${tsLit(k)}, ${tsLit(v)})`)
@@ -919,7 +836,8 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
     lines.push(`    .stateReducer(${tsLit(cleanField)}, ${tsLit(cleanStrategy)})`)
   }
 
-  for (const rawNode of asList(spec.nodes).map(asRecord)) {
+  const resources = workflowSdkExport(asList(spec.nodes).map(asRecord), str(options.defaultModelInstanceId).trim(), warnings)
+  for (const rawNode of resources.nodes) {
     const id = str(rawNode.id).trim()
     if (!id) continue
     const type = str(rawNode.type).trim().toUpperCase()
@@ -928,7 +846,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
 
     switch (type) {
       case 'USER_INPUT': {
-        const cfg = mergedNodeConfig(rawCfg, 'userInputConfig')
+        const cfg = rawCfg
         const fields = asList(cfg.fields)
         const alias = str(cfg.outputAlias).trim() || 'params'
         lines.push(
@@ -937,10 +855,9 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'LLM': {
-        const cfg = mergedNodeConfig(rawCfg, 'llmConfig')
+        const cfg = rawCfg
         const opts: Record<string, unknown> = {}
-        if (str(cfg.systemPrompt).trim()) opts.systemPrompt = cfg.systemPrompt
-        const model = str(cfg.modelInstanceId).trim() || str(options.defaultModelInstanceId).trim()
+        const model = str(cfg.modelInstanceId).trim()
         if (model) opts.modelInstanceId = model
         if (cfg.visionEnabled && Array.isArray(cfg.visionInputs) && cfg.visionInputs.length) {
           opts.visionInputs = cfg.visionInputs
@@ -985,16 +902,19 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         if (hasEntries(cfg.modelParams)) {
           opts.modelParams = cfg.modelParams
         }
-        lines.push(`    .llm(${tsLit(id)}, ${tsLit(str(cfg.userPrompt) || '{{ input }}')}, ${tsLit(opts)})`)
+        lines.push(`    .llm(${tsLit(id)}, ${tsLit('{{ input }}')}, ${tsLit(opts)})`)
+        for (const key of workflowMediaOptions(cfg)) {
+          lines.push(`    .config(${tsLit(key)}, ${tsLit(cfg[key])})`)
+        }
         break
       }
       case 'KNOWLEDGE_RETRIEVAL': {
-        const cfg = mergedNodeConfig(rawCfg, 'knowledgeConfig')
+        const cfg = rawCfg
         const codes = resolveKnowledgeBaseCodes(cfg)
         const query = str(cfg.query) || '{{ input }}'
         const opts: Record<string, unknown> = {
           knowledgeBaseCodes: codes,
-          evidencePolicy: str(cfg.evidencePolicy).trim() || 'OPTIONAL',
+          evidencePolicy: str(cfg.evidencePolicy).trim() || 'REQUIRED',
         }
         const topK = num(cfg.topK)
         if (topK !== undefined) opts.topK = Math.round(topK)
@@ -1027,22 +947,19 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'KNOWLEDGE_WRITE': {
-        const cfg = mergedNodeConfig(rawCfg, 'knowledgeWriteConfig')
-        const kbCode = str(cfg.knowledgeBaseCode || cfg.knowledgeBaseGroupId).trim()
-        const titleExpr = str(cfg.titleExpression || cfg.title) || '工作流写入'
-        const contentExpr = str(cfg.contentExpression || cfg.content) || 'lastOutput'
-        const opts: Record<string, unknown> = {
-          mode: str(cfg.writeMode || cfg.mode).trim() || 'draft',
-        }
-        if (Array.isArray(cfg.tags) && cfg.tags.length) opts.tags = cfg.tags
+        const cfg = rawCfg
+        const kbCode = str(cfg.knowledgeBaseCode).trim()
+        const titleExpr = str(cfg.titleExpression) || '工作流写入'
+        const contentExpr = str(cfg.contentExpression) || 'lastOutput'
+        const opts: Record<string, unknown> = {}
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
         lines.push(`    .knowledgeWrite(${tsLit(id)}, ${tsLit(kbCode)}, ${tsLit(titleExpr)}, ${tsLit(contentExpr)}, ${tsLit(opts)})`)
         break
       }
       case 'TOOL': {
-        const cfg = mergedNodeConfig(rawCfg, 'toolConfig')
-        const cap = str(ref.qualifiedName || ref.name || cfg.qualifiedName || cfg.ref || cfg.toolName).trim() || 'capability'
-        const inputMap = resolveToolArguments(cfg)
+        const cfg = rawCfg
+        const cap = str(ref.qualifiedName || ref.name).trim() || 'capability'
+        const inputMap = actionInputs(cfg)
         const opts: Record<string, unknown> = {}
         if (str(cfg.credentialRef).trim()) opts.credentialRef = str(cfg.credentialRef).trim()
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
@@ -1052,7 +969,11 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'HTTP_REQUEST': {
-        const cfg = mergedNodeConfig(rawCfg, 'httpConfig')
+        const cfg = rawCfg
+        if (cfg.httpConfig) {
+          lines.push(`    .node(${tsLit(id)}, ${tsLit(type)}, ${tsLit(cfg)})`)
+          break
+        }
         const opts: Record<string, unknown> = {}
         if (hasEntries(cfg.queryParams)) opts.queryParams = cfg.queryParams
         if (hasEntries(cfg.headers)) opts.headers = cfg.headers
@@ -1070,11 +991,11 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'MCP_CALL': {
-        const cfg = mergedNodeConfig(rawCfg, 'mcpConfig')
+        const cfg = rawCfg
         const serverUrl = str(cfg.serverUrl || cfg.serverRef).trim()
         const serverRef = str(cfg.serverRef).trim()
         const toolName = str(cfg.toolName).trim()
-        const inputMap = hasEntries(cfg.inputMapping) ? asRecord(cfg.inputMapping) : asRecord(cfg.arguments)
+        const inputMap = asRecord(cfg.inputMapping)
         const opts: Record<string, unknown> = {}
         if (serverRef) opts.serverRef = serverRef
         if (hasEntries(cfg.headers)) opts.headers = cfg.headers
@@ -1089,7 +1010,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'DOCUMENT_EXTRACT': {
-        const cfg = mergedNodeConfig(rawCfg, 'documentExtractConfig')
+        const cfg = rawCfg
         const extra: Record<string, unknown> = {}
         const maxChars = num(cfg.maxChars)
         if (maxChars !== undefined && maxChars > 0) extra.maxChars = Math.round(maxChars)
@@ -1098,7 +1019,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         const hasExtra = Object.keys(extra).length > 0
         const args = [
           tsLit(id),
-          tsLit(str(cfg.sourceExpression || cfg.source) || 'params.file'),
+          tsLit(str(cfg.sourceExpression) || 'lastOutput'),
           tsLit(str(cfg.format) || 'text'),
         ]
         if (hasFields || hasExtra) args.push(tsLit(hasFields ? cfg.fields : []))
@@ -1107,11 +1028,11 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'PARAMETER_EXTRACT': {
-        const cfg = mergedNodeConfig(rawCfg, 'parameterConfig')
-        const fields = Array.isArray(cfg.fields) ? cfg.fields : asList(cfg.parameters)
+        const cfg = rawCfg
+        const fields = asList(cfg.fields)
         const opts: Record<string, unknown> = {
-          extractMode: str(cfg.extractMode || cfg.mode).trim() || 'expression',
-          inputExpression: str(cfg.inputExpression || cfg.input).trim() || 'input',
+          extractMode: str(cfg.extractMode),
+          inputExpression: str(cfg.inputExpression).trim() || 'input',
         }
         if (str(cfg.modelInstanceId).trim()) opts.modelInstanceId = str(cfg.modelInstanceId).trim()
         if (str(cfg.systemPrompt).trim()) opts.systemPrompt = cfg.systemPrompt
@@ -1122,11 +1043,11 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'INTENT_CLASSIFIER': {
-        const cfg = mergedNodeConfig(rawCfg, 'classifierConfig')
-        const classes = Array.isArray(cfg.classes) ? cfg.classes : asList(cfg.categories)
+        const cfg = rawCfg
+        const classes = asList(cfg.classes)
         const opts: Record<string, unknown> = {
           strategy: str(cfg.strategy).trim() || 'KEYWORD',
-          inputExpression: str(cfg.inputExpression || cfg.input).trim() || 'input',
+          inputExpression: str(cfg.inputExpression).trim() || 'input',
           defaultRoute: str(cfg.defaultRoute).trim() || 'else',
         }
         if (str(cfg.modelInstanceId).trim()) opts.modelInstanceId = str(cfg.modelInstanceId).trim()
@@ -1138,22 +1059,25 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'IF_ELSE': {
-        const cfg = mergedNodeConfig(rawCfg, 'conditionConfig')
-        const groups = resolveConditionGroups(cfg)
+        const cfg = rawCfg
+        const groups = asList(cfg.conditionGroups)
         const defaultRoute = str(cfg.defaultRoute).trim() || 'else'
         lines.push(`    .ifElse(${tsLit(id)}, ${tsLit(groups)}, ${tsLit(defaultRoute)})`)
         break
       }
       case 'VARIABLE_ASSIGN': {
-        lines.push(
-          `    .variableAssign(${tsLit(id)}, ${tsLit(asRecord(rawCfg.assignments))}${Array.isArray(rawCfg.operations) && rawCfg.operations.length ? `, ${tsLit(rawCfg.operations)}` : ''})`,
-        )
+        const fields = variableAssignmentFields(rawCfg)
+        const alias = str(rawCfg.outputAlias).trim()
+        const args = [tsLit(id), fields.assignments ? tsLit(fields.assignments) : 'undefined']
+        if (fields.operations || alias) args.push(fields.operations ? tsLit(fields.operations) : 'undefined')
+        if (alias) args.push(tsLit({ outputAlias: alias }))
+        lines.push(`    .variableAssign(${args.join(', ')})`)
         break
       }
       case 'VARIABLE_AGGREGATOR': {
-        const cfg = mergedNodeConfig(rawCfg, 'aggregateConfig')
+        const cfg = rawCfg
         const opts: Record<string, unknown> = {
-          aggregateMode: str(cfg.aggregateMode || cfg.mode).trim() || 'object',
+          aggregateMode: str(cfg.aggregateMode).trim() || 'object',
         }
         if (str(cfg.template).trim()) opts.template = cfg.template
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
@@ -1163,12 +1087,17 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
       case 'TEMPLATE': {
         const alias = str(rawCfg.outputAlias).trim()
         lines.push(
-          `    .template(${tsLit(id)}, ${tsLit(str(rawCfg.template || rawCfg.content))}${alias ? `, ${tsLit({ outputAlias: alias })}` : ''})`,
+          `    .template(${tsLit(id)}, ${tsLit(str(rawCfg.template))}${alias ? `, ${tsLit({ outputAlias: alias })}` : ''})`,
         )
         break
       }
+      case 'SKILL':
       case 'CODE': {
-        const cfg = mergedNodeConfig(rawCfg, 'codeConfig')
+        const cfg = rawCfg
+        if (type === 'SKILL' || cfg.executionMode === 'MANAGED' || cfg.executionMode === 'SANDBOX') {
+          lines.push('    .node(' + tsLit(id) + ', ' + tsLit(type) + ', ' + tsLit(cfg) + ')')
+          break
+        }
         const opts: Record<string, unknown> = {}
         if (hasEntries(cfg.inputs)) opts.inputs = cfg.inputs
         if (hasEntries(cfg.outputs)) opts.outputs = cfg.outputs
@@ -1178,18 +1107,20 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         lines.push(
           `    .code(${tsLit(id)}, ${tsLit(str(cfg.code))}, ${tsLit(str(cfg.language).trim() || 'javascript')}${Object.keys(opts).length ? `, ${tsLit(opts)}` : ''})`,
         )
+        if (cfg.executionMode === 'LIGHT') lines.push('    .config("executionMode", "LIGHT")')
+        if (cfg.pluginProcess === true) lines.push('    .config("pluginProcess", true)')
         break
       }
       case 'LIST_OPERATOR': {
-        const cfg = mergedNodeConfig(rawCfg, 'listConfig')
+        const cfg = rawCfg
         const alias = str(cfg.outputAlias).trim()
         lines.push(
-          `    .listOperator(${tsLit(id)}, ${tsLit(str(cfg.source || cfg.input) || 'lastOutput')}, ${tsLit(asList(cfg.operations))}${alias ? `, ${tsLit({ outputAlias: alias })}` : ''})`,
+          `    .listOperator(${tsLit(id)}, ${tsLit(str(cfg.source) || 'lastOutput')}, ${tsLit(asList(cfg.operations))}${alias ? `, ${tsLit({ outputAlias: alias })}` : ''})`,
         )
         break
       }
       case 'LOOP': {
-        const cfg = mergedNodeConfig(rawCfg, 'loopConfig')
+        const cfg = graphLoopConfig(rawCfg)
         const mode = str(cfg.mode).trim().toUpperCase() === 'WHILE' ? 'WHILE' : 'FOREACH'
         const bodyEntry = str(cfg.bodyEntry).trim()
         const bodyExit = str(cfg.bodyExit).trim() || bodyEntry
@@ -1198,9 +1129,12 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
           bodyEntry,
           bodyExit,
           bodyNodeIds: asList(cfg.bodyNodeIds).map((item) => str(item).trim()).filter(Boolean),
+          itemAlias: cfg.itemAlias,
+          indexAlias: cfg.indexAlias,
+          bodyOutput: cfg.bodyOutput,
         }
         if (mode === 'FOREACH') {
-          opts.collection = str(cfg.collection || cfg.itemExpression)
+          opts.collection = cfg.collection
           const parallelism = num(cfg.parallelism)
           if (parallelism !== undefined && parallelism > 1) opts.parallelism = Math.round(parallelism)
           if (str(cfg.errorMode).trim()) opts.errorMode = str(cfg.errorMode).trim()
@@ -1216,7 +1150,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'PARALLEL': {
-        const cfg = mergedNodeConfig(rawCfg, 'parallelConfig')
+        const cfg = graphParallelConfig(rawCfg)
         if (str(cfg.mode).trim().toUpperCase() === 'DYNAMIC_MAP') {
           const itemsExpr = str(cfg.itemsExpression).trim() || 'params.items'
           const opts: Record<string, unknown> = {
@@ -1227,23 +1161,22 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
             failureMode: str(cfg.failureMode).trim() || 'FAIL_FAST',
           }
           if (str(cfg.joinNodeId).trim()) opts.joinNodeId = str(cfg.joinNodeId).trim()
-          if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
+          if (str(rawCfg.outputAlias).trim()) opts.outputAlias = rawCfg.outputAlias
           lines.push(`    .dynamicParallel(${tsLit(id)}, ${tsLit(itemsExpr)}, ${tsLit(opts)})`)
         } else {
           const opts: Record<string, unknown> = {
             maxConcurrency: Math.round(num(cfg.maxConcurrency) ?? 4),
             failureMode: str(cfg.failureMode).trim() || 'FAIL_FAST',
           }
-          if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
+          if (str(rawCfg.outputAlias).trim()) opts.outputAlias = rawCfg.outputAlias
           lines.push(`    .parallel(${tsLit(id)}, ${tsLit(opts)})`)
         }
         break
       }
       case 'SUB_WORKFLOW': {
-        const cfg = mergedNodeConfig(rawCfg, 'subWorkflowConfig')
-        const versionId = num(cfg.versionId)
+        const cfg = rawCfg
         const opts: Record<string, unknown> = {}
-        if (versionId !== undefined && versionId > 0) opts.versionId = Math.round(versionId)
+        opts.versionId = cfg.versionId
         if (cfg.allowPause === true) opts.allowPause = true
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
         lines.push(
@@ -1252,7 +1185,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'HUMAN_APPROVAL': {
-        const cfg = mergedNodeConfig(rawCfg, 'approvalConfig')
+        const cfg = rawCfg
         const approval = resolveApprovalOptions(cfg)
         const opts: Record<string, unknown> = {
           approverMode: approval.approverMode,
@@ -1279,7 +1212,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'INTERACTION': {
-        const cfg = mergedNodeConfig(rawCfg, 'interactionConfig')
+        const cfg = rawCfg
         const opts: Record<string, unknown> = {}
         if (str(cfg.message).trim()) opts.message = cfg.message
         if (str(cfg.component).trim()) opts.component = str(cfg.component).trim()
@@ -1302,27 +1235,26 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         if (presentationMode) opts.presentationMode = presentationMode
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
         lines.push(
-          `    .interaction(${tsLit(id)}, ${tsLit(str(cfg.interactionType).trim() || 'PRESENT_OUTPUT')}, ${tsLit(str(cfg.title) || str(rawNode.name) || id)}, ${tsLit(opts)})`,
+          `    .interaction(${tsLit(id)}, ${tsLit(str(cfg.interactionType).trim() || 'COLLECT_INPUT')}, ${tsLit(str(cfg.title) || str(rawNode.name) || id)}, ${tsLit(opts)})`,
         )
         break
       }
       case 'PAGE_ACTION': {
-        const cfg = mergedNodeConfig(rawCfg, 'pageActionConfig')
+        const cfg = rawCfg
         const opts: Record<string, unknown> = {}
         if (str(cfg.pageKey).trim()) opts.pageKey = str(cfg.pageKey).trim()
         if (str(cfg.projectCode).trim()) opts.projectCode = str(cfg.projectCode).trim()
-        if (str(cfg.routePattern || cfg.route).trim()) opts.routePattern = str(cfg.routePattern || cfg.route).trim()
+        if (str(cfg.routePattern).trim()) opts.routePattern = str(cfg.routePattern).trim()
         if (str(cfg.title).trim()) opts.title = str(cfg.title).trim()
         if (cfg.confirm !== undefined) opts.confirm = cfg.confirm === true
-        const actionArgs = hasEntries(cfg.args) ? asRecord(cfg.args) : asRecord(cfg.inputMapping)
-        if (Object.keys(actionArgs).length) opts.args = actionArgs
+        opts.inputMapping = actionInputs(cfg)
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
         lines.push(`    .pageAction(${tsLit(id)}, ${tsLit(str(cfg.actionKey).trim())}, ${tsLit(opts)})`)
         break
       }
       case 'FILE_INPUT': {
-        const cfg = mergedNodeConfig(rawCfg, 'fileConfig')
-        const sourceExpr = str(cfg.sourceExpression || cfg.source || cfg.fileRef).trim() || 'params.file'
+        const cfg = rawCfg
+        const sourceExpr = str(cfg.sourceExpression).trim() || 'params.file'
         const opts: Record<string, unknown> = {}
         if (str(cfg.outputAlias).trim()) opts.outputAlias = str(cfg.outputAlias).trim()
         for (const [ek, ev] of Object.entries(cfg)) {
@@ -1335,9 +1267,9 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'FILE_OUTPUT': {
-        const cfg = mergedNodeConfig(rawCfg, 'fileConfig')
-        const fileName = str(cfg.fileName || cfg.fileNameExpression).trim() || 'report.txt'
-        const sourceExpr = str(cfg.sourceExpression || cfg.contentExpression || cfg.source).trim() || 'lastOutput'
+        const cfg = rawCfg
+        const fileName = str(cfg.fileName).trim() || 'report.txt'
+        const sourceExpr = str(cfg.sourceExpression).trim() || 'lastOutput'
         const opts: Record<string, unknown> = {}
         if (str(cfg.outputAlias).trim()) opts.outputAlias = str(cfg.outputAlias).trim()
         for (const [ek, ev] of Object.entries(cfg)) {
@@ -1350,10 +1282,10 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         break
       }
       case 'ANSWER': {
-        const cfg = mergedNodeConfig(rawCfg, 'answerConfig')
-        const tpl = str(cfg.template || cfg.answer || cfg.content) || '{{ lastOutput }}'
+        const cfg = rawCfg
+        const tpl = str(cfg.template)
         lines.push(
-          `    .answer(${tsLit(id)}, ${tsLit(tpl)}${cfg.continueAfterAnswer ? ', true' : (cfg.directAnswer ? ', false, true' : '')})`,
+          `    .answer(${tsLit(id)}, ${tsLit(tpl)}${cfg.directAnswer ? ', ' + String(cfg.continueAfterAnswer === true) + ', true' : (cfg.continueAfterAnswer ? ', true' : '')})`,
         )
         if (str(cfg.outputAlias).trim()) {
           lines.push(`    .outputAlias(${tsLit(str(cfg.outputAlias).trim())})`)
@@ -1422,7 +1354,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
   }
   lines.push('}')
 
-  const sampleInputs = resolveSampleInputs(spec, schemaFields)
+  const sampleInputs = resolveSampleInputs(spec, inputSchema)
 
   const clientSnippet = [
     "import { ReachWorkflowClient } from '@reachai/node-sdk';",
@@ -1434,7 +1366,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
     "  appSecret: 'your-app-secret',",
     '});',
     '',
-    `const result = await client.run(${tsLit(slug)}, ${tsLit(sampleInputs)}, {`,
+    `const result = await client.run(${tsLit(workflowCode)}, ${tsLit(sampleInputs)}, {`,
     "  idempotencyKey: 'req-001',",
     "  businessKey: 'ORD-2026-001',",
     "  callbackUrl: 'https://erp.example.com/webhooks/reachai',",

@@ -61,11 +61,7 @@ public class KnowledgeRetrievalInternalController {
     @org.springframework.beans.factory.annotation.Autowired
     public KnowledgeRetrievalInternalController(KnowledgeRetrievalCore core, KnowledgeBaseRepository bases) {
         this.knowledgeRetrievalCore = core;
-        this.bases = bases;
-    }
-
-    public KnowledgeRetrievalInternalController(KnowledgeRetrievalCore core) {
-        this(core, null);
+        this.bases = java.util.Objects.requireNonNull(bases);
     }
 
     @PostMapping("/retrieval/query")
@@ -99,7 +95,8 @@ public class KnowledgeRetrievalInternalController {
         KnowledgeRetrievalCoreResponse response;
         if (request.sdkKnowledgeBindings() == null) {
             coreRequest.setWorkflowScope(new com.enterprise.ai.common.knowledge.WorkflowKnowledgeScope(
-                    request.executionProjectCode(), request.expectedBaseId()));
+                    request.executionProjectCode(), request.expectedBaseId(), Boolean.TRUE.equals(request.resourceAuthorized()),
+                    Boolean.TRUE.equals(request.externalQuery())));
             response = knowledgeRetrievalCore.retrieve(coreRequest);
         } else {
             Set<Long> allowed = requireBoundBases(request);
@@ -234,7 +231,7 @@ public class KnowledgeRetrievalInternalController {
 
     private Set<Long> requireBoundBases(RetrievalRequest request) {
         var pins = request.sdkKnowledgeBindings();
-        if (bases == null || pins == null || pins.isEmpty() || pins.size() > 20 || pins.size() != request.knowledgeBaseCodes().size()) {
+        if (pins == null || pins.isEmpty() || pins.size() > 20 || pins.size() != request.knowledgeBaseCodes().size()) {
             throw new IllegalArgumentException("Invalid SDK knowledge bindings");
         }
         var ids = new java.util.HashSet<Long>();
@@ -284,50 +281,10 @@ public class KnowledgeRetrievalInternalController {
             List<String> queries,
             Integer contextWindowChunks,
             String executionProjectCode,
-            Long expectedBaseId
+            Long expectedBaseId,
+            Boolean resourceAuthorized,
+            Boolean externalQuery
     ) {
-        public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
-                                Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId,
-                                List<ProjectKnowledgeBinding> sdkKnowledgeBindings, List<KnowledgeMetadataFilter> metadataFilters,
-                                String metadataFilterLogic, String identityDomain, List<String> queries, Integer contextWindowChunks) {
-            this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
-                    sdkKnowledgeBindings, metadataFilters, metadataFilterLogic, identityDomain, queries, contextWindowChunks,
-                    null, null);
-        }
-
-        public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
-                                Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId,
-                                List<ProjectKnowledgeBinding> sdkKnowledgeBindings,
-                                List<KnowledgeMetadataFilter> metadataFilters,
-                                String metadataFilterLogic,
-                                String identityDomain) {
-            this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
-                    sdkKnowledgeBindings, metadataFilters, metadataFilterLogic, identityDomain, null, null);
-        }
-        public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
-                                Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId,
-                                List<ProjectKnowledgeBinding> sdkKnowledgeBindings,
-                                List<KnowledgeMetadataFilter> metadataFilters,
-                                String metadataFilterLogic) {
-            this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
-                    sdkKnowledgeBindings, metadataFilters, metadataFilterLogic, null, null, null);
-        }
-        public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
-                                Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId,
-                                List<ProjectKnowledgeBinding> sdkKnowledgeBindings) {
-            this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
-                    sdkKnowledgeBindings, null, null, null, null, null);
-        }
-        public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
-                                Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId) {
-            this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
-                    null, null, null, null, null, null);
-        }
-        public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
-                                Float similarityThreshold, String searchMode, Boolean rerankEnabled) {
-            this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, null,
-                    null, null, null, null, null, null);
-        }
     }
 
     public record RetrievalData(

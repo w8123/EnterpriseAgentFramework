@@ -16,6 +16,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Called inside the project-locked registry transaction; observations are never inferred from decisions. */
 @Service
@@ -27,37 +29,37 @@ public class CapabilityChangeLifecycle {
     private final CapabilityChangePolicy policy;
     private final CapabilitySyncReceiptMapper receipts;
 
-    public CapabilitySnapshotEntity findRepeat(Long projectId, String syncId, String mode, String contentHash) {
+    /** Resolve the project-wide request identity before considering newer observations. */
+    public CapabilitySyncReceiptEntity existingReceipt(Long projectId, String syncId, String mode, String contentHash) {
         if (syncId.length() > 64) throw new IllegalArgumentException("同步标识不能超过 64 个字符");
-        String hash = contentHash;
         CapabilitySyncReceiptEntity receipt = receipts.selectOne(Wrappers.<CapabilitySyncReceiptEntity>lambdaQuery()
                 .eq(CapabilitySyncReceiptEntity::getProjectId, projectId)
-                .eq(CapabilitySyncReceiptEntity::getSyncId, syncId).last("limit 1 FOR UPDATE"));
-        if (receipt != null && (!hash.equals(receipt.getContentHash()) || !mode.equals(receipt.getIntakeMode()))) {
+                .eq(CapabilitySyncReceiptEntity::getSyncId, syncId));
+        if (receipt != null && (!contentHash.equals(receipt.getContentHash()) || !mode.equals(receipt.getIntakeMode()))) {
             throw new IllegalArgumentException("同一同步标识不能用于不同内容或来源，请使用新的同步标识");
         }
-        CapabilitySnapshotEntity retry = snapshots.selectOne(Wrappers.<CapabilitySnapshotEntity>lambdaQuery()
+        return receipt;
+    }
+
+    /** A new request may refresh only the most recent observation in this partition. */
+    public CapabilitySnapshotEntity findRepeat(Long projectId, String mode, String contentHash, String serviceCode) {
+        var latest = snapshots.selectOne(Wrappers.<CapabilitySnapshotEntity>lambdaQuery()
+                .select(CapabilitySnapshotEntity::getId, CapabilitySnapshotEntity::getSyncId,
+                        CapabilitySnapshotEntity::getContentHash, CapabilitySnapshotEntity::getIntakeMode,
+                        CapabilitySnapshotEntity::getStatus, CapabilitySnapshotEntity::getReportCount)
                 .eq(CapabilitySnapshotEntity::getProjectId, projectId)
-                .eq(receipt == null, CapabilitySnapshotEntity::getSyncId, syncId)
-                .eq(receipt != null, CapabilitySnapshotEntity::getId, receipt == null ? null : receipt.getSnapshotId())
-                .last("limit 1 FOR UPDATE"));
-        if (receipt != null && retry == null) throw new IllegalStateException("同步回执引用的快照不存在");
-        if (retry != null && (!hash.equals(retry.getContentHash()) || !mode.equals(retry.getIntakeMode()))) {
-            throw new IllegalArgumentException("同一同步标识不能用于不同内容或来源，请使用新的同步标识");
-        }
-        CapabilitySnapshotEntity latest = retry == null
-                ? snapshots.selectOne(Wrappers.<CapabilitySnapshotEntity>lambdaQuery()
-                    .eq(CapabilitySnapshotEntity::getProjectId, projectId)
-                    .eq(CapabilitySnapshotEntity::getIntakeMode, mode)
-                    .orderByDesc(CapabilitySnapshotEntity::getId).last("limit 1 FOR UPDATE")) : retry;
-        if (latest == null || !hash.equals(latest.getContentHash())) return null;
-        if (retry == null && "SOURCE".equals(mode) && differences.selectCount(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
+                .eq(CapabilitySnapshotEntity::getIntakeMode, mode)
+                .isNull(serviceCode == null, CapabilitySnapshotEntity::getServiceCode)
+                .eq(serviceCode != null, CapabilitySnapshotEntity::getServiceCode, serviceCode)
+                .orderByDesc(CapabilitySnapshotEntity::getId).last("LIMIT 1"));
+        if (latest == null || !contentHash.equals(latest.getContentHash())) return null;
+        if ("SOURCE".equals(mode) && differences.selectCount(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
                 .eq(CapabilityDiffItemEntity::getSnapshotId, latest.getId())
                 .eq(CapabilityDiffItemEntity::getReviewStatus, "ROLLED_BACK")) > 0) return null;
-        latest.setReportCount((latest.getReportCount() == null ? 1 : latest.getReportCount()) + 1);
-        latest.setLastSeenAt(LocalDateTime.now());
-        snapshots.updateById(latest);
-        if (receipt == null) recordSyncIdentity(projectId, syncId, latest);
+        snapshots.update(null, Wrappers.<CapabilitySnapshotEntity>lambdaUpdate()
+                .eq(CapabilitySnapshotEntity::getId, latest.getId())
+                .set(CapabilitySnapshotEntity::getReportCount, latest.getReportCount() + 1)
+                .set(CapabilitySnapshotEntity::getLastSeenAt, LocalDateTime.now()));
         return latest;
     }
 
@@ -80,47 +82,102 @@ public class CapabilityChangeLifecycle {
         return impact;
     }
 
-    public void beginSourceObservation(Long projectId) {
-        snapshots.update(null, Wrappers.<CapabilitySnapshotEntity>lambdaUpdate()
+    public void beginSourceObservation(Long projectId, String serviceCode) {
+        List<CapabilitySnapshotEntity> pending = snapshots.selectList(Wrappers.<CapabilitySnapshotEntity>lambdaQuery()
+                .select(CapabilitySnapshotEntity::getId, CapabilitySnapshotEntity::getServiceCode)
                 .eq(CapabilitySnapshotEntity::getProjectId, projectId)
                 .eq(CapabilitySnapshotEntity::getIntakeMode, "SOURCE")
-                .in(CapabilitySnapshotEntity::getStatus, List.of("PENDING", "PARTIAL"))
-                .set(CapabilitySnapshotEntity::getStatus, "SUPERSEDED")
-                .set(CapabilitySnapshotEntity::getUpdatedAt, LocalDateTime.now()));
-        differences.update(null, Wrappers.<CapabilityDiffItemEntity>lambdaUpdate()
+                .in(CapabilitySnapshotEntity::getStatus, List.of("PENDING", "PARTIAL")));
+        Set<Long> matchingSnapshotIds = pending.stream().filter(s -> matchesService(s, serviceCode))
+                .map(CapabilitySnapshotEntity::getId).collect(Collectors.toSet());
+        for (var batch : RegistryQueryBatches.chunks(matchingSnapshotIds)) {
+            snapshots.update(null, Wrappers.<CapabilitySnapshotEntity>lambdaUpdate()
+                    .eq(CapabilitySnapshotEntity::getProjectId, projectId)
+                    .in(CapabilitySnapshotEntity::getId, batch)
+                    .set(CapabilitySnapshotEntity::getStatus, "SUPERSEDED")
+                    .set(CapabilitySnapshotEntity::getUpdatedAt, LocalDateTime.now()));
+        }
+
+        // Pending items can outlive their parent snapshot's pending status.
+        Set<Long> itemSnapshots = differences.selectList(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
+                .select(CapabilityDiffItemEntity::getSnapshotId)
                 .eq(CapabilityDiffItemEntity::getProjectId, projectId)
                 .eq(CapabilityDiffItemEntity::getIntakeMode, "SOURCE")
-                .eq(CapabilityDiffItemEntity::getReviewStatus, "PENDING")
-                .set(CapabilityDiffItemEntity::getReviewStatus, "SUPERSEDED")
-                .set(CapabilityDiffItemEntity::getUpdatedAt, LocalDateTime.now()));
+                .eq(CapabilityDiffItemEntity::getReviewStatus, "PENDING"))
+                .stream().map(CapabilityDiffItemEntity::getSnapshotId).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (itemSnapshots.isEmpty()) return;
+        pending.forEach(s -> itemSnapshots.remove(s.getId()));
+        matchingSnapshotIds.addAll(loadMatchingSnapshotIds(itemSnapshots, serviceCode));
+        for (var batch : RegistryQueryBatches.chunks(matchingSnapshotIds)) {
+            differences.update(null, Wrappers.<CapabilityDiffItemEntity>lambdaUpdate()
+                    .eq(CapabilityDiffItemEntity::getProjectId, projectId)
+                    .eq(CapabilityDiffItemEntity::getIntakeMode, "SOURCE")
+                    .eq(CapabilityDiffItemEntity::getReviewStatus, "PENDING")
+                    .in(CapabilityDiffItemEntity::getSnapshotId, batch)
+                    .set(CapabilityDiffItemEntity::getReviewStatus, "SUPERSEDED")
+                    .set(CapabilityDiffItemEntity::getUpdatedAt, LocalDateTime.now()));
+        }
     }
 
-    public void finishSourceObservation(Long projectId, CapabilitySnapshotEntity snapshot) {
+    public void finishSourceObservation(Long projectId, CapabilitySnapshotEntity snapshot, String serviceCode) {
         // A previously proposed addition may disappear before ever entering the catalog.
         // It still ceases to be a current candidate and cannot retain a stale source observation.
-        sources.update(null, Wrappers.<CapabilitySourceStateEntity>lambdaUpdate()
+        List<CapabilitySourceStateEntity> previous = sources.selectList(Wrappers.<CapabilitySourceStateEntity>lambdaQuery()
+                .select(CapabilitySourceStateEntity::getId, CapabilitySourceStateEntity::getSnapshotId)
                 .eq(CapabilitySourceStateEntity::getProjectId, projectId)
-                .ne(CapabilitySourceStateEntity::getSnapshotId, snapshot.getId())
-                .set(CapabilitySourceStateEntity::getSnapshotId, snapshot.getId())
-                .set(CapabilitySourceStateEntity::getSourceContractHash, null)
-                .set(CapabilitySourceStateEntity::getAvailability, "SOURCE_MISSING")
-                .set(CapabilitySourceStateEntity::getObservedAt, LocalDateTime.now()));
+                .ne(CapabilitySourceStateEntity::getSnapshotId, snapshot.getId()));
+        Set<Long> matching = loadMatchingSnapshotIds(previous.stream().map(CapabilitySourceStateEntity::getSnapshotId)
+                .collect(Collectors.toSet()), serviceCode);
+        List<Long> stateIds = previous.stream().filter(state -> matching.contains(state.getSnapshotId()))
+                .map(CapabilitySourceStateEntity::getId).toList();
+        for (var batch : RegistryQueryBatches.chunks(stateIds)) {
+            sources.update(null, Wrappers.<CapabilitySourceStateEntity>lambdaUpdate()
+                    .eq(CapabilitySourceStateEntity::getProjectId, projectId)
+                    .in(CapabilitySourceStateEntity::getId, batch)
+                    .set(CapabilitySourceStateEntity::getSnapshotId, snapshot.getId())
+                    .set(CapabilitySourceStateEntity::getSourceContractHash, null)
+                    .set(CapabilitySourceStateEntity::getAvailability, "SOURCE_MISSING")
+                    .set(CapabilitySourceStateEntity::getObservedAt, LocalDateTime.now()));
+        }
     }
 
-    public void prepareCandidate(CapabilitySnapshotEntity snapshot, CapabilityDiffItemEntity item,
-                                 CapabilityRegistration registration) {
+    private Set<Long> loadMatchingSnapshotIds(Set<Long> ids, String serviceCode) {
+        if (ids.isEmpty()) return Set.of();
+        return RegistryQueryBatches.load(ids, batch -> snapshots.selectList(Wrappers.<CapabilitySnapshotEntity>lambdaQuery()
+                        .select(CapabilitySnapshotEntity::getId, CapabilitySnapshotEntity::getServiceCode)
+                        .in(CapabilitySnapshotEntity::getId, batch))).stream().filter(s -> matchesService(s, serviceCode))
+                .map(CapabilitySnapshotEntity::getId).collect(Collectors.toSet());
+    }
+
+    private boolean matchesService(CapabilitySnapshotEntity snapshot, String serviceCode) {
+        return Objects.equals(serviceCode, snapshot.getServiceCode());
+    }
+
+    public List<CapabilitySourceStateEntity> projectSourceStates(Long projectId) {
+        return sources.selectList(Wrappers.<CapabilitySourceStateEntity>lambdaQuery()
+                .eq(CapabilitySourceStateEntity::getProjectId, projectId));
+    }
+
+    Map<String, List<CapabilityDiffItemEntity>> previousCandidates(Long projectId) {
+        return differences.selectList(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
+                        .select(CapabilityDiffItemEntity::getId, CapabilityDiffItemEntity::getQualifiedName,
+                                CapabilityDiffItemEntity::getReviewStatus, CapabilityDiffItemEntity::getCandidateHash,
+                                CapabilityDiffItemEntity::getReviewNote)
+                        .eq(CapabilityDiffItemEntity::getProjectId, projectId)
+                        .eq(CapabilityDiffItemEntity::getIntakeMode, "SOURCE")
+                        .in(CapabilityDiffItemEntity::getReviewStatus, List.of("PENDING", "IGNORED"))
+                        .orderByDesc(CapabilityDiffItemEntity::getId)).stream()
+                .collect(Collectors.groupingBy(CapabilityDiffItemEntity::getQualifiedName));
+    }
+
+    void prepareCandidate(CapabilitySnapshotEntity snapshot, CapabilityDiffItemEntity item,
+                          CapabilityRegistration registration, List<CapabilityDiffItemEntity> previous) {
         item.setIntakeMode(snapshot.getIntakeMode());
         item.setCandidateHash(policy.hash(Arrays.asList(registration, item.getBeforeStateJson())));
         if (!"SOURCE".equals(snapshot.getIntakeMode())) {
             item.setReviewStatus("DIAGNOSTIC");
         } else {
-            List<CapabilityDiffItemEntity> previous = differences.selectList(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
-                    .eq(CapabilityDiffItemEntity::getProjectId, item.getProjectId())
-                    .eq(CapabilityDiffItemEntity::getQualifiedName, item.getQualifiedName())
-                    .eq(CapabilityDiffItemEntity::getIntakeMode, "SOURCE")
-                    .ne(CapabilityDiffItemEntity::getId, item.getId())
-                    .in(CapabilityDiffItemEntity::getReviewStatus, List.of("PENDING", "IGNORED"))
-                    .orderByDesc(CapabilityDiffItemEntity::getId));
             for (CapabilityDiffItemEntity old : previous) {
                 if ("IGNORED".equals(old.getReviewStatus()) && item.getCandidateHash().equals(old.getCandidateHash())
                         && "PENDING".equals(item.getReviewStatus())) {
@@ -134,12 +191,10 @@ public class CapabilityChangeLifecycle {
                 }
             }
         }
-        differences.updateById(item);
     }
 
-    public void observeSource(ScanProjectEntity project, CapabilitySnapshotEntity snapshot,
-                              CapabilityDiffItemEntity item, String sourceHash, String acceptedHash) {
-        CapabilitySourceStateEntity state = sourceState(item.getQualifiedName());
+    void observeSource(ScanProjectEntity project, CapabilitySnapshotEntity snapshot, CapabilityDiffItemEntity item,
+                       String sourceHash, String acceptedHash, CapabilitySourceStateEntity state) {
         if (state == null) {
             state = new CapabilitySourceStateEntity();
             state.setProjectId(project.getId());
@@ -182,8 +237,9 @@ public class CapabilityChangeLifecycle {
     public Map<String, CapabilitySourceStateEntity> sourceStates(List<String> qualifiedNames) {
         if (qualifiedNames.isEmpty()) return Map.of();
         Map<String, CapabilitySourceStateEntity> result = new LinkedHashMap<>();
-        for (CapabilitySourceStateEntity source : sources.selectList(Wrappers.<CapabilitySourceStateEntity>lambdaQuery()
-                .in(CapabilitySourceStateEntity::getQualifiedName, qualifiedNames))) {
+        for (CapabilitySourceStateEntity source : RegistryQueryBatches.load(qualifiedNames.stream().distinct().toList(), batch ->
+                sources.selectList(Wrappers.<CapabilitySourceStateEntity>lambdaQuery()
+                        .in(CapabilitySourceStateEntity::getQualifiedName, batch)))) {
             if (result.put(source.getQualifiedName(), source) != null) {
                 throw new IllegalStateException("业务方法来源状态存在重复身份");
             }

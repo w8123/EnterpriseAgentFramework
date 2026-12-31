@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, ref } from 'vue'
 import type { WorkflowGraphNodeTypeDescriptor } from '@/types/agent'
-import type { CanvasNode } from '@/types/studio'
-import { connectionCondition, useWorkflowStudioCanvasActions } from './useWorkflowStudioCanvasActions'
+import type { CanvasEdge, CanvasNode } from '@/types/studio'
+import { connectionCondition, isSupportedCanvasCondition, useWorkflowStudioCanvasActions } from './useWorkflowStudioCanvasActions'
 
 const elMessage = vi.hoisted(() => ({
   success: vi.fn(),
@@ -32,20 +32,20 @@ function descriptor(
   }
 }
 
-function canvasNode(kind: string, id = `${kind}-1`): CanvasNode {
+function canvasNode(kind: CanvasNode['data']['kind'], id = `${kind}-1`): CanvasNode {
   return {
     id,
     type: kind,
     position: { x: 100, y: 120 },
     data: {
-      kind: kind as any,
+      kind,
       label: kind,
       source: 'CANVAS',
-      configVersion: 1,
+      configVersion: 2,
       inputs: [],
       outputs: [],
     },
-  } as unknown as CanvasNode
+  }
 }
 
 function interactionNode(variant: 'PRESENT_OUTPUT' | 'COLLECT_INPUT'): CanvasNode {
@@ -62,7 +62,7 @@ function interactionNode(variant: 'PRESENT_OUTPUT' | 'COLLECT_INPUT'): CanvasNod
 
 function createActions(overrides: Record<string, unknown> = {}) {
   const nodes = ref<CanvasNode[]>([])
-  const edges = ref([])
+  const edges = ref<CanvasEdge[]>([])
   const selectedNodeId = ref<string | null>(null)
   const selectedEdgeId = ref<string | null>(null)
   const debugNodeId = ref('')
@@ -79,7 +79,7 @@ function createActions(overrides: Record<string, unknown> = {}) {
     descriptor({
       type: 'INTERACTION',
       canvasKind: 'interaction',
-      maturity: 'BETA',
+      maturity: 'STABLE',
       runtimeExecutable: true,
       publishable: false,
       studioEnabled: true,
@@ -194,6 +194,37 @@ describe('useWorkflowStudioCanvasActions pasteCopiedNode guard', () => {
     expect(elMessage.warning.mock.calls[0]?.[0]).toContain('Runtime Handler')
   })
 
+  it('copies the effective nested alias without changing the source', () => {
+    const ctx = createActions()
+    const node = interactionNode('PRESENT_OUTPUT')
+    ctx.nodes.value.push(node)
+    ctx.copiedNode.value = node
+    ctx.api.pasteCopiedNode()
+    expect(node.data.interactionConfig?.outputAlias).toBe('interaction_output')
+    expect(ctx.nodes.value[1].data).toMatchObject({
+      outputAlias: 'interaction_output_copy', interactionConfig: { outputAlias: 'interaction_output_copy' },
+    })
+  })
+
+  it('keeps branch order, priority and the traversal limit on the source edge only', () => {
+    const ctx = createActions()
+    ctx.nodes.value.push(canvasNode('approval', 'a'), canvasNode('llm', 'b'))
+    ctx.edges.value = [
+      { id: 'loop', source: 'a', target: 'b', condition: 'route:approved', sourceHandle: 'approved',
+        priority: 3, allowLoop: true, maxTraversals: 7 },
+      { id: 'other', source: 'a', target: 'end', condition: 'else' },
+    ]
+    expect(ctx.api.insertNodeBetweenEdge('loop', canvasNode('llm', 'new'))).toBe(true)
+    expect(ctx.edges.value[0]).toMatchObject({ target: 'new', priority: 3, sourceHandle: 'approved', condition: 'route:approved', allowLoop: true, maxTraversals: 7 })
+    expect(ctx.edges.value[1]).toMatchObject({ source: 'new', target: 'b', condition: 'always' })
+    expect(ctx.edges.value[1].allowLoop).not.toBe(true)
+    expect(ctx.edges.value[2].id).toBe('other')
+  })
+
+  it.each(['contains:', 'not_contains:', 'equals:', 'not_equals:'])('rejects unsupported %s predicates', prefix => {
+    expect(isSupportedCanvasCondition(prefix + 'x')).toBe(false)
+  })
+
   it('allows STABLE LLM paste once and mutates canvas correctly', async () => {
     const ctx = createActions()
     ctx.copiedNode.value = canvasNode('llm', 'llm-src')
@@ -237,7 +268,7 @@ describe('knowledge evidence branch conditions', () => {
     approval.data.approvalConfig = {
       title: '确认',
       prompt: '确认执行',
-      approvers: [],
+
       timeoutSeconds: 1800,
       onTimeout: 'route_timeout',
     }

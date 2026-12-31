@@ -101,9 +101,6 @@ final class RuntimeInitialContext {
                 continue;
             }
             Object defaultValue = decl.get("defaultValue");
-            if (defaultValue == null && decl.containsKey("value")) {
-                defaultValue = decl.get("value");
-            }
             Object coerced = coerceConversationDefault(defaultValue, decl.get("type"));
             WorkflowOutputAliasWriter.writeBusinessPath(
                     context, WorkflowVariableNamespaces.CONVERSATION_ROOT + "." + name, coerced);

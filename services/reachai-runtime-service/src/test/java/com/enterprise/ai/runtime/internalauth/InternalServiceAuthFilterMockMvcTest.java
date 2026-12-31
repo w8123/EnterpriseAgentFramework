@@ -2,11 +2,15 @@ package com.enterprise.ai.runtime.internalauth;
 
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
+import com.enterprise.ai.common.workflow.WorkflowDeletionReceipts;
 import com.enterprise.ai.runtime.api.SseHeartbeatSupport;
+import com.enterprise.ai.runtime.internal.RuntimeProjectRemovalImpact;
+import com.enterprise.ai.runtime.internal.RuntimeProjectRemovalImpactController;
 import com.enterprise.ai.runtime.supervisor.RuntimeAgentExecutionService;
-import com.enterprise.ai.runtime.execution.TrustedPersonalMemoryContext;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.internal.RuntimeAgentExecutionInternalController;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDefinitionService;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDeletionReceiptController;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,7 +33,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class InternalServiceAuthFilterMockMvcTest {
@@ -44,10 +50,10 @@ class InternalServiceAuthFilterMockMvcTest {
     @BeforeEach
     void setUp() {
         executionService = mock(RuntimeAgentExecutionService.class);
-        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any()))
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any()))
                 .thenReturn(Map.of("success", true, "answer", "ok"));
         InternalServiceAuthProperties properties =
-                new InternalServiceAuthProperties(SECRET, 300, 600, 1000, 1_048_576);
+                new InternalServiceAuthProperties(SECRET, "", 300, 600, 1000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
         InternalServiceAuthVerifier verifier =
                 new InternalServiceAuthVerifier(properties, new InMemoryInternalAuthNonceStore());
         RuntimeAgentExecutionInternalController controller =
@@ -61,7 +67,7 @@ class InternalServiceAuthFilterMockMvcTest {
     @Test
     void embedRoleIsOnlyTakenFromSignedIdentityEnvelopeNotBusinessBody() throws Exception {
         AtomicReference<WorkflowExecutionIdentity> captured = new AtomicReference<>();
-        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
             captured.set(inv.getArgument(4));
             return Map.of("success", true, "answer", "ok");
         });
@@ -72,13 +78,110 @@ class InternalServiceAuthFilterMockMvcTest {
         byte[] body = objectMapper.writeValueAsBytes(payload);
         var headers = signV2("POST", PATH, "EMBED_SESSION", "tenant-a", "42",
                 System.currentTimeMillis(), UUID.randomUUID().toString(), body);
-        mockMvc.perform(signed(headers, body).header(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, "tenant-a"))
+        mockMvc.perform(signed(headers, body))
                 .andExpect(status().isOk());
         assertEquals(List.of("Customer"), captured.get().roles());
         payload.put("identity", Map.of("source", "EMBED_SESSION", "tenantId", "tenant-a", "userId", "42",
                 "projectCode", "orders", "roles", List.of("Admin")));
-        mockMvc.perform(signed(headers, objectMapper.writeValueAsBytes(payload))
-                .header(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, "tenant-a")).andExpect(status().isUnauthorized());
+        mockMvc.perform(signed(headers, objectMapper.writeValueAsBytes(payload))).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void workflowDeletionRequiresDedicatedControlIdentityAndSignedMethodPathAndBody() throws Exception {
+        String list = WorkflowDeletionReceipts.LIST_PATH;
+        String ack = WorkflowDeletionReceipts.ACK_PATH;
+        String source = InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_DELETION;
+        String actor = InternalServiceAuthHeaders.CALLER_CONTROL;
+        var batch = new WorkflowDeletionReceipts(List.of("wf-1"));
+        var service = mock(RuntimeWorkflowDefinitionService.class);
+        when(service.pendingDeletionReceipts()).thenReturn(batch);
+        when(service.acknowledgeDeletions(batch)).thenReturn(true);
+        var props = new InternalServiceAuthProperties(SECRET, "", 300, 600, 1000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
+        var client = MockMvcBuilders.standaloneSetup(new RuntimeWorkflowDeletionReceiptController(service))
+                .addFilters(new InternalServiceAuthFilter(new InternalServiceAuthVerifier(props,
+                        new InMemoryInternalAuthNonceStore()), props)).build();
+        byte[] empty = new byte[0];
+        byte[] body = objectMapper.writeValueAsBytes(batch);
+        client.perform(get(list)).andExpect(status().isUnauthorized());
+        client.perform(post(ack).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isUnauthorized());
+        for (var scope : List.of(
+                List.of("PLATFORM_SESSION", "default", actor),
+                List.of(source, "other", actor),
+                List.of(source, "default", "platform-user:42"))) {
+            client.perform(signedRequest("GET", list, scope.get(0), scope.get(1), scope.get(2), empty))
+                    .andExpect(status().isUnauthorized());
+            client.perform(signedRequest("POST", ack, scope.get(0), scope.get(1), scope.get(2), body))
+                    .andExpect(status().isUnauthorized());
+        }
+        client.perform(signedRequest("GET", ack, source, "default", actor, empty)).andExpect(status().isUnauthorized());
+        client.perform(signedRequest("POST", list, source, "default", actor, body)).andExpect(status().isUnauthorized());
+        client.perform(signedRequest("POST", PATH, source, "default", actor, body)).andExpect(status().isUnauthorized());
+        client.perform(signedRequest("POST", ack, source, "default", actor, body).content("{}"))
+                .andExpect(status().isUnauthorized());
+        org.mockito.Mockito.verifyNoInteractions(service);
+        client.perform(signedRequest("GET", list, source, "default", actor, empty))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.workflowIds[0]").value("wf-1"));
+        var invalid = objectMapper.writeValueAsBytes(new WorkflowDeletionReceipts(List.of()));
+        client.perform(signedRequest("POST", ack, source, "default", actor, invalid))
+                .andExpect(status().isBadRequest());
+        client.perform(signedRequest("POST", ack, source, "default", actor, body))
+                .andExpect(status().isNoContent());
+        verify(service).pendingDeletionReceipts();
+        verify(service).acknowledgeDeletions(batch);
+    }
+
+    @Test
+    void chatOptionsRequireSignedEmbedOrHostedIdentitiesOnly() throws Exception {
+        String path = "/internal/runtime/agents/chat-options";
+        var embed = objectMapper.writeValueAsBytes(Map.of(
+                "body", Map.of("agentId", "agent", "projectCode", "business"),
+                "identity", Map.of("source", "EMBED_SESSION", "tenantId", "t", "userId", "user", "projectCode", "business")));
+        var hosted = objectMapper.writeValueAsBytes(Map.of("body",
+                Map.of("agentId", "agent", "agentConfigVersionId", 3, "entryType", "HOSTED_APP")));
+        when(executionService.chatOptions(eq("agent"), any())).thenReturn(
+                new com.enterprise.ai.runtime.agent.RuntimeAgentModels.ChatOptions(false, "FIXED", "m", List.of()));
+        mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(embed)).andExpect(status().isUnauthorized());
+        mockMvc.perform(signedRequest("POST", path, "EMBED_SESSION", "t", "user", embed))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.modelSelectionMode").value("FIXED"));
+        mockMvc.perform(signedRequest("POST", path, "HOSTED_APP", "default", "platform-user:4", hosted))
+                .andExpect(status().isOk());
+        mockMvc.perform(signedRequest("POST", path, "PERSONAL_APP", "default", "platform-user:4", hosted))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(signedRequest("POST", path, "AGENT", "default", "user", hosted))
+                .andExpect(status().isForbidden());
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder signedRequest(
+            String method, String path, String source, String tenant, String user, byte[] body) {
+        var request = ("GET".equals(method) ? get(path) : post(path)).accept(MediaType.APPLICATION_JSON)
+                .contentType(MediaType.APPLICATION_JSON).content(body);
+        signV2(method, path, source, tenant, user, System.currentTimeMillis(),
+                UUID.randomUUID().toString(), body).forEach(request::header);
+        return request;
+    }
+
+    @Test
+    void projectRemovalAcceptsOnlySignedPlatformSessionsBoundToTheExactQuery() throws Exception {
+        String path = "/internal/runtime/project-removal-impact";
+        var query = new RuntimeProjectRemovalImpact.Query(11L, "erp");
+        byte[] body = objectMapper.writeValueAsBytes(query);
+        var impact = mock(RuntimeProjectRemovalImpact.class);
+        when(impact.inspect(query)).thenReturn(new RuntimeProjectRemovalImpact.Evidence(11L,"erp",true,Map.of()));
+        var props = new InternalServiceAuthProperties(SECRET, "", 300, 600, 1000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
+        var client = MockMvcBuilders.standaloneSetup(new RuntimeProjectRemovalImpactController(impact))
+                .addFilters(new InternalServiceAuthFilter(new InternalServiceAuthVerifier(props,
+                        new InMemoryInternalAuthNonceStore()), props)).build();
+        client.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isUnauthorized());
+        for (String source : List.of("EMBED_SESSION","PROJECT_CREDENTIAL","PLATFORM_SESSION")) {
+            var headers = signV2("POST",path,source,"default","42",System.currentTimeMillis(),
+                    UUID.randomUUID().toString(),body);
+            var request = post(path).contentType(MediaType.APPLICATION_JSON).content(body);
+            headers.forEach(request::header);
+            client.perform(request).andExpect("PLATFORM_SESSION".equals(source)
+                    ? status().isOk() : status().isUnauthorized());
+        }
+        verify(impact).inspect(query);
     }
 
     @Test
@@ -86,7 +189,7 @@ class InternalServiceAuthFilterMockMvcTest {
         byte[] body = bodyBytes("AGENT", "42", "hi");
         mockMvc.perform(post(PATH).contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isUnauthorized());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any());
+        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -96,7 +199,7 @@ class InternalServiceAuthFilterMockMvcTest {
                 UUID.randomUUID().toString(), original);
         byte[] tampered = bodyBytes("AGENT", "42", "tampered-message");
         mockMvc.perform(signed(headers, tampered)).andExpect(status().isUnauthorized());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any());
+        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -116,7 +219,7 @@ class InternalServiceAuthFilterMockMvcTest {
                 UUID.randomUUID().toString(), original);
         headers2.put(InternalServiceAuthHeaders.BODY_SHA256, "0".repeat(64));
         mockMvc.perform(signed(headers2, original)).andExpect(status().isUnauthorized());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any());
+        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -154,13 +257,13 @@ class InternalServiceAuthFilterMockMvcTest {
                 "POST", PATH, "AGENT", "tenant/escape", "42",
                 System.currentTimeMillis(), UUID.randomUUID().toString(), body);
         mockMvc.perform(signed(malformedTenant, body)).andExpect(status().isUnauthorized());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any());
+        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any());
     }
 
     @Test
     void acceptsValidSignatureWithChineseUtf8Body() throws Exception {
         AtomicReference<WorkflowExecutionIdentity> captured = new AtomicReference<>();
-        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
             captured.set(inv.getArgument(4));
             return Map.of("success", true, "answer", "ok");
         });
@@ -175,7 +278,7 @@ class InternalServiceAuthFilterMockMvcTest {
 
     @Test
     void returnsConflictWhenSignedExecutionHitsSessionOwnershipConflict() throws Exception {
-        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any())).thenReturn(Map.of(
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any())).thenReturn(Map.of(
                 "success", false,
                 "answer", "sessionId already belongs to another identity",
                 "metadata", Map.of("code", "RUNTIME_SESSION_OWNERSHIP_CONFLICT")));
@@ -187,10 +290,10 @@ class InternalServiceAuthFilterMockMvcTest {
     }
 
     @Test
-    void acceptsSignedPersonalMemoryEnvelopeAndRejectsBodyForgery() throws Exception {
-        AtomicReference<TrustedPersonalMemoryContext> captured = new AtomicReference<>();
-        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
-            captured.set(inv.getArgument(6));
+    void neverForwardsPrefetchedOrBodySuppliedPersonalMemoryToExecution() throws Exception {
+        AtomicReference<Map<String, Object>> captured = new AtomicReference<>();
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            captured.set(inv.getArgument(0));
             return Map.of("success", true, "answer", "ok");
         });
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -210,7 +313,10 @@ class InternalServiceAuthFilterMockMvcTest {
         mockMvc.perform(signed(headers, body)).andExpect(status().isOk());
 
         assertNotNull(captured.get());
-        assertEquals("默认中文", captured.get().memories().get(0).content());
+        assertEquals("偏好是什么", captured.get().get("message"));
+        org.junit.jupiter.api.Assertions.assertFalse(captured.get().containsKey("personalMemory"));
+        org.junit.jupiter.api.Assertions.assertFalse(captured.get().toString().contains("默认中文"));
+        org.junit.jupiter.api.Assertions.assertFalse(captured.get().toString().contains("forged"));
     }
 
     @Test
@@ -220,7 +326,7 @@ class InternalServiceAuthFilterMockMvcTest {
                 UUID.randomUUID().toString(), bodyBytes("AGENT", "42", "hi"));
         // signed for different body than sent
         mockMvc.perform(signed(headers, body)).andExpect(status().isUnauthorized());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any());
+        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -291,6 +397,7 @@ class InternalServiceAuthFilterMockMvcTest {
                 .header(InternalServiceAuthHeaders.TIMESTAMP, headers.get(InternalServiceAuthHeaders.TIMESTAMP))
                 .header(InternalServiceAuthHeaders.NONCE, headers.get(InternalServiceAuthHeaders.NONCE))
                 .header(InternalServiceAuthHeaders.IDENTITY_SOURCE, headers.get(InternalServiceAuthHeaders.IDENTITY_SOURCE))
+                .header(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, headers.get(InternalServiceAuthHeaders.IDENTITY_TENANT_ID))
                 .header(InternalServiceAuthHeaders.IDENTITY_USER_ID, headers.get(InternalServiceAuthHeaders.IDENTITY_USER_ID))
                 .header(InternalServiceAuthHeaders.BODY_SHA256, headers.get(InternalServiceAuthHeaders.BODY_SHA256))
                 .header(InternalServiceAuthHeaders.SIGNATURE, headers.get(InternalServiceAuthHeaders.SIGNATURE))
@@ -313,20 +420,7 @@ class InternalServiceAuthFilterMockMvcTest {
     }
 
     private Map<String, String> sign(String source, String userId, long timestamp, String nonce, byte[] body) {
-        String digest = InternalServiceHmac.bodySha256Hex(body);
-        String canonical = InternalServiceHmac.canonical(
-                "POST", PATH, InternalServiceAuthHeaders.CALLER_CONTROL, source, userId,
-                String.valueOf(timestamp), nonce, digest);
-        String signature = InternalServiceHmac.sign(SECRET, canonical);
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put(InternalServiceAuthHeaders.CALLER, InternalServiceAuthHeaders.CALLER_CONTROL);
-        headers.put(InternalServiceAuthHeaders.TIMESTAMP, String.valueOf(timestamp));
-        headers.put(InternalServiceAuthHeaders.NONCE, nonce);
-        headers.put(InternalServiceAuthHeaders.IDENTITY_SOURCE, source);
-        headers.put(InternalServiceAuthHeaders.IDENTITY_USER_ID, userId);
-        headers.put(InternalServiceAuthHeaders.BODY_SHA256, digest);
-        headers.put(InternalServiceAuthHeaders.SIGNATURE, signature);
-        return headers;
+        return signV2("POST", PATH, source, "default", userId, timestamp, nonce, body);
     }
 
     private Map<String, String> signV2(String method,
