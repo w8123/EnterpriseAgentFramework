@@ -20,18 +20,30 @@ public final class BusinessMethodWorkflowBrowserLauncher {
     private BusinessMethodWorkflowBrowserLauncher() {
     }
 
-    public static void main(String[] arguments) throws Exception {
-        if (arguments.length != 2) {
-            throw new IllegalArgumentException("expected ready-manifest and shutdown-sentinel paths");
+    static long prepareGate(Path... paths) throws Exception {
+        for (Path path : java.util.Set.of(paths)) {
+            if (Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new java.nio.file.FileAlreadyExistsException(path.toString());
+            }
         }
-        run(Path.of(arguments[0]), Path.of(arguments[1]));
+        Files.createDirectories(paths[0].getParent());
+        return System.nanoTime() + java.time.Duration.ofMinutes(90).toNanos();
+    }
+
+    static void await(long deadline, Path... signals) throws Exception {
+        while (System.nanoTime() - deadline < 0) {
+            for (Path signal : signals) {
+                if (Files.isRegularFile(signal, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+            }
+            Thread.sleep(200L);
+        }
+        throw new java.util.concurrent.TimeoutException("Browser fixture timed out waiting for " + java.util.List.of(signals));
     }
 
     static void run(Path readyManifestPath, Path shutdownSentinelPath) throws Exception {
         Path readyManifest = readyManifestPath.toAbsolutePath().normalize();
         Path shutdownSentinel = shutdownSentinelPath.toAbsolutePath().normalize();
-        Files.createDirectories(readyManifest.getParent());
-        Files.deleteIfExists(readyManifest);
+        long deadline = prepareGate(readyManifest, shutdownSentinel);
 
         ObjectMapper json = new ObjectMapper().findAndRegisterModules();
         BusinessMethodWorkflowMcpE2eIntegrationTest.Fixture fixture =
@@ -47,14 +59,10 @@ public final class BusinessMethodWorkflowBrowserLauncher {
             manifest.put("qualifiedNames", surface.qualifiedNames());
             manifest.put("isolation", "same-JVM loopback bridges with one ephemeral H2 fixture");
             Files.writeString(readyManifest, json.writeValueAsString(manifest), StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             System.out.println("BMAPI_BROWSER_READY");
-            while (!Files.exists(shutdownSentinel)) {
-                Thread.sleep(200L);
-            }
+            await(deadline, shutdownSentinel);
         } finally {
-            Files.deleteIfExists(readyManifest);
-            Files.deleteIfExists(shutdownSentinel);
             fixture.close();
         }
     }

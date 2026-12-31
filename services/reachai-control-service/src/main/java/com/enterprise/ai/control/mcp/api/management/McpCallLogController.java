@@ -47,6 +47,9 @@ public class McpCallLogController {
             @RequestParam(required = false) Integer limit,
             @RequestParam(required = false) Integer offset) {
         var projects = McpHubManagementAccess.readableProjects(access.require(request, McpHubManagementAccess.READ), projectCode);
+        if (direction != null && !direction.isBlank() && !"OUTBOUND".equals(direction)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "MCP call logs only support OUTBOUND");
+        }
         int safeLimit = Math.min(Math.max(limit == null ? 50 : limit, 1), 500);
         McpCallLogReader.Page page = callLogReader.page(projects, direction, publicationId, clientId, connectionId, method,
                 toolName, success, errorCategory, days, safeLimit,

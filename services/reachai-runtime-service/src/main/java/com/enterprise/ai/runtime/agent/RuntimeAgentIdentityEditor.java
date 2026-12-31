@@ -13,7 +13,7 @@ import java.util.Objects;
 final class RuntimeAgentIdentityEditor {
     private RuntimeAgentIdentityEditor() {}
 
-    static void apply(RuntimeAgentMapper agents, RuntimeAgentSkillBindingMapper skills, ObjectMapper json,
+    static boolean apply(RuntimeAgentMapper agents, RuntimeAgentSkillBindingMapper skills, ObjectMapper json,
                       RuntimeAgentEntity current, AgentIdentityEdit edit) {
         if (!StringUtils.hasText(edit.name()) || edit.name().length() > 128
                 || edit.description() != null && edit.description().length() > 512
@@ -45,5 +45,6 @@ final class RuntimeAgentIdentityEditor {
                 .set(RuntimeAgentEntity::getProjectId, edit.projectId())
                 .set(RuntimeAgentEntity::getProjectCode, edit.projectCode())
                 .set(RuntimeAgentEntity::getUpdatedAt, LocalDateTime.now()));
+        return move || !Objects.equals(roles, current.getAllowedRolesJson());
     }
 }

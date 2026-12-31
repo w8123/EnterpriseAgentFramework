@@ -62,16 +62,19 @@ public final class ModelStreamDiagnostics {
         return emittedPublicContent;
     }
 
+    Map<String, Integer> eventCounts() {
+        return Map.of("contentDeltaCount", contentDeltaCount,
+                "reasoningDeltaCount", reasoningDeltaCount,
+                "toolCallDeltaCount", toolCallDeltaCount,
+                "assembledToolCallCount", assembledToolCallCount);
+    }
+
     public Map<String, Object> toSafeMap() {
         Map<String, Object> map = new LinkedHashMap<>();
         put(map, "modelInstanceId", modelInstanceId);
         put(map, "finishReason", finishReason);
-        map.put("contentDeltaCount", contentDeltaCount);
         map.put("contentLength", contentLength);
-        map.put("reasoningDeltaCount", reasoningDeltaCount);
         map.put("reasoningLength", reasoningLength);
-        map.put("toolCallDeltaCount", toolCallDeltaCount);
-        map.put("assembledToolCallCount", assembledToolCallCount);
         map.put("consumedAnyEvent", consumedAnyEvent);
         map.put("completedReceived", completedReceived);
         map.put("emittedPublicContent", emittedPublicContent);
@@ -83,12 +86,7 @@ public final class ModelStreamDiagnostics {
         if (!usage.isEmpty()) {
             map.put("usage", usage);
         }
-        Map<String, Object> eventCounts = new LinkedHashMap<>();
-        eventCounts.put("contentDeltaCount", contentDeltaCount);
-        eventCounts.put("reasoningDeltaCount", reasoningDeltaCount);
-        eventCounts.put("toolCallDeltaCount", toolCallDeltaCount);
-        eventCounts.put("assembledToolCallCount", assembledToolCallCount);
-        map.put("eventCounts", eventCounts);
+        map.put("eventCounts", eventCounts());
         return map;
     }
 

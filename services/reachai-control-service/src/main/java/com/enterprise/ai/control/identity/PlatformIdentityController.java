@@ -8,9 +8,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,15 +17,12 @@ import org.springframework.web.server.ResponseStatusException;
 import jakarta.servlet.http.HttpServletRequest;
 
 import java.time.LocalDateTime;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 @RestController
 @RequiredArgsConstructor
@@ -36,8 +31,6 @@ public class PlatformIdentityController {
     public static final String AUTH_READINESS_HEADER = "X-ReachAI-Auth-Readiness";
 
     private final PlatformUserMapper userMapper;
-    private final PlatformRoleMapper roleMapper;
-    private final PlatformUserRoleMapper userRoleMapper;
     private final PlatformLoginSessionMapper sessionMapper;
     private final PlatformAuthProviderMapper authProviderMapper;
     private final PlatformAuthProperties authProperties;
@@ -48,7 +41,6 @@ public class PlatformIdentityController {
     private final PlatformSessionTokenCodec sessionTokenCodec;
     private final PlatformSessionCookieService sessionCookieService;
     private final PasswordEncoder platformPasswordEncoder;
-    private final PlatformAccountRoleController accounts;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ImIdentityBindingService imIdentityBindingService;
@@ -90,7 +82,6 @@ public class PlatformIdentityController {
                 String.valueOf(user.getId()), Map.of("provider", "LOCAL"));
         List<String> cookies = new ArrayList<>();
         cookies.add(sessionCookieService.issueCookie(httpRequest, issuedSession.accessToken()));
-        cookies.add(sessionCookieService.expireLegacyCookie(httpRequest));
         if (imIdentityBindingService != null) {
             imIdentityBindingService.consumeAndTryBindPlatformUser(httpRequest, user.getId())
                     .ifPresent(cookies::add);
@@ -120,9 +111,7 @@ public class PlatformIdentityController {
                 .isNull(PlatformLoginSessionEntity::getRevokedAt)
                 .set(PlatformLoginSessionEntity::getRevokedAt, LocalDateTime.now()));
         return ResponseEntity.ok()
-                .header("Set-Cookie",
-                        sessionCookieService.expireCookie(request),
-                        sessionCookieService.expireLegacyCookie(request))
+                .header("Set-Cookie", sessionCookieService.expireCookie(request))
                 .header("Cache-Control", "no-store")
                 .build();
     }
@@ -181,46 +170,6 @@ public class PlatformIdentityController {
         return ResponseEntity.ok(toAuthProviderView(entity));
     }
 
-    @GetMapping("/api/platform/users")
-    public ResponseEntity<List<PlatformUserView>> listUsers(HttpServletRequest request) {
-        requirePlatformAdmin(request);
-        return ResponseEntity.ok(userMapper.selectList(new LambdaQueryWrapper<PlatformUserEntity>()
-                        .orderByDesc(PlatformUserEntity::getId))
-                .stream()
-                .map(this::toUserView)
-                .toList());
-    }
-
-    @GetMapping("/api/platform/roles")
-    public ResponseEntity<List<PlatformRoleView>> listRoles(HttpServletRequest request) {
-        requirePlatformAdmin(request);
-        return ResponseEntity.ok(roleMapper.selectList(new LambdaQueryWrapper<PlatformRoleEntity>()
-                        .orderByAsc(PlatformRoleEntity::getId))
-                .stream()
-                .map(this::toRoleView)
-                .toList());
-    }
-
-    @GetMapping("/api/platform/users/{userId}/roles")
-    public ResponseEntity<List<PlatformUserRoleGrantView>> listUserRoleGrants(
-            HttpServletRequest request,
-            @PathVariable Long userId) {
-        requirePlatformAdmin(request);
-        return ResponseEntity.ok(roleGrantViews(userId));
-    }
-
-    @PutMapping("/api/platform/users/{userId}/roles")
-    @Transactional
-    public ResponseEntity<List<PlatformUserRoleGrantView>> saveUserRoleGrants(
-            HttpServletRequest request,
-            @PathVariable Long userId,
-            @RequestBody List<PlatformUserRoleGrantCommand> commands) {
-        requirePlatformAdmin(request);
-        if (commands == null || commands.stream().anyMatch(java.util.Objects::isNull)) throw badRequest("invalid grant list");
-        return accounts.saveUserGrants(request, userId, commands.stream()
-                .map(c -> new PlatformAccountRoleController.RoleGrantCommand(c.roleId(), c.scopeType(), c.scopeValue())).toList());
-    }
-
     private IssuedPlatformSession createSession(PlatformUserEntity user) {
         String accessToken = sessionTokenCodec.issueRawToken();
         PlatformLoginSessionEntity entity = new PlatformLoginSessionEntity();
@@ -236,16 +185,6 @@ public class PlatformIdentityController {
     private boolean passwordMatches(PlatformUserEntity user, String password) {
         if (!StringUtils.hasText(user.getPasswordHash())) {
             return false;
-        }
-        if (user.getPasswordHash().startsWith("{plain}")) {
-            String legacyPassword = user.getPasswordHash().substring("{plain}".length());
-            boolean matches = MessageDigest.isEqual(
-                    legacyPassword.getBytes(StandardCharsets.UTF_8),
-                    password.getBytes(StandardCharsets.UTF_8));
-            if (matches) {
-                user.setPasswordHash(platformPasswordEncoder.encode(password));
-            }
-            return matches;
         }
         try {
             return platformPasswordEncoder.matches(password, user.getPasswordHash());
@@ -319,32 +258,6 @@ public class PlatformIdentityController {
         return "{}";
     }
 
-    private List<PlatformUserRoleGrantView> roleGrantViews(Long userId) {
-        List<PlatformUserRoleEntity> grants = userRoleMapper.selectList(new LambdaQueryWrapper<PlatformUserRoleEntity>()
-                .eq(PlatformUserRoleEntity::getUserId, userId));
-        if (grants.isEmpty()) {
-            return List.of();
-        }
-        List<Long> roleIds = grants.stream()
-                .map(PlatformUserRoleEntity::getRoleId)
-                .distinct()
-                .toList();
-        Map<Long, PlatformRoleEntity> roles = roleMapper.selectBatchIds(roleIds).stream()
-                .collect(Collectors.toMap(PlatformRoleEntity::getId, role -> role));
-        List<PlatformUserRoleGrantView> views = new ArrayList<>();
-        for (PlatformUserRoleEntity grant : grants) {
-            PlatformRoleEntity role = roles.get(grant.getRoleId());
-            views.add(new PlatformUserRoleGrantView(
-                    grant.getId(),
-                    grant.getRoleId(),
-                    role == null ? null : role.getRoleCode(),
-                    role == null ? null : role.getRoleName(),
-                    grant.getScopeType(),
-                    grant.getScopeValue()));
-        }
-        return views;
-    }
-
     private String requireText(String value, String field) {
         if (!StringUtils.hasText(value)) {
             throw new IllegalArgumentException(field + " is required");
@@ -370,24 +283,6 @@ public class PlatformIdentityController {
 
     private boolean hasNonEmptyProviderConfig(PlatformAuthProviderEntity entity) {
         return StringUtils.hasText(entity.getConfigJson()) && !"{}".equals(entity.getConfigJson().trim());
-    }
-
-    private PlatformUserView toUserView(PlatformUserEntity entity) {
-        return new PlatformUserView(
-                entity.getId(),
-                entity.getUsername(),
-                entity.getDisplayName(),
-                entity.getStatus(),
-                entity.getSourceProvider(),
-                instantText(entity.getLastLoginAt()));
-    }
-
-    private PlatformRoleView toRoleView(PlatformRoleEntity entity) {
-        return new PlatformRoleView(
-                entity.getId(),
-                entity.getRoleCode(),
-                entity.getRoleName(),
-                entity.getStatus());
     }
 
     private String instantText(LocalDateTime value) {
@@ -446,36 +341,11 @@ public class PlatformIdentityController {
     ) {
     }
 
-    public record PlatformUserView(
-            Long id,
-            String username,
-            String displayName,
-            String status,
-            String sourceProvider,
-            String lastLoginAt
-    ) {
-    }
-
-    public record PlatformRoleView(
-            Long id,
-            String roleCode,
-            String roleName,
-            String status
-    ) {
-    }
-
     public record PlatformUserRoleGrantView(
             Long id,
             Long roleId,
             String roleCode,
             String roleName,
-            String scopeType,
-            String scopeValue
-    ) {
-    }
-
-    public record PlatformUserRoleGrantCommand(
-            Long roleId,
             String scopeType,
             String scopeValue
     ) {

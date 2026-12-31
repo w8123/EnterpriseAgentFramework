@@ -6,6 +6,30 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class ModelCatalogStructuredParserTest {
+    @Test
+    void unsupportedShapeIsDistinctFromAnExplicitlyEmptyModelArray() {
+        var parser = new ModelCatalogStructuredParser(new ObjectMapper());
+        var source = new ModelCatalogSourceEntity();
+        assertEquals(0, parser.parse(source, "{\"models\":[]}").candidates().size());
+        var error = org.junit.jupiter.api.Assertions.assertThrows(ModelCatalogSyncException.class,
+                () -> parser.parse(source, "{\"models\":{}}"));
+        assertEquals("MODEL_CATALOG_STRUCTURED_SCHEMA_UNSUPPORTED", error.code());
+    }
+
+
+    @Test
+    void bailianUsesExactIdAndSeparatesStructuredOutputsFromStrictSchema() {
+        var data = new ModelCatalogStructuredParser(new ObjectMapper()).parse(new ModelCatalogSourceEntity(), """
+            {"output":{"models":[{"model":"vl-model","name":"Display Name","capabilities":["VU","TG","Reasoning"],
+                "features":["function-calling","structured-outputs"],"model_info":{"max_output_tokens":2048}}]}}
+            """).candidates().get(0);
+        assertEquals("vl-model",data.modelName());
+        assertEquals(true,data.capabilities().get("supportsTools"));
+        assertEquals(true,data.capabilities().get("supportsVision"));
+        assertEquals(true,data.capabilities().get("supportsStructuredOutput"));
+        assertEquals(false,data.capabilities().containsKey("supportsJsonSchema"));
+        assertEquals(2048L,data.capabilities().get("maxOutputTokens"));
+    }
 
     @Test
     void explicitMediaTypeWinsAndVisionStaysAnIndependentChatCapability() {

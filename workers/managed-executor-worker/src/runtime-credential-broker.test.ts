@@ -5,7 +5,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ManagedRuntimeClient } from './runtime-client.js';
+import { ManagedRuntimeClient, type RuntimeArtifactDescriptorV1 } from './runtime-client.js';
 import { BrokerAdmissionGate, startRuntimeCredentialBroker } from './runtime-credential-broker.js';
 
 const executionId = 'mex-broker-test';
@@ -18,6 +18,7 @@ test('credential broker exposes only execution-scoped Runtime routes and keeps t
   const root = await mkdtemp(path.join(os.tmpdir(), 'reachai-runtime-broker-'));
   const socketPath = path.join(root, 'runtime.sock');
   let upstreamRequests = 0;
+  const artifacts: RuntimeArtifactDescriptorV1[] = [];
   const runtime = createServer(async (request, response) => {
     upstreamRequests++;
     assert.equal(request.headers.authorization, `Bearer ${workerToken}`);
@@ -29,13 +30,14 @@ test('credential broker exposes only execution-scoped Runtime routes and keeps t
         schema: 'reachai.managed-executor.claim.v1',
         executionId,
         objective: 'Inspect the repository.',
-        objectiveSha256: 'a'.repeat(64),
+        objectiveSha256: createHash('sha256').update('Inspect the repository.').digest('hex'),
         workspaceProfile: 'ANALYZE_READONLY',
         executorProvider: 'CODEX',
         modelRef: null,
         acceptanceProfile: 'PROJECT_DEFAULT',
         maxWallTimeMs: 300_000,
         approvalTimeoutMs: 30_000,
+        approvalWaitBudgetMs: 7_200_000,
         leaseExpiresAt: '2026-08-24T12:00:00.000Z',
       });
     }
@@ -44,13 +46,14 @@ test('credential broker exposes only execution-scoped Runtime routes and keeps t
     if (request.url?.includes('/commands?afterSequence=0')) {
       return json(response, 200, { cursor: 0, commands: [] });
     }
-    if (request.url?.includes('/artifacts/PATCH')) {
+    if (request.url?.includes('/artifacts/')) {
+      const artifactType = request.url.split('/').at(-1)!;
       return json(response, 200, {
         schema: 'reachai.managed-executor.artifact-upload.v1',
         executionId,
         artifactId: request.headers['x-reachai-artifact-id'],
-        artifactType: 'PATCH',
-        objectKey: `managed-executions/${executionId}/artifacts/artifact-patch/workspace.patch`,
+        artifactType,
+        objectKey: 'managed-executions/' + executionId + '/artifacts/' + request.headers['x-reachai-artifact-id'] + '/' + artifactType,
         sha256: request.headers['x-reachai-artifact-sha256'],
         sizeBytes: body.length,
         mediaType: request.headers['content-type'],
@@ -58,7 +61,11 @@ test('credential broker exposes only execution-scoped Runtime routes and keeps t
         scanStatus: 'CLEAN',
       });
     }
-    if (request.url?.endsWith(':complete')) return mutation(response, 'FINALIZING');
+    if (request.url?.endsWith(':complete')) {
+      assert.equal(artifacts.length, 5);
+      assert.deepEqual(JSON.parse(body.toString('utf8')), { outcome: 'SUCCEEDED', artifacts });
+      return mutation(response, 'SUCCEEDED');
+    }
     return json(response, 404, { code: 'NOT_FOUND' });
   });
   await listenTcp(runtime);
@@ -95,21 +102,29 @@ test('credential broker exposes only execution-scoped Runtime routes and keeps t
       data: {},
     }]);
     assert.deepEqual((await client.commands(0)).commands, []);
-    const patch = Buffer.from('diff --git a/a b/a\n', 'utf8');
-    await client.uploadArtifact({
-      artifactId: 'artifact-patch',
-      artifactType: 'PATCH',
-      sha256: createHash('sha256').update(patch).digest('hex'),
-      mediaType: 'text/x-diff',
-      content: patch,
-    });
-    await client.complete('SUCCEEDED');
+    for (const [artifactType, mediaType] of [
+      ['PATCH', 'text/x-diff'], ['TEST_REPORT', 'application/json'], ['EXECUTION_SUMMARY', 'application/json'],
+      ['EVENT_LOG', 'application/x-ndjson'], ['EVIDENCE_MANIFEST', 'application/json'],
+    ] as const) {
+      const content = Buffer.from(artifactType === 'PATCH' ? 'diff --git a/a b/a\n' : '{}\n');
+      const artifactId = 'artifact-' + artifactType.toLowerCase();
+      const sha256 = createHash('sha256').update(content).digest('hex');
+      const uploaded = await client.uploadArtifact({ artifactId, artifactType, sha256, mediaType, content });
+      assert.equal(uploaded.artifactType, artifactType);
+      artifacts.push({ artifactId, artifactType, sha256, mediaType, sizeBytes: content.length, objectKey: uploaded.objectKey });
+    }
+    assert.equal((await client.complete('SUCCEEDED', { artifacts })).status, 'SUCCEEDED');
+    for (const action of [':claim', ':heartbeat']) {
+      const invalid = await socketRequest(socketPath, '/internal/runtime/managed-worker/executions/' + executionId + action, '{}');
+      assert.equal(invalid.status, 400);
+      assert.deepEqual(JSON.parse(invalid.body), { code: 'MANAGED_BROKER_REQUEST_INVALID' });
+    }
 
     const denied = await socketRequest(socketPath,
       '/internal/runtime/managed-worker/executions/another-execution:claim');
     assert.equal(denied.status, 404);
     assert.deepEqual(JSON.parse(denied.body), { code: 'MANAGED_BROKER_ROUTE_DENIED' });
-    assert.equal(upstreamRequests, 6);
+    assert.equal(upstreamRequests, 10);
     assert.doesNotMatch(client.toString(), new RegExp(workerToken));
   } finally {
     await broker.close();
@@ -150,7 +165,7 @@ function mutation(response: ServerResponse, status: string): void {
     status,
     lastEventSequence: 1,
     cancelRequested: false,
-    leaseExpiresAt: '2026-08-24T12:00:00.000Z',
+    leaseExpiresAt: status === 'SUCCEEDED' ? null : '2026-08-24T12:00:00.000Z',
   });
 }
 
@@ -172,7 +187,7 @@ async function listenTcp(server: ReturnType<typeof createServer>): Promise<void>
   });
 }
 
-function socketRequest(socketPath: string, requestPath: string): Promise<{ status: number; body: string }> {
+function socketRequest(socketPath: string, requestPath: string, body = ''): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const request = httpRequest({ socketPath, path: requestPath, method: 'POST' }, (response) => {
       const chunks: Buffer[] = [];
@@ -183,6 +198,8 @@ function socketRequest(socketPath: string, requestPath: string): Promise<{ statu
       }));
     });
     request.once('error', reject);
-    request.end();
+    request.setHeader('content-type', 'application/json');
+    request.setHeader('content-length', Buffer.byteLength(body));
+    request.end(body);
   });
 }

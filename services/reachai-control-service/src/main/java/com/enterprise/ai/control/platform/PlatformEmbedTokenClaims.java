@@ -13,7 +13,13 @@ public class PlatformEmbedTokenClaims {
     private String tenantId;
     private String appId;
     private String projectCode;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String sdkInstanceBinding;
     private String agentId;
+    private Long hostUserId;
+    private String hostChannel;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean employeePortal;
     private String externalUserId;
     private String globalUserId;
     private String userName;

@@ -12,6 +12,7 @@ import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository;
 import com.enterprise.ai.control.a2a.application.port.A2aTransportAuditRepository;
 import com.enterprise.ai.control.a2a.application.port.A2aTrustProfileRepository;
 import com.enterprise.ai.control.a2a.application.task.A2aContentBinding;
+import com.enterprise.ai.control.a2a.domain.A2aContentRetention;
 import com.enterprise.ai.control.a2a.domain.A2aDirection;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import com.enterprise.ai.control.a2a.domain.A2aPrincipalType;
@@ -197,7 +198,7 @@ public class A2aOutboundTaskStateService {
         }
         tasks.saveMessage(new MessageRecord(
                 null, request.messageId(), OUTBOUND, principal.id(), principal.tenantScope(),
-                context.id(), task.id(), "ROLE_USER", encrypted.ciphertext(), null,
+                context.id(), task.id(), "ROLE_USER", encrypted.ciphertext(),
                 encrypted.keyId(), encrypted.nonce(), encoded.messageSha256(),
                 encoded.idempotencySha256(), encoded.messageBytes(), policy.classification(),
                 encoded.safeSummary(), safeMetadata(policy),
@@ -247,7 +248,7 @@ public class A2aOutboundTaskStateService {
                 .filter(value -> value.direction() == OUTBOUND)
                 .orElseThrow(() -> new A2aDomainException("A2A_TASK_NOT_FOUND",
                         "the claimed outbound Task is unavailable"));
-        OutboundExecution execution = requireOutboundExecution(task.id(), true);
+        OutboundExecution execution = requireOutboundExecution(task.id());
         if (!workerId.equals(execution.leaseOwner())) {
             throw new A2aDomainException("A2A_OUTBOUND_POLL_LEASE_LOST",
                     "the outbound polling lease is no longer owned by this worker");
@@ -272,7 +273,7 @@ public class A2aOutboundTaskStateService {
                 .filter(value -> value.direction() == OUTBOUND)
                 .orElse(null);
         if (task == null) return;
-        OutboundExecution execution = requireOutboundExecution(task.id(), true);
+        OutboundExecution execution = requireOutboundExecution(task.id());
         if (!workerId.equals(execution.leaseOwner())) {
             throw new A2aDomainException("A2A_OUTBOUND_POLL_LEASE_LOST",
                     "the outbound polling lease was lost during preparation failure handling");
@@ -307,7 +308,7 @@ public class A2aOutboundTaskStateService {
                 .filter(value -> value.direction() == OUTBOUND)
                 .orElseThrow(() -> new A2aDomainException("A2A_TASK_NOT_FOUND",
                         "the outbound Task is unavailable"));
-        OutboundExecution execution = requireOutboundExecution(task.id(), true);
+        OutboundExecution execution = requireOutboundExecution(task.id());
         ContextRecord context = requireTaskContext(task);
         if (task.state().terminal() || !"NONE".equals(task.cancelPhase())) {
             return PreparedTaskOperation.replay(result(task, context, true));
@@ -407,61 +408,8 @@ public class A2aOutboundTaskStateService {
         String remoteTaskId = bindRemoteTaskId(current.remoteTaskId(), decoded.remoteTaskId());
 
         LocalDateTime now = now();
-        long sequence = current.lastEventSequence();
-        for (DecodedMessage message : decoded.messages()) {
-            if (!"ROLE_AGENT".equals(message.role())) continue;
-            MessageRecord existing = tasks.findMessage(
-                    OUTBOUND, current.principalId(), current.tenantScope(), message.messageId())
-                    .orElse(null);
-            if (existing != null) {
-                if (!existing.payloadSha256().equals(message.payloadSha256())) {
-                    throw new A2aDomainException("A2A_INVALID_AGENT_RESPONSE",
-                            "remote response reused messageId with conflicting content");
-                }
-                continue;
-            }
-            A2aContentCipher.EncryptedContent encrypted = contentCipher.encrypt(
-                    message.canonicalJson(), A2aContentBinding.message(
-                            OUTBOUND, current.principalId(), current.tenantScope(), message.messageId()));
-            tasks.saveMessage(new MessageRecord(
-                    null, message.messageId(), OUTBOUND, current.principalId(), current.tenantScope(),
-                    context.id(), current.id(), message.role(), encrypted.ciphertext(), null,
-                    encrypted.keyId(), encrypted.nonce(), message.payloadSha256(),
-                    message.payloadSha256(), message.payloadBytes(), prepared.policy().classification(),
-                    safe(message.safeSummary()), "{}", prepared.policy().retentionExpiresAt(), null, now));
-            sequence++;
-            tasks.saveEvent(event(current, sequence, "MESSAGE_ADDED", null, null,
-                    "REMOTE_AGENT", prepared.remoteAgent().remoteAgentKey(), "MESSAGE",
-                    message.messageId(), message.safeSummary(), now));
-        }
-        List<ArtifactRecord> existingArtifacts = tasks.findArtifacts(
-                OUTBOUND, current.principalId(), current.tenantScope(), current.id());
-        for (DecodedArtifact artifact : decoded.artifacts()) {
-            ArtifactRecord existing = existingArtifacts.stream()
-                    .filter(value -> value.artifactId().equals(artifact.artifactId()))
-                    .findFirst().orElse(null);
-            if (existing != null) {
-                if (!existing.payloadSha256().equals(artifact.payloadSha256())) {
-                    throw new A2aDomainException("A2A_INVALID_AGENT_RESPONSE",
-                            "remote response reused artifactId with conflicting content");
-                }
-                continue;
-            }
-            A2aContentCipher.EncryptedContent encrypted = contentCipher.encrypt(
-                    artifact.canonicalJson(), A2aContentBinding.artifact(
-                            OUTBOUND, current.principalId(), current.tenantScope(),
-                            current.taskId(), artifact.artifactId()));
-            tasks.saveArtifact(new ArtifactRecord(
-                    null, current.id(), artifact.artifactId(), artifact.name(), artifact.description(),
-                    encrypted.ciphertext(), null, encrypted.keyId(), encrypted.nonce(),
-                    artifact.payloadSha256(), artifact.payloadBytes(), artifact.mediaTypesJson(),
-                    prepared.policy().classification(), safe(artifact.safeSummary()), 0, true,
-                    prepared.policy().retentionExpiresAt(), null, now, now));
-            sequence++;
-            tasks.saveEvent(event(current, sequence, "ARTIFACT_UPDATED", null, null,
-                    "REMOTE_AGENT", prepared.remoteAgent().remoteAgentKey(), "ARTIFACT",
-                    artifact.artifactId(), artifact.safeSummary(), now));
-        }
+        long sequence = saveRemoteResources(current, context, decoded, prepared.remoteAgent().remoteAgentKey(),
+                prepared.policy().classification(), prepared.policy().retentionExpiresAt(), now);
 
         A2aTaskState next = decoded.state() == A2aTaskState.TASK_STATE_SUBMITTED
                 ? A2aTaskState.TASK_STATE_WORKING : decoded.state();
@@ -549,61 +497,8 @@ public class A2aOutboundTaskStateService {
         LocalDateTime now = now();
         LocalDateTime retention = earlier(current.retentionExpiresAt(),
                 prepared.policy().retentionExpiresAt());
-        long sequence = current.lastEventSequence();
-        for (DecodedMessage message : decoded.messages()) {
-            if (!"ROLE_AGENT".equals(message.role())) continue;
-            MessageRecord existing = tasks.findMessage(
-                    OUTBOUND, current.principalId(), current.tenantScope(), message.messageId())
-                    .orElse(null);
-            if (existing != null) {
-                if (!existing.payloadSha256().equals(message.payloadSha256())) {
-                    throw new A2aDomainException("A2A_INVALID_AGENT_RESPONSE",
-                            "remote response reused messageId with conflicting content");
-                }
-                continue;
-            }
-            A2aContentCipher.EncryptedContent encrypted = contentCipher.encrypt(
-                    message.canonicalJson(), A2aContentBinding.message(
-                            OUTBOUND, current.principalId(), current.tenantScope(), message.messageId()));
-            tasks.saveMessage(new MessageRecord(
-                    null, message.messageId(), OUTBOUND, current.principalId(), current.tenantScope(),
-                    context.id(), current.id(), message.role(), encrypted.ciphertext(), null,
-                    encrypted.keyId(), encrypted.nonce(), message.payloadSha256(),
-                    message.payloadSha256(), message.payloadBytes(), prepared.policy().classification(),
-                    safe(message.safeSummary()), "{}", retention, null, now));
-            sequence++;
-            tasks.saveEvent(event(current, sequence, "MESSAGE_ADDED", null, null,
-                    "REMOTE_AGENT", prepared.remoteAgent().remoteAgentKey(), "MESSAGE",
-                    message.messageId(), message.safeSummary(), now));
-        }
-        List<ArtifactRecord> existingArtifacts = tasks.findArtifacts(
-                OUTBOUND, current.principalId(), current.tenantScope(), current.id());
-        for (DecodedArtifact artifact : decoded.artifacts()) {
-            ArtifactRecord existing = existingArtifacts.stream()
-                    .filter(value -> value.artifactId().equals(artifact.artifactId()))
-                    .findFirst().orElse(null);
-            if (existing != null) {
-                if (!existing.payloadSha256().equals(artifact.payloadSha256())) {
-                    throw new A2aDomainException("A2A_INVALID_AGENT_RESPONSE",
-                            "remote response reused artifactId with conflicting content");
-                }
-                continue;
-            }
-            A2aContentCipher.EncryptedContent encrypted = contentCipher.encrypt(
-                    artifact.canonicalJson(), A2aContentBinding.artifact(
-                            OUTBOUND, current.principalId(), current.tenantScope(),
-                            current.taskId(), artifact.artifactId()));
-            tasks.saveArtifact(new ArtifactRecord(
-                    null, current.id(), artifact.artifactId(), artifact.name(), artifact.description(),
-                    encrypted.ciphertext(), null, encrypted.keyId(), encrypted.nonce(),
-                    artifact.payloadSha256(), artifact.payloadBytes(), artifact.mediaTypesJson(),
-                    prepared.policy().classification(), safe(artifact.safeSummary()), 0, true,
-                    retention, null, now, now));
-            sequence++;
-            tasks.saveEvent(event(current, sequence, "ARTIFACT_UPDATED", null, null,
-                    "REMOTE_AGENT", prepared.remoteAgent().remoteAgentKey(), "ARTIFACT",
-                    artifact.artifactId(), artifact.safeSummary(), now));
-        }
+        long sequence = saveRemoteResources(current, context, decoded, prepared.remoteAgent().remoteAgentKey(),
+                prepared.policy().classification(), retention, now);
 
         A2aTaskState next = decoded.state() == A2aTaskState.TASK_STATE_SUBMITTED
                 ? A2aTaskState.TASK_STATE_WORKING : decoded.state();
@@ -758,7 +653,7 @@ public class A2aOutboundTaskStateService {
 
     private OutboundExecution lockTaskExecution(
             PreparedTaskOperation prepared, TaskRecord task) {
-        OutboundExecution execution = requireOutboundExecution(task.id(), true);
+        OutboundExecution execution = requireOutboundExecution(task.id());
         if (prepared.workerId() == null || !prepared.workerId().equals(execution.leaseOwner())) {
             throw new A2aDomainException("A2A_OUTBOUND_POLL_LEASE_LOST",
                     "the outbound Task operation lease was lost before acknowledgement");
@@ -964,7 +859,7 @@ public class A2aOutboundTaskStateService {
             SendRequest request,
             TaskRecord task,
             A2aTrustProfile principalTrust) {
-        OutboundExecution execution = requireOutboundExecution(task.id(), true);
+        OutboundExecution execution = requireOutboundExecution(task.id());
         if (execution.runtimeBindingId() != request.bindingId()
                 || execution.agentConfigVersionId() != request.agentConfigVersionId()
                 || execution.principalTrustProfileId() != principalTrust.id()) {
@@ -1062,6 +957,7 @@ public class A2aOutboundTaskStateService {
             A2aRemoteAgent agent,
             A2aRemoteAgentRevision revision) {
         if (!"ACTIVE".equals(context.status())
+                || (context.expiresAt() != null && !context.expiresAt().isAfter(now()))
                 || !Objects.equals(context.remoteAgentId(), agent.id())
                 || !Objects.equals(context.remoteRevisionId(), revision.id())
                 || !Objects.equals(context.runtimeSessionId(), request.runtimeSessionId())) {
@@ -1121,6 +1017,67 @@ public class A2aOutboundTaskStateService {
                     "remote response changed the fixed Task id");
         }
         return current == null ? normalized : current;
+    }
+
+    private long saveRemoteResources(TaskRecord current, ContextRecord context, DecodedResponse decoded,
+                                     String remoteAgentKey, String classification,
+                                     LocalDateTime retention, LocalDateTime now) {
+        long sequence = current.lastEventSequence();
+        for (DecodedMessage message : decoded.messages()) {
+            if (!"ROLE_AGENT".equals(message.role())) continue;
+            MessageRecord existing = tasks.findMessage(
+                    OUTBOUND, current.principalId(), current.tenantScope(), message.messageId())
+                    .orElse(null);
+            if (existing != null) {
+                if (!existing.payloadSha256().equals(message.payloadSha256())) {
+                    throw new A2aDomainException("A2A_INVALID_AGENT_RESPONSE",
+                            "remote response reused messageId with conflicting content");
+                }
+                continue;
+            }
+            A2aContentCipher.EncryptedContent encrypted = contentCipher.encrypt(
+                    message.canonicalJson(), A2aContentBinding.message(
+                            OUTBOUND, current.principalId(), current.tenantScope(), message.messageId()));
+            tasks.saveMessage(new MessageRecord(
+                    null, message.messageId(), OUTBOUND, current.principalId(), current.tenantScope(),
+                    context.id(), current.id(), message.role(), encrypted.ciphertext(),
+                    encrypted.keyId(), encrypted.nonce(), message.payloadSha256(),
+                    message.payloadSha256(), message.payloadBytes(), classification,
+                    safe(message.safeSummary()), "{}", retention, null, now));
+            sequence++;
+            tasks.saveEvent(event(current, sequence, "MESSAGE_ADDED", null, null,
+                    "REMOTE_AGENT", remoteAgentKey, "MESSAGE",
+                    message.messageId(), message.safeSummary(), now));
+        }
+        List<ArtifactRecord> existingArtifacts = tasks.findArtifacts(
+                OUTBOUND, current.principalId(), current.tenantScope(), current.id());
+        for (DecodedArtifact artifact : decoded.artifacts()) {
+            ArtifactRecord existing = existingArtifacts.stream()
+                    .filter(value -> value.artifactId().equals(artifact.artifactId()))
+                    .findFirst().orElse(null);
+            if (existing != null) {
+                if (!existing.payloadSha256().equals(artifact.payloadSha256())) {
+                    throw new A2aDomainException("A2A_INVALID_AGENT_RESPONSE",
+                            "remote response reused artifactId with conflicting content");
+                }
+                continue;
+            }
+            A2aContentCipher.EncryptedContent encrypted = contentCipher.encrypt(
+                    artifact.canonicalJson(), A2aContentBinding.artifact(
+                            OUTBOUND, current.principalId(), current.tenantScope(),
+                            current.taskId(), artifact.artifactId()));
+            tasks.saveArtifact(new ArtifactRecord(
+                    null, current.id(), artifact.artifactId(), artifact.name(), artifact.description(),
+                    encrypted.ciphertext(), encrypted.keyId(), encrypted.nonce(),
+                    artifact.payloadSha256(), artifact.payloadBytes(), artifact.mediaTypesJson(),
+                    classification, safe(artifact.safeSummary()),
+                    retention, null, now, now));
+            sequence++;
+            tasks.saveEvent(event(current, sequence, "ARTIFACT_UPDATED", null, null,
+                    "REMOTE_AGENT", remoteAgentKey, "ARTIFACT",
+                    artifact.artifactId(), artifact.safeSummary(), now));
+        }
+        return sequence;
     }
 
     private void validateDecodedResources(
@@ -1195,10 +1152,8 @@ public class A2aOutboundTaskStateService {
                         "the outbound Task context is unavailable"));
     }
 
-    private OutboundExecution requireOutboundExecution(long taskRefId, boolean locked) {
-        return (locked
-                ? outboundExecutions.lockByTaskRefId(taskRefId)
-                : outboundExecutions.findByTaskRefId(taskRefId))
+    private OutboundExecution requireOutboundExecution(long taskRefId) {
+        return outboundExecutions.lockByTaskRefId(taskRefId)
                 .orElseThrow(() -> new A2aDomainException("A2A_OUTBOUND_EXECUTION_NOT_FOUND",
                         "the outbound Task acceptance snapshot is unavailable"));
     }
@@ -1225,8 +1180,8 @@ public class A2aOutboundTaskStateService {
     }
 
     private String decryptMessage(MessageRecord message) {
-        if (!retained(message.retentionExpiresAt(), message.contentDeletedAt())
-                || message.payloadCiphertext() == null) return null;
+        if (!A2aContentRetention.available(message.payloadCiphertext(), message.contentDeletedAt(),
+                message.retentionExpiresAt(), now())) return null;
         byte[] plaintext = contentCipher.decrypt(new A2aContentCipher.EncryptedContent(
                         message.encryptionKeyId(), message.encryptionNonce(), message.payloadCiphertext()),
                 A2aContentBinding.message(
@@ -1243,8 +1198,8 @@ public class A2aOutboundTaskStateService {
     }
 
     private String decryptArtifact(TaskRecord task, ArtifactRecord artifact) {
-        if (!retained(artifact.retentionExpiresAt(), artifact.contentDeletedAt())
-                || artifact.payloadCiphertext() == null) return null;
+        if (!A2aContentRetention.available(artifact.payloadCiphertext(), artifact.contentDeletedAt(),
+                artifact.retentionExpiresAt(), now())) return null;
         byte[] plaintext = contentCipher.decrypt(new A2aContentCipher.EncryptedContent(
                         artifact.encryptionKeyId(), artifact.encryptionNonce(), artifact.payloadCiphertext()),
                 A2aContentBinding.artifact(
@@ -1300,8 +1255,7 @@ public class A2aOutboundTaskStateService {
             LocalDateTime now) {
         return new TaskEventRecord(
                 null, task.id(), sequence, opaque("evt"), type, from, to, actorType,
-                safe(actorId), resourceType, safeIdentifier(resourceId), safe(summary), null,
-                null, task.traceId(), now);
+                safe(actorId), resourceType, safeIdentifier(resourceId), safe(summary), task.traceId(), now);
     }
 
     private void saveTransportAudit(
@@ -1419,10 +1373,6 @@ public class A2aOutboundTaskStateService {
             throw new A2aDomainException("A2A_REFERENCE_INVALID", field + " must be positive");
         }
         return value;
-    }
-
-    private boolean retained(LocalDateTime expiresAt, LocalDateTime deletedAt) {
-        return deletedAt == null && (expiresAt == null || !expiresAt.isBefore(now()));
     }
 
     private String blank(String value) {

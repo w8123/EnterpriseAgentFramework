@@ -15,6 +15,7 @@ import java.util.UUID;
 
 public final class WorkflowInteractionUiRequestFactory {
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper PROJECTION_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private static final java.util.Set<String> BLOCKED_PATH_SEGMENTS = java.util.Set.of(
             "__proto__", "prototype", "constructor");
 
@@ -29,7 +30,13 @@ public final class WorkflowInteractionUiRequestFactory {
                                                      Map<String, Object> context,
                                                      String interactionId,
                                                      WorkflowInteractionType type) {
-        Map<String, Object> config = configOf(node);
+        Map<String, Object> config = node.configOrEmpty();
+        if (!type.enabledForExecution()) {
+            throw new IllegalArgumentException("Unsupported interaction type: " + config.get("interactionType"));
+        }
+        if (hasUnsupportedSchema(config)) {
+            throw new IllegalArgumentException("INTERACTION requires renderSchema without nested schema");
+        }
         String component = resolveComponent(type, config);
         Integer ttlSeconds = intValue(firstPresent(config.get("ttlSeconds"),
                 mapValue(config.get("behavior")).get("ttlSeconds")), 3600);
@@ -62,13 +69,13 @@ public final class WorkflowInteractionUiRequestFactory {
                 ? Map.of("mode", "display")
                 : (type == WorkflowInteractionType.REVIEW_EDIT ? Map.of("mode", "review_edit") : Map.of());
 
-        return new WorkflowInteractionUiRequest(
+        var request = new WorkflowInteractionUiRequest(
                 WorkflowInteractionCodes.PROTOCOL_VERSION,
                 interactionId,
                 type.name(),
                 component,
                 text(context.get("workflowId")),
-                firstText(text(context.get("workflowVersionId")), text(context.get("workflowVersion"))),
+                text(context.get("workflowVersionId")),
                 node.getId(),
                 text(context.get("runId")),
                 text(context.get("traceId")),
@@ -81,11 +88,24 @@ public final class WorkflowInteractionUiRequestFactory {
                 prefilled,
                 data,
                 summary.isEmpty() ? null : summary,
-                resolveUiSchema(config, renderSchema),
+                new LinkedHashMap<>(renderSchema),
                 actions,
                 presentation,
                 behavior,
                 extension);
+        var surface = WorkflowA2uiProjection.from(request, config);
+        if (surface != null) {
+            extension.put("a2ui", surface);
+            if ("table".equals(component) && data instanceof List<?> rows) {
+                // Only a chart configured by the Workflow author declares a comparable series.
+                // Never infer comparability from two columns or allow a mixed-unit series.
+                boolean declared = renderSchema.get("resultView") instanceof Map<?,?> view
+                        && ("bar".equals(view.get("type")) || "line".equals(view.get("type")));
+                if (!declared || !MeasurePolicy.consistent(PROJECTION_JSON.valueToTree(rows)))
+                    extension.put("chartDisabled", true);
+            }
+        }
+        return request;
     }
 
     public static String resolveComponent(WorkflowInteractionType type, Map<String, Object> config) {
@@ -103,25 +123,8 @@ public final class WorkflowInteractionUiRequestFactory {
             case USER_CHOICE -> "choice";
             case CONFIRM_ACTION -> "confirm";
             case PRESENT_OUTPUT -> "detail";
-            case CUSTOM -> "custom";
+            case CUSTOM -> throw new IllegalArgumentException("Unsupported interaction type");
         };
-    }
-
-    public static Map<String, Object> configOf(GraphSpec.Node node) {
-        Map<String, Object> config = node == null || node.getConfig() == null
-                ? new LinkedHashMap<>()
-                : new LinkedHashMap<>(node.getConfig());
-        Object nested = config.get("interactionConfig");
-        if (nested instanceof Map<?, ?> nestedMap) {
-            for (Map.Entry<?, ?> entry : nestedMap.entrySet()) {
-                if (entry.getKey() == null) {
-                    continue;
-                }
-                String key = String.valueOf(entry.getKey());
-                config.putIfAbsent(key, entry.getValue());
-            }
-        }
-        return config;
     }
 
     private static Object resolvePresentData(WorkflowInteractionType type,
@@ -187,17 +190,9 @@ public final class WorkflowInteractionUiRequestFactory {
         return prefilled;
     }
 
-    private static Map<String, Object> resolveUiSchema(Map<String, Object> config,
-                                                        Map<String, Object> renderSchema) {
-        Map<String, Object> declared = mapValue(config.get("schema"));
-        if (!declared.isEmpty()) {
-            return declared;
-        }
-        Map<String, Object> nested = mapValue(renderSchema.get("schema"));
-        if (!nested.isEmpty()) {
-            return nested;
-        }
-        return new LinkedHashMap<>(renderSchema);
+    static boolean hasUnsupportedSchema(Map<String, Object> config) {
+        return config.containsKey("schema")
+                || config.get("renderSchema") instanceof Map<?, ?> render && render.containsKey("schema");
     }
 
     private static ResolvedValue resolveContextExpression(String rawExpression,

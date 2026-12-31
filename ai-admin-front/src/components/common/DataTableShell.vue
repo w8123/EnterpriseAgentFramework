@@ -10,11 +10,6 @@ const props = withDefaults(
     empty?: boolean
     preserveEmptyBody?: boolean
     emptyDescription?: string
-    currentPage?: number
-    pageSize?: number
-    total?: number
-    pageSizes?: number[]
-    paginationLayout?: string
   }>(),
   {
     density: 'comfortable',
@@ -24,30 +19,8 @@ const props = withDefaults(
     empty: false,
     preserveEmptyBody: false,
     emptyDescription: '暂无数据',
-    currentPage: 1,
-    pageSize: 20,
-    total: 0,
-    pageSizes: () => [10, 20, 50, 100],
-    paginationLayout: 'total, sizes, prev, pager, next, jumper',
   },
 )
-
-const emit = defineEmits<{
-  'update:currentPage': [page: number]
-  'update:pageSize': [size: number]
-  pageChange: [page: number]
-  sizeChange: [size: number]
-}>()
-
-function handlePageChange(page: number) {
-  emit('update:currentPage', page)
-  emit('pageChange', page)
-}
-
-function handleSizeChange(size: number) {
-  emit('update:pageSize', size)
-  emit('sizeChange', size)
-}
 </script>
 
 <template>
@@ -80,20 +53,10 @@ function handleSizeChange(size: number) {
     </div>
 
     <div
-      v-if="$slots.pagination || props.total > 0"
+      v-if="$slots.pagination"
       class="data-table-shell__pagination"
     >
-      <slot name="pagination">
-        <el-pagination
-          :current-page="props.currentPage"
-          :page-size="props.pageSize"
-          :total="props.total"
-          :page-sizes="props.pageSizes"
-          :layout="props.paginationLayout"
-          @update:current-page="handlePageChange"
-          @update:page-size="handleSizeChange"
-        />
-      </slot>
+      <slot name="pagination" />
     </div>
   </section>
 </template>

@@ -30,13 +30,18 @@ class CapabilityItemContractResolverTest {
         resolver = new CapabilityItemContractResolver(capabilityProxyClient, new ObjectMapper());
     }
 
-    private Map<String, Object> definition(String name,
+    private Map<String, Object> definition(String qualifiedName,
                                            String title,
                                            String aiDescription,
                                            String parametersJson,
                                            String sideEffect) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("name", name);
+        String code = qualifiedName.substring(0, qualifiedName.indexOf(':'));
+        body.put("projectId", "orders".equals(code) ? 7L : 8L);
+        body.put("projectCode", code);
+        body.put("assetId", 82L);
+        body.put("assetType", "BUSINESS_METHOD");
+        body.put("name", qualifiedName.replaceAll("[^A-Za-z0-9_]+", "_").replaceAll("_+", "_"));
         body.put("title", title);
         body.put("description", "raw description");
         body.put("aiDescription", aiDescription);
@@ -45,13 +50,34 @@ class CapabilityItemContractResolverTest {
         body.put("sourceAvailability", "READY");
         body.put("sideEffect", sideEffect);
         body.put("enabled", Boolean.TRUE);
-        body.put("qualifiedName", "orders:" + name);
+        body.put("qualifiedName", qualifiedName);
         return body;
     }
 
     @Test
     void supportedKindIsCapability() {
         assertEquals(McpPublicationItemKind.CAPABILITY, resolver.supportedKind());
+    }
+
+    @Test void externalSnapshotsRejectUnknownOwnershipAndMissingOrLossyIdentity() {
+        for (String key : java.util.List.of("projectId", "projectCode", "assetId", "assetType", "qualifiedName")) {
+            var body = definition("orders:list", "订单", "订单", "[]", "READ");
+            body.remove(key);
+            assertThrows(McpContractResolutionException.class, () -> resolver.project("orders:list", null, null, body));
+        }
+        var body = definition("orders:list", "订单", "订单", "[]", "READ");
+        assertThrows(McpContractResolutionException.class, () -> resolver.project("erp:list", null, null, body));
+        assertThrows(McpContractResolutionException.class, () -> resolver.project("orders:other", null, null, body));
+        for (Object invalid : java.util.List.of(0, -2, "82", 82.1, new java.math.BigInteger("18446744073709551698"))) {
+            body.put("assetId", invalid);
+            assertThrows(McpContractResolutionException.class, () -> resolver.project("orders:list", null, null, body));
+        }
+    }
+
+    @Test void externalSnapshotsPinAssetIdentityWithoutChangingInternalReleaseDigests() {
+        var body = definition("orders:list", "订单", "订单", "[]", "READ");
+        assertEquals(82L, resolver.project("orders:list", null, null, body).businessMethodAssetId());
+        org.junit.jupiter.api.Assertions.assertNull(resolver.project("orders:list", 7L, "orders", body).businessMethodAssetId());
     }
 
     @Test
@@ -63,18 +89,18 @@ class CapabilityItemContractResolverTest {
                 ]
                 """;
         when(capabilityProxyClient.getToolDefinition("orders:order.cancel"))
-                .thenReturn(ResponseEntity.ok(definition("order_cancel", "取消订单",
+                .thenReturn(ResponseEntity.ok(definition("orders:order.cancel", "取消订单",
                         "AI 取消订单说明", parametersJson, "IRREVERSIBLE")));
 
         McpToolProjection projection = resolver.resolve("orders:order.cancel");
 
-        assertEquals("order_cancel", projection.name());
+        assertEquals("orders_order_cancel", projection.name());
         assertEquals("AI 取消订单说明", projection.description());
         assertEquals("IRREVERSIBLE", projection.riskLevel());
         assertEquals("IRREVERSIBLE", projection.minimumRiskLevel());
         assertTrue(projection.hasTrustedRiskContract());
         assertEquals(McpPublicationItemKind.CAPABILITY, projection.sourceKind());
-        assertEquals("orders:order_cancel", projection.sourceRef());
+        assertEquals("orders:order.cancel", projection.sourceRef());
         assertTrue(projection.workflowVersionId() == null);
         String expectedSchema = """
                 {"type":"object","properties":{"orderId":{"type":"string","description":"订单 ID"},"reason":{"type":"string"}},"required":["orderId"]}""";
@@ -92,7 +118,7 @@ class CapabilityItemContractResolverTest {
                 ]
                 """;
         when(capabilityProxyClient.getToolDefinition("orders:order.search"))
-                .thenReturn(ResponseEntity.ok(definition("order_search", "搜索订单", null,
+                .thenReturn(ResponseEntity.ok(definition("orders:order.search", "搜索订单", null,
                         parametersJson, "READ_ONLY")));
 
         McpToolProjection projection = resolver.resolve("orders:order.search");
@@ -115,7 +141,7 @@ class CapabilityItemContractResolverTest {
                 ]
                 """;
         when(capabilityProxyClient.getToolDefinition("erp:product.page"))
-                .thenReturn(ResponseEntity.ok(definition("product_page", "查询产品", null,
+                .thenReturn(ResponseEntity.ok(definition("erp:product.page", "查询产品", null,
                         parametersJson, "READ")));
 
         var schema = new ObjectMapper().readTree(resolver.resolve("erp:product.page").inputSchemaJson());
@@ -138,7 +164,7 @@ class CapabilityItemContractResolverTest {
                 ]}]
                 """;
         when(capabilityProxyClient.getToolDefinition("erp:items"))
-                .thenReturn(ResponseEntity.ok(definition("items", "物品", null, parametersJson, "READ")));
+                .thenReturn(ResponseEntity.ok(definition("erp:items", "物品", null, parametersJson, "READ")));
         var items = new ObjectMapper().readTree(resolver.resolve("erp:items").inputSchemaJson())
                 .path("properties").path("items");
         assertEquals("array", items.path("type").asText());
@@ -153,7 +179,7 @@ class CapabilityItemContractResolverTest {
                 {"type":"object","properties":{"amount":{"type":"number"}},"required":["amount"]}
                 """;
         when(capabilityProxyClient.getToolDefinition("orders:order.refund"))
-                .thenReturn(ResponseEntity.ok(definition("order_refund", "退款", null,
+                .thenReturn(ResponseEntity.ok(definition("orders:order.refund", "退款", null,
                         parametersJson, "IDEMPOTENT_WRITE")));
 
         McpToolProjection projection = resolver.resolve("orders:order.refund");
@@ -166,7 +192,7 @@ class CapabilityItemContractResolverTest {
     @Test
     void missingAiDescriptionFallsBackToTitle() {
         when(capabilityProxyClient.getToolDefinition("orders:order.detail"))
-                .thenReturn(ResponseEntity.ok(definition("order_detail", "订单详情", null,
+                .thenReturn(ResponseEntity.ok(definition("orders:order.detail", "订单详情", null,
                         "[{\"name\":\"id\",\"type\":\"string\",\"required\":true}]", "NONE")));
 
         McpToolProjection projection = resolver.resolve("orders:order.detail");
@@ -178,7 +204,7 @@ class CapabilityItemContractResolverTest {
     @Test
     void missingAiDescriptionAndTitleFallsBackToRawDescription() {
         when(capabilityProxyClient.getToolDefinition("orders:order.note"))
-                .thenReturn(ResponseEntity.ok(definition("order_note", null, null,
+                .thenReturn(ResponseEntity.ok(definition("orders:order.note", null, null,
                         "[{\"name\":\"id\",\"type\":\"string\",\"required\":true}]", "WRITE")));
 
         McpToolProjection projection = resolver.resolve("orders:order.note");
@@ -189,7 +215,7 @@ class CapabilityItemContractResolverTest {
     @Test
     void blankSideEffectCannotEstablishTheRiskFloor() {
         when(capabilityProxyClient.getToolDefinition("orders:order.update"))
-                .thenReturn(ResponseEntity.ok(definition("order_update", "更新订单", null,
+                .thenReturn(ResponseEntity.ok(definition("orders:order.update", "更新订单", null,
                         "[{\"name\":\"id\",\"type\":\"string\",\"required\":true}]", "")));
 
         assertEquals("MCP_CAPABILITY_RISK_UNRESOLVABLE", assertThrows(McpContractResolutionException.class,
@@ -199,18 +225,18 @@ class CapabilityItemContractResolverTest {
     @Test
     void toolNameWithInvalidCharactersIsSanitized() {
         when(capabilityProxyClient.getToolDefinition("orders:team.memory.resolve"))
-                .thenReturn(ResponseEntity.ok(definition("team.memory.resolve", "团队记忆", null,
+                .thenReturn(ResponseEntity.ok(definition("orders:team.memory.resolve", "团队记忆", null,
                         "[{\"name\":\"key\",\"type\":\"string\",\"required\":true}]", "READ_ONLY")));
 
         McpToolProjection projection = resolver.resolve("orders:team.memory.resolve");
 
-        assertEquals("team_memory_resolve", projection.name());
+        assertEquals("orders_team_memory_resolve", projection.name());
     }
 
     @Test
     void missingParametersJsonFailsResolution() {
         when(capabilityProxyClient.getToolDefinition("orders:order.broken"))
-                .thenReturn(ResponseEntity.ok(definition("order_broken", "坏契约", null, null, "WRITE")));
+                .thenReturn(ResponseEntity.ok(definition("orders:order.broken", "坏契约", null, null, "WRITE")));
 
         McpContractResolutionException exception = assertThrows(McpContractResolutionException.class,
                 () -> resolver.resolve("orders:order.broken"));
@@ -220,7 +246,7 @@ class CapabilityItemContractResolverTest {
 
     @Test
     void disabledToolFailsResolution() {
-        Map<String, Object> body = definition("order_frozen", "冻结订单", null,
+        Map<String, Object> body = definition("orders:order.frozen", "冻结订单", null,
                 "[{\"name\":\"id\",\"type\":\"string\"}]", "WRITE");
         body.put("enabled", Boolean.FALSE);
         when(capabilityProxyClient.getToolDefinition("orders:order.frozen"))
@@ -267,7 +293,7 @@ class CapabilityItemContractResolverTest {
     }
 
     @Test void publicationFreezesOwnerHashAndRefusesSourceDrift() {
-        Map<String, Object> body = definition("read", "查询", "业务查询", "[]", "READ_ONLY");
+        Map<String, Object> body = definition("orders:read", "查询", "业务查询", "[]", "READ_ONLY");
         body.put("qualifiedName", "orders:read");
         when(capabilityProxyClient.getToolDefinition("orders:read")).thenReturn(ResponseEntity.ok(body));
         assertEquals("a".repeat(64), resolver.resolve("orders:read").capabilityContractHash());

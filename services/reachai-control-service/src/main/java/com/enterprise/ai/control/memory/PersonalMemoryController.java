@@ -1,5 +1,12 @@
 package com.enterprise.ai.control.memory;
 
+import com.enterprise.ai.control.memory.PersonalMemoryManagement;
+import com.enterprise.ai.control.memory.PersonalMemoryManagement.Preferences;
+import com.enterprise.ai.control.memory.PersonalMemoryManagement.Decision;
+import com.enterprise.ai.control.memory.PersonalMemoryManagement.Preview;
+import com.enterprise.ai.control.memory.PersonalMemorySettingsService.Settings;
+import com.enterprise.ai.control.memory.PersonalMemoryProposalService.Receipt;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.enterprise.ai.control.memory.PersonalMemoryGroupService.AddProjectCommand;
 import com.enterprise.ai.control.memory.PersonalMemoryGroupService.CreateGroupCommand;
 import com.enterprise.ai.control.memory.PersonalMemoryGroupService.GroupView;
@@ -47,6 +54,49 @@ public class PersonalMemoryController {
     private final PersonalMemoryIdentityResolver identityResolver;
     private final PersonalMemoryService memoryService;
     private final PersonalMemoryGroupService groupService;
+    private PersonalInputDefaultService inputDefaults;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setInputDefaults(PersonalInputDefaultService inputDefaults) { this.inputDefaults = inputDefaults; }
+
+    @Autowired
+    private PersonalMemoryManagement management;
+
+    @GetMapping("/preferences")
+    public Preferences preferences(HttpServletRequest request) {
+        return management.preferences(principal(request));
+    }
+
+    @PutMapping("/preferences")
+    public Settings configure(HttpServletRequest request, @RequestBody Settings value) {
+        return management.configure(principal(request), value);
+    }
+
+    @PostMapping("/proposals/{id}")
+    public Receipt decide(HttpServletRequest request, @PathVariable String id, @RequestBody Decision decision) {
+        return management.decide(principal(request), id, decision);
+    }
+
+    @GetMapping("/erase-preview")
+    public Preview preview(HttpServletRequest request) {
+        return management.preview(principal(request));
+    }
+
+    @GetMapping("/input-defaults")
+    public PersonalInputDefaultService.View defaults(HttpServletRequest request) {
+        return inputDefaults.list(principal(request));
+    }
+
+    @PutMapping("/input-defaults")
+    public PersonalInputDefaultStore.Item saveDefault(HttpServletRequest request,
+                                                       @RequestBody PersonalInputDefaultService.Change command) {
+        return inputDefaults.save(principal(request),command);
+    }
+
+    @DeleteMapping("/input-defaults/{id}")
+    public boolean deleteDefault(HttpServletRequest request,@PathVariable long id,@RequestParam long revision) {
+        return inputDefaults.delete(principal(request),id,revision);
+    }
 
     @GetMapping("/tree")
     public TreeView tree(HttpServletRequest request) {
@@ -66,7 +116,7 @@ public class PersonalMemoryController {
 
     @PostMapping
     public ResponseEntity<RememberResult> remember(HttpServletRequest request, @RequestBody RememberCommand command) {
-        RememberResult result = memoryService.remember(principal(request), manual(command));
+        RememberResult result = memoryService.remember(principal(request), command == null ? null : command.asManual());
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result);
     }
 
@@ -81,13 +131,13 @@ public class PersonalMemoryController {
     }
 
     @DeleteMapping("/{id}")
-    public ForgetView forget(HttpServletRequest request, @PathVariable Long id) {
-        return memoryService.forget(principal(request), id);
+    public ForgetView forget(HttpServletRequest request, @PathVariable Long id, @RequestParam String expectedRevision) {
+        return memoryService.forget(principal(request), id, expectedRevision);
     }
 
     @PostMapping("/erase-all")
     public EraseAllView eraseAll(HttpServletRequest request, @RequestBody EraseAllCommand command) {
-        return memoryService.eraseAll(principal(request), command);
+        return management.erase(principal(request), command);
     }
 
     @PostMapping("/groups")
@@ -102,8 +152,8 @@ public class PersonalMemoryController {
     }
 
     @DeleteMapping("/groups/{id}")
-    public ResponseEntity<Void> deleteGroup(HttpServletRequest request, @PathVariable Long id) {
-        groupService.deleteGroup(principal(request), id);
+    public ResponseEntity<Void> deleteGroup(HttpServletRequest request, @PathVariable Long id, @RequestParam String expectedRevision) {
+        groupService.deleteGroup(principal(request), id, expectedRevision);
         return ResponseEntity.noContent().build();
     }
 
@@ -121,13 +171,6 @@ public class PersonalMemoryController {
                 .build());
         headers.setCacheControl("no-store");
         return new ResponseEntity<>(memoryService.export(principal), headers, HttpStatus.OK);
-    }
-
-    /** A memory added on a page is always the owner's own manual entry, whatever the body claims. */
-    static RememberCommand manual(RememberCommand command) {
-        return command == null ? null : new RememberCommand(command.type(), command.semanticKey(),
-                command.title(), command.content(), command.tags(), command.expiresAt(), command.clientRequestId(),
-                PersonalMemoryService.SOURCE_MANUAL, null, null, null, command.projectCode(), command.groupId());
     }
 
     private PersonalMemoryPrincipal principal(HttpServletRequest request) {

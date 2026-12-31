@@ -88,9 +88,9 @@ class RuntimeWorkflowPublicControllerTest {
         RuntimeWorkflowPublicController controller = new RuntimeWorkflowPublicController(
                 mock(RuntimeWorkflowManagementService.class),
                 studioService,
-                mock(RuntimeWorkflowDebugService.class));
+                mock(RuntimeWorkflowDebugService.class), new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry());
         RuntimeWorkflowWorkingCopySaveRequest request = new RuntimeWorkflowWorkingCopySaveRequest(
-                "{\"schemaVersion\":2,\"nodes\":[],\"edges\":[],\"exitNodeIds\":[]}", "{}", null);
+                "{\"schemaVersion\":2,\"nodes\":[],\"edges\":[],\"exitNodeIds\":[]}", "{}", null, "2026-07-01T09:00", null, null, null, null, null, null, null, null, null, null, null);
         RuntimeWorkflowStudioService.WorkflowWorkingCopyState state = workingCopyState();
         when(studioService.saveWorkingCopy(org.mockito.ArgumentMatchers.eq("wf-1"),
                 org.mockito.ArgumentMatchers.any())).thenReturn(state);
@@ -112,7 +112,7 @@ class RuntimeWorkflowPublicControllerTest {
         return new RuntimeWorkflowPublicController(
                 service,
                 mock(RuntimeWorkflowStudioService.class),
-                mock(RuntimeWorkflowDebugService.class));
+                mock(RuntimeWorkflowDebugService.class), new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry());
     }
 
     private RuntimeWorkflowDefinitionView workflow(String id) {
@@ -124,6 +124,6 @@ class RuntimeWorkflowPublicControllerTest {
                 "wf-1", 7L, "demo", "orders", "Orders", "desc",
                 "{\"schemaVersion\":2,\"nodes\":[],\"edges\":[],\"exitNodeIds\":[]}", "{}",
                 "GENERAL", "GRAPH_SPEC", "USER", "STUDIO", "llm-1", null, "DRAFT", null,
-                "wf-1", null, null, null, null, true, null, null, true);
+                null, null, null, null, true, null, null, true, null);
     }
 }

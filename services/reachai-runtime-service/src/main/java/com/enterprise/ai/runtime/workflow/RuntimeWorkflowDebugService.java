@@ -164,8 +164,7 @@ public class RuntimeWorkflowDebugService {
                 ? RuntimeGraphSpecExecutionCancellation.none() : cancellation;
         String runId = run.runId();
         String traceId = run.traceId();
-        boolean evalMode = Boolean.TRUE.equals(debugOption(actual.debugOptions(), "evalMode"))
-                || Boolean.TRUE.equals(debugOption(actual.debugOptions(), "sandboxSideEffects"));
+        boolean evalMode = Boolean.TRUE.equals(debugOption(actual.debugOptions(), "evalMode"));
         RuntimeEvalExecutionContext evaluation = evalMode
                 ? RuntimeEvalExecutionContext.readOnly("workflow-debug:" + runId, "workflow", null)
                 : RuntimeEvalExecutionContext.none();
@@ -208,9 +207,9 @@ public class RuntimeWorkflowDebugService {
         try {
             execution = StringUtils.hasText(entryNodeId)
                 ? graphSpecExecutor.executeFromNode(
-                        resolved.graphSpecJson(), context, entryNodeId, sink, cancel, identity, evaluation)
+                        resolved.graphSpecJson(), context, entryNodeId, sink, cancel, identity.forWorkflow(definition.projectId() == null && definition.projectCode() == null ? definition.workflowId() : null), evaluation)
                 : graphSpecExecutor.execute(
-                        resolved.graphSpecJson(), context, sink, cancel, identity, evaluation);
+                        resolved.graphSpecJson(), context, sink, cancel, identity.forWorkflow(definition.projectId() == null && definition.projectCode() == null ? definition.workflowId() : null), evaluation);
         } catch (RuntimeException unexpected) {
             if (trial == null) throw unexpected;
             execution = failure("WORKFLOW_TRIAL_RESULT_UNCONFIRMED",
@@ -283,7 +282,10 @@ public class RuntimeWorkflowDebugService {
         }
 
         RuntimeGraphSpecExecutionResult execution =
-                graphSpecExecutor.executeSingleNode(resolved.graphSpecJson(), context, actual.nodeId());
+                definition.projectId() == null && definition.projectCode() == null && StringUtils.hasText(definition.workflowId())
+                        ? graphSpecExecutor.executeSingleNode(resolved.graphSpecJson(), context, actual.nodeId(),
+                                WorkflowExecutionIdentity.untrustedDebug().forWorkflow(definition.workflowId()))
+                        : graphSpecExecutor.executeSingleNode(resolved.graphSpecJson(), context, actual.nodeId());
         finishWorkflowTrace(trace, execution);
         GraphSpec.Node node = nodeById(resolved.graph(), firstText(execution.nodeId(), actual.nodeId()));
         String nodeType = firstText(execution.nodeType(), normalizeNodeType(node));
@@ -541,6 +543,8 @@ public class RuntimeWorkflowDebugService {
             String canonicalJson = documentCanonicalizer.canonicalizeGraphSpecJson(graphSpecJson);
             GraphSpec graph = objectMapper.readValue(canonicalJson, GraphSpec.class);
             return new GraphSpecResolution(true, canonicalJson, graph, null, null);
+        } catch (RuntimeWorkflowEditingException ex) {
+            return GraphSpecResolution.failure("RUNTIME_" + ex.getCode(), ex.getMessage());
         } catch (Exception ex) {
             return GraphSpecResolution.failure("RUNTIME_WORKFLOW_GRAPH_INVALID",
                     "Workflow GraphSpec JSON is invalid: " + ex.getMessage());
@@ -626,13 +630,13 @@ public class RuntimeWorkflowDebugService {
         List<Map<String, Object>> nodeTraces = canonicalNodeTraces(execution);
         for (int index = 0; index < nodeTraces.size(); index++) {
             Map<String, Object> nodeTrace = nodeTraces.get(index);
-            String nodeId = firstText(text(nodeTrace.get("nodeId")), text(nodeTrace.get("detail")));
+            String nodeId = text(nodeTrace.get("nodeId"));
             ChildSpan.ChildSpanBuilder child = ChildSpan.builder();
             child.traceId(trace.root().traceId());
             child.spanId(compactId(16));
             child.parentSpanId(trace.root().spanId());
             child.spanType("WORKFLOW_NODE");
-            child.runtimeType("LANGGRAPH4J");
+            child.runtimeType(definition.executionEngine());
             child.agentId(workflowId);
             child.agentName(workflowName);
             var scope = trace.root().scope();
@@ -645,9 +649,9 @@ public class RuntimeWorkflowDebugService {
             boolean nodeWaiting = "WAITING_USER".equals(nodeStatus) || "WAITING".equals(nodeStatus);
             boolean failed = "FAILED".equals(nodeStatus) || "ERROR".equals(nodeStatus)
                     || "TIMEOUT".equals(nodeStatus);
-            child.status(nodeWaiting ? "WAITING_USER" : (failed ? nodeStatus : nodeStatus));
+            child.status(nodeWaiting ? "WAITING_USER" : nodeStatus);
             Map<String, Object> childMeta = new LinkedHashMap<>(
-                    WorkflowTraceSanitizer.sanitizeDebugStepMetadata(nodeTrace));
+                    WorkflowTraceSanitizer.sanitizeNodeTrace(nodeTrace));
             childMeta.put("workflowKeySlug", workflowKeySlug == null ? "" : workflowKeySlug);
             if (nodeWaiting && execution.interactionId() != null) {
                 childMeta.put("interactionId", execution.interactionId());
@@ -696,16 +700,6 @@ public class RuntimeWorkflowDebugService {
         return "FAILED";
     }
 
-    private Map<String, Object> nodeTrace(Map<String, Object> step, String nodeId) {
-        Map<String, Object> trace = new LinkedHashMap<>();
-        trace.put("nodeId", nodeId);
-        trace.put("nodeType", step.get("nodeType"));
-        trace.put("status", step.get("status"));
-        trace.put("failureCode", step.get("failureCode"));
-        trace.put("traceSummary", step.get("traceSummary"));
-        return trace;
-    }
-
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> canonicalNodeTraces(RuntimeGraphSpecExecutionResult execution) {
         if (execution != null && execution.metadata() != null) {
@@ -722,15 +716,7 @@ public class RuntimeWorkflowDebugService {
                 }
             }
         }
-        List<Map<String, Object>> steps = execution == null || execution.steps() == null
-                ? List.of() : execution.steps();
-        List<Map<String, Object>> legacy = new ArrayList<>();
-        for (Map<String, Object> step : steps) {
-            Map<String, Object> safeStep = step == null ? Map.of() : step;
-            String nodeId = firstText(text(safeStep.get("nodeId")), text(safeStep.get("detail")));
-            legacy.add(nodeTrace(safeStep, nodeId));
-        }
-        return List.copyOf(legacy);
+        return List.of();
     }
 
     private LocalDateTime epochMillis(Object raw, LocalDateTime fallback) {

@@ -54,9 +54,16 @@ public class ReachAiEmbedTokenClient {
         body.put("pageInstanceId", request.getPageInstanceId().trim());
         body.put("route", trimToNull(request.getRoute()));
         body.put("origin", request.getOrigin().trim());
-        body.put("principal", request.getPrincipal());
-        body.put("businessSessionId", request.getPrincipal().getBusinessSessionId());
-        body.put("businessSessionExpiresAt", request.getPrincipal().getBusinessSessionExpiresAt());
+        ReachAiEmbedPrincipal principal = request.getPrincipal();
+        Map<String, Object> identity = new LinkedHashMap<String, Object>();
+        identity.put("externalUserId", principal.getExternalUserId());
+        identity.put("globalUserId", principal.getGlobalUserId());
+        identity.put("userName", principal.getUserName());
+        identity.put("roles", principal.getRoles());
+        identity.put("attributes", principal.getAttributes());
+        body.put("principal", identity);
+        body.put("businessSessionId", principal.getBusinessSessionId());
+        body.put("businessSessionExpiresAt", principal.getBusinessSessionExpiresAt());
 
         String response;
         try {
@@ -110,28 +117,29 @@ public class ReachAiEmbedTokenClient {
                         "ReachAI Embed Token exchange returned invalid JSON");
             }
             JsonNode code = root.get("code");
-            if (code != null && !isSuccessCode(code)) {
+            if (!isSuccessCode(code)) {
                 throw new IllegalStateException(
                         "ReachAI Embed Token exchange was rejected");
             }
             JsonNode payload = root.path("data");
             if (!payload.isObject()) {
-                payload = root;
+                throw new IllegalStateException("ReachAI Embed Token exchange returned invalid data");
             }
             if (principal.getBusinessSessionId() != null
-                    && !payload.path("businessSessionBound").asBoolean(false)) {
+                    && !payload.path("businessSessionBound").booleanValue()) {
                 throw new IllegalStateException("ReachAI did not confirm business session binding");
             }
             if (principal.getBusinessSessionExpiresAt() != null
-                    && !payload.path("businessSessionExpiryApplied").asBoolean(false)) {
+                    && !payload.path("businessSessionExpiryApplied").booleanValue()) {
                 throw new IllegalStateException("ReachAI did not confirm business session expiry");
             }
-            String token = text(payload.get("token"));
+            String token = trimToNull(payload.path("token").textValue());
             if (token == null) {
                 throw new IllegalStateException(
                         "ReachAI Embed Token exchange returned no token");
             }
-            long expiresIn = payload.path("expiresIn").asLong(0L);
+            JsonNode expiry = payload.path("expiresIn");
+            long expiresIn = expiry.isIntegralNumber() && expiry.canConvertToLong() ? expiry.longValue() : 0L;
             if (expiresIn <= 0L) {
                 throw new IllegalStateException(
                         "ReachAI Embed Token exchange returned invalid expiry");
@@ -167,7 +175,6 @@ public class ReachAiEmbedTokenClient {
                 ReachAiClientConfig.builder()
                         .endpoint(properties.getRegistry().getUrl())
                         .projectCode(properties.getProject().getCode())
-                        .projectName(properties.getProject().getName())
                         .appKey(properties.getRegistry().getAppKey())
                         .appSecret(properties.getRegistry().getAppSecret())
                         .build());
@@ -211,8 +218,7 @@ public class ReachAiEmbedTokenClient {
     }
 
     private static boolean isSuccessCode(JsonNode code) {
-        return code != null && ((code.isNumber() && code.asInt() == 200)
-                || (code.isTextual() && "200".equals(code.asText().trim())));
+        return code != null && code.isIntegralNumber() && code.canConvertToInt() && code.intValue() == 200;
     }
 
     private static String text(JsonNode node) {

@@ -56,7 +56,8 @@ final class RuntimeProjectWorkflowRunTraceRecorder {
                                         WorkflowExecutionIdentity identity,
                                         Map<String, Object> inputMap,
                                         String businessKey) {
-        String sourceType = identity != null && identity.source() == WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API
+        String sourceType = identity != null && identity.isPersonal() ? "PERSONAL_APP"
+                : identity != null && identity.source() == WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API
                 ? "WORKFLOW_EXTERNAL_API"
                 : "PROJECT_WORKFLOW_API";
         String spanId = "span_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
@@ -93,7 +94,7 @@ final class RuntimeProjectWorkflowRunTraceRecorder {
             currentLifecycle.beginPublishedWorkflow(
                     traceId,
                     spanId,
-                    "API",
+                    identity != null && identity.isPersonal() ? "PERSONAL_APP" : "API",
                     new RuntimeRunSnapshots.PublishedWorkflow(
                             target.workflowId(),
                             target.workflowCode(),

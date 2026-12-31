@@ -59,16 +59,27 @@ public class ControlAutomationWebhookController {
                     "Webhook secret must be passed in HTTP headers, never in URL query parameters");
         }
         byte[] bodyBytes = readBoundedBody(request);
-        String rawBody = bodyBytes.length == 0 ? "" : new String(bodyBytes, StandardCharsets.UTF_8);
+        String rawBody;
+        try {
+            rawBody = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bodyBytes)).toString();
+        } catch (java.nio.charset.CharacterCodingException malformed) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Webhook body must be valid UTF-8");
+        }
         Map<String, String> headers = collectForwardHeaders(request);
-        String deliveryId = firstText(request.getHeader("X-Delivery-Id"), request.getHeader("X-Idempotency-Key"));
+        String eventId = request.getHeader("X-Delivery-Id");
+        String idempotencyKey = request.getHeader("X-Idempotency-Key");
+        String deliveryId = firstText(eventId, idempotencyKey);
+        if (deliveryId == null || (StringUtils.hasText(eventId) && StringUtils.hasText(idempotencyKey)
+                && !eventId.trim().equals(idempotencyKey.trim()))
+                || java.util.Collections.list(request.getHeaders("X-Delivery-Id")).size() > 1
+                || java.util.Collections.list(request.getHeaders("X-Idempotency-Key")).size() > 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A unique X-Delivery-Id is required");
+        }
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("rawBody", rawBody);
         payload.put("headers", headers);
-        if (deliveryId != null) {
-            payload.put("deliveryId", deliveryId);
-        }
+        payload.put("deliveryId", deliveryId);
 
         String key = automationKey.trim();
         ResponseEntity<Object> upstream = gateway.postWebhook(
@@ -83,6 +94,11 @@ public class ControlAutomationWebhookController {
                 if (data.containsKey(field)) safe.put(field, data.get(field));
             }
             receipt = safe;
+        } else {
+            // External senders cannot inspect authorization, report recipients or internal validation detail.
+            Object code = receipt instanceof Map<?, ?> error ? error.get("code") : null;
+            receipt = Map.of("code", code instanceof String value && value.matches("AUTOMATION_[A-Z_]{1,80}")
+                    ? value : "AUTOMATION_WEBHOOK_UNCONFIRMED");
         }
         return ResponseEntity.status(upstream.getStatusCode())
                 .cacheControl(CacheControl.noStore())
@@ -113,7 +129,8 @@ public class ControlAutomationWebhookController {
             if (lower.startsWith("x-reachai-internal-") || HttpHeaders.COOKIE.equalsIgnoreCase(lower)) {
                 continue;
             }
-            if (EXPLICIT_FORWARD_HEADERS.contains(lower) || lower.startsWith("x-")) {
+            if (EXPLICIT_FORWARD_HEADERS.contains(lower) || lower.startsWith("x-")
+                    && !lower.matches(".*(auth|token|secret|cookie|key|signature|credential|password).*")) {
                 String value = request.getHeader(name);
                 if (value != null && value.length() <= 2048) {
                     headers.put(lower, value);

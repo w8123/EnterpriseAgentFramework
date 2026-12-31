@@ -23,10 +23,18 @@ public final class SandboxAdminModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record AdminRequest(String action, String actor, JsonNode payload) {
+    public record AdminRequest(String action, String actor, JsonNode payload, String actorName) {
     }
 
     public record ErrorBody(String message) {
+    }
+
+    public record HourlyTaskMetric(
+            long hourEpochMs,
+            int total,
+            int settled,
+            int success,
+            long totalDurationMs) {
     }
 
     public record Overview(
@@ -41,22 +49,8 @@ public final class SandboxAdminModels {
             List<ChangeRecord> changes,
             List<CheckItem> checks,
             @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> allowedImagePrefixes,
-            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ImageInspection> imageInspections) {
-
-        public Overview(
-                String backend,
-                String workflowMode,
-                String officeStorage,
-                int revision,
-                PolicyConfig policy,
-                List<EnvironmentConfig> environments,
-                List<WorkerStatusView> workers,
-                List<TaskStatusView> tasks,
-                List<ChangeRecord> changes,
-                List<CheckItem> checks) {
-            this(backend, workflowMode, officeStorage, revision, policy,
-                    environments, workers, tasks, changes, checks, List.of(), List.of());
-        }
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ImageInspection> imageInspections,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<HourlyTaskMetric> hourlyMetrics) {
 
         public Overview {
             environments = environments == null ? List.of() : List.copyOf(environments);
@@ -66,6 +60,7 @@ public final class SandboxAdminModels {
             checks = checks == null ? List.of() : List.copyOf(checks);
             allowedImagePrefixes = allowedImagePrefixes == null ? List.of() : List.copyOf(allowedImagePrefixes);
             imageInspections = imageInspections == null ? List.of() : List.copyOf(imageInspections);
+            hourlyMetrics = hourlyMetrics == null ? List.of() : List.copyOf(hourlyMetrics);
         }
     }
 
@@ -89,7 +84,9 @@ public final class SandboxAdminModels {
             List<String> lang,
             List<String> skills,
             List<String> required,
-            @JsonInclude(JsonInclude.Include.NON_EMPTY) String image) {
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) String image,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) String verifiedImage,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> verifiedComponents) {
 
         public EnvironmentConfig(
                 String id,
@@ -102,7 +99,22 @@ public final class SandboxAdminModels {
                 List<String> lang,
                 List<String> skills,
                 List<String> required) {
-            this(id, name, worker, version, max, timeout, out, lang, skills, required, "");
+            this(id, name, worker, version, max, timeout, out, lang, skills, required, "", "", List.of());
+        }
+
+        public EnvironmentConfig(
+                String id,
+                String name,
+                String worker,
+                int version,
+                int max,
+                int timeout,
+                int out,
+                List<String> lang,
+                List<String> skills,
+                List<String> required,
+                String image) {
+            this(id, name, worker, version, max, timeout, out, lang, skills, required, image, "", List.of());
         }
 
         public EnvironmentConfig {
@@ -110,6 +122,8 @@ public final class SandboxAdminModels {
             skills = skills == null ? List.of() : List.copyOf(skills);
             required = required == null ? List.of() : List.copyOf(required);
             image = image == null ? "" : image.trim();
+            verifiedImage = verifiedImage == null ? "" : verifiedImage.trim();
+            verifiedComponents = verifiedComponents == null ? List.of() : List.copyOf(verifiedComponents);
         }
 
         public boolean allowsRuntime(String runtime) {
@@ -141,14 +155,6 @@ public final class SandboxAdminModels {
                                 List<String> allowedRuntimes, List<WorkerComponentView> components) {
             this(id, status, message, profile, activeExecutions, maxConcurrency,
                     allowedRuntimes, components, null, null, false, null);
-        }
-
-        public WorkerStatusView(String id, String status, String message, String profile,
-                                Integer activeExecutions, Integer maxConcurrency,
-                                List<String> allowedRuntimes, List<WorkerComponentView> components,
-                                Integer maxTimeoutMs, Integer maxOutputBytes, boolean dynamicCode) {
-            this(id, status, message, profile, activeExecutions, maxConcurrency,
-                    allowedRuntimes, components, maxTimeoutMs, maxOutputBytes, dynamicCode, null);
         }
 
         public WorkerStatusView {
@@ -184,7 +190,15 @@ public final class SandboxAdminModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record ChangeRecord(long at, String actor, String message) {
+    public record ChangeRecord(
+            long at,
+            String actor,
+            String message,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) String actorName) {
+
+        public ChangeRecord {
+            actorName = actorName == null ? "" : actorName.trim();
+        }
     }
 
     public record CheckItem(String name, boolean ok, String message) {

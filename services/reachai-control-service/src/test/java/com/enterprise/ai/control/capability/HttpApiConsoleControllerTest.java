@@ -81,35 +81,101 @@ class HttpApiConsoleControllerTest {
         verify(fixture.authorization, never()).requirePermission(fixture.request, PlatformPermissions.PLATFORM_READ);
         verify(fixture.capability, never()).getProjectById(anyLong(), anyString());
     }
-    @Test void ungroupedApiQueryIsForwardedAfterTheProjectReadGrantAndMixedSelectionIsRejected() {
-        Fixture fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
-        fixture.request.setParameter("ungrouped", "true");
-        when(fixture.capability.listHttpApis(7L, null, null, null, null, 2, 5, "42", null, true, grant()))
-                .thenReturn(ownerPage(Map.of("records", List.of(), "total", 0)));
-        assertEquals(HttpStatus.OK, fixture.controller.list(fixture.request, 7L, null, null, null, null, 2, 5).getStatusCode());
-        verify(fixture.authorization).requireResourcePermission(fixture.request, PlatformPermissions.PLATFORM_READ, "PROJECT", null, "orders");
-        verify(fixture.capability).listHttpApis(7L, null, null, null, null, 2, 5, "42", null, true, grant());
-        verify(fixture.capability, never()).getProjectById(anyLong(), anyString());
-        fixture.request.setParameter("groupId", "4");
-        assertThrows(org.springframework.web.server.ResponseStatusException.class,
-                () -> fixture.controller.list(fixture.request, 7L, null, null, null, null, 1, 20));
-        verify(fixture.capability, never()).listHttpApis(7L, null, null, null, null, 1, 20, "42", 4L, true, grant());
+    @Test void rejectsRetiredApiFiltersWithoutLoadingUnfilteredResults() {
+        for (String field : List.of("groupId", "ungrouped")) {
+            var fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
+            fixture.request.setParameter(field, field.equals("groupId") ? "4" : "true");
+            assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                    () -> fixture.controller.list(fixture.request, 7L, null, null, null, null, 1, 20)).getStatusCode());
+            verifyNoInteractions(fixture.capability, fixture.runtime);
+        }
     }
-    private static final String HASH = "a".repeat(64);
-    private static final String SOURCE = "b".repeat(64);
-    private static final String REF = "orders.dev.GET./orders/{orderId}";
+    @Test
+    void batchAcceptAuthorizesTheByIdProjectAndForwardsTheOriginalRequest() {
+        var fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
+        var body = new LinkedHashMap<String, Object>(Map.of("projectId", 7, "environment", "dev",
+                "method", "GET", "apiIds", List.of(9L, 10L), "readOnlyOnly", false, "limit", 2));
+        body.put("keyword", null);
+        var expected = new LinkedHashMap<>(body);
+        ResponseEntity<Object> accepted = ResponseEntity.ok(Map.of("accepted", 2));
+        when(fixture.capability.batchAcceptHttpApis(expected, "42")).thenReturn(accepted);
+
+        assertSame(accepted, fixture.controller.batchAccept(fixture.request, body));
+        var order = inOrder(fixture.authorization, fixture.capability);
+        order.verify(fixture.authorization).requirePermission(fixture.request, PlatformPermissions.PLATFORM_WRITE);
+        order.verify(fixture.capability).getProjectById(7L, "42");
+        order.verify(fixture.authorization).requireResourcePermission(
+                fixture.request, PlatformPermissions.PLATFORM_WRITE, "PROJECT", null, "orders");
+        order.verify(fixture.capability).batchAcceptHttpApis(expected, "42");
+        verifyNoMoreInteractions(fixture.capability);
+    }
 
     @Test
-    void forwardsValidatedGroupSelectionWithoutTurningAnEmptyOwnerResultIntoAnUnfilteredPage() {
+    void batchAcceptRejectsMissingInvalidOrLegacyRequestIdsBeforeLookup() {
+        var fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
+        for (var body : List.<Map<String, Object>>of(Map.of(), Map.of("id", 7),
+                Map.of("projectId", 7, "id", 8), Map.of("projectId", 0), Map.of("projectId", 7.5))) {
+            var response = fixture.controller.batchAccept(fixture.request, body);
+            assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode(), body::toString);
+        }
+        verifyNoInteractions(fixture.capability);
+    }
+
+    @Test
+    void batchAcceptRejectsMissingLegacyConflictingOrWrongProjectSummaries() {
+        var fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
+        for (var summary : List.of(
+                Map.of("projectCode", "orders"),
+                Map.of("id", 7, "projectCode", "orders"),
+                Map.of("projectId", 8, "projectCode", "orders"),
+                Map.of("projectId", 7, "id", 8, "projectCode", "orders"),
+                Map.of("projectId", 8, "id", 7, "projectCode", "orders"),
+                Map.of("projectId", 7, "id", 7, "projectCode", "orders"),
+                Map.of("projectId", 7.5, "projectCode", "orders"),
+                Map.of("projectId", 7),
+                Map.of("projectId", 7, "projectCode", " "))) {
+            when(fixture.capability.getProjectById(7L, "42")).thenReturn(ResponseEntity.ok(summary));
+            var response = fixture.controller.batchAccept(fixture.request, Map.of("projectId", 7L));
+            assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode(), summary::toString);
+            assertEquals("HTTP_API_OWNER_UNAVAILABLE", ((Map<?, ?>) response.getBody()).get("code"));
+        }
+        when(fixture.capability.getProjectById(7L, "42")).thenReturn(ResponseEntity.notFound().build());
+        assertEquals(HttpStatus.NOT_FOUND,
+                fixture.controller.batchAccept(fixture.request, Map.of("projectId", 7L)).getStatusCode());
+        verify(fixture.authorization, never()).requireResourcePermission(any(), any(), any(), any(), any());
+        verify(fixture.capability, never()).batchAcceptHttpApis(any(), any());
+    }
+
+    @Test
+    void batchAcceptRequiresBothPlatformAndProjectWritePermission() {
+        var fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
+        doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN)).when(fixture.authorization)
+                .requirePermission(fixture.request, PlatformPermissions.PLATFORM_WRITE);
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> fixture.controller.batchAccept(fixture.request, Map.of("projectId", 7L))).getStatusCode());
+        verifyNoInteractions(fixture.capability);
+
+        var restricted = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
+        doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN)).when(restricted.authorization)
+                .requireResourcePermission(restricted.request, PlatformPermissions.PLATFORM_WRITE, "PROJECT", null, "orders");
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> restricted.controller.batchAccept(restricted.request, Map.of("projectId", 7L))).getStatusCode());
+        verify(restricted.capability, never()).batchAcceptHttpApis(any(), any());
+    }
+
+    private static final String HASH = "a".repeat(64);
+    private static final String SOURCE = "b".repeat(64);
+    private static final String REF = "http-api:orders:dev:" + "a".repeat(64);
+
+    @Test
+    void forwardsCurrentFiltersAndPreservesAnEmptyOwnerResult() {
         Fixture fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
-        fixture.request.addParameter("groupId", "71");
-        when(fixture.capability.listHttpApis(7L, "dev", "order", "GET", null, 2, 10, "42", 71L, false, grant()))
+        when(fixture.capability.listHttpApis(7L, "dev", "order", "GET", null, 2, 10, "42", grant()))
                 .thenReturn(ownerPage(Map.of("records", List.of(), "total", 0)));
         ResponseEntity<Object> result = fixture.controller.list(fixture.request, 7L, "dev", "order", "GET", null, 2, 10);
         assertEquals(HttpStatus.OK, result.getStatusCode());
         assertEquals(0, ((Map<?, ?>) result.getBody()).get("total"));
-        verify(fixture.capability).listHttpApis(7L, "dev", "order", "GET", null, 2, 10, "42", 71L, false, grant());
-        verify(fixture.capability, never()).listHttpApis(7L, "dev", "order", "GET", null, 2, 10, "42", null, false, grant());
+        verify(fixture.capability).listHttpApis(7L, "dev", "order", "GET", null, 2, 10, "42", grant());
         verifyNoInteractions(fixture.runtime);
         fixture.request.setParameter("groupId", "invalid");
         assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
@@ -235,7 +301,7 @@ class HttpApiConsoleControllerTest {
         Fixture fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
         Map<String, Object> row = Map.of("id", 9L, "projectId", 7L, "projectCode", "orders",
                 "qualifiedName", REF, "sourceStatus", "ACCEPTED");
-        when(fixture.capability.listHttpApis(7L, null, null, null, null, 1, 20, "42", null, false, grant()))
+        when(fixture.capability.listHttpApis(7L, null, null, null, null, 1, 20, "42", grant()))
                 .thenReturn(ownerPage(Map.of("records", List.of(row), "total", 1)));
         ResponseEntity<Object> response = fixture.controller.list(fixture.request, 7L,
                 null, null, null, null, 1, 20);
@@ -255,7 +321,7 @@ class HttpApiConsoleControllerTest {
     @Test
     void catalogRejectsAnOwnerPageContainingAnotherProject() {
         Fixture fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
-        when(fixture.capability.listHttpApis(7L, null, null, null, null, 1, 20, "42", null, false, grant()))
+        when(fixture.capability.listHttpApis(7L, null, null, null, null, 1, 20, "42", grant()))
                 .thenReturn(ownerPage(Map.of("records", List.of(Map.of("id", 9L,
                         "projectId", 7L, "projectCode", "other", "qualifiedName", REF)), "total", 1)));
 
@@ -269,7 +335,7 @@ class HttpApiConsoleControllerTest {
         Fixture fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
         Map<String, Object> row = Map.of("id", 9L, "projectId", 7L, "projectCode", "orders",
                 "qualifiedName", REF, "sourceStatus", "ACCEPTED");
-        when(fixture.capability.listHttpApis(7L, null, null, null, null, 1, 20, "42", null, false, grant()))
+        when(fixture.capability.listHttpApis(7L, null, null, null, null, 1, 20, "42", grant()))
                 .thenReturn(ownerPage(Map.of("records", List.of(row, row), "total", 2)));
 
         assertEquals(HttpStatus.BAD_GATEWAY, fixture.controller.list(fixture.request, 7L,
@@ -407,7 +473,7 @@ class HttpApiConsoleControllerTest {
 
     @Test void listWithMissingAttestedOwnerHeadersFailsClosedBeforeRuntime() {
         var fixture = fixture(ControlToolAclDecisionService.DECISION_ALLOW, HASH, true);
-        when(fixture.capability.listHttpApis(7L, null, null, null, null, 1, 20, "42", null, false, grant()))
+        when(fixture.capability.listHttpApis(7L, null, null, null, null, 1, 20, "42", grant()))
                 .thenReturn(ResponseEntity.ok(Map.of("records", List.of(), "total", 0)));
         assertEquals(HttpStatus.BAD_GATEWAY, fixture.controller.list(fixture.request, 7L, null, null, null, null, 1, 20).getStatusCode());
         verifyNoInteractions(fixture.runtime);

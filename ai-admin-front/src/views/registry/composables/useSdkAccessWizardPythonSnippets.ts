@@ -10,10 +10,10 @@ export function useSdkAccessWizardPythonSnippets(
     const registry = JSON.stringify(manifest.value?.sdk?.config?.registryUrl || 'https://reachai.example.com')
     const projectCode = JSON.stringify(project.value?.projectCode || 'your-project')
     const projectName = JSON.stringify(project.value?.name || '业务系统')
+    const environment = JSON.stringify(project.value?.environment || 'default')
     const baseUrl = JSON.stringify(project.value?.baseUrl || 'https://business.example.com')
     return `import os
 from fastapi import FastAPI
-from pydantic import BaseModel
 from reachai_fastapi import ReachAI, ReachAIOptions, EncryptedFileCredentialStore
 
 app = FastAPI()
@@ -22,6 +22,7 @@ options = ReachAIOptions(
     project_code=${projectCode},
     project_name=${projectName},
     base_url=${baseUrl},
+    environment=${environment},
     enrollment_token=os.environ.get("REACHAI_ENROLLMENT_TOKEN"),
     allowed_origins=[os.environ["REACHAI_BUSINESS_ORIGIN"]],
 )
@@ -41,15 +42,7 @@ reach = ReachAI(options, credential_store=store,
                 principal_resolver=resolve_business_principal,
                 security_bridge=apply_business_identity)
 
-class Order(BaseModel):
-    order_id: str
-    status: str
-
-@reach.capability(name="order.query", side_effect="READ", business_identity_required=True)
-async def query_order(order_id: str) -> Order:
-    raise NotImplementedError("请调用已授权的业务方法")
-
-reach.mount(app)`
+reach.mount(app, onboarding=True)`
   })
   return { startup }
 }

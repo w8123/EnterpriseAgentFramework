@@ -47,10 +47,10 @@ class PlatformSessionCookieServiceTest {
     }
 
     @Test
-    void expiresTheLegacyApiScopedCookie() {
-        String header = service(PlatformAuthProperties.SecureMode.AUTO).expireLegacyCookie(new MockHttpServletRequest());
+    void expiresTheCookieAtItsIssuingPath() {
+        String header = service(PlatformAuthProperties.SecureMode.AUTO).expireCookie(new MockHttpServletRequest());
 
-        assertTrue(header.contains("Path=/api"));
+        assertTrue(header.contains("Path=/;"));
         assertTrue(header.contains("Max-Age=0"));
     }
 

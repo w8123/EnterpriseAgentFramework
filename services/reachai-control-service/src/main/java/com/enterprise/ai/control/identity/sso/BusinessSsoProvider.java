@@ -57,22 +57,6 @@ public record BusinessSsoProvider(String code,
         passwordLogin = passwordLogin == null ? PasswordLogin.EMPTY : passwordLogin;
     }
 
-    public BusinessSsoProvider(String code, String label, String projectCode, String authorizeUrl, String tokenUrl,
-                               String userInfoUrl, String clientId, String clientSecretCipher, String scope,
-                               String userIdPath, String userNamePath, Map<String, String> extraHeaders,
-                               boolean active) {
-        this(code, label, projectCode, authorizeUrl, tokenUrl, userInfoUrl, clientId, clientSecretCipher, scope,
-                userIdPath, userNamePath, extraHeaders, active, MODE_OAUTH, null, null);
-    }
-
-    public BusinessSsoProvider(String code, String label, String projectCode, String authorizeUrl, String tokenUrl,
-                               String userInfoUrl, String clientId, String clientSecretCipher, String scope,
-                               String userIdPath, String userNamePath, Map<String, String> extraHeaders,
-                               boolean active, String mode, PasswordLogin passwordLogin, String defaultRole) {
-        this(code, label, projectCode, authorizeUrl, tokenUrl, userInfoUrl, clientId, clientSecretCipher, scope,
-                userIdPath, userNamePath, extraHeaders, active, mode, passwordLogin, defaultRole, EMPLOYEE_TOKEN_OFF);
-    }
-
     public boolean usesEmployeeToken() {
         return !EMPLOYEE_TOKEN_OFF.equals(employeeToken);
     }

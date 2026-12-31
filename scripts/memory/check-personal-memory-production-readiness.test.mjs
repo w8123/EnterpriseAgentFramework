@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { BASELINE_SCRIPTS, MYSQL_BASELINE, repositoryMigrationChecksums } from '../database/migration-evidence.mjs'
 
 import {
   evaluateProductionEvidence,
-  repositoryMigrationChecksums,
   REQUIRED_ERASURE_DOMAINS,
-  REQUIRED_MIGRATIONS,
 } from './check-personal-memory-production-readiness.mjs'
 
 const NOW = '2026-08-15T12:00:00.000Z'
@@ -17,7 +16,7 @@ function passingEvidence(checksums) {
   return {
     schema: 'reachai-personal-memory-production-evidence-v1',
     environment: { name: 'preprod-cn', classification: 'staging', changeId: 'CHG-42' },
-    migrations: REQUIRED_MIGRATIONS.map(script => ({
+    migrations: Object.keys(checksums).map(script => ({
       script,
       status: 'PASSED',
       checksumSha256: checksums[script],
@@ -139,7 +138,7 @@ function passingEvidence(checksums) {
 }
 
 function checksums() {
-  return Object.fromEntries(REQUIRED_MIGRATIONS.map((script, index) => [script, String(index + 1).padStart(64, 'a')]))
+  return { 'sql/initV2.sql': 'a'.repeat(64) }
 }
 
 test('complete current evidence is eligible for promotion', () => {
@@ -239,62 +238,57 @@ test('missing migration and repository checksum mismatch fail closed', () => {
   assert.ok(mismatchResult.issues.some(item => item.code === 'MIGRATION_CHECKSUM_MISMATCH'))
 })
 
-test('current release uses one consolidated migration and keeps the semantic projection baseline', async () => {
-  const script = 'sql/upgrade-20261019-consolidated.sql'
-  assert.deepEqual(REQUIRED_MIGRATIONS, [script])
-  const [migration, baseline, digests] = await Promise.all([
-    readFile(script, 'utf8'),
-    readFile('sql/initV2.sql', 'utf8'),
-    repositoryMigrationChecksums(),
-  ])
-  for (const field of [
-    'embedding_vector',
-    'embedding_format',
-    'embedding_dimension',
-    'embedding_model_instance_id',
-    'embedding_source_version',
-    'embedding_status',
-    'embedding_claim_token',
-    'embedding_claim_until',
-  ]) {
-    assert.match(baseline, new RegExp(`\x60${field}\x60`))
+test('MySQL evidence requires only the complete MySQL initialization file', async () => {
+  const expected = await repositoryMigrationChecksums()
+  assert.deepEqual(Object.keys(expected), ['sql/initV2.sql', 'sql/dm/init.sql'])
+  const options = { expectedMigrationChecksums: expected, now: NOW }
+  for (const [script, digest] of Object.entries(expected)) {
+    const value = passingEvidence({ [script]: digest })
+    const result = evaluateProductionEvidence(value, options)
+    assert.equal(result.productionPromotionEligible, script === MYSQL_BASELINE, JSON.stringify(result.issues))
   }
-  assert.match(baseline, /`embedding_status`[\s\S]*DEFAULT 'DISABLED'/)
-  assert.match(migration, /2026-10-15/)
-  assert.match(migration, /-- Section 01\/10:/)
-  assert.match(migration, /-- Section 10\/10:/)
-  assert.match(digests[script], /^[a-f0-9]{64}$/)
+  const sql = await readFile(MYSQL_BASELINE, 'utf8')
+  const receipt = sql.match(/'20261230\.01'\s*,\s*'([a-f0-9]{64})'\s*,\s*'BASELINE'/)[1]
+  const mislabeled = evaluateProductionEvidence(passingEvidence({ [MYSQL_BASELINE]: receipt }), options)
+  assert.equal(mislabeled.productionPromotionEligible, false)
+  assert.ok(mislabeled.issues.some(issue => issue.code === 'MIGRATION_CHECKSUM_MISMATCH'))
+  for (const script of ['sql/database/upgrade.sql', 'sql/database/upgrade.sql#20261230.01', 'sql/database/upgrade.sql#20261228.01']) {
+    const ledger = { [script]: expected[MYSQL_BASELINE] }
+    for (const entries of [ledger, { ...ledger, [MYSQL_BASELINE]: expected[MYSQL_BASELINE] }]) {
+      const result = evaluateProductionEvidence(passingEvidence(entries), options)
+      assert.equal(result.productionPromotionEligible, false)
+      assert.ok(result.issues.some(issue => issue.code === 'MIGRATION_EVIDENCE_MISSING'))
+    }
+  }
+  const mixed = evaluateProductionEvidence(passingEvidence(expected), options)
+  assert.ok(mixed.issues.some(issue => issue.code === 'MIGRATION_EVIDENCE_MISSING'))
 })
 
-test('current consolidated migration does not replay historical personal-memory outbox rewrites', async () => {
-  const script = 'sql/upgrade-20261019-consolidated.sql'
-  const [migration, baseline, digests] = await Promise.all([
-    readFile(script, 'utf8'),
-    readFile('sql/initV2.sql', 'utf8'),
-    repositoryMigrationChecksums(),
-  ])
-  assert.match(baseline, /`last_error`\s+VARCHAR\(1000\)[^\n]*64/)
-  assert.match(digests[script], /^[a-f0-9]{64}$/)
-  assert.doesNotMatch(migration, /PUBLISH_LEGACY_REDACTED/)
-  assert.doesNotMatch(migration, /ALTER\s+TABLE\s+`control_context_memory_outbox`/i)
-})
-
-test('cross-domain erasure remains a baseline contract after historical migration cleanup', async () => {
-  const script = 'sql/upgrade-20261019-consolidated.sql'
-  const [migration, baseline, digests] = await Promise.all([
-    readFile(script, 'utf8'),
-    readFile('sql/initV2.sql', 'utf8'),
-    repositoryMigrationChecksums(),
-  ])
-  for (const table of [
-    'control_memory_erasure_request',
-    'control_memory_erasure_domain',
-  ]) {
-    assert.match(baseline, new RegExp(`CREATE TABLE IF NOT EXISTS [^\\n]*${table}`))
-  }
-  assert.match(baseline, /correlation_id/)
-  assert.match(baseline, /idx_personal_memory_outbox_correlation/)
-  assert.match(baseline, /context:memory:erasure:manage/)
-  assert.match(digests[script], /^[a-f0-9]{64}$/)
-  assert.doesNotMatch(migration, /DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?`?control_memory_erasure_/i)
-})
+for (const script of BASELINE_SCRIPTS) {
+  test(`${script} includes the semantic index, outbox and cross-domain erasure`, async () => {
+    const baseline = (await readFile(script, 'utf8')).replace(/[\x60"]/g, '').toLowerCase()
+    const index = baseline.match(/create table (?:if not exists )?knowledge_personal_memory_index\s*\(([\s\S]*?)\n\)/)?.[1]
+    assert.ok(index)
+    for (const field of [
+      'embedding_vector',
+      'embedding_format',
+      'embedding_dimension',
+      'embedding_model_instance_id',
+      'embedding_source_version',
+      'embedding_status',
+      'embedding_claim_token',
+      'embedding_claim_until',
+    ]) {
+      assert.match(index, new RegExp(`\\b${field}\\b`))
+    }
+    assert.match(index, /embedding_status[^\n]*default 'disabled'/)
+    const outbox = baseline.match(/create table (?:if not exists )?control_personal_memory_outbox\s*\(([\s\S]*?)\n\)/)?.[1]
+    assert.ok(outbox)
+    assert.match(outbox, /last_error\s+varchar\(1000(?: char)?\)/)
+    assert.match(outbox, /correlation_id/)
+    assert.match(baseline, /idx_personal_memory_outbox_correlation/)
+    assert.match(baseline, /create table (?:if not exists )?control_memory_erasure_request\b/)
+    assert.match(baseline, /create table (?:if not exists )?control_memory_erasure_domain\b/)
+    assert.match(baseline, /context:memory:erasure:manage/)
+  })
+}

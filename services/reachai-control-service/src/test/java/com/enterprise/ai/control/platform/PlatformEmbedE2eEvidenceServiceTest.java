@@ -18,6 +18,38 @@ import static org.mockito.Mockito.when;
 class PlatformEmbedE2eEvidenceServiceTest {
 
     @Test
+    void scopedTasksRejectLegacySessionsForgedMessagePayloadsAndMismatchedTurns() {
+        var sessions = mock(PlatformEmbedSessionMapper.class);
+        var events = mock(PlatformEmbedChatEventMapper.class);
+        var service = new PlatformEmbedE2eEvidenceService(sessions, events, new ObjectMapper());
+        var start = LocalDateTime.of(2026, 12, 26, 10, 0);
+        var session = session("s", "orders", "web", start);
+        session.setAppId("orders");
+        when(sessions.selectList(any())).thenReturn(List.of(session));
+        String binding = PlatformEmbedE2eEvidenceService.sdkInstanceBinding("orders", "python", "one");
+        var marker = event("s", "ACTIVE", start);
+        marker.setEventType("TURN_TRACKING");
+        marker.setPayloadJson("{\"sdkInstanceBinding\":\"" + binding + "\"}");
+        var question = event("s", "user", start.plusSeconds(1));
+        question.setPayloadJson(marker.getPayloadJson());
+        var reply = event("s", "assistant", start.plusSeconds(2));
+        var legacy = event("s", "ACTIVE", start);
+        legacy.setEventType("TURN_TRACKING");
+        legacy.setPayloadJson("{}");
+        for (var sequence : List.of(List.of(question, reply), List.of(legacy, question, reply),
+                List.of(legacy, marker, question, reply), List.of(marker, reply, question),
+                List.of(marker, question, event("other", "assistant", start.plusSeconds(2))))) {
+            when(events.selectList(any())).thenReturn(sequence);
+            assertFalse(service.latestSuccessfulSdkConversation("orders", start, "python", "one").passed());
+        }
+        when(events.selectList(any())).thenReturn(List.of(marker, question, reply));
+        assertTrue(service.latestSuccessfulSdkConversation("orders", start, "python", "one").passed());
+        assertFalse(service.latestSuccessfulSdkConversation("orders", start, "python", null).passed());
+        session.setAppId("hosted:other");
+        assertFalse(service.latestSuccessfulSdkConversation("orders", start, "python", "one").passed());
+    }
+
+    @Test
     void passesOnlyAfterSdkSessionUserMessageAndAssistantResponseAreObserved() {
         PlatformEmbedSessionMapper sessionMapper =
                 mock(PlatformEmbedSessionMapper.class);

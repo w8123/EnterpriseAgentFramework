@@ -65,7 +65,7 @@ class DocumentImportTargetSnapshotTest {
             public String getName() { return "METADATA_PERSIST"; }
             public void process(PipelineContext c) { executed.add(c.getVectorCollectionName()); }
         });
-        var result = new PipelineImportServiceImpl(steps, new KnowledgeBaseLookup(db.mapper(KnowledgeBaseRepository.class)), mock(com.enterprise.ai.pipeline.document.job.DocumentIndexExecutionStore.class)).execute(context);
+        var result = new PipelineImportServiceImpl(steps, new KnowledgeBaseLookup(db.mapper(KnowledgeBaseRepository.class))).execute(context);
         assertEquals("FAILED", result.getStatus(), "An old physical target must not be replaced by a new object with the same database ID");
         assertEquals("physical-old", context.getVectorCollectionName());
         assertTrue(executed.isEmpty());
@@ -115,6 +115,7 @@ class DocumentImportTargetSnapshotTest {
         assertEquals("physical-old", db.jdbc().queryForObject("SELECT collection_name FROM knowledge_chunk", String.class));
         assertEquals("已确认的中文正文", db.jdbc().queryForObject("SELECT content FROM knowledge_chunk", String.class));
         assertEquals("目标文档.txt", db.jdbc().queryForObject("SELECT file_name FROM knowledge_file_info", String.class));
+        assertEquals(0L, db.jdbc().queryForObject("SELECT file_size FROM knowledge_file_info", Long.class));
     }
 
     @ParameterizedTest
@@ -185,20 +186,18 @@ class DocumentImportTargetSnapshotTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"CANCELLED", "COMPLETED", "FAILED"})
-    void explicitFileIdSubmissionKeepsHistoryAndRespectsTheActiveReservation(String previousStatus) {
+    void newUploadGetsAnIndependentFileIdAndPreservesEveryEarlierJob(String previousStatus) {
         seedJob(previousStatus);
         var router = mock(DocumentParseRouter.class); when(router.detect(any())).thenReturn(DocumentFormat.TXT);
         var service = service(mock(DocumentArtifactStore.class), router);
         var file = new org.springframework.mock.web.MockMultipartFile("file", "重新提交.txt", "text/plain", "新的源正文".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var access = new DocumentImportAccessContext("default", "42", "default", null, "WORKSPACE");
-        Runnable submit = () -> tx().executeWithoutResult(status -> service.submitWithFileId(file, "kb", "file", "fixed_length", 100, 10, false, access));
-        if (previousStatus.equals("FAILED")) assertThrows(IllegalStateException.class, submit::run);
-        else {
-            submit.run();
-            assertEquals("重新提交.txt", db.jdbc().queryForObject("SELECT file_name FROM knowledge_document_import_job WHERE job_id<>'job'", String.class));
-            assertEquals("physical-old", db.jdbc().queryForObject("SELECT vector_collection_name FROM knowledge_document_import_job WHERE job_id<>'job'", String.class));
-        }
-        assertEquals(previousStatus.equals("FAILED") ? 1 : 2, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_document_import_job", Integer.class));
+        tx().executeWithoutResult(status -> service.submit(file, "kb", null, 100, 10, false, access));
+        var created = db.jdbc().queryForObject("SELECT file_id FROM knowledge_document_import_job WHERE job_id<>'job'", String.class);
+        org.junit.jupiter.api.Assertions.assertTrue(created.matches("file_[a-f0-9]{32}"));
+        assertEquals("重新提交.txt", db.jdbc().queryForObject("SELECT file_name FROM knowledge_document_import_job WHERE job_id<>'job'", String.class));
+        assertEquals("physical-old", db.jdbc().queryForObject("SELECT vector_collection_name FROM knowledge_document_import_job WHERE job_id<>'job'", String.class));
+        assertEquals(2, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_document_import_job", Integer.class));
         assertEquals(previousStatus, db.jdbc().queryForObject("SELECT status FROM knowledge_document_import_job WHERE job_id='job'", String.class));
     }
 

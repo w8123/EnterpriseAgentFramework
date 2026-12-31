@@ -20,7 +20,17 @@
       <div class="gs-main">
         <LiquidGlassCard as="section" source="wallpaper" class="gs-setup" aria-labelledby="gs-setup-title" :aria-busy="loading">
           <header class="gs-route-head">
-            <span>你的接入路线</span>
+            <div class="gs-choices">
+              <LiquidGlassSelect v-model="route" aria-label="接入路线" dropdown-title="接入路线" :disabled="loading" @change="reload">
+                <el-option value="full" label="模型与员工工具" />
+                <el-option value="tools" label="仅用自己的 AI 工具" />
+                <el-option value="embed" label="业务页面助手" />
+              </LiquidGlassSelect>
+              <LiquidGlassSelect v-if="systems.length" v-model="projectCode" filterable aria-label="业务系统" dropdown-title="业务系统"
+                placeholder="选择业务系统" :disabled="loading" @change="reload">
+                <el-option v-for="system in systems" :key="system.id" :label="system.name" :value="system.projectCode!" />
+              </LiquidGlassSelect>
+            </div>
             <p class="gs-progress" role="status" aria-live="polite" aria-atomic="true">
               <template v-if="loaded"><strong>{{ progress.doneCount }}</strong><span>/ {{ progress.total }} 已完成</span></template>
               <template v-else>正在检查…</template>
@@ -48,9 +58,9 @@
                   <template v-else>{{ step.order }}</template>
                 </span>
                 <span class="gs-step__copy">
-                  <strong>{{ STEP_NAMES[step.key] }}</strong>
-                  <small v-if="step.key !== 'employee'" :class="{ 'gs-step__summary': loaded && step.state === 'done', 'gs-step__unavailable': loaded && step.state === 'unknown' }">
-                    {{ loaded ? STATE_LABELS[step.state] : '检查中' }}
+                  <strong>{{ route === 'embed' && step.key === 'employee' ? '页面嵌入' : STEP_NAMES[step.key] }}</strong>
+                  <small>
+                    {{ !loaded ? '检查中' : route === 'embed' && step.key === 'employee' ? '人工核验' : STATE_LABELS[step.state] }}
                   </small>
                 </span>
               </component>
@@ -68,7 +78,7 @@
               <ul v-if="loaded && progress.allDone" class="gs-completed" aria-label="已完成的设置">
                 <li v-for="step in progress.steps" :key="step.key"><el-icon aria-hidden="true"><Check /></el-icon>{{ step.summary }}</li>
               </ul>
-              <div v-if="!loaded || progress.nextStep?.key !== 'employee'" class="gs-focus__actions">
+              <div class="gs-focus__actions">
                 <LiquidGlassButton
                   v-if="loaded && progress.nextStep"
                   type="primary"
@@ -76,9 +86,9 @@
                   data-testid="gs-continue"
                   @click="go(progress.nextStep.actionPath)"
                 >{{ progress.nextStep.actionLabel }}<el-icon aria-hidden="true"><ArrowRight /></el-icon></LiquidGlassButton>
-                <LiquidGlassButton v-else-if="loaded && progress.allDone" type="primary" size="large" @click="go('/dashboard')">查看运营概览<el-icon aria-hidden="true"><ArrowRight /></el-icon></LiquidGlassButton>
+                <LiquidGlassButton v-else-if="loaded && progress.allDone" type="primary" size="large" @click="go('/dashboard')">查看概览<el-icon aria-hidden="true"><ArrowRight /></el-icon></LiquidGlassButton>
                 <LiquidGlassButton v-else :loading="loading" type="primary" size="large" @click="reload">{{ loaded ? '重新检查进度' : '正在检查' }}</LiquidGlassButton>
-                <span v-if="loaded && progress.nextStep" class="gs-focus__hint">{{ STEP_HINTS[progress.nextStep.key] }}</span>
+                <span v-if="loaded && progress.nextStep" class="gs-focus__hint">{{ route === 'embed' && progress.nextStep.key === 'employee' ? '无需生成员工工具连接' : STEP_HINTS[progress.nextStep.key] }}</span>
               </div>
             </div>
             <GettingStartedVisual class="gs-focus__visual" :stage="visualStage" />
@@ -87,7 +97,7 @@
 
         <div class="gs-principles" aria-label="调用保障">
           <div><el-icon aria-hidden="true"><User /></el-icon><span>员工本人的身份</span></div>
-          <div><el-icon aria-hidden="true"><Lock /></el-icon><span>写操作先审批</span></div>
+          <div><el-icon aria-hidden="true"><Lock /></el-icon><span>写入按配置执行、确认或审批</span></div>
           <div><el-icon aria-hidden="true"><DocumentChecked /></el-icon><span>每次调用有记录</span></div>
         </div>
       </div>
@@ -101,7 +111,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ArrowRight, Check, DocumentChecked, Lock, Refresh, User } from '@element-plus/icons-vue'
-import { LiquidGlassButton, LiquidGlassCard } from '@/components/common/liquid-glass'
+import { LiquidGlassButton, LiquidGlassCard, LiquidGlassSelect } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import GettingStartedVisual from './GettingStartedVisual.vue'
@@ -110,6 +120,7 @@ import {
   buildGettingStartedProgress,
   loadGettingStartedFacts,
   type GettingStartedFacts,
+  type SetupRoute,
   type GettingStartedStepKey,
   type GettingStartedStepState,
 } from './gettingStarted'
@@ -123,29 +134,34 @@ const STATE_LABELS: Record<GettingStartedStepState, string> = {
 const STEP_NAMES: Record<GettingStartedStepKey, string> = {
   model: '连接模型',
   system: '接入系统',
+  resources: '业务资源',
   publish: '发布工具集',
   employee: '员工连接',
 }
 const STEP_HINTS: Record<GettingStartedStepKey, string> = {
   model: '准备一个模型厂商的 API Key',
-  system: '支持 Java SDK 与 OpenAPI 接入',
-  publish: '选择允许 AI 调用的业务能力',
-  employee: '此步骤进度按员工个人连接统计，页面对话接入需另行配置',
+  system: '支持 Java / Python / Node.js / Go / C# / PHP SDK',
+  resources: '可交给 AI 批量接入，也可手动添加',
+  publish: '由开发人员或管理人员发布并核对可见范围',
+  employee: '由员工生成个人连接，管理员查看连接状态',
 }
 
 const router = useRouter()
 const loading = ref(false)
 const loaded = ref(false)
-const facts = ref<GettingStartedFacts>({ models: [], projects: [], publications: [], activeEmployeeConnections: 0 })
-const progress = computed(() => buildGettingStartedProgress(facts.value))
+const route = ref<SetupRoute>('full')
+const projectCode = ref('')
+const facts = ref<GettingStartedFacts>({ models: [], projects: [], project: null, accepted: null, publication: null, activeEmployeeConnections: null })
+const systems = computed(() => facts.value.projects?.filter(item => !!item.projectCode) ?? [])
+const progress = computed(() => buildGettingStartedProgress(facts.value, route.value))
 const focusTitle = computed(() => {
   if (!loaded.value) return '正在确认接入进度'
-  if (progress.value.allDone) return '一切就绪，开始使用吧'
+  if (progress.value.allDone) return '设置完成，请核对首次查询'
   return progress.value.nextStep?.title ?? '还有一些信息待确认'
 })
 const focusDescription = computed(() => {
-  if (!loaded.value) return '正在读取模型、业务系统、工具集和员工连接的状态。'
-  if (progress.value.allDone) return '四项设置已完成；业务系统页面对话需另行配置嵌入式助手。'
+  if (!loaded.value) return '正在读取所选路线和业务系统的接入状态。'
+  if (progress.value.allDone) return '请员工在自己的 AI 工具中试一次只读查询，核对业务系统里的数据和调用记录。'
   return progress.value.nextStep?.description ?? '部分接入信息暂时无法获取。请刷新重试，也可以从上方进入对应页面检查。'
 })
 const visualStage = computed<GettingStartedStepKey>(() => progress.value.allDone ? 'employee' : progress.value.nextStep?.key ?? 'model')
@@ -154,7 +170,9 @@ async function reload() {
   if (loading.value) return
   loading.value = true
   try {
-    facts.value = await loadGettingStartedFacts()
+    loaded.value = false
+    facts.value = await loadGettingStartedFacts(projectCode.value, route.value)
+    projectCode.value = facts.value.project?.projectCode ?? ''
     loaded.value = true
   } finally {
     loading.value = false
@@ -179,7 +197,17 @@ onMounted(reload)
 .gs-main { display: grid; min-width: 0; gap: 20px; }
 .gs-setup { padding: 0; }
 
+.gs-choices {
+  display: grid;
+  width: min(420px, 100%);
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 8px;
+  min-width: 0;
+  > * { width: 100%; }
+}
+
 .gs-route-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -203,7 +231,7 @@ onMounted(reload)
 
 .gs-steps {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
   margin: 0;
   padding: 0 24px 24px;
   list-style: none;
@@ -366,21 +394,21 @@ onMounted(reload)
   .gs-focus { grid-template-columns: minmax(0, 1fr) 280px; gap: 8px; }
   .gs-focus__visual { transform: scale(0.82); transform-origin: center; }
   .gs-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 8px; }
-  .gs-step:nth-child(2)::after { display: none; }
+  .gs-step:nth-child(even)::after { display: none; }
 }
 
 @media (max-width: 1180px) {
   .gs-layout { grid-template-columns: minmax(0, 1fr); }
   .gs-focus { grid-template-columns: minmax(0, 1fr) 340px; }
   .gs-focus__visual { transform: none; }
-  .gs-steps { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .gs-step:nth-child(2)::after { display: block; }
+  .gs-steps { grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr)); }
+  .gs-step:nth-child(even):not(:last-child)::after { display: block; }
 }
 
 @media (max-width: 760px) {
   .gs-route-head { padding: 20px 20px 12px; }
   .gs-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0 16px 16px; }
-  .gs-step:nth-child(2)::after { display: none; }
+  .gs-step:nth-child(even):not(:last-child)::after { display: none; }
   .gs-focus { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 24px 20px; gap: 24px; }
   .gs-focus__visual { grid-row: 1; }
   .gs-focus__description { min-height: 0; }

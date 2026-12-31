@@ -60,10 +60,26 @@ class KnowledgeDocumentImportControllerTest {
         when(gateway.exchange("GET", path + "/scope", "default", "42", null, null)).thenReturn(
                 json("{\"data\":{\"workspaceId\":\"team\",\"scope\":\"PROJECT\",\"projectCode\":\"orders\"}}"));
         when(gateway.exchange(eq("POST"), eq(path + "/reparse-preview"), eq("default"), eq("42"),
-                any(), eq("application/json"))).thenReturn(json("{\"data\":{\"autoCommit\":false}}"));
+                any(), eq("application/json"))).thenReturn(json("{\"code\":200,\"data\":{\"jobId\":\"dij_test\",\"autoCommit\":false}}"));
         assertEquals(200, controller.reparse(authenticatedRequest(), "f1").getStatusCode().value());
         verify(authorization).requireResourcePermission(any(), eq("knowledge:write"), eq("PROJECT"), eq("team"), eq("orders"));
         verify(gateway, never()).exchange(eq("POST"), eq(path + "/reparse"), any(), any(), any(), any());
+    }
+
+    @Test
+    void mcpReparseRequiresSuccessfulEnvelopeWithJobId() {
+        var api = mock(KnowledgeDocumentImportController.class);
+        var adapter = new KnowledgeDocumentImportMcpAdapter(api, new ObjectMapper());
+        var actor = mock(PlatformAuthenticatedSession.class);
+        for (String body : List.of("{\"code\":200}", "{\"data\":{\"jobId\":\"job\"}}",
+                "{\"code\":200,\"data\":{}}", "{\"code\":200,\"data\":{\"jobId\":\" \"}}")) {
+            when(api.platformReparse(actor, "f1")).thenReturn(
+                    org.springframework.http.ResponseEntity.ok(body.getBytes(StandardCharsets.UTF_8)));
+            assertEquals(502, adapter.reparse(actor, "f1").getStatusCode().value());
+        }
+        when(api.platformReparse(actor, "f1")).thenReturn(org.springframework.http.ResponseEntity.ok(
+                "{\"code\":200,\"data\":{\"jobId\":\"job\"}}".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(200, adapter.reparse(actor, "f1").getStatusCode().value());
     }
 
     @Test

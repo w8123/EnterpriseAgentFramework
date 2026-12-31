@@ -52,25 +52,48 @@ public class AiUsageService {
     }
 
     /** Lightweight range bootstrap when entering costs or activity directly. No usage rows are fetched. */
-    public Range range(UsageWindow window, Predicate<String> mayListProject) {
-        var options = accessRepository.findEnabled().stream()
-                .filter(access -> mayListProject.test(access.projectCode()))
-                .map(access -> new SystemOption(access.projectCode(), access.label()))
-                .sorted(java.util.Comparator.comparing(SystemOption::projectCode)).toList();
+    public Range range(UsageWindow window, Predicate<String> mayListProject, List<SystemOption> registeredSystems) {
+        Map<String, String> names = new LinkedHashMap<>();
+        if (registeredSystems != null) {
+            for (var opt : registeredSystems) {
+                if (opt != null && StringUtils.hasText(opt.projectCode()) && mayListProject.test(opt.projectCode())) {
+                    String code = opt.projectCode().trim();
+                    names.putIfAbsent(code, StringUtils.hasText(opt.name()) ? opt.name().trim() : code);
+                }
+            }
+        }
+        for (var access : accessRepository.findEnabled()) {
+            if (mayListProject.test(access.projectCode())) {
+                names.put(access.projectCode(), access.label());
+            }
+        }
+        var options = names.entrySet().stream()
+                .map(entry -> new SystemOption(entry.getKey(), entry.getValue()))
+                .sorted(java.util.Comparator.comparing(SystemOption::projectCode))
+                .toList();
         return new Range(window.asOf(), options);
     }
 
     public record Range(long asOf, List<SystemOption> systems) {}
 
-    /** The legacy MCP projection retains short lists and now reports their true totals. */
-    public Report report(Integer days, String projectCode, boolean includeEmbed, Predicate<String> mayListProject) {
+    public Report report(Integer days, String projectCode, boolean includeEmbed, Predicate<String> mayListProject,
+                         List<SystemOption> registeredSystems) {
         return query(UsageWindow.of(days, projectCode, null), includeEmbed, mayListProject,
-                new UsageQuery("legacy", "", "", "activity", 1, 200));
+                UsageQuery.platformReport(), registeredSystems);
     }
 
-    public Report query(UsageWindow window, boolean includeEmbed, Predicate<String> mayListProject, UsageQuery query) {
+    public Report query(UsageWindow window, boolean includeEmbed, Predicate<String> mayListProject, UsageQuery query,
+                        List<SystemOption> registeredSystems) {
         String project = window.project();
         var usage = new UsageAggregation(window, query);
+        if (registeredSystems != null) {
+            for (var opt : registeredSystems) {
+                if (opt != null && StringUtils.hasText(opt.projectCode()) && mayListProject.test(opt.projectCode())) {
+                    String code = opt.projectCode().trim();
+                    usage.systemNames.putIfAbsent(code, StringUtils.hasText(opt.name()) ? opt.name().trim() : code);
+                }
+            }
+        }
         Map<String, Long> publications = new LinkedHashMap<>();
         for (var access : accessRepository.findEnabled()) {
             if (!mayListProject.test(access.projectCode())) continue;

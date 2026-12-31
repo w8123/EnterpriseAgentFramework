@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 import { computed, onMounted, ref, watch } from 'vue'
-import { ArrowRight, ChatDotRound, Connection, Cpu, Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { ArrowRight, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { getModelCatalogStatus, getModelTemplates } from '@/api/model'
 import type { ModelCatalogStatus, ModelTemplate, ModelType } from '@/types/model'
@@ -13,7 +13,6 @@ import {
   modelTypeLabel,
   normalizeListPayload,
   type ModelProviderGroup,
-  readModelApiPayload,
 } from '../modelCenterUi'
 import ModelProviderIcon from './ModelProviderIcon.vue'
 
@@ -49,16 +48,10 @@ const pickerStep = ref<PickerStep>('provider')
 const selectedProvider = ref<string | null>(null)
 const providerKeyword = ref('')
 const modelKeyword = ref('')
-const modelTypeFilter = ref<ModelType | ''>('')
 
 const lockedModelType = computed(() =>
   props.lockModelType ? (props.modelType || '') : '',
 )
-
-const effectiveModelType = computed<ModelType | ''>(() => {
-  if (lockedModelType.value) return lockedModelType.value
-  return modelTypeFilter.value
-})
 
 const providerGroups = computed(() =>
   buildProviderGroups(templates.value, {
@@ -79,7 +72,7 @@ const visibleModels = computed(() => {
   if (!selectedGroup.value) return []
   return filterProviderModels(selectedGroup.value.templates, {
     keyword: modelKeyword.value,
-    modelType: effectiveModelType.value,
+    modelType: lockedModelType.value,
   })
 })
 
@@ -108,22 +101,9 @@ const pendingCatalogReviewCount = computed(() =>
 watch(
   () => [props.lockModelType, props.modelType] as const,
   () => {
-    if (props.lockModelType) {
-      modelTypeFilter.value = ''
-    }
     ensureSelectedProviderValid('类型筛选已变化，请重新选择厂商')
   },
 )
-
-function resetPickerState() {
-  pickerStep.value = 'provider'
-  selectedProvider.value = null
-  providerKeyword.value = ''
-  modelKeyword.value = ''
-  if (!props.lockModelType) {
-    modelTypeFilter.value = ''
-  }
-}
 
 async function loadTemplates() {
   loading.value = true
@@ -131,7 +111,7 @@ async function loadTemplates() {
   const statusRequest = loadCatalogStatus()
   try {
     const { data } = await getModelTemplates({ enabled: true })
-    templates.value = normalizeListPayload<ModelTemplate>(readModelApiPayload(data))
+    templates.value = normalizeListPayload<ModelTemplate>(data)
     ensureSelectedProviderValid('当前厂商暂无可用模型，已返回厂商列表')
   } catch (err) {
     error.value = err instanceof Error ? err.message : '加载模型目录失败'
@@ -147,7 +127,7 @@ async function loadTemplates() {
 async function loadCatalogStatus() {
   try {
     const { data } = await getModelCatalogStatus()
-    catalogStatus.value = readModelApiPayload<ModelCatalogStatus>(data) ?? null
+    catalogStatus.value = data ?? null
   } catch {
     // 目录状态是辅助证据；接口短暂失败不能阻断 last-known-good 模板选择。
     catalogStatus.value = null
@@ -217,10 +197,6 @@ function selectCustom() {
 
 onMounted(loadTemplates)
 
-defineExpose({
-  reload: loadTemplates,
-  reset: resetPickerState,
-})
 </script>
 
 <template>
@@ -369,43 +345,6 @@ defineExpose({
           placeholder="搜索当前厂商下的模型"
           :prefix-icon="Search"
         />
-        <div v-if="!lockModelType" class="model-type-pills" role="tablist" aria-label="模型类型">
-          <button
-            type="button"
-            class="model-type-pill"
-            :class="{ 'is-active': modelTypeFilter === '' }"
-            @click="modelTypeFilter = ''"
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            class="model-type-pill"
-            :class="{ 'is-active': modelTypeFilter === 'LLM' }"
-            @click="modelTypeFilter = 'LLM'"
-          >
-            <el-icon><ChatDotRound /></el-icon>
-            大语言模型
-          </button>
-          <button
-            type="button"
-            class="model-type-pill"
-            :class="{ 'is-active': modelTypeFilter === 'EMBEDDING' }"
-            @click="modelTypeFilter = 'EMBEDDING'"
-          >
-            <el-icon><Connection /></el-icon>
-            向量模型
-          </button>
-          <button
-            type="button"
-            class="model-type-pill"
-            :class="{ 'is-active': modelTypeFilter === 'RERANKER' }"
-            @click="modelTypeFilter = 'RERANKER'"
-          >
-            <el-icon><Cpu /></el-icon>
-            重排模型
-          </button>
-        </div>
       </div>
 
       <div v-if="visibleModels.length" class="model-grid" role="list">
@@ -440,7 +379,7 @@ defineExpose({
       </div>
 
       <div v-else class="catalog-empty">
-        <el-empty :description="modelKeyword || modelTypeFilter ? '没有匹配的模型' : '该厂商暂无可用模型'" />
+        <el-empty :description="modelKeyword ? '没有匹配的模型' : '该厂商暂无可用模型'" />
       </div>
     </template>
   </div>
@@ -749,32 +688,6 @@ defineExpose({
 
 .catalog-header--model {
   align-items: center;
-}
-
-.model-type-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.model-type-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--border-glass);
-  border-radius: 999px;
-  background: var(--surface-glass-control);
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.model-type-pill.is-active {
-  border-color: color-mix(in srgb, var(--el-color-primary) 45%, var(--border-glass));
-  background: color-mix(in srgb, var(--el-color-primary) 12%, var(--surface-glass-control));
-  color: var(--text-primary);
 }
 
 .model-grid {

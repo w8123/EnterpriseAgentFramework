@@ -4,7 +4,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -35,7 +34,7 @@ public class ModelCatalogSyncWorker {
                 prepareAutomaticDailySlots();
             }
         } catch (Exception ex) {
-            log.error("Model catalog automatic schedule preparation failed: {}", safeMessage(ex));
+            log.error("Model catalog automatic schedule preparation failed: {}", ModelCatalogSyncException.safeMessage(ex, 2_000));
         }
         processQueuedRunsNow();
     }
@@ -51,7 +50,7 @@ public class ModelCatalogSyncWorker {
                 process(claimed);
             }
         } catch (Exception ex) {
-            log.error("Model catalog queued-run processing failed after {} source(s): {}", processed, safeMessage(ex));
+            log.error("Model catalog queued-run processing failed after {} source(s): {}", processed, ModelCatalogSyncException.safeMessage(ex, 2_000));
         }
     }
 
@@ -103,7 +102,7 @@ public class ModelCatalogSyncWorker {
         ModelCatalogSyncException catalogError = error instanceof ModelCatalogSyncException syncError
                 ? syncError
                 : new ModelCatalogSyncException(
-                "MODEL_CATALOG_SYNC_FAILED", safeMessage(error), true, error);
+                "MODEL_CATALOG_SYNC_FAILED", ModelCatalogSyncException.safeMessage(error, 2_000), true, error);
         int attempts = current.getAttemptCount() == null ? 1 : current.getAttemptCount();
         int maxAttempts = current.getMaxAttempts() == null ? 1 : current.getMaxAttempts();
         boolean retry = catalogError.retriable() && attempts < maxAttempts;
@@ -111,22 +110,12 @@ public class ModelCatalogSyncWorker {
         LocalDateTime availableAt = retry
                 ? LocalDateTime.now().plusMinutes(Math.max(1, properties.getRetryDelayMinutes()))
                 : LocalDateTime.now();
-        String message = bounded(safeMessage(catalogError), 2_000);
+        String message = ModelCatalogSyncException.safeMessage(catalogError, 2_000);
         runMapper.release(current.getId(), claimed.leaseToken(), nextStatus, availableAt,
                 catalogError.code(), message);
         sourceMapper.markFailure(current.getSourceId(), LocalDateTime.now(), catalogError.code(), message);
         log.warn("Model catalog source sync failed runId={} sourceId={} nextStatus={} code={} message={}",
                 current.getId(), current.getSourceId(), nextStatus, catalogError.code(), message);
-    }
-
-    private String safeMessage(Throwable error) {
-        String value = error == null ? null : error.getMessage();
-        if (!StringUtils.hasText(value)) value = error == null ? "Unknown error" : error.getClass().getSimpleName();
-        return value.replaceAll("(?i)(api[_-]?key|authorization|bearer)\\s*[:=]?\\s*[^\\s,;]+", "$1=[REDACTED]");
-    }
-
-    private String bounded(String value, int max) {
-        return value.length() <= max ? value : value.substring(0, max);
     }
 
     record ClaimedRun(ModelCatalogSyncRunEntity run, String leaseToken) {

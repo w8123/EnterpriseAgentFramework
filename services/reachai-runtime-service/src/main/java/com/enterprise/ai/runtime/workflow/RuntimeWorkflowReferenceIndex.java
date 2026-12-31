@@ -50,15 +50,7 @@ public class RuntimeWorkflowReferenceIndex {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void indexVersion(RuntimeWorkflowVersionEntity version) {
-        String graph = version.getGraphSpecSnapshotJson();
-        if (graph == null || graph.isBlank()) {
-            try {
-                var snapshot = json.readTree(version.getSnapshotJson());
-                var value = snapshot == null ? null : snapshot.get("graphSpec");
-                graph = value == null ? null : value.isTextual() ? value.asText() : value.toString();
-            } catch (Exception invalid) { graph = null; }
-        }
-        replace(version.getWorkflowId(), version.getId(), graph, null, true);
+        replace(version.getWorkflowId(), version.getId(), version.getGraphSpecSnapshotJson(), null, true);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

@@ -28,6 +28,68 @@ import static org.mockito.Mockito.when;
 class RuntimeAgentConfigServiceTest {
 
     @Test
+    void a2aRiskMustBeExplicitAndCannotUseWorkflowOrMethodVocabulary() {
+        assertThrows(IllegalArgumentException.class, () -> RuntimeAgentConfigValidator.requireA2aRisk(null));
+        for (String risk : List.of("", "READ_ONLY", "PAGE_ACTION", "other")) {
+            assertThrows(IllegalArgumentException.class, () -> RuntimeAgentConfigValidator.requireA2aRisk(risk));
+        }
+        for (String risk : List.of("READ", "WRITE", "IRREVERSIBLE")) {
+            assertEquals(risk, RuntimeAgentConfigValidator.requireA2aRisk(risk));
+        }
+    }
+
+    @Test
+    void workflowToolRiskRequiresSupervisorVocabularyAndRespectsOwnerFloors() {
+        for (String risk : List.of("READ", "PAGE_ACTION", "WRITE", "IRREVERSIBLE")) {
+            assertEquals(risk, RuntimeAgentConfigValidator.workflowToolRisk(risk, null, null, null));
+        }
+        for (String risk : List.of("", "read", "READ_ONLY", "UNKNOWN")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> RuntimeAgentConfigValidator.workflowToolRisk(risk, null, null, null));
+        }
+        assertThrows(IllegalArgumentException.class, () -> RuntimeAgentConfigValidator.requireWorkflowToolRisk(null));
+        assertEquals("READ", RuntimeAgentConfigValidator.workflowToolRisk(null, null, "READ", null));
+        assertEquals("WRITE", RuntimeAgentConfigValidator.workflowToolRisk(null, "WRITE", null, null));
+        assertEquals("IRREVERSIBLE", RuntimeAgentConfigValidator.workflowToolRisk(null, "WRITE", "IRREVERSIBLE", null));
+        assertThrows(IllegalArgumentException.class,
+                () -> RuntimeAgentConfigValidator.workflowToolRisk("PAGE_ACTION", "WRITE", null, false));
+        assertThrows(IllegalArgumentException.class,
+                () -> RuntimeAgentConfigValidator.workflowToolRisk(null, null, "IRREVERSIBLE", true));
+    }
+
+
+    @Test void projectPublicationCannotActivateUnreviewedWriteOnlyDeclarations() {
+        var configs = mock(RuntimeAgentConfigVersionMapper.class);
+        var agents = mock(RuntimeAgentMapper.class);
+        var service = new RuntimeAgentConfigService(configs, mock(RuntimeAgentWorkflowToolMapper.class),
+                mock(RuntimeAgentSkillBindingMapper.class), mock(RuntimeAgentRemoteBindingMapper.class),
+                agents, mock(RuntimeWorkflowToolCatalogQuery.class), new ObjectMapper());
+        var agent = new RuntimeAgentEntity();
+        agent.setId("sales");
+        agent.setProjectId(1L);
+        agent.setProjectCode("ERP");
+        agent.setActiveConfigVersionId(1L);
+        when(agents.selectById("sales")).thenReturn(agent);
+        var candidate = new RuntimeAgentConfigVersionEntity();
+        candidate.setId(2L);
+        candidate.setAgentId("sales");
+        candidate.setStatus("DRAFT");
+        candidate.setSystemPrompt("办理采购申请");
+        candidate.setModelInstanceId("model");
+        candidate.setToolCatalogMode("PROJECT_CAPABILITIES");
+        candidate.setConfigJson("""
+                {"businessDiscovery":{"sourceVersion":2,"ownerEnabled":false,
+                "writeRequests":[{"projectId":2,"projectCode":"purchase","sourceKind":"CAPABILITY","sourceRef":"create"}]}}
+                """);
+        when(configs.selectById(2L)).thenReturn(candidate);
+        when(configs.selectOne(org.mockito.ArgumentMatchers.any())).thenReturn(candidate);
+        assertEquals("关联项目写入必须核对候选版本并经目标项目授权后发布",
+                assertThrows(IllegalArgumentException.class,()->AgentDraftFixture.unit(service, agent).projectPublish(2L,"operator")).getMessage());
+        assertEquals(1L,agent.getActiveConfigVersionId());
+        assertEquals("DRAFT",candidate.getStatus());
+    }
+
+    @Test
     void unresolvedPromptBlocksPublicationBeforeSwitchingActiveVersion() {
         var configs = mock(RuntimeAgentConfigVersionMapper.class);
         var agents = mock(RuntimeAgentMapper.class);
@@ -49,7 +111,8 @@ class RuntimeAgentConfigServiceTest {
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");
         when(configs.selectById(6L)).thenReturn(draft);
-        assertThrows(IllegalArgumentException.class, () -> service.publish("agent-1", 6L, "tester"));
+        when(configs.selectOne(org.mockito.ArgumentMatchers.any())).thenReturn(draft);
+        assertThrows(IllegalArgumentException.class, () -> AgentDraftFixture.unit(service, agent).projectPublish(6L, "tester"));
         verify(prompts).resolvePrompts(new RuntimeControlCatalogClient.PromptRequest(7L,
                 List.of(new RuntimeControlCatalogClient.PromptReference("rules", null))));
         assertEquals(5L, agent.getActiveConfigVersionId());
@@ -84,10 +147,11 @@ class RuntimeAgentConfigServiceTest {
 
     @org.junit.jupiter.api.BeforeAll
     static void initializeAgentSqlMetadata() {
-        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
-                new org.apache.ibatis.builder.MapperBuilderAssistant(
-                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), "agent-config-test"),
-                RuntimeAgentEntity.class);
+        var configuration = new com.baomidou.mybatisplus.core.MybatisConfiguration();
+        for (var type : List.of(RuntimeAgentEntity.class, RuntimeAgentConfigVersionEntity.class)) {
+            com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                    new org.apache.ibatis.builder.MapperBuilderAssistant(configuration, "agent-config-test"), type);
+        }
     }
 
     @Test
@@ -120,7 +184,10 @@ class RuntimeAgentConfigServiceTest {
             RuntimeAgentConfigVersionEntity draft = inserted.get();
             return draft != null && id.equals(draft.getId()) ? draft : null;
         });
-        when(configMapper.selectOne(any())).thenReturn(null, null, archived, null);
+        when(configMapper.selectOne(any())).thenAnswer(invocation -> {
+            var query = invocation.<com.baomidou.mybatisplus.core.conditions.Wrapper<?>>getArgument(0);
+            return query.getSqlSegment().contains("status") ? inserted.get() : archived;
+        });
         when(toolMapper.selectList(any())).thenReturn(List.of());
         when(configMapper.insert(any())).thenAnswer(invocation -> {
             RuntimeAgentConfigVersionEntity draft = invocation.getArgument(0);
@@ -129,7 +196,7 @@ class RuntimeAgentConfigServiceTest {
             return 1;
         });
 
-        RuntimeAgentConfigViews.AgentConfigVersionView result = service.copyToDraft("agent-1", 3L);
+        RuntimeAgentConfigViews.AgentConfigVersionView result = AgentDraftFixture.unit(service, agent).copy(3L);
 
         assertEquals(4L, result.id());
         assertEquals(4, result.versionNo());
@@ -168,17 +235,18 @@ class RuntimeAgentConfigServiceTest {
         workflow.setKeySlug("team-page-assistant");
         workflow.setDescription("Operate the team page");
         workflow.setStatus("ACTIVE");
-        when(workflowMapper.selectById("wf-1")).thenReturn(workflow);
+        when(workflowMapper.selectBatchIds(List.of("wf-1"))).thenReturn(List.of(workflow));
         RuntimeWorkflowVersionEntity version = new RuntimeWorkflowVersionEntity();
         version.setId(21L);
         version.setWorkflowId("wf-1");
         version.setVersion("v1.0.0");
         version.setStatus("ACTIVE");
         version.setGraphSpecSnapshotJson("{\"nodes\":[]}");
-        when(versionMapper.listActive("wf-1")).thenReturn(List.of(version));
+        when(versionMapper.listActiveByWorkflowIds(List.of("wf-1"))).thenReturn(List.of(version));
 
         RuntimeAgentConfigViews.AgentConfigVersionView result =
-                service.ensureWorkflowToolInDraft("agent-1", "wf-1", false);
+                AgentDraftFixture.unit(service, agent).editTools(List.of(new RuntimeAgentConfigViews.WorkflowToolRequest(
+                        "wf-1", "team_page_assistant", null, null, null, "PAGE_ACTION", null, false, true, 0)));
 
         assertEquals(12L, result.id());
         ArgumentCaptor<RuntimeAgentWorkflowToolEntity> saved =
@@ -222,6 +290,7 @@ class RuntimeAgentConfigServiceTest {
         previousActive.setVersionNo(1);
         previousActive.setStatus("ACTIVE");
         when(configMapper.selectById(6L)).thenReturn(draft);
+        when(configMapper.selectOne(org.mockito.ArgumentMatchers.any())).thenReturn(draft);
         when(configMapper.selectList(any())).thenReturn(List.of(previousActive));
 
         RuntimeAgentWorkflowToolEntity tool = new RuntimeAgentWorkflowToolEntity();
@@ -231,6 +300,8 @@ class RuntimeAgentConfigServiceTest {
         tool.setWorkflowId("wf-orders");
         tool.setWorkflowVersionId(21L);
         tool.setToolName("query_orders");
+        tool.setRiskLevel("READ");
+        tool.setReadOnly(true);
         tool.setEnabled(true);
         when(toolMapper.selectList(any())).thenReturn(List.of(tool));
 
@@ -240,8 +311,7 @@ class RuntimeAgentConfigServiceTest {
         activeWorkflowVersion.setVersion("v2.0.0");
         activeWorkflowVersion.setStatus("ACTIVE");
         activeWorkflowVersion.setGraphSpecSnapshotJson("{\"entryNodeId\":\"start\",\"nodes\":[]}");
-        when(versionMapper.listActive("wf-orders")).thenReturn(List.of(activeWorkflowVersion));
-        when(versionMapper.selectById(42L)).thenReturn(activeWorkflowVersion);
+        when(versionMapper.listActiveByWorkflowIds(List.of("wf-orders"))).thenReturn(List.of(activeWorkflowVersion));
         when(versionMapper.selectBatchIds(any())).thenReturn(List.of(activeWorkflowVersion));
         RuntimeWorkflowDefinitionEntity workflow = new RuntimeWorkflowDefinitionEntity();
         workflow.setId("wf-orders");
@@ -251,7 +321,7 @@ class RuntimeAgentConfigServiceTest {
         when(workflowMapper.selectBatchIds(any())).thenReturn(List.of(workflow));
 
         if (!"ACTIVE".equals(workflowStatus)) {
-            assertThrows(IllegalArgumentException.class, () -> service.publish("agent-1", 6L, "tester"));
+            assertThrows(IllegalArgumentException.class, () -> AgentDraftFixture.unit(service, agent).projectPublish(6L, "tester"));
             assertEquals("DRAFT", draft.getStatus());
             assertEquals("ACTIVE", previousActive.getStatus());
             assertEquals(5L, agent.getActiveConfigVersionId());
@@ -259,7 +329,7 @@ class RuntimeAgentConfigServiceTest {
             return;
         }
 
-        RuntimeAgentConfigViews.AgentConfigVersionView published = service.publish("agent-1", 6L, "tester");
+        RuntimeAgentConfigViews.AgentConfigVersionView published = AgentDraftFixture.unit(service, agent).projectPublish(6L, "tester");
 
         ArgumentCaptor<RuntimeAgentWorkflowToolEntity> pinned =
                 ArgumentCaptor.forClass(RuntimeAgentWorkflowToolEntity.class);
@@ -296,9 +366,10 @@ class RuntimeAgentConfigServiceTest {
         draft.setToolCatalogMode("ALLOW_LIST");
         draft.setConfigJson("{invalid-json");
         when(configMapper.selectById(6L)).thenReturn(draft);
+        when(configMapper.selectOne(org.mockito.ArgumentMatchers.any())).thenReturn(draft);
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> service.publish("agent-1", 6L, "tester"));
+                () -> AgentDraftFixture.unit(service, agent).projectPublish(6L, "tester"));
 
         assertEquals("Agent configJson must be valid JSON", error.getMessage());
     }
@@ -337,15 +408,16 @@ class RuntimeAgentConfigServiceTest {
                 }}
                 """);
         when(configMapper.selectById(6L)).thenReturn(draft);
+        when(configMapper.selectOne(org.mockito.ArgumentMatchers.any())).thenReturn(draft);
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> service.publish("agent-1", 6L, "tester"));
+                () -> AgentDraftFixture.unit(service, agent).projectPublish(6L, "tester"));
 
         assertEquals("Agent managedExecutor config contains unsupported field: network", error.getMessage());
     }
 
     @Test
-    void publishValidatesManagedExecutorProviderAndKeepsTheLegacyDefault() {
+    void publishingAnEnabledManagedExecutorRequiresAnExplicitSupportedProvider() {
         ObjectMapper json = new ObjectMapper();
         RuntimeAgentConfigVersionEntity draft = new RuntimeAgentConfigVersionEntity();
         draft.setSystemPrompt("Analyse orders");
@@ -357,12 +429,14 @@ class RuntimeAgentConfigServiceTest {
                   "maxWallTimeSeconds":900,"approvalTimeoutSeconds":300%s}}
                 """;
         draft.setConfigJson(config.formatted(""));
+        assertThrows(IllegalArgumentException.class, () -> RuntimeAgentConfigValidator.validatePublishable(json, draft));
+        draft.setConfigJson("{\"managedExecutor\":{\"enabled\":false}}");
         RuntimeAgentConfigValidator.validatePublishable(json, draft);
-        for (String provider : java.util.List.of("null", "\"CODEX\"", "\" opencode \"")) {
+        for (String provider : java.util.List.of("\"CODEX\"", "\" opencode \"", "\"DEEPSEEK_HARNESS\"", "\"ANTIGRAVITY\"")) {
             draft.setConfigJson(config.formatted(",\"executorProvider\":" + provider));
             RuntimeAgentConfigValidator.validatePublishable(json, draft);
         }
-        for (String invalid : java.util.List.of("true", "123", "[]", "\"\"", "\"unknown\"")) {
+        for (String invalid : java.util.List.of("null", "true", "123", "[]", "\"\"", "\"unknown\"")) {
             draft.setConfigJson(config.formatted(",\"executorProvider\":" + invalid));
             assertThrows(IllegalArgumentException.class, () -> RuntimeAgentConfigValidator.validatePublishable(json, draft));
         }
@@ -403,24 +477,18 @@ class RuntimeAgentConfigServiceTest {
                 "wf-retained", "cycle-audit", "Cycle audit");
         RuntimeWorkflowDefinitionEntity replacementWorkflow = workflow(
                 "wf-new", "new-page-assistant", "New page assistant");
-        when(workflowMapper.selectById("wf-old")).thenReturn(oldWorkflow);
-        when(workflowMapper.selectById("wf-retained")).thenReturn(retainedWorkflow);
-        when(workflowMapper.selectById("wf-new")).thenReturn(replacementWorkflow);
         when(workflowMapper.selectBatchIds(any())).thenReturn(
                 List.of(oldWorkflow, retainedWorkflow, replacementWorkflow));
 
         RuntimeWorkflowVersionEntity oldVersion = workflowVersion(21L, "wf-old");
         RuntimeWorkflowVersionEntity retainedVersion = workflowVersion(22L, "wf-retained");
         RuntimeWorkflowVersionEntity replacementVersion = workflowVersion(23L, "wf-new");
-        when(versionMapper.listActive("wf-old")).thenReturn(List.of(oldVersion));
-        when(versionMapper.listActive("wf-retained")).thenReturn(List.of(retainedVersion));
-        when(versionMapper.listActive("wf-new")).thenReturn(List.of(replacementVersion));
+        when(versionMapper.listActiveByWorkflowIds(List.of("wf-new", "wf-retained")))
+                .thenReturn(List.of(replacementVersion, retainedVersion));
         when(versionMapper.selectBatchIds(any())).thenReturn(
                 List.of(oldVersion, retainedVersion));
 
-        service.replaceWorkflowToolInDraft(
-                "agent-1",
-                "wf-old",
+        AgentDraftFixture.unit(service, agent).editTools(List.of(
                 new RuntimeAgentConfigViews.WorkflowToolRequest(
                         "wf-new",
                         "new_page_assistant",
@@ -431,7 +499,9 @@ class RuntimeAgentConfigServiceTest {
                         "workflow:new-page-assistant",
                         false,
                         true,
-                        null));
+                        0),
+                new RuntimeAgentConfigViews.WorkflowToolRequest("wf-retained", "cycle_audit",
+                        null, null, null, "READ", null, true, true, 1)));
 
         ArgumentCaptor<RuntimeAgentWorkflowToolEntity> inserted =
                 ArgumentCaptor.forClass(RuntimeAgentWorkflowToolEntity.class);
@@ -458,31 +528,30 @@ class RuntimeAgentConfigServiceTest {
         RuntimeAgentEntity agent = new RuntimeAgentEntity();
         agent.setId("agent-1");
         when(agentMapper.selectById("agent-1")).thenReturn(agent);
-        RuntimeAgentConfigVersionEntity draft = new RuntimeAgentConfigVersionEntity();
-        draft.setId(12L);
-        draft.setAgentId("agent-1");
-        draft.setStatus("DRAFT");
-        when(configMapper.selectOne(any())).thenReturn(draft);
-        when(configMapper.selectById(12L)).thenReturn(draft);
+        agent.setActiveConfigVersionId(12L);
+        var active = new RuntimeAgentConfigVersionEntity();
+        active.setId(12L);
+        active.setAgentId("agent-1");
+        active.setStatus("ACTIVE");
+        when(configMapper.selectById(12L)).thenReturn(active);
         when(toolMapper.selectList(any())).thenReturn(List.of());
 
         RuntimeWorkflowDefinitionEntity replacementWorkflow = workflow(
                 "wf-new", "new-page-assistant", "New page assistant");
-        when(workflowMapper.selectById("wf-new")).thenReturn(replacementWorkflow);
-        when(versionMapper.listActive("wf-new")).thenReturn(
+        when(workflowMapper.selectBatchIds(List.of("wf-new"))).thenReturn(List.of(replacementWorkflow));
+        when(versionMapper.listActiveByWorkflowIds(List.of("wf-new"))).thenReturn(
                 List.of(workflowVersion(23L, "wf-new")));
 
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class,
-                () -> service.replaceWorkflowToolInDraft(
-                        "agent-1",
-                        "wf-missing",
+                () -> service.publishWorkflowAttachment("agent-1",
                         new RuntimeAgentConfigViews.WorkflowToolRequest(
                                 "wf-new", "new_page_assistant", null, null,
-                                null, "PAGE_ACTION", null, false, true, null)));
+                                null, "PAGE_ACTION", null, false, true, null),
+                        "wf-missing", "model-1", "reviewer", false, null));
 
         assertEquals(
-                "replaceWorkflowId is not attached to the Agent tool catalog: wf-missing",
+                "replaceWorkflowId must name an attached Workflow and replacement Workflow must be different and unattached",
                 error.getMessage());
     }
 
@@ -527,7 +596,7 @@ class RuntimeAgentConfigServiceTest {
                         "{\"hasScripts\":false}", false, "MODEL_SELECTED", "DENY",
                         true, true, 3, "PUBLIC", null);
 
-        service.saveDraft("agent-1", new RuntimeAgentConfigViews.AgentConfigDraftRequest(
+        AgentDraftFixture.unit(service, agent).edit(new RuntimeAgentConfigViews.AgentConfigDraftRequest(
                 null, null, null, null, null, null, null, null,
                 null, null, null, null, null, List.of(skill), null, null));
 
@@ -568,6 +637,7 @@ class RuntimeAgentConfigServiceTest {
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");
         when(configMapper.selectById(12L)).thenReturn(draft);
+        when(configMapper.selectOne(org.mockito.ArgumentMatchers.any())).thenReturn(draft);
         when(toolMapper.selectList(any())).thenReturn(List.of());
         RuntimeAgentSkillBindingEntity binding = new RuntimeAgentSkillBindingEntity();
         binding.setPublisher("reachai");
@@ -578,7 +648,7 @@ class RuntimeAgentConfigServiceTest {
         when(skillBindingMapper.selectList(any())).thenReturn(List.of(binding));
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> service.publish("agent-1", 12L, "tester"));
+                () -> AgentDraftFixture.unit(service, agent).projectPublish(12L, "tester"));
 
         assertEquals("Required Agent Skill must be enabled: reachai/required-skill", error.getMessage());
     }
@@ -607,6 +677,7 @@ class RuntimeAgentConfigServiceTest {
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");
         when(configMapper.selectById(12L)).thenReturn(draft);
+        when(configMapper.selectOne(org.mockito.ArgumentMatchers.any())).thenReturn(draft);
         when(toolMapper.selectList(any())).thenReturn(List.of());
         RuntimeAgentSkillBindingEntity binding = new RuntimeAgentSkillBindingEntity();
         binding.setPublisher("reachai");
@@ -616,7 +687,7 @@ class RuntimeAgentConfigServiceTest {
         when(skillBindingMapper.selectList(any())).thenReturn(List.of(binding));
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> service.publish("agent-1", 12L, "tester"));
+                () -> AgentDraftFixture.unit(service, agent).projectPublish(12L, "tester"));
 
         assertEquals("Project-scoped Agent Skill no longer matches the Agent project: reachai/project-skill",
                 error.getMessage());
@@ -658,17 +729,6 @@ class RuntimeAgentConfigServiceTest {
 
     private RuntimeWorkflowToolCatalogQuery catalog(RuntimeWorkflowDefinitionMapper workflows,
                                                     RuntimeWorkflowVersionMapper versions) {
-        // Existing command fixtures declare rows by id. Adapt them to the owning query's batch SQL boundary.
-        when(workflows.selectBatchIds(any())).thenAnswer(call -> {
-            List<String> ids = call.getArgument(0);
-            if (ids == null) return List.of();
-            return ids.stream().map(workflows::selectById).filter(java.util.Objects::nonNull).toList();
-        });
-        when(versions.listActiveByWorkflowIds(any())).thenAnswer(call -> {
-            List<String> ids = call.getArgument(0);
-            if (ids == null) return List.of();
-            return ids.stream().flatMap(id -> versions.listActive(id).stream()).toList();
-        });
         return new RuntimeWorkflowToolCatalogReader(workflows, versions, new ObjectMapper());
     }
 

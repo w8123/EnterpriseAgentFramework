@@ -38,14 +38,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Function;
 
 /** Control signs the authorized project, configured instance and request bytes together. */
 @RestController
 @RequiredArgsConstructor
 public class ProjectModelGenerationController {
     private static final Logger log = LoggerFactory.getLogger(ProjectModelGenerationController.class);
+    private static final String DISCOVERY_SCOPE = "[a-z0-9][a-z0-9_-]{0,95}|(?:AGENT|WORKFLOW):[A-Za-z0-9_-]{1,32}";
     private static final int DEFAULT_MAX_TOKENS = 2048;
     private static final int CHAT_MAX_TOKENS_CAP = 8192;
     private static final Set<String> ALLOWED_CHAT_ROLES = Set.of("system", "user", "assistant", "tool");
@@ -74,7 +73,7 @@ public class ProjectModelGenerationController {
     public ApiResult<ChatResponse> chat(@Valid @RequestBody ProjectChat input) {
         List<ModelInstanceRuntime> candidates = resolveAuthorizedCandidates(
                 input.projectCode(), input.modelInstanceId(), input.fallbackModelInstanceIds(), ModelType.LLM);
-        return ApiResult.ok(executeWithFallback(ModelRoutingService.eligible(candidates,buildProjectChatRequest(candidates.get(0),input),false), "project-chat", runtime -> {
+        return ApiResult.ok(ModelRoutingService.executeWithFallback(ModelRoutingService.eligible(candidates,buildProjectChatRequest(candidates.get(0),input),false), "project-chat", runtime -> {
             ChatRequest chatRequest = buildProjectChatRequest(runtime, input);
             return provider.chat(runtime, chatRequest);
         }));
@@ -86,7 +85,8 @@ public class ProjectModelGenerationController {
                 input.projectCode(), input.modelInstanceId(), input.fallbackModelInstanceIds(), ModelType.LLM);
         // Validate messages upfront against primary candidate so invalid requests fail-fast with 400.
         candidates=ModelRoutingService.eligible(candidates,buildProjectChatRequest(candidates.get(0), input),true);
-        Flux<ModelStreamEvent> events = streamWithFallback(candidates, 0, input)
+        Flux<ModelStreamEvent> events = ModelRoutingService.streamWithFallback(candidates,
+                        candidate -> provider.chatStreamEvents(candidate, buildProjectChatRequest(candidate, input)))
                 .onErrorMap(e -> e instanceof BizException ? e
                         : new BizException(502, "模型流处理失败，请检查模型配置后重试。"));
         return ResponseEntity.ok()
@@ -115,7 +115,7 @@ public class ProjectModelGenerationController {
             }
             sanitized.add(item);
         }
-        return ApiResult.ok(executeWithFallback(candidates, "project-embedding",
+        return ApiResult.ok(ModelRoutingService.executeWithFallback(candidates, "project-embedding",
                 runtime -> provider.embed(runtime, sanitized)));
     }
 
@@ -138,7 +138,7 @@ public class ProjectModelGenerationController {
             topN = Math.max(1, Math.min(docs.size(), topN));
         }
         Integer effectiveTopN = topN;
-        return ApiResult.ok(executeWithFallback(candidates, "project-rerank",
+        return ApiResult.ok(ModelRoutingService.executeWithFallback(candidates, "project-rerank",
                 runtime -> provider.rerank(runtime, RerankRequest.builder()
                         .modelInstanceId(runtime.getId())
                         .query(input.query())
@@ -147,50 +147,15 @@ public class ProjectModelGenerationController {
                         .build())));
     }
 
-    private <T> T executeWithFallback(List<ModelInstanceRuntime> candidates,
-                                      String operation,
-                                      Function<ModelInstanceRuntime, T> action) {
-        RuntimeException lastError = null;
-        for (int i = 0; i < candidates.size(); i++) {
-            ModelInstanceRuntime candidate = candidates.get(i);
-            try {
-                return action.apply(candidate);
-            } catch (RuntimeException ex) {
-                lastError = ex;
-                if (i + 1 >= candidates.size() || !ModelRoutingService.isRetryableFailoverError(ex)) {
-                    throw ex;
-                }
-                log.warn("project.model.fallback op={} prev={} next={} reason={}",
-                        operation, candidate.getId(), candidates.get(i + 1).getId(), ex.getMessage());
-            }
-        }
-        throw lastError != null ? lastError : new BizException(502, "模型调用失败，无可用候选模型实例");
-    }
-
-    private Flux<ModelStreamEvent> streamWithFallback(List<ModelInstanceRuntime> candidates,
-                                                      int index,
-                                                      ProjectChat input) {
-        ModelInstanceRuntime candidate = candidates.get(index);
-        ChatRequest req = buildProjectChatRequest(candidate, input);
-        AtomicBoolean emitted = new AtomicBoolean(false);
-        return Flux.defer(() -> provider.chatStreamEvents(candidate, req))
-                .doOnNext(ev -> emitted.set(true))
-                .onErrorResume(err -> {
-                    if (!emitted.get() && index + 1 < candidates.size()
-                            && ModelRoutingService.isRetryableFailoverError(err)) {
-                        log.warn("project.model.stream.fallback prev={} next={} reason={}",
-                                candidate.getId(), candidates.get(index + 1).getId(), err.getMessage());
-                        return streamWithFallback(candidates, index + 1, input);
-                    }
-                    return Flux.error(err);
-                });
-    }
-
     private List<ModelInstanceRuntime> resolveAuthorizedCandidates(String projectCode,
                                                                    String primaryId,
                                                                    List<String> explicitFallbacks,
                                                                    ModelType expectedType) {
+        boolean independent = projectCode != null && projectCode.contains(":");
+        if (independent && explicitFallbacks != null) throw new BizException(403, "application fallback is not authorized");
         ModelInstanceRuntime primary = requireAuthorizedRuntime(projectCode, primaryId, expectedType);
+        // Control signs a single checked model dependency. Configured instance fallbacks are separate resources.
+        if (independent) return List.of(primary);
         LinkedHashSet<String> seen = new LinkedHashSet<>();
         seen.add(primaryId.trim());
 
@@ -224,7 +189,19 @@ public class ProjectModelGenerationController {
     private ModelInstanceRuntime requireAuthorizedRuntime(String projectCode,
                                                           String modelInstanceId,
                                                           ModelType expectedType) {
+        boolean independent = projectCode != null && projectCode.contains(":");
+        if (independent) {
+            var signed = com.enterprise.ai.model.service.ModelMeter.Call.current();
+            if (!signed.independent() || !projectCode.equals(signed.project())
+                    || !projectCode.startsWith(signed.source() + ":")
+                    || !(expectedType == ModelType.EMBEDDING || expectedType == ModelType.RERANKER)) {
+                throw new BizException(403, "application model scope is not authorized");
+            }
+        }
         ModelInstanceEntity entity = instances.getActiveEntity(modelInstanceId);
+        if (independent && (entity.getProjectCode() != null || !modelInstanceId.equals(entity.getId()))) {
+            throw new BizException(403, "application model is outside scope");
+        }
         if (entity.getProjectCode() != null && !projectCode.equals(entity.getProjectCode())) {
             throw new BizException(403, "model is outside project scope");
         }
@@ -317,34 +294,21 @@ public class ProjectModelGenerationController {
                               Integer maxTokens,
                               Map<String, Object> options,
                               List<String> fallbackModelInstanceIds) {
-        public ProjectChat(String projectCode,
-                           String modelInstanceId,
-                           List<ChatRequest.ChatMessage> messages,
-                           JsonNode tools,
-                           JsonNode toolChoice,
-                           Integer maxTokens,
-                           Map<String, Object> options) {
-            this(projectCode, modelInstanceId, messages, tools, toolChoice, maxTokens, options, null);
-        }
     }
 
-    public record ProjectEmbedding(@NotBlank @Pattern(regexp = "[a-z0-9][a-z0-9_-]{0,95}") String projectCode,
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(value = "callSource")
+    public record ProjectEmbedding(@NotBlank @Pattern(regexp = DISCOVERY_SCOPE) String projectCode,
                                    @NotBlank String modelInstanceId,
                                    @NotEmpty List<String> texts,
                                    List<String> fallbackModelInstanceIds) {
-        public ProjectEmbedding(String projectCode, String modelInstanceId, List<String> texts) {
-            this(projectCode, modelInstanceId, texts, null);
-        }
     }
 
-    public record ProjectRerank(@NotBlank @Pattern(regexp = "[a-z0-9][a-z0-9_-]{0,95}") String projectCode,
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(value = "callSource")
+    public record ProjectRerank(@NotBlank @Pattern(regexp = DISCOVERY_SCOPE) String projectCode,
                                 @NotBlank String modelInstanceId,
                                 @NotBlank @Size(max = 4000) String query,
                                 @NotEmpty List<String> documents,
                                 Integer topN,
                                 List<String> fallbackModelInstanceIds) {
-        public ProjectRerank(String projectCode, String modelInstanceId, String query, List<String> documents, Integer topN) {
-            this(projectCode, modelInstanceId, query, documents, topN, null);
-        }
     }
 }

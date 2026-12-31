@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.platform;
 
 import com.enterprise.ai.common.dto.ApiResult;
+import com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -21,12 +22,25 @@ import java.util.List;
 public class PlatformEmbedPageTransferController {
     private final PlatformEmbedTokenService tokens;
     private final PlatformEmbedPageTransferService transfers;
+    private final PlatformEmbedTurnLeaseService turns;
+    private final RuntimeTrustedAgentExecutionGateway gateway;
 
     @PostMapping
     public ResponseEntity<ApiResult<PlatformEmbedPageTransferService.TransferTicket>> issue(
             @PathVariable String sessionId, @RequestHeader(value = "Authorization", required = false) String authorization) {
         try {
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(transfers.issue(sessionId, verify(authorization))));
+            // A prior unanswered form may be hidden by newer turns. Only a confirmed expiration
+            // permits a fresh ticket attempt, which repeats all source, identity and idle checks.
+            for (int checked = 0; ; checked++) {
+                var claims = verify(authorization);
+                try {
+                    var ticket = transfers.issue(sessionId, claims);
+                    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(ticket));
+                } catch (PlatformEmbedTurnLeaseService.WaitingForAgentInput waiting) {
+                    if (checked >= 4 || !PlatformEmbedAgentInputLookup.lookup(gateway, waiting.session, claims, waiting.pending).expired()
+                            || !turns.completeExpiredInput(waiting.session, waiting.epoch, waiting.pending)) throw waiting;
+                }
+            }
         } catch (PlatformEmbedTokenException denied) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         } catch (IllegalArgumentException invalid) {

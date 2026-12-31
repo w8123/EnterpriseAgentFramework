@@ -92,8 +92,7 @@ public class ManagedExecutorAgentDelegationService {
     }
 
     private boolean isLiveVersion(RuntimeAgentConfigSnapshot config) {
-        // Runtime publishes ACTIVE. Older snapshots may use PUBLISHED. Archived replays never start jobs.
-        return "ACTIVE".equalsIgnoreCase(config.getStatus()) || "PUBLISHED".equalsIgnoreCase(config.getStatus());
+        return "ACTIVE".equalsIgnoreCase(config.getStatus());
     }
 
     /**
@@ -130,9 +129,7 @@ public class ManagedExecutorAgentDelegationService {
         }
         try {
             Set<String> allowedTools = strictToolAllowlist(policy.get("allowedTools"));
-            String executorProvider = policy.get("executorProvider") == null
-                    ? "CODEX"
-                    : requiredEnum(policy.get("executorProvider"), Set.of("CODEX", "OPENCODE", "DEEPSEEK_HARNESS", "ANTIGRAVITY"), "executorProvider");
+            String executorProvider = requiredEnum(policy.get("executorProvider"), Set.of("CODEX", "OPENCODE", "DEEPSEEK_HARNESS", "ANTIGRAVITY"), "executorProvider");
             String profile = requiredEnum(policy.get("sandboxProfile"),
                     Set.of("ANALYZE_READONLY", "WORKSPACE_PATCH"), "sandboxProfile");
             String acceptanceProfile = requiredIdentifier(
@@ -623,27 +620,14 @@ public class ManagedExecutorAgentDelegationService {
 
         public DelegationPolicy {
             allowedTools = allowedTools == null ? Set.of() : Set.copyOf(allowedTools);
-            executorProvider = StringUtils.hasText(executorProvider)
-                    ? executorProvider.trim().toUpperCase(Locale.ROOT) : "CODEX";
-        }
-
-        public DelegationPolicy(
-                boolean enabled,
-                boolean autoRouteEnabled,
-                Set<String> allowedTools,
-                String sandboxProfile,
-                String modelRef,
-                String acceptanceProfile,
-                int priority,
-                int maxWallTimeSeconds,
-                int approvalTimeoutSeconds,
-                int maxDelegationsPerRun) {
-            this(enabled, autoRouteEnabled, allowedTools, "CODEX", sandboxProfile, modelRef,
-                    acceptanceProfile, priority, maxWallTimeSeconds, approvalTimeoutSeconds, maxDelegationsPerRun);
+            if (enabled && !StringUtils.hasText(executorProvider)) {
+                throw new IllegalArgumentException("executorProvider is required");
+            }
+            executorProvider = enabled ? executorProvider.trim().toUpperCase(Locale.ROOT) : null;
         }
 
         public static DelegationPolicy disabled() {
-            return new DelegationPolicy(false, false, Set.of(), "CODEX", null, null, null, 0, 0, 0, 0);
+            return new DelegationPolicy(false, false, Set.of(), null, null, null, null, 0, 0, 0, 0);
         }
     }
 

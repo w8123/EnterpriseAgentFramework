@@ -1,7 +1,6 @@
 package com.enterprise.ai.control.aicoding.application;
 
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationCommand;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationView;
+import com.enterprise.ai.control.aicoding.application.AiCodingHandoffApplicationService.ClaimLease;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskHandoffEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskMapper;
@@ -9,7 +8,6 @@ import com.enterprise.ai.control.identity.PlatformAiConnectionService.Connection
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPrincipal;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
@@ -42,23 +40,20 @@ class AiCodingConnectionClaimServiceTest {
     }
 
     @Test
-    void claimActivatesTheIssuedHandoffForThisConnectionAndKeepsTheTokenServerSide() {
+    void claimActivatesTheIssuedHandoffForThisConnectionAndReturnsOnlyTheLease() {
         task("someone");
         AiCodingTaskHandoffEntity issued = new AiCodingTaskHandoffEntity();
         issued.setHandoffId("h1");
         issued.setActivationStatus("ISSUED");
         when(handoffs.latest("T-1")).thenReturn(issued);
         LocalDateTime lease = LocalDateTime.now().plusMinutes(5);
-        when(handoffs.activateForConnection(eq("h1"), any(), eq("https://r"))).thenReturn(
-                new ActivationView("s", "T-1", "v1", "rtt_secret", "root", lease.plusDays(1), lease));
+        when(handoffs.activateForConnection(eq("h1"), any(), eq(41L))).thenReturn(
+                new ClaimLease(lease.plusDays(1), lease));
 
-        var view = service.claim("T-1", " rhc_code ", identity, "https://r");
+        var view = service.claim("T-1", " rhc_code ", identity);
 
-        ArgumentCaptor<ActivationCommand> command = ArgumentCaptor.forClass(ActivationCommand.class);
-        verify(handoffs).activateForConnection(eq("h1"), command.capture(), eq("https://r"));
-        assertEquals("rhc_code", command.getValue().activationCode());
-        assertEquals("CODEX", command.getValue().client().provider());
-        assertEquals("mcp-connection:41", command.getValue().client().sessionRef());
+        verify(handoffs).activateForConnection("h1", "rhc_code", 41L);
+        assertEquals(lease.plusDays(1), view.tokenExpiresAt());
         assertEquals(lease, view.leaseExpiresAt());
     }
 
@@ -67,7 +62,7 @@ class AiCodingConnectionClaimServiceTest {
         task("someone");
         when(handoffs.latest("T-1")).thenReturn(null);
         ResponseStatusException refused = assertThrows(ResponseStatusException.class,
-                () -> service.claim("T-1", "rhc_code", identity, "https://r"));
+                () -> service.claim("T-1", "rhc_code", identity));
         assertEquals(409, refused.getStatusCode().value());
     }
 
@@ -75,17 +70,17 @@ class AiCodingConnectionClaimServiceTest {
     void onlyTheCreatorMayClaimWithoutACode() {
         task("someone-else");
         ResponseStatusException refused = assertThrows(ResponseStatusException.class,
-                () -> service.claimAsCreator("T-1", identity, "https://r"));
+                () -> service.claimAsCreator("T-1", identity));
         assertEquals(403, refused.getStatusCode().value());
         verify(handoffs, never()).issueForConnection(any(), any());
 
         task("builder");
         when(handoffs.issueForConnection("T-1", "builder")).thenReturn(
                 new AiCodingHandoffApplicationService.ConnectionActivation("h2", "rhc_auto"));
-        when(handoffs.activateForConnection(eq("h2"), any(), eq("https://r"))).thenReturn(
-                new ActivationView("s", "T-1", "v1", "rtt", "root", LocalDateTime.now(), LocalDateTime.now()));
-        service.claimAsCreator("T-1", identity, "https://r");
-        verify(handoffs).activateForConnection(eq("h2"), any(), eq("https://r"));
+        when(handoffs.activateForConnection(eq("h2"), any(), eq(41L))).thenReturn(
+                new ClaimLease(LocalDateTime.now(), LocalDateTime.now()));
+        service.claimAsCreator("T-1", identity);
+        verify(handoffs).activateForConnection(eq("h2"), any(), eq(41L));
     }
 
     @Test
@@ -98,10 +93,10 @@ class AiCodingConnectionClaimServiceTest {
         when(handoffs.latest("T-1")).thenReturn(expired);
         when(handoffs.issueForConnection("T-1", "builder")).thenReturn(
                 new AiCodingHandoffApplicationService.ConnectionActivation("h2", "rhc_auto"));
-        when(handoffs.activateForConnection(eq("h2"), any(), eq("https://r"))).thenReturn(
-                new ActivationView("s", "T-1", "v1", "rtt", "root", LocalDateTime.now(), LocalDateTime.now()));
-        service.claimAsCreator("T-1", identity, "https://r");
-        verify(handoffs).activateForConnection(eq("h2"), any(), eq("https://r"));
+        when(handoffs.activateForConnection(eq("h2"), any(), eq(41L))).thenReturn(
+                new ClaimLease(LocalDateTime.now(), LocalDateTime.now()));
+        service.claimAsCreator("T-1", identity);
+        verify(handoffs).activateForConnection(eq("h2"), any(), eq(41L));
     }
 
     @Test
@@ -112,7 +107,7 @@ class AiCodingConnectionClaimServiceTest {
         expired.setClientSessionRef("mcp-connection:42");
         expired.setTokenExpiresAt(LocalDateTime.now().minusMinutes(1));
         when(handoffs.latest("T-1")).thenReturn(expired);
-        assertThrows(ResponseStatusException.class, () -> service.claimAsCreator("T-1", identity, "https://r"));
+        assertThrows(ResponseStatusException.class, () -> service.claimAsCreator("T-1", identity));
         verify(handoffs, never()).issueForConnection(any(), any());
     }
 
@@ -122,12 +117,9 @@ class AiCodingConnectionClaimServiceTest {
         task.setExecutorProvider("OTHER");
         when(handoffs.issueForConnection("T-1", "builder")).thenReturn(
                 new AiCodingHandoffApplicationService.ConnectionActivation("h2", "rhc_auto"));
-        when(handoffs.activateForConnection(eq("h2"), any(), eq("https://r"))).thenReturn(
-                new ActivationView("s", "T-1", "v1", "rtt", "root", LocalDateTime.now(), LocalDateTime.now()));
-        service.claimAsCreator("T-1", identity, "https://r");
-        ArgumentCaptor<ActivationCommand> command = ArgumentCaptor.forClass(ActivationCommand.class);
-        verify(handoffs).activateForConnection(eq("h2"), command.capture(), eq("https://r"));
-        assertEquals("OTHER", command.getValue().client().provider());
-        assertEquals("OTHER", com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.normalizeClientProvider("OTHER", "OTHER", "provider"));
+        when(handoffs.activateForConnection(eq("h2"), any(), eq(41L))).thenReturn(
+                new ClaimLease(LocalDateTime.now(), LocalDateTime.now()));
+        service.claimAsCreator("T-1", identity);
+        verify(handoffs).activateForConnection("h2", "rhc_auto", 41L);
     }
 }

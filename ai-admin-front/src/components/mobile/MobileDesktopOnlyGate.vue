@@ -32,7 +32,7 @@ async function copyLink() {
       <code class="mobile-desktop-gate__path">{{ route.path }}</code>
       <div class="mobile-desktop-gate__actions">
         <LiquidGlassButton type="primary" @click="router.push('/me')">前往手机工作台</LiquidGlassButton>
-        <LiquidGlassButton source="wallpaper" @click="router.push('/me/ai-approvals')">查看待办审批</LiquidGlassButton>
+        <LiquidGlassButton source="wallpaper" @click="router.push('/me/work')">查看待办审批</LiquidGlassButton>
         <LiquidGlassButton link @click="copyLink">复制链接到电脑打开</LiquidGlassButton>
       </div>
     </LiquidGlassCard>

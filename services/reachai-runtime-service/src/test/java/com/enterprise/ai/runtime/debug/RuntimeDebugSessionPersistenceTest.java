@@ -350,11 +350,12 @@ class RuntimeDebugSessionPersistenceTest {
         assertEquals(1, executions.get());
     }
 
-    @Test
-    void unreadableReceiptFailsClosedAndCannotRestartTheCheckpoint() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"{\"completionSchema\":99}", "{}", "null", "{\"status\":\"COMPLETED\"}"})
+    void unreadableReceiptFailsClosedAndCannotRestartTheCheckpoint(String malformed) {
         preparePendingCompletion();
         db.jdbc().update("UPDATE runtime_executable_debug_session SET result_json = ? WHERE id = 'session-1'",
-                "{\"completionSchema\":99}");
+                malformed);
         assertThrows(IllegalStateException.class, () -> service.get(OWNER, "session-1"));
         assertThrows(IllegalStateException.class, () -> service.submit(OWNER, "session-1", submitRequest()));
         assertEquals("RESUMING", row().getStatus());
@@ -568,7 +569,7 @@ class RuntimeDebugSessionPersistenceTest {
 
     private RuntimeExecutableDebugSessionService.CreateRequest createRequest() {
         return new RuntimeExecutableDebugSessionService.CreateRequest("WORKFLOW_WORKING_COPY",
-                Map.of("graphSpecJson", "{}"), "hello", Map.of(), Map.of());
+                Map.of("graphSpecJson", "{}"), "hello", Map.of(), Map.of(), null);
     }
 
     private RuntimeExecutableDebugSessionService.SubmitRequest submitRequest() {

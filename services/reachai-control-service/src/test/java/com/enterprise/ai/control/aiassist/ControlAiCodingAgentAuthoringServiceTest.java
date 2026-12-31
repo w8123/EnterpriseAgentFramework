@@ -53,7 +53,7 @@ class ControlAiCodingAgentAuthoringServiceTest {
         Fixture fixture = fixture();
         when(fixture.capabilityClient.getOnboardingProjectById(7L)).thenReturn(project());
         when(fixture.runtimeClient.getAgent("agent-1")).thenReturn(ResponseEntity.ok(agent()));
-        when(fixture.runtimeClient.listAgentConfigVersions("agent-1")).thenReturn(ResponseEntity.ok(
+        when(fixture.drafts.versions(7L, "orders", "agent-1")).thenReturn(Map.of("versions",
                 List.of(Map.of("id", 23L, "status", "DRAFT", "systemPrompt", "earlier list"))));
         var current = Map.<String, Object>of("id", 23L, "status", "DRAFT", "systemPrompt", "current snapshot");
         when(fixture.drafts.context(7L, "orders", "agent-1")).thenReturn(context(current, REVISION));
@@ -98,8 +98,11 @@ class ControlAiCodingAgentAuthoringServiceTest {
         when(fixture.capabilityClient.getOnboardingProjectById(7L)).thenReturn(project());
         when(fixture.runtimeClient.getAgent("agent-1")).thenReturn(ResponseEntity.ok(agent()));
         when(fixture.drafts.context(7L, "orders", "agent-1")).thenReturn(context(Map.of("id", 23L, "status", "DRAFT"), REVISION));
+        var forged = assertThrows(ControlAiCodingAgentException.class, () -> fixture.service.publishConfig(7L, "agent-1",
+                Map.of("baseRevision", REVISION, "configVersionId", 23L, "requestedBy", "forged-human")));
+        assertEquals("AGENT_FIELD_NOT_WRITABLE", forged.toBody().get("code"));
         var failure = assertThrows(ControlAiCodingAgentException.class, () -> fixture.service.publishConfig(7L, "agent-1",
-                Map.of("baseRevision", REVISION, "configVersionId", 20L, "requestedBy", "forged-human")));
+                Map.of("baseRevision", REVISION, "configVersionId", 20L)));
         assertEquals("AGENT_CONFIG_NOT_FOUND", failure.toBody().get("code"));
         org.mockito.Mockito.verify(fixture.drafts, never()).publish(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
@@ -162,8 +165,7 @@ class ControlAiCodingAgentAuthoringServiceTest {
                 "name", "订单助手",
                 "supervisorConfig", Map.of(
                         "modelInstanceId", "model-1",
-                        "systemPrompt", "你是订单助手。"),
-                "requestedBy", "Codex"));
+                        "systemPrompt", "你是订单助手。")));
 
         assertEquals("agent-ai-coding-create.v1", result.get("schema"));
         assertEquals(true, result.get("activated"));
@@ -186,9 +188,9 @@ class ControlAiCodingAgentAuthoringServiceTest {
         Fixture fixture = fixture();
         when(fixture.capabilityClient.getOnboardingProjectById(7L)).thenReturn(project());
         when(fixture.runtimeClient.getAgent("agent-1")).thenReturn(ResponseEntity.ok(agent()));
-        when(fixture.runtimeClient.listAgentConfigVersions("agent-1")).thenReturn(ResponseEntity.ok(List.of(
+        when(fixture.drafts.context(7L, "orders", "agent-1")).thenReturn(context(
                 Map.of("id", 20L, "status", "ACTIVE", "skills", List.of(),
-                        "tools", List.of(), "remoteAgents", List.of()))));
+                        "tools", List.of(), "remoteAgents", List.of()), REVISION));
         BindingDescriptor binding = binding();
         when(fixture.skillCatalogService.publishedBindingDescriptor(11L, 21L)).thenReturn(binding);
         Map<String, Object> canonicalBinding = Map.of(
@@ -212,8 +214,7 @@ class ControlAiCodingAgentAuthoringServiceTest {
                 "skillId", 11L,
                 "skillVersionId", 21L,
                 "baseConfigVersionId", 20L,
-                "baseRevision", REVISION,
-                "requestedBy", "Codex"));
+                "baseRevision", REVISION));
 
         assertEquals("agent-skill-attachment.v1", result.get("schema"));
         assertEquals(true, result.get("created"));
@@ -228,11 +229,9 @@ class ControlAiCodingAgentAuthoringServiceTest {
         Fixture fixture = fixture();
         when(fixture.capabilityClient.getOnboardingProjectById(7L)).thenReturn(project());
         when(fixture.runtimeClient.getAgent("agent-1")).thenReturn(ResponseEntity.ok(agent()));
-        when(fixture.runtimeClient.listAgentConfigVersions("agent-1")).thenReturn(ResponseEntity.ok(List.of(
+        when(fixture.drafts.context(7L, "orders", "agent-1")).thenReturn(context(
                 Map.of("id", 23L, "status", "DRAFT", "skills", List.of(),
-                        "tools", List.of(), "remoteAgents", List.of()),
-                Map.of("id", 20L, "status", "ACTIVE", "skills", List.of(),
-                        "tools", List.of(), "remoteAgents", List.of()))));
+                        "tools", List.of(), "remoteAgents", List.of()), REVISION));
         BindingDescriptor binding = binding();
         when(fixture.skillCatalogService.publishedBindingDescriptor(11L, 21L)).thenReturn(binding);
 
@@ -269,7 +268,7 @@ class ControlAiCodingAgentAuthoringServiceTest {
         Fixture fixture = fixture();
         when(fixture.capabilityClient.getOnboardingProjectById(7L)).thenReturn(project());
         when(fixture.runtimeClient.getAgent("agent-1")).thenReturn(ResponseEntity.ok(agent()));
-        when(fixture.runtimeClient.listAgentConfigVersions("agent-1")).thenReturn(ResponseEntity.ok(List.of(
+        when(fixture.drafts.context(7L, "orders", "agent-1")).thenReturn(context(
                 Map.of(
                         "id", 20L,
                         "status", "ACTIVE",
@@ -281,7 +280,7 @@ class ControlAiCodingAgentAuthoringServiceTest {
                                 "required", false,
                                 "enabled", true)),
                         "tools", List.of(),
-                        "remoteAgents", List.of()))));
+                        "remoteAgents", List.of()), REVISION));
         BindingDescriptor binding = binding();
         when(fixture.skillCatalogService.publishedBindingDescriptor(11L, 21L)).thenReturn(binding);
         when(fixture.skillSnapshotAssembler.assembleForAiCodingProject(anyMap(), eq("orders")))
@@ -329,15 +328,6 @@ class ControlAiCodingAgentAuthoringServiceTest {
         AgentSkillAccessPolicy skillAccessPolicy = mock(AgentSkillAccessPolicy.class);
         AgentSkillBindingSnapshotAssembler skillSnapshotAssembler = mock(AgentSkillBindingSnapshotAssembler.class);
         ControlAiCodingAgentDraftGateway drafts = mock(ControlAiCodingAgentDraftGateway.class);
-        when(drafts.versions(7L, "orders", "agent-1")).thenAnswer(call -> {
-            var versions = runtimeClient.listAgentConfigVersions("agent-1");
-            return Map.of("versions", versions == null ? List.of() : versions.getBody());
-        });
-        when(drafts.context(7L, "orders", "agent-1")).thenAnswer(call -> {
-            var versions = runtimeClient.listAgentConfigVersions("agent-1");
-            var list = versions == null ? List.of() : (List<?>) versions.getBody();
-            return context(list.isEmpty() ? null : list.get(0), REVISION);
-        });
         ControlAiCodingAgentAuthoringService service = new ControlAiCodingAgentAuthoringService(
                 capabilityClient, runtimeClient, provisioningService, skillCatalogService,
                 skillAccessPolicy, skillSnapshotAssembler, new ObjectMapper(), drafts);
@@ -367,12 +357,12 @@ class ControlAiCodingAgentAuthoringServiceTest {
         SkillSummary skill = new SkillSummary(
                 11L, "reachai", "demo-skill", "示例 Skill", "说明", "PUBLIC",
                 99L, null, "ACTIVE", 21L, 21L, 1L, now,
-                "1.0.0", "PUBLISHED", "1.0.0");
+                "1.0.0", "PUBLISHED", "1.0.0", false, null);
         VersionView version = new VersionView(
                 21L, 11L, "1.0.0", "PUBLISHED", "BUILTIN", "classpath",
                 "a".repeat(64), "b".repeat(64), 256L, null, null,
                 false, null, null, null, null, null,
-                "reviewer", now, "publisher", now, now, now);
+                "reviewer", now, "publisher", now, now, now, "示例 Skill");
         return new BindingDescriptor(skill, version);
     }
 

@@ -1,15 +1,10 @@
 #!/usr/bin/env node
 
-import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { BASELINE_SCRIPTS, DM_BASELINE, MYSQL_BASELINE, SCHEMA_MANIFEST, baselineChecksums } from '../database/migration-evidence.mjs'
 import { issueCollector, nonEmpty, recent, requireEvidence, timestamp } from './evidence.mjs'
-
-// Agent Skill schemas are part of the initialization baseline, outside the recent upgrade window.
-export const AGENT_SKILL_MIGRATION = 'sql/initV2.sql'
-export const AGENT_SKILL_MARKET_MIGRATION = AGENT_SKILL_MIGRATION
-export const AGENT_SKILL_RECENT_UPGRADE = 'sql/upgrade-20261019-consolidated.sql'
 
 export const REQUIRED_AGENT_SKILL_TABLES = Object.freeze([
   { name: 'control_internal_auth_nonce', owner: 'reachai-control-service' },
@@ -45,9 +40,8 @@ export const REQUIRED_AGENT_SKILL_PERMISSIONS = Object.freeze([
 const REQUIRED_REPOSITORY_FILES = Object.freeze([
   'docs/agent.md',
   'docs/contracts/tables.md',
-  'sql/initV2.sql',
-  AGENT_SKILL_MIGRATION,
-  AGENT_SKILL_MARKET_MIGRATION,
+  ...BASELINE_SCRIPTS,
+  SCHEMA_MANIFEST,
   'services/reachai-control-service/src/main/java/com/enterprise/ai/control/agentskill/AgentSkillPackageInspector.java',
   'services/reachai-control-service/src/main/java/com/enterprise/ai/control/agentskill/AgentSkillController.java',
   'services/reachai-control-service/src/main/java/com/enterprise/ai/control/agentskill/AgentSkillAccessPolicy.java',
@@ -66,9 +60,9 @@ const REQUIRED_REPOSITORY_FILES = Object.freeze([
   'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/agent/RuntimeAgentSkillCacheProductionGuard.java',
   'services/reachai-runtime-service/src/test/java/com/enterprise/ai/runtime/agent/RuntimeAgentSkillCacheProductionGuardTest.java',
   'ai-admin-front/src/views/skill/SkillCenter.vue',
-  'ai-admin-front/src/views/skill-market/SkillMarket.vue',
-  'ai-admin-front/src/views/skill-market/components/SkillMarketCard.vue',
-  'ai-admin-front/src/views/skill-market/skillMarketPresentation.test.ts',
+  'ai-admin-front/src/views/skill/components/SkillImportDialog.vue',
+  'ai-admin-front/src/views/skill/components/SkillMarketCard.vue',
+  'ai-admin-front/src/views/skill/skillMarketPresentation.test.ts',
   'ai-admin-front/src/views/skill/composables/useAgentSkillBundleImport.ts',
   'ai-admin-front/src/views/skill/composables/useAgentSkillBundleImport.test.ts',
   'ai-admin-front/vitest.skill.config.ts',
@@ -143,10 +137,6 @@ const BOOLEAN_REQUIREMENTS = Object.freeze({
   },
 })
 
-function sha256(value) {
-  return createHash('sha256').update(value).digest('hex')
-}
-
 function sha256Hex(value) {
   return /^[a-f0-9]{64}$/i.test(String(value || ''))
 }
@@ -155,47 +145,30 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function normalizeDdl(value) {
-  return value
-    .replaceAll('\r\n', '\n')
-    .split('\n')
-    .map(line => line.trimEnd())
-    .join('\n')
-    .trim()
-}
-
-function extractCreateTable(sql, tableName) {
-  if (!nonEmpty(sql)) return null
-  const expression = new RegExp(
-    `CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+\\\`${escapeRegExp(tableName)}\\\`\\s*\\([\\s\\S]*?\\n\\)\\s*ENGINE\\s*=\\s*[^;]+;`,
-    'i',
+function tableColumns(sql, tableName) {
+  if (!nonEmpty(sql)) return []
+  const table = new RegExp(
+    `CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?["\\x60]${escapeRegExp(tableName)}["\\x60]\\s*\\(([\\s\\S]*?)\\n\\)`, 'i',
   )
-  return sql.match(expression)?.[0] || null
+  const columns = sql.match(table)?.[1] ?? ''
+  return [...columns.matchAll(/^[ \t]*["\x60](\w+)["\x60]/gm)].map(match => match[1].toLowerCase())
 }
 
-function inspectTableContracts({ tables, baseline, migration, migrationPath, ownership, collector, pathPrefix }) {
+function inspectTableContracts({ tables, files, ownership, collector, pathPrefix }) {
   const results = []
   for (const table of tables) {
-    const baselineDdl = extractCreateTable(baseline, table.name)
-    const migrationDdl = extractCreateTable(migration, table.name)
-    const baselinePresent = baselineDdl != null
-    const migrationPresent = migrationDdl != null
-    const ddlExact = baselinePresent
-      && migrationPresent
-      && normalizeDdl(baselineDdl) === normalizeDdl(migrationDdl)
+    const mysql = tableColumns(files[MYSQL_BASELINE], table.name)
+    const dm = tableColumns(files[DM_BASELINE], table.name)
+    const columnsMatch = mysql.length > 0 && mysql.join(',') === dm.join(',')
     const ownershipPattern = new RegExp(
       `\\|\\s*\\\`${escapeRegExp(table.name)}\\\`\\s*\\|\\s*\\\`${escapeRegExp(table.owner)}\\\`\\s*\\|`,
     )
     const ownershipDeclared = nonEmpty(ownership) && ownershipPattern.test(ownership)
     const tablePath = `${pathPrefix}.${table.name}`
-    if (!baselinePresent) {
-      collector.add('BASELINE_TABLE_MISSING', tablePath, 'table is missing from sql/initV2.sql')
-    }
-    if (!migrationPresent) {
-      collector.add('MIGRATION_TABLE_MISSING', tablePath, `table is missing from ${migrationPath}`)
-    }
-    if (baselinePresent && migrationPresent && !ddlExact) {
-      collector.add('TABLE_DDL_DRIFT', tablePath, 'baseline and upgrade DDL are not identical')
+    if (!mysql.length || !dm.length) {
+      collector.add('BASELINE_TABLE_MISSING', tablePath, 'table must be present in both MySQL and DM initialization files')
+    } else if (!columnsMatch) {
+      collector.add('TABLE_COLUMN_DRIFT', tablePath, 'MySQL and DM initialization columns differ')
     }
     if (!ownershipDeclared) {
       collector.add('TABLE_OWNER_MISSING', `${tablePath}.owner`, `expected owner ${table.owner}`)
@@ -203,9 +176,7 @@ function inspectTableContracts({ tables, baseline, migration, migrationPath, own
     results.push({
       name: table.name,
       owner: table.owner,
-      baselinePresent,
-      migrationPresent,
-      ddlExact,
+      columnsMatch,
       ownershipDeclared,
     })
   }
@@ -228,9 +199,16 @@ export async function inspectAgentSkillRepository(repoRoot = process.cwd()) {
     await readRepositoryFile(repoRoot, relativePath, collector),
   ]))
   const files = Object.fromEntries(entries)
-  const baseline = files['sql/initV2.sql']
-  const migration = files[AGENT_SKILL_MIGRATION]
-  const marketMigration = files[AGENT_SKILL_MARKET_MIGRATION]
+  let checksums = {}
+  if ([...BASELINE_SCRIPTS, SCHEMA_MANIFEST].every(script => nonEmpty(files[script]))) {
+    try {
+      checksums = baselineChecksums(files)
+    } catch (error) {
+      collector.add('BASELINE_RECEIPT_INVALID', 'baselines', error.message)
+    }
+  } else {
+    collector.add('BASELINE_FILE_MISSING', 'baselines', 'expected both initialization files and the schema manifest')
+  }
   const ownership = files['docs/contracts/tables.md']
   const controlConfig = await readRepositoryFile(
     repoRoot,
@@ -245,48 +223,34 @@ export async function inspectAgentSkillRepository(repoRoot = process.cwd()) {
 
   const tableResults = inspectTableContracts({
     tables: REQUIRED_AGENT_SKILL_TABLES,
-    baseline,
-    migration,
-    migrationPath: AGENT_SKILL_MIGRATION,
+    files,
     ownership,
     collector,
     pathPrefix: 'tables',
   })
   const marketTableResults = inspectTableContracts({
     tables: REQUIRED_AGENT_SKILL_MARKET_TABLES,
-    baseline,
-    migration: marketMigration,
-    migrationPath: AGENT_SKILL_MARKET_MIGRATION,
+    files,
     ownership,
     collector,
     pathPrefix: 'market.tables',
   })
 
-  const marketSourceResults = REQUIRED_AGENT_SKILL_MARKET_SOURCES.map(sourceKey => {
-    const baselinePresent = nonEmpty(baseline) && baseline.includes(`'${sourceKey}'`)
-    const migrationPresent = nonEmpty(marketMigration) && marketMigration.includes(`'${sourceKey}'`)
-    if (!baselinePresent) {
-      collector.add('BASELINE_MARKET_SOURCE_MISSING', `market.sources.${sourceKey}`,
-        'market source is missing from sql/initV2.sql')
+  function inspectSeed(value, field, code) {
+    const missing = BASELINE_SCRIPTS.filter(script => !files[script]?.includes(`'${value}'`))
+    for (const script of missing) {
+      collector.add(code, `${field}.${value}`, `seed is missing from ${script}`)
     }
-    if (!migrationPresent) {
-      collector.add('MIGRATION_MARKET_SOURCE_MISSING', `market.sources.${sourceKey}`,
-        `market source is missing from ${AGENT_SKILL_MARKET_MIGRATION}`)
-    }
-    return { sourceKey, baselinePresent, migrationPresent }
-  })
-
-  const permissionResults = REQUIRED_AGENT_SKILL_PERMISSIONS.map(permission => {
-    const baselinePresent = nonEmpty(baseline) && baseline.includes(`'${permission}'`)
-    const migrationPresent = nonEmpty(migration) && migration.includes(`'${permission}'`)
-    if (!baselinePresent) {
-      collector.add('BASELINE_PERMISSION_MISSING', `permissions.${permission}`, 'permission is missing from sql/initV2.sql')
-    }
-    if (!migrationPresent) {
-      collector.add('MIGRATION_PERMISSION_MISSING', `permissions.${permission}`, `permission is missing from ${AGENT_SKILL_MIGRATION}`)
-    }
-    return { permission, baselinePresent, migrationPresent }
-  })
+    return missing.length === 0
+  }
+  const marketSourceResults = REQUIRED_AGENT_SKILL_MARKET_SOURCES.map(sourceKey => ({
+    sourceKey,
+    present: inspectSeed(sourceKey, 'market.sources', 'BASELINE_MARKET_SOURCE_MISSING'),
+  }))
+  const permissionResults = REQUIRED_AGENT_SKILL_PERMISSIONS.map(permission => ({
+    permission,
+    present: inspectSeed(permission, 'permissions', 'BASELINE_PERMISSION_MISSING'),
+  }))
 
   const requiredConfigFragments = [
     {
@@ -319,20 +283,13 @@ export async function inspectAgentSkillRepository(repoRoot = process.cwd()) {
   }
 
   return {
-    schema: 'reachai-agent-skill-repository-readiness-v1',
+    schema: 'reachai-agent-skill-repository-readiness-v2',
     inspectedAt: new Date().toISOString(),
     repositoryReady: collector.issues.length === 0,
-    migration: {
-      script: AGENT_SKILL_MIGRATION,
-      checksumSha256: migration == null ? null : sha256(Buffer.from(migration, 'utf8')),
-    },
+    baselines: checksums,
     tables: tableResults,
     permissions: permissionResults,
     market: {
-      migration: {
-        script: AGENT_SKILL_MARKET_MIGRATION,
-        checksumSha256: marketMigration == null ? null : sha256(Buffer.from(marketMigration, 'utf8')),
-      },
       tables: marketTableResults,
       sources: marketSourceResults,
     },
@@ -360,7 +317,7 @@ function validateBooleanRequirements(gates, collector) {
 }
 
 export function evaluateAgentSkillDeploymentEvidence(evidence, {
-  expectedMigrationChecksum,
+  expectedMigrationChecksums = {},
   now = new Date(),
   maxEvidenceAgeDays = 30,
 } = {}) {
@@ -397,17 +354,18 @@ export function evaluateAgentSkillDeploymentEvidence(evidence, {
   }
 
   const migration = evidence?.migration || {}
-  if (![AGENT_SKILL_MIGRATION, AGENT_SKILL_RECENT_UPGRADE].includes(migration.script)) {
+  const expected = BASELINE_SCRIPTS.includes(migration.script) && Object.hasOwn(expectedMigrationChecksums, migration.script)
+    ? expectedMigrationChecksums[migration.script] : null
+  if (!sha256Hex(expected)) {
     collector.add('MIGRATION_SCRIPT_MISMATCH', 'migration.script',
-      `expected ${AGENT_SKILL_MIGRATION} or ${AGENT_SKILL_RECENT_UPGRADE}`)
+      'expected the current MySQL or DM initialization file')
   }
   if (migration.status !== 'PASSED') {
     collector.add('MIGRATION_NOT_PASSED', 'migration.status', 'migration status must be PASSED')
   }
   if (!sha256Hex(migration.checksumSha256)) {
     collector.add('MIGRATION_CHECKSUM_INVALID', 'migration.checksumSha256', 'migration checksum must be SHA-256')
-  } else if (sha256Hex(expectedMigrationChecksum)
-      && migration.checksumSha256.toLowerCase() !== expectedMigrationChecksum.toLowerCase()) {
+  } else if (sha256Hex(expected) && migration.checksumSha256.toLowerCase() !== expected.toLowerCase()) {
     collector.add('MIGRATION_CHECKSUM_MISMATCH', 'migration.checksumSha256', 'executed migration differs from the repository script')
   }
   if (timestamp(migration.executedAt) == null) {
@@ -533,11 +491,8 @@ async function main() {
   }
 
   const evidence = JSON.parse(await readFile(path.resolve(evidencePath), 'utf8'))
-  const expectedMigrationChecksum = evidence?.migration?.script === AGENT_SKILL_RECENT_UPGRADE
-    ? sha256(await readFile(path.resolve(repoRoot, AGENT_SKILL_RECENT_UPGRADE)))
-    : repository.migration.checksumSha256
   const deployment = evaluateAgentSkillDeploymentEvidence(evidence, {
-    expectedMigrationChecksum,
+    expectedMigrationChecksums: repository.baselines,
     maxEvidenceAgeDays: Number(
       argument('max-age-days') || process.env.REACHAI_AGENT_SKILL_EVIDENCE_MAX_AGE_DAYS || 30,
     ),

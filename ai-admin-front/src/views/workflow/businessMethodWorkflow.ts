@@ -250,10 +250,6 @@ export function stripBusinessMethodCatalogProjection(config: ToolNodeConfig) {
     Object.entries(config.runtimeConfigExtras || {})
       .filter(([field]) => !BUSINESS_METHOD_CATALOG_PROJECTION_FIELDS.has(field)),
   )
-  config.nestedConfigExtras = Object.fromEntries(
-    Object.entries(config.nestedConfigExtras || {})
-      .filter(([field]) => !BUSINESS_METHOD_CATALOG_PROJECTION_FIELDS.has(field)),
-  )
 }
 
 export function applyBusinessMethodSelection(
@@ -271,7 +267,6 @@ export function applyBusinessMethodSelection(
     name: method.name, qualifiedName: method.qualifiedName, projectCode: method.projectCode }
   config.maxRequestTimeMs ||= 180000
   config.inputMapping = targets.length ? reconciliation.mapping : {}
-  config.argumentSource = targets.length ? 'inputMapping' : 'args'
   return { targets, reconciliation }
 }
 
@@ -285,7 +280,6 @@ function mappingReferenceRoot(value: string) {
 
 /** Declared fields are picker hints; mapping validity is scoped to a surviving root. */
 export function businessMethodMappingIssue(
-  _target: string,
   rawValue: unknown,
   required: boolean,
   availableValues: Iterable<string>,
@@ -297,20 +291,6 @@ export function businessMethodMappingIssue(
   if (root !== null && !root) return '所选节点输出或业务别名已不存在，请重新选择来源。'
   if (root !== null && !new Set(availableValues).has(root)) return '所选节点输出或业务别名已不存在，请重新选择来源。'
   return ''
-}
-
-export function missingBusinessMethodMappings(
-  targets: readonly BusinessMethodInputTarget[],
-  mapping: Record<string, unknown> | null | undefined,
-) {
-  const current = mapping || {}
-  return targets
-    .filter((target) => target.required)
-    .filter((target) => {
-      const value = current[target.name]
-      return value === undefined || value === null || (typeof value === 'string' && !value.trim())
-    })
-    .map((target) => target.name)
 }
 
 export function businessMethodSideEffectLabel(sideEffect: string | null | undefined) {

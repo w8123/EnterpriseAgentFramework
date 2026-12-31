@@ -11,6 +11,23 @@ import java.time.LocalDateTime;
 @Mapper
 public interface PersonalMemoryOutboxMapper extends BaseMapper<PersonalMemoryOutboxEntity> {
 
+    // Only materialize the most recent, scrubbed receipt. Older successes cannot mask
+    // a pending edit, a superseded payload or a deletion.
+    @org.apache.ibatis.annotations.Options(timeout = 1)
+    @Select("""
+            <script>
+            SELECT o.id, o.aggregate_id, o.payload_json
+              FROM control_personal_memory_outbox o
+              JOIN (SELECT MAX(id) AS id FROM control_personal_memory_outbox
+                      WHERE aggregate_type = 'PERSONAL_MEMORY' AND aggregate_id IN
+                      <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+                      GROUP BY aggregate_id) last_event ON o.id = last_event.id
+             WHERE o.status = 'PUBLISHED' AND o.event_type = 'PERSONAL_MEMORY_UPSERT'
+            </script>
+            """)
+    java.util.List<PersonalMemoryOutboxEntity> latestReceipts(@Param("ids") java.util.List<String> ids);
+
+
     @Update("""
             UPDATE control_personal_memory_outbox
                SET payload_json = #{payloadJson},

@@ -5,8 +5,8 @@ import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import StudioHeader from './StudioHeader.vue'
 
 const baseProps = {
-  displayName: '产品库存查询', visibilityLabel: '已发布 v1.0.0', validationLabel: '通过',
-  validationTagType: 'success' as const, keySlug: 'product-stock-query', projectCode: 'yudao-erp',
+  displayName: '产品库存查询', visibilityLabel: '已发布 v1.0.0',
+  keySlug: 'product-stock-query', projectCode: 'yudao-erp',
   saveStateClass: {}, saveBadgeText: '已发布 v1.0.0', readOnly: true, canPublish: false, debugLoading: false,
   readOnlyTrial: false, validating: false, saving: false, releaseChecking: false,
   showPageAssistantSync: false, pageAssistantSyncing: false,
@@ -89,9 +89,9 @@ describe('StudioHeader 只读角色', () => {
       codeDefined: false,
       readOnly: false,
       canPublish: true,
-      validationLabel: '7个提醒',
     })
     expect(wrapper.find('.header-left').text()).not.toContain('7个提醒')
+    expect(wrapper.find('.header-left [class*="validation"]').exists()).toBe(false)
     expect(wrapper.findComponent(AiHandoffButton).props('appearance')).toBe('toolbar')
     expect(wrapper.find('.studio-validate-button').exists()).toBe(false)
     expect(wrapper.find('.studio-external-api-button').exists()).toBe(false)

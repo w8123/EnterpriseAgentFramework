@@ -9,13 +9,10 @@ import type { ManualAuthMode, ManualSideEffect } from './manualHttpApi'
 export const BATCH_SIZE = 200
 
 export type ImportAuthMode = 'DOCUMENT' | ManualAuthMode
-export type ImportGroupMode = 'DOCUMENT' | 'CUSTOM' | 'NONE'
 
 export interface BatchImportSettings {
   authMode: ImportAuthMode
   authHeaderName: string
-  groupMode: ImportGroupMode
-  groupName: string
   /** 用户在表格里改过的操作性质，按候选 key 记录 */
   sideEffects: Record<string, ManualSideEffect>
   acceptAfterImport: boolean
@@ -24,7 +21,7 @@ export interface BatchImportSettings {
 }
 
 export function defaultBatchSettings(): BatchImportSettings {
-  return { authMode: 'DOCUMENT', authHeaderName: '', groupMode: 'DOCUMENT', groupName: '', sideEffects: {}, acceptAfterImport: false, acceptReadOnly: true }
+  return { authMode: 'DOCUMENT', authHeaderName: '', sideEffects: {}, acceptAfterImport: false, acceptReadOnly: true }
 }
 
 export const FORMAT_LABELS: Record<HttpApiImportPreview['format'], string> = {
@@ -32,6 +29,7 @@ export const FORMAT_LABELS: Record<HttpApiImportPreview['format'], string> = {
 }
 
 export const SIDE_EFFECT_LABELS: Record<ManualSideEffect, string> = {
+  REVIEW_REQUIRED: '待核实',
   READ_ONLY: '只读查询', IDEMPOTENT_WRITE: '写入（可重复）', WRITE: '写入', IRREVERSIBLE: '不可撤销',
 }
 
@@ -50,8 +48,6 @@ export function validateSettings(settings: BatchImportSettings): string | null {
   if (settings.authMode === 'API_KEY_HEADER' && !/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$/.test(settings.authHeaderName.trim())) {
     return '请填写 API Key 所在的请求头名称'
   }
-  if (settings.groupMode === 'CUSTOM' && !settings.groupName.trim()) return '请填写业务分组名称'
-  if (settings.groupMode === 'CUSTOM' && settings.groupName.trim().length > 64) return '业务分组名称不能超过 64 个字'
   return null
 }
 
@@ -61,14 +57,11 @@ export function buildBatchItem(candidate: HttpApiImportCandidate, settings: Batc
   const authentication = settings.authMode === 'DOCUMENT' ? request.authentication
     : settings.authMode === 'API_KEY_HEADER' ? { mode: settings.authMode, headerName: settings.authHeaderName.trim() }
       : { mode: settings.authMode }
-  const businessGroups = settings.groupMode === 'NONE' ? []
-    : settings.groupMode === 'CUSTOM' ? [settings.groupName.trim()] : (request.businessGroups || [])
   return {
     ...request,
     origin,
     sideEffect: settings.sideEffects[candidate.key] || request.sideEffect,
     authentication,
-    businessGroups,
   }
 }
 
@@ -92,11 +85,12 @@ export interface BatchImportProgress { done: number; total: number; stage: 'savi
 
 /** 分批保存选中的接口；再逐个接纳该接纳的接口（全部，或只读查询的），4 个并发。 */
 export async function runBatchImport(projectId: number, candidates: HttpApiImportCandidate[], settings: BatchImportSettings,
-  origin: string, onProgress?: (progress: BatchImportProgress) => void): Promise<BatchImportOutcome> {
+  origin: string, onProgress?: (progress: BatchImportProgress) => void, current = () => true): Promise<BatchImportOutcome> {
   const outcome: BatchImportOutcome = { saved: 0, created: 0, updated: 0, accepted: 0, failures: [], savedApis: [] }
   const toAccept: Array<{ key: string; apiId: number }> = []
   let done = 0
   for (const group of chunk(candidates)) {
+    if (!current()) return outcome
     const { data } = await saveManualHttpApiBatch(projectId, group.map(item => buildBatchItem(item, settings, origin)))
     for (const row of data.results || []) {
       const candidate = group[row.index]
@@ -106,7 +100,9 @@ export async function runBatchImport(projectId: number, candidates: HttpApiImpor
         if (row.created) outcome.created++
         else outcome.updated++
         const sideEffect = candidate ? (settings.sideEffects[candidate.key] || candidate.request.sideEffect) : undefined
-        if (settings.acceptAfterImport || (settings.acceptReadOnly && sideEffect === 'READ_ONLY')) toAccept.push({ key, apiId: row.apiId })
+        if (sideEffect && sideEffect !== 'REVIEW_REQUIRED' && (settings.acceptAfterImport || (settings.acceptReadOnly && sideEffect === 'READ_ONLY'))) {
+          toAccept.push({ key, apiId: row.apiId })
+        }
         outcome.savedApis.push({ key, apiId: row.apiId, accepted: false })
       } else {
         outcome.failures.push({ key, message: row.message || '保存失败' })
@@ -119,12 +115,15 @@ export async function runBatchImport(projectId: number, candidates: HttpApiImpor
   let next = 0
   let accepting = 0
   async function worker() {
-    while (next < toAccept.length) {
+    while (next < toAccept.length && current()) {
       const item = toAccept[next++]
       try {
         const { data } = await getHttpApi(item.apiId)
+        if (!current()) return
         const saved = outcome.savedApis.find(entry => entry.apiId === item.apiId)
-        if (data.summary.sourceStatus === 'ACCEPTED') { outcome.accepted++; if (saved) saved.accepted = true }
+        if (data.summary.projectId !== projectId || data.summary.id !== item.apiId) {
+          outcome.failures.push({ key: item.key, message: '无法核对所属项目或接口，已停止接纳此接口' })
+        } else if (data.summary.sourceStatus === 'ACCEPTED') { outcome.accepted++; if (saved) saved.accepted = true }
         else if (!data.summary.sourceConfirmed) outcome.failures.push({ key: item.key, message: `已导入，未接纳：${data.summary.sourceReason || '来源待确认'}` })
         else { await acceptHttpApi(item.apiId, data.summary.sourceSetRevision); outcome.accepted++; if (saved) saved.accepted = true }
       } catch (error) {
@@ -158,8 +157,8 @@ export function filterCandidates(candidates: HttpApiImportCandidate[], filter: {
  * （接口级覆盖，不影响项目里其他 API）。返回配置成功的个数和失败原因。
  */
 export async function configureDifyConnections(input: { projectId: number; projectCode: string; title: string; apiKey: string;
-  origin: string; apiIds: number[] }): Promise<{ configured: number; error: string | null }> {
-  if (!input.apiIds.length) return { configured: 0, error: null }
+  origin: string; apiIds: number[] }, active = () => true): Promise<{ configured: number; error: string | null }> {
+  if (!input.apiIds.length || !active()) return { configured: 0, error: null }
   let credentialRef: string
   try {
     const { data } = await createWorkflowCredential({
@@ -178,8 +177,14 @@ export async function configureDifyConnections(input: { projectId: number; proje
   let configured = 0
   let failure: string | null = null
   for (const apiId of input.apiIds) {
+    if (!active()) return { configured, error: '项目或凭据权限变化，已停止配置连接' }
     try {
       const { data: current } = await getHttpApiConnection(apiId)
+      if (!active()) return { configured, error: '项目或凭据权限变化，已停止配置连接' }
+      if (current.projectId !== input.projectId || current.projectCode !== input.projectCode) {
+        failure = '无法核实接口所属项目，已停止配置连接'
+        break
+      }
       await saveHttpApiConnection(apiId, { origin: input.origin, authMode: 'BEARER', credentialRef,
         expectedRevision: current.overrideRevision ?? null })
       configured++

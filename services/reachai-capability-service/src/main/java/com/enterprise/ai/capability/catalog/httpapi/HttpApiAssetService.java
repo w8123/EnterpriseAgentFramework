@@ -1,6 +1,7 @@
 package com.enterprise.ai.capability.catalog.httpapi;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -18,8 +19,7 @@ import java.util.regex.Pattern;
 /**
  * Transactional source-observation service for the HTTP API domain foundation.
  *
- * <p>It intentionally has no public controller, no accept/apply operation, no Tool projection,
- * and no execution behavior. 3A-2 will adapt concrete discovery sources to this service.</p>
+ * <p>Scanner, Starter and manual sources supply observations. Acceptance is a separate operation.</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -32,7 +32,7 @@ public class HttpApiAssetService {
     private final HttpApiAssetMapper assetMapper;
     private final HttpApiSourceBindingMapper bindingMapper;
     private final HttpApiContractCanonicalizer canonicalizer;
-    private final com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService grouping;
+    private final ScanProjectMapper projects;
 
     /**
      * Uses a current-read transaction: after an asset row lock is acquired, ordinary active
@@ -46,7 +46,7 @@ public class HttpApiAssetService {
         String sourceLocation = sourceFact(request.sourceLocation(), "HTTP API source location", 1024, false);
         String sourceRevision = sourceFact(request.sourceRevision(), "HTTP API source revision", 256, false);
 
-        grouping.lockProject(request.scope().projectId());
+        projects.lockCapabilityChanges(request.scope().projectId());
         AssetResolution assetResolution = ensureAsset(canonical);
         HttpApiSourceBindingEntity sourceSnapshot = findBinding(canonical.scope(), request.sourceKind(), sourceKey);
         // The normal lock order is asset -> source binding. Existing source moves lock the old
@@ -68,7 +68,6 @@ public class HttpApiAssetService {
         }
 
         HttpApiAssetEntity aggregate = recomputeAffectedAssets(lockedAssets, assetResolution.asset().getId());
-        grouping.seedHttpApi(request.scope().projectId(), aggregate.getId(), request.businessGroups(), request.sourceKind().name(), sourceLocation);
         return new Observation(aggregate, bindingMapper.selectById(binding.getId()), assetResolution.created());
     }
 
@@ -81,11 +80,17 @@ public class HttpApiAssetService {
         if (request == null || request.scope() == null || request.sourceKind() == null || request.contract() == null) {
             throw new IllegalArgumentException("HTTP API observation is incomplete");
         }
-        sourceFact(request.sourceKey(), "HTTP API source key", 256, true);
+        if (!HttpApiSourceKind.validKey(sourceFact(request.sourceKey(), "HTTP API source key", 256, true))) {
+            throw new IllegalArgumentException("Unsupported HTTP API source key");
+        }
         sourceFact(request.sourceLocation(), "HTTP API source location", 1024, false);
         sourceFact(request.sourceRevision(), "HTTP API source revision", 256, false);
         if (request.businessGroups().size() > 30) throw new IllegalArgumentException("业务分类最多 30 项");
-        request.businessGroups().forEach(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService::classificationName);
+        for (String hint : request.businessGroups()) {
+            if (hint.isBlank() || hint.trim().length() > 128 || hint.chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("业务分类名称须为 1 至 128 个字符");
+            }
+        }
         return canonicalizer.canonicalize(request.scope(), request.contract());
     }
 

@@ -13,8 +13,8 @@ import java.util.List;
 
 /**
  * JDBC persistence access for {@code document_workspace_doc} and {@code document_workspace_version}.
- * All queries bind both the case-sensitive {@code scope_hash} index key and explicit owner columns,
- * and verify exact Java string equality to prevent collation case-folding leakage.
+ * Document reads bind the scope hash and owner columns and compare exact Java strings.
+ * Version reads use the document ID only after the service verifies that document's owner.
  */
 final class DocumentWorkspaceRepository {
 
@@ -242,7 +242,8 @@ final class DocumentWorkspaceRepository {
 
     private static Instant readInstant(ResultSet rs, String column) throws SQLException {
         Timestamp ts = rs.getTimestamp(column);
-        return ts == null ? Instant.EPOCH : ts.toInstant().truncatedTo(ChronoUnit.MILLIS);
+        if (ts == null) throw new SQLException("Missing required document timestamp: " + column);
+        return ts.toInstant().truncatedTo(ChronoUnit.MILLIS);
     }
 
     record IdentityScope(
@@ -251,6 +252,11 @@ final class DocumentWorkspaceRepository {
             String userId,
             String projectCode,
             String scopeHash) {
+
+        boolean matches(String tenant, String identitySource, String user, String project) {
+            return tenantId.equals(tenant) && source.equals(identitySource)
+                    && userId.equals(user) && projectCode.equals(project);
+        }
 
         static IdentityScope of(String source, String tenantId, String userId, String projectCode) {
             String canonical = tenantId.length() + ":" + tenantId
@@ -279,10 +285,7 @@ final class DocumentWorkspaceRepository {
             Instant updatedAt) {
 
         boolean matchesScope(IdentityScope scope) {
-            return scope.tenantId().equals(tenantId)
-                    && scope.source().equals(source)
-                    && scope.userId().equals(userId)
-                    && scope.projectCode().equals(projectCode);
+            return scope.matches(tenantId, source, userId, projectCode);
         }
     }
 
@@ -300,10 +303,7 @@ final class DocumentWorkspaceRepository {
             Instant updatedAt) {
 
         boolean matchesScope(IdentityScope scope) {
-            return scope.tenantId().equals(tenantId)
-                    && scope.source().equals(source)
-                    && scope.userId().equals(userId)
-                    && scope.projectCode().equals(projectCode);
+            return scope.matches(tenantId, source, userId, projectCode);
         }
     }
 

@@ -33,9 +33,9 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
     @AfterEach void close() throws Exception { if (fixture != null) fixture.close(); }
 
     @Test void normalScannedWriteApiCanPublishWithServerOwnerPin() throws Exception {
-        saveWriteDraft("WRITE");
+        saveWriteDraft();
         var published = request("POST", "/api/workflows/" + workflowId + "/versions/publish",
-                Map.of("version", "v1.0.0", "baseRevision", revision, "rolloutPercent", 100));
+                Map.of("version", "v1.0.0", "baseRevision", revision));
         System.out.println("BMAPI_3CD_PUBLIC_POST_PUBLICATION_STATUS " + published.statusCode());
         if (published.statusCode() != 200) {
             System.out.println("BMAPI_3CD_PUBLICATION_REFUSAL " + body(published).get("message"));
@@ -136,7 +136,7 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
     }
 
     @Test void mcpReadOverrideCannotLowerServerPinnedWriteOwner() throws Exception {
-        saveWriteDraft("WRITE"); publish("v1.0.0");
+        saveWriteDraft(); publish("v1.0.0");
         fixture.prepareWriteWorkflowMcp(workflowId, "READ");
         var rejected = fixture.publishWriteWorkflowMcp();
         assertTrue(rejected.statusCode() >= 400);
@@ -145,7 +145,7 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
     }
 
     @Test void officialAgentConfirmationRejectAndConfirmUseTheSamePublishedWriteWorkflow() throws Exception {
-        saveWriteDraft("WRITE"); publish("v1.0.0");
+        saveWriteDraft(); publish("v1.0.0");
         String agentId = createPublishedAgent();
         fixture.writeWorkflowAgentPlan(validInput());
         var waiting = executeAgent(Map.of("agentId", agentId, "message", "Append an order note", "sessionId", "3cd-agent-reject",
@@ -190,7 +190,7 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
     }
 
     @Test void officialAgentCannotAutoResendAConfirmedButUnknownWriteAfterModelReplan() throws Exception {
-        saveWriteDraft("WRITE"); publish("v1.0.0"); String agentId = createPublishedAgent();
+        saveWriteDraft(); publish("v1.0.0"); String agentId = createPublishedAgent();
         fixture.writeWorkflowAgentPlan(employeeApprovalInput());
         var waiting = executeAgent(Map.of("agentId", agentId, "message", "Append an order note", "sessionId", "3cd-agent-unknown",
                 "projectCode", "orders", "tenantId", "default"));
@@ -216,7 +216,7 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
         assertEquals(200, created.statusCode(), "normal Agent identity create");
         String agentId = String.valueOf(body(created).get("id"));
         var config = new LinkedHashMap<String, Object>();
-        config.put("runtimeType", "AGENTSCOPE"); config.put("systemPrompt", "Use the configured order-note Workflow.");
+        config.put("systemPrompt", "Use the configured order-note Workflow.");
         config.put("modelInstanceId", "controlled-local-model"); config.put("maxPlanSteps", 8); config.put("maxWorkflowCalls", 3);
         config.put("maxReplans", 1); config.put("totalTimeoutMs", 30_000); config.put("workflowTimeoutMs", 10_000);
         config.put("pageBridgeTimeoutMs", 2_000); config.put("parallelReadOnly", false);
@@ -300,7 +300,8 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
     @Test void mcpClientAndOuterAclDenialsAndWrongProjectNeverDispatchThePost() throws Exception {
         publishAndExpose("TERMINATE", false, false);
         fixture.writeWorkflowMcpClientEnabled(false);
-        assertEquals("MCP_OUTER_POLICY_DENIED", fixture.callWriteWorkflowMcp(validInput()).get("code"));
+        assertEquals("MCP_AUTH_DENIED", fixture.callWriteWorkflowMcp(validInput()).get("code"));
+        fixture.assertWriteApiCounts(0, 0);
         fixture.writeWorkflowMcpClientEnabled(true); fixture.writeWorkflowMcpAcl(false);
         assertEquals("MCP_OUTER_POLICY_DENIED", fixture.callWriteWorkflowMcp(validInput()).get("code"));
         fixture.writeWorkflowMcpAcl(true); fixture.writeWorkflowMcpClientScope("wrong-project");
@@ -310,7 +311,7 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
     }
 
     @Test void bothStudioDraftEntrancesStayReadOnlyAndFinalAuthorReadMetadataIsNotTrusted() throws Exception {
-        saveWriteDraft("WRITE");
+        saveWriteDraft();
         var debug = request("POST", "/api/workflows/studio/debug-run", Map.of("workflowId", workflowId, "inputParams", validInput(),
                 "debugOptions", Map.of("consoleInvocation", true, "confirmedSideEffect", true)));
         assertEquals(200, debug.statusCode()); assertEquals(false, body(debug).get("success"));
@@ -357,7 +358,7 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
     }
 
     private void publishAndExpose(String strategy, boolean looseSchema, boolean unknownMapping) throws Exception {
-        saveWriteDraft("WRITE", strategy, looseSchema, unknownMapping); publish("v1.0.0");
+        saveWriteDraft(strategy, looseSchema, unknownMapping); publish("v1.0.0");
         fixture.prepareWriteWorkflowMcp(workflowId, null);
         assertEquals(200, fixture.publishWriteWorkflowMcp().statusCode()); fixture.createWriteWorkflowMcpClient();
     }
@@ -365,15 +366,15 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
     private Map<String, Object> publish(String version) throws Exception {
         revision = String.valueOf(body(request("GET", "/api/workflows/" + workflowId + "/working-copy", null)).get("revision"));
         var response = request("POST", "/api/workflows/" + workflowId + "/versions/publish",
-                Map.of("version", version, "baseRevision", revision, "rolloutPercent", 100));
+                Map.of("version", version, "baseRevision", revision));
         assertEquals(200, response.statusCode(), "explicit Workflow publication"); return body(response);
     }
 
-    private void saveWriteDraft(String risk) throws Exception {
-        saveWriteDraft(risk, "TERMINATE", false, false);
+    private void saveWriteDraft() throws Exception {
+        saveWriteDraft("TERMINATE", false, false);
     }
 
-    private void saveWriteDraft(String risk, String strategy, boolean looseSchema, boolean unknownMapping) throws Exception {
+    private void saveWriteDraft(String strategy, boolean looseSchema, boolean unknownMapping) throws Exception {
         ObjectNode graph;
         try (var resource = getClass().getResourceAsStream("/bmapi-3c-a/browser-saved-working-copy.json")) {
             assertNotNull(resource);
@@ -393,7 +394,6 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
         if ("FALLBACK".equals(strategy)) policy.put("fallbackNodeId", "variable_1790214522008");
         var config = (ObjectNode) node.path("config");
         config.set("inputMapping", mapping);
-        ((ObjectNode) config.path("toolConfig")).put("ref", reference).put("qualifiedName", reference).set("inputMapping", mapping);
         node.remove("inputs");
         var schema = graph.putObject("inputSchema");
         schema.put("type", "object");

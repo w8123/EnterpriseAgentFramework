@@ -53,7 +53,7 @@ public class RuntimeWorkflowCredentialCipher {
             return "{}";
         }
         if (!encryptedText.startsWith(PREFIX)) {
-            return encryptedText;
+            throw new IllegalStateException("Invalid workflow credential ciphertext format");
         }
         try {
             byte[] payload = Base64.getDecoder().decode(encryptedText.substring(PREFIX.length()));

@@ -1,9 +1,10 @@
 <template>
-  <AppDialog :model-value="modelValue" title="接口鉴权" width="620px" destroy-on-close
-    description="业务系统一般都要登录或带 Token 才能调用。这里配置的服务地址和凭据，本项目所有 API 都会默认使用；凭据加密保存，页面不会回显。"
+  <AppDialog :model-value="modelValue" title="接口鉴权" width="620px" destroy-on-close :close-on-click-modal="false"
+    :show-close="!saving" :close-on-press-escape="!saving"
+    description="本项目的 HTTP API 默认使用这里的服务地址和凭据。单个接口可以在详情中单独配置连接。凭据加密保存，页面不会回显。"
     @update:model-value="emit('update:modelValue', $event)">
     <LiquidGlassNotice v-if="!sampleApiId" type="info" source="backdrop" title="先添加一个 API"
-      description="项目里还没有 API。先用「添加 API」导入或填写接口，再回来配置鉴权。" />
+      description="项目里还没有 API。请先导入文档或手动添加接口，再回来配置鉴权。" />
     <div v-else-if="loading" class="auth-loading">正在读取当前配置…</div>
     <LiquidGlassNotice v-else-if="loadError" type="error" source="backdrop" :title="loadError">
       <template #actions><el-button link type="primary" @click="load">重新读取</el-button></template>
@@ -39,26 +40,29 @@
           <el-button v-if="canManageCredential && selectedCredential" @click="openCredential(selectedCredential)">更新凭据</el-button>
           <el-button v-if="canManageCredential" @click="openCredential(null)">新建凭据</el-button>
         </div>
-        <small v-if="!credentialsLoading && !eligibleCredentials.length" class="auth-hint">
+            <small v-if="credentialsError" class="auth-warning" role="alert">
+              项目凭据读取失败，请重试。<el-button link @click="loadCredentials(sequence)">重读凭据</el-button>
+            </small>
+        <small v-else-if="!credentialsLoading && !eligibleCredentials.length" class="auth-hint">
           还没有这种类型的凭据。{{ canManageCredential ? '点「新建凭据」，填固定的 Token / API Key，或者让平台用账号密码登录换令牌。' : '请联系有凭据管理权限的同事新建。' }}
         </small>
       </el-form-item>
       <p v-if="saveError" class="auth-warning" role="alert">{{ saveError }}</p>
-      <p v-if="!current.configurationAllowed" class="auth-warning">当前还不能配置：请先接纳至少一个 API 的契约。</p>
+        <p v-if="current.configurationAllowed !== true" class="auth-warning">{{ current.blockingReason || '当前不允许配置项目连接。' }}</p>
     </el-form>
     <CredentialCreateDialog v-if="current" v-model="credentialDialog" project-only :project-id="projectId" :project-code="projectCode"
       :allowed-types="['API_KEY_HEADER', 'BEARER']" :initial-type="authMode === 'API_KEY_HEADER' ? 'API_KEY_HEADER' : 'BEARER'"
       :editing="editingCredential" @created="credentialCreated" @updated="credentialUpdated" />
     <HttpEgressHostDialog v-if="isPlatformAdmin" v-model="egressDialog" :suggested-host="originHost" :suggested-port="originPort" :project-code="projectCode" />
     <template #footer>
-      <el-button @click="emit('update:modelValue', false)">关闭</el-button>
-      <el-button v-if="current" type="primary" :loading="saving" :disabled="!canWrite || !current.configurationAllowed" @click="save">保存</el-button>
+      <el-button :disabled="saving" @click="emit('update:modelValue', false)">关闭</el-button>
+      <el-button v-if="current" type="primary" :loading="saving" :disabled="!canWrite || current.configurationAllowed !== true || (authMode !== 'NONE' && (credentialsError || credentialsLoading))" @click="save">保存</el-button>
     </template>
   </AppDialog>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppDialog from '@/components/common/AppDialog.vue'
 import CredentialCreateDialog from '@/components/credential/CredentialCreateDialog.vue'
@@ -81,7 +85,7 @@ const props = defineProps<{
   canWrite: boolean
   canManageCredential: boolean
 }>()
-const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 
 const current = ref<HttpApiProjectDefaultConnection | null>(null)
 const loading = ref(false)
@@ -94,6 +98,7 @@ const authMode = ref<'NONE' | 'API_KEY_HEADER' | 'BEARER'>('BEARER')
 const credentialRef = ref('')
 const credentials = ref<WorkflowCredential[]>([])
 const credentialsLoading = ref(false)
+const credentialsError = ref(false)
 const credentialDialog = ref(false)
 const editingCredential = ref<WorkflowCredential | null>(null)
 const egressDialog = ref(false)
@@ -109,7 +114,7 @@ const originPort = computed(() => {
 let sequence = 0
 
 const eligibleCredentials = computed(() => credentials.value.filter(item => item.scope === 'PROJECT'
-  && item.projectCode === props.projectCode && item.type === authMode.value))
+  && item.status === 'ACTIVE' && item.projectId === props.projectId && item.projectCode === props.projectCode && item.type === authMode.value))
 
 const selectedCredential = computed(() => eligibleCredentials.value.find(item => item.credentialRef === credentialRef.value) || null)
 function openCredential(item: WorkflowCredential | null) {
@@ -117,7 +122,16 @@ function openCredential(item: WorkflowCredential | null) {
   credentialDialog.value = true
 }
 
-watch(() => props.modelValue, open => { if (open) void load() })
+watch([() => props.modelValue, () => props.projectId, () => props.projectCode, () => props.sampleApiId], () => {
+  sequence++
+  current.value = null
+  credentials.value = []
+  saving.value = false
+  credentialDialog.value = false
+  egressDialog.value = false
+  if (props.modelValue) void load()
+}, { immediate: true })
+onBeforeUnmount(() => { sequence++ })
 
 function originOf(url?: string | null) {
   try { return url ? new URL(url).origin : '' } catch { return '' }
@@ -130,22 +144,27 @@ async function load() {
   try {
     const { data } = await getHttpApiProjectDefaultConnection(props.sampleApiId)
     if (mine !== sequence) return
+    if (data.projectId !== props.projectId || data.projectCode !== props.projectCode) throw new Error('Connection owner mismatch')
     current.value = data
     origin.value = data.origin || originOf(props.baseUrl)
     authMode.value = (['NONE', 'API_KEY_HEADER', 'BEARER'].includes(data.authMode || '') ? data.authMode : 'BEARER') as typeof authMode.value
     credentialRef.value = data.credentialRef || ''
-    void loadCredentials()
+    void loadCredentials(mine)
   } catch {
     if (mine === sequence) loadError.value = '读取鉴权配置失败'
   } finally { if (mine === sequence) loading.value = false }
 }
-async function loadCredentials() {
+async function loadCredentials(mine: number) {
   credentialsLoading.value = true
+  credentialsError.value = false
   try {
     const { data } = await listWorkflowCredentials({ projectId: props.projectId, projectCode: props.projectCode })
-    credentials.value = Array.isArray(data) ? data : []
-  } catch { credentials.value = [] }
-  finally { credentialsLoading.value = false }
+    if (!Array.isArray(data)) throw new Error('凭据目录不完整')
+    if (mine === sequence) credentials.value = data
+  } catch {
+    if (mine === sequence) { credentials.value = []; credentialsError.value = true }
+  }
+  finally { if (mine === sequence) credentialsLoading.value = false }
 }
 function credentialCreated(item: WorkflowCredential) {
   credentials.value = [...credentials.value.filter(entry => entry.credentialRef !== item.credentialRef), item]
@@ -155,7 +174,9 @@ function credentialUpdated(item: WorkflowCredential) {
   credentialCreated(item)
 }
 async function save() {
-  if (!current.value || !props.sampleApiId || saving.value || !props.canWrite) return
+  if (current.value?.configurationAllowed !== true || !props.sampleApiId || saving.value || !props.canWrite) return
+  if (authMode.value !== 'NONE' && (credentialsError.value || credentialsLoading.value)) return
+  const mine = sequence
   saveError.value = ''; originError.value = ''
   if (!/^https?:\/\/[^/?#]+\/?$/i.test(origin.value.trim())) { originError.value = '只填 http(s)://域名:端口，不要带路径'; return }
   if (authMode.value !== 'NONE' && !eligibleCredentials.value.some(item => item.credentialRef === credentialRef.value)) {
@@ -165,13 +186,16 @@ async function save() {
   try {
     await saveHttpApiProjectDefaultConnection(props.sampleApiId, { origin: origin.value.trim().replace(/\/$/, ''), authMode: authMode.value,
       credentialRef: authMode.value === 'NONE' ? null : credentialRef.value, expectedRevision: current.value.revision ?? null })
+    if (mine !== sequence) return
     ElMessage.success('接口鉴权已保存，本项目的 API 会默认使用')
+    emit('saved')
     emit('update:modelValue', false)
   } catch (error) {
+    if (mine !== sequence) return
     // 后端给了中文原因（比如内网地址被拦）就原样告诉用户，否则多半是并发修改
     const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message
     saveError.value = message && /[\u4e00-\u9fa5]/.test(message) ? `保存失败：${message}` : '保存失败：配置可能刚被别人改过，请重新打开后再试'
-  } finally { saving.value = false }
+  } finally { if (mine === sequence) saving.value = false }
 }
 </script>
 
@@ -180,6 +204,6 @@ async function save() {
 .auth-status { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 13px; color: var(--text-secondary); }
 .auth-warning { margin: 0 0 12px; font-size: 13px; color: var(--el-color-warning); }
 .auth-hint { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
-.auth-credential-row { display: flex; gap: 8px; width: 100%; }
-.auth-credential-row .el-select { flex: 1; }
+.auth-credential-row { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.auth-credential-row .el-select { flex: 1 1 180px; min-width: 0; }
 </style>

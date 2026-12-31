@@ -71,6 +71,7 @@ class PlatformEmbedRevocationIntegrationTest {
         var controller = new PlatformEmbedPublicController(tokens, sessions, history,
                 mock(CapabilityProxyClient.class), mock(RuntimeProxyClient.class), mock(RuntimeTrustedAgentExecutionGateway.class),
                 mock(PlatformEmbedStreamRelay.class), mock(PlatformPageActionEventMapper.class));
+        PlatformEmbedPublicControllerTest.bindActiveEmployee(controller);
         controller.setTurnLeaseService(new PlatformEmbedTurnLeaseService(mapper, events, history, new ObjectMapper()));
         var mvc = MockMvcBuilders.standaloneSetup(controller).addFilters(new PlatformEmbedTokenOriginFilter(tokens)).build();
         String loginA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -122,7 +123,7 @@ class PlatformEmbedRevocationIntegrationTest {
             if (!expectedKey.equals(r.appKey()) || !expected.equals(r.signature()) || !consumedNonces.add(r.nonce())) {
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
             }
-            return new CapabilityProjectRequestVerificationGateway.VerifiedProject(1L, r.projectCode(), 1L, "hash");
+            return new CapabilityProjectRequestVerificationGateway.VerifiedProject(1L, r.projectCode(), 1L);
         });
         MockMvc mvcA = controller(tokensA, new PlatformEmbedBusinessSessionRevocation(jdbc), verifier);
         MockMvc mvcB = controller(tokensB, new PlatformEmbedBusinessSessionRevocation(new JdbcTemplate(ds)), verifier);
@@ -175,6 +176,7 @@ class PlatformEmbedRevocationIntegrationTest {
                 mock(PlatformEmbedStreamRelay.class), mock(PlatformPageActionEventMapper.class));
         controller.setProjectRequestVerifier(verifier);
         controller.setBusinessSessionRevocation(revocation);
+        PlatformEmbedPublicControllerTest.bindActiveEmployee(controller);
         controller.setTurnLeaseService(mock(PlatformEmbedTurnLeaseService.class));
         return MockMvcBuilders.standaloneSetup(controller).build();
     }

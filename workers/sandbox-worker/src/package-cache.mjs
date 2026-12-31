@@ -44,33 +44,26 @@ export class SkillPackageCache {
     return normalized;
   }
 
-  packageDir(packageSha256) {
-    const digest = this.validateDigest(packageSha256);
-    return path.join(this.cacheRoot, digest.slice(0, 2), digest);
+  packageDir(cacheKey) {
+    const key = this.validateDigest(cacheKey, 'cacheKey');
+    return path.join(this.cacheRoot, key.slice(0, 2), key);
   }
 
-  async hasVerifiedPackage(packageSha256, expectedTreeSha256) {
-    const digest = this.validateDigest(packageSha256);
-    const dir = this.packageDir(digest);
+  async hasVerifiedPackage(cacheKey, digest, treeDigest) {
+    const dir = this.packageDir(cacheKey);
     const markerFile = path.join(dir, '.verified.json');
     try {
       const markerRaw = await fs.readFile(markerFile, 'utf8');
       const marker = JSON.parse(markerRaw);
-      if (marker?.packageSha256 !== digest) {
+      if (marker?.packageSha256 !== digest || marker?.contentTreeSha256 !== treeDigest) {
         return false;
-      }
-      if (expectedTreeSha256) {
-        const expectedTree = this.validateDigest(expectedTreeSha256, 'contentTreeSha256');
-        if (marker?.contentTreeSha256 !== expectedTree) {
-          return false;
-        }
       }
       const filesDir = path.join(dir, 'files');
       const stats = await fs.stat(filesDir);
       if (!stats.isDirectory()) {
         return false;
       }
-      this.touchLru(digest);
+      this.touchLru(cacheKey);
       return true;
     } catch {
       return false;
@@ -84,15 +77,15 @@ export class SkillPackageCache {
    */
   async ensureCached({ packageSha256, contentTreeSha256, files }) {
     const digest = this.validateDigest(packageSha256, 'packageSha256');
-    const treeDigest = contentTreeSha256
-      ? this.validateDigest(contentTreeSha256, 'contentTreeSha256')
-      : null;
-
-    if (await this.hasVerifiedPackage(digest, treeDigest)) {
-      return path.join(this.packageDir(digest), 'files');
+    const treeDigest = this.validateDigest(contentTreeSha256, 'contentTreeSha256');
+    // A source archive can hold several selected Skill roots.
+    const cacheKey = sha256Hex(digest + ':' + treeDigest);
+    const entries = files === undefined ? null : this.validateFiles(files, treeDigest);
+    if (await this.hasVerifiedPackage(cacheKey, digest, treeDigest)) {
+      return path.join(this.packageDir(cacheKey), 'files');
     }
 
-    if (!Array.isArray(files) || files.length === 0) {
+    if (!entries) {
       throw new SandboxPackageError(
         'SANDBOX_PACKAGE_CACHE_MISS',
         `Skill package ${digest} is not cached on this sandbox worker; resend with files`,
@@ -100,17 +93,20 @@ export class SkillPackageCache {
       );
     }
 
-    let pending = this.inflight.get(digest);
+    let pending = this.inflight.get(cacheKey);
     if (!pending) {
-      pending = this.storeVerifiedPackage(digest, treeDigest, files).finally(() => {
-        this.inflight.delete(digest);
+      pending = this.storeVerifiedPackage(cacheKey, digest, treeDigest, entries).finally(() => {
+        this.inflight.delete(cacheKey);
       });
-      this.inflight.set(digest, pending);
+      this.inflight.set(cacheKey, pending);
     }
     return pending;
   }
 
-  async storeVerifiedPackage(digest, treeDigest, files) {
+  validateFiles(files, treeDigest) {
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new SandboxPackageError('SANDBOX_PACKAGE_INVALID', 'Expected a non-empty list of Skill files');
+    }
     if (files.length > this.maxFiles) {
       throw new SandboxPackageError(
         'SANDBOX_PACKAGE_TOO_MANY_FILES',
@@ -167,20 +163,27 @@ export class SkillPackageCache {
         );
       }
 
-      const actualSha = sha256Hex(buffer);
-      if (entry.sha256 !== undefined && entry.sha256 !== null) {
-        const expectedSha = this.validateDigest(entry.sha256, `file sha256 (${safePath})`);
-        if (actualSha !== expectedSha) {
-          throw new SandboxPackageError(
-            'SANDBOX_FILE_DIGEST_MISMATCH',
-            `SHA-256 mismatch for Skill file ${safePath}`,
-          );
-        }
+      const expectedSha = this.validateDigest(entry.sha256, 'file sha256 (' + safePath + ')');
+      if (sha256Hex(buffer) !== expectedSha) {
+        throw new SandboxPackageError('SANDBOX_FILE_DIGEST_MISMATCH', 'SHA-256 mismatch for Skill file ' + safePath);
       }
-      validatedEntries.push({ safePath, buffer, sha256: actualSha });
+      validatedEntries.push({ safePath, buffer, sha256: expectedSha });
     }
 
-    const finalDir = this.packageDir(digest);
+    // Use RuntimeAgentSkillRepositoryFactory.treeSha256's UTF-16 path ordering and byte sizes.
+    const tree = crypto.createHash('sha256');
+    validatedEntries.sort((a, b) => a.safePath < b.safePath ? -1 : a.safePath > b.safePath ? 1 : 0);
+    for (const { safePath, buffer, sha256 } of validatedEntries) {
+      tree.update(safePath).update('\0').update(sha256).update('\0').update(String(buffer.length)).update('\n');
+    }
+    if (tree.digest('hex') !== treeDigest) {
+      throw new SandboxPackageError('SANDBOX_PACKAGE_TREE_MISMATCH', 'Content tree SHA-256 mismatch for Skill package');
+    }
+    return { validatedEntries, totalBytes };
+  }
+
+  async storeVerifiedPackage(cacheKey, digest, treeDigest, { validatedEntries, totalBytes }) {
+    const finalDir = this.packageDir(cacheKey);
     const parentDir = path.dirname(finalDir);
     await fs.mkdir(parentDir, { recursive: true });
     const tempDir = path.join(parentDir, `${digest}.tmp-${crypto.randomUUID()}`);
@@ -204,7 +207,7 @@ export class SkillPackageCache {
 
       await fs.rm(finalDir, { recursive: true, force: true });
       await fs.rename(tempDir, finalDir);
-      this.touchLru(digest);
+      this.touchLru(cacheKey);
       await this.evictIfNeeded();
       return path.join(finalDir, 'files');
     } catch (err) {
@@ -222,9 +225,9 @@ export class SkillPackageCache {
     await copyTreeWritable(cachedFilesDir, targetWorkspaceDir);
   }
 
-  touchLru(digest) {
-    this.lru.delete(digest);
-    this.lru.set(digest, Date.now());
+  touchLru(cacheKey) {
+    this.lru.delete(cacheKey);
+    this.lru.set(cacheKey, Date.now());
   }
 
   async evictIfNeeded() {

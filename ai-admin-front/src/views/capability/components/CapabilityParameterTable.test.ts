@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { ToolParameter } from '@/types/tool'
+import type { AssetParameter } from '@/types/assetParameter'
 import { parameterMetadataItems } from './capabilityParameterMetadata'
 
 describe('CapabilityParameterTable', () => {
   it('renders declared source metadata for nested parameters without inventing absent values', () => {
-    const parameters: ToolParameter[] = [{
+    const parameters: AssetParameter[] = [{
       name: 'order', type: 'object', description: '订单查询条件', required: true,
       metadata: { sourceHint: '由订单上下文提供', dictType: 'order_status' },
       children: [{

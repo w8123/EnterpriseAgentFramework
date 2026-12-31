@@ -70,7 +70,8 @@ public class RuntimeAutomationUtcPersistenceTest {
             slots.tryAcquire(101L, 0, 302L, "other-worker", "intruder", now.plusMinutes(20));
             assertEquals(1, slots.owns(101L, 0, 301L, "occurrence-token"), "An unexpired slot must not be stolen");
             assertEquals(0, slots.owns(101L, 0, 302L, "intruder"));
-            assertEquals(0, occurrences.markExpiredExhausted(), "The final attempt still owns a valid lease");
+            assertTrue(occurrences.findRecoveryCandidateIds().isEmpty());
+            assertNull(occurrences.lockExpiredById(301L), "The final attempt still owns a valid lease");
             assertEquals(1, occurrences.markRunning(301L, "occurrence-token", "automation-utc-trace"));
             assertEquals(1, occurrences.renew(301L, "occurrence-token", now.plusMinutes(11)));
             assertEquals(1, slots.renew(101L, 0, 301L, "occurrence-token", now.plusMinutes(11)));
@@ -158,7 +159,7 @@ public class RuntimeAutomationUtcPersistenceTest {
                    trigger_type,fire_at,time_zone,misfire_policy,concurrency_policy,input_json,
                    principal_type,principal_id,principal_snapshot_json,fingerprint_sha256,created_by,created_at)
                 VALUES (201,101,1,'WORKFLOW','wf-utc',44,'{}','ONCE',?,'Asia/Shanghai','SKIP','QUEUE','{}',
-                        'AUTOMATION_SERVICE_ACCOUNT','utc-principal','{}',?,'test',?)
+                        'SERVICE_ACCOUNT','utc-principal','{}',?,'test',?)
                 """, available, "a".repeat(64), now);
         database.jdbc().update("""
                 INSERT INTO runtime_automation_occurrence

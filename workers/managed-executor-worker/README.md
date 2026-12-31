@@ -2,7 +2,17 @@
 
 Worker 在受限 Workspace 中驱动 Codex app-server，或显式试用 OpenCode JSON 事件流，向 Runtime 报告状态、事件与 Artifact；Runtime 拥有租约、审批、取消和执行事实，Control 拥有产品任务与权限。OpenCode 必须在同一会话的最后一步返回非空文本和明确的结束事件，进程退出码 0 不代表任务完成。
 
+在托管 Codex 任务中，Worker 收到 Runtime 对 `APPROVAL_REQUESTED` 的确认后，按[审批时限](../../docs/ai-coding.md#managed-executor)等待决定。等待期间保留原进程，通过心跳续租并继续检查取消命令。Runtime 确认对应的 `APPROVAL_RESOLVED` 后，Worker 才向原请求返回决定。租约丢失时终止执行，无法通过补批恢复。
+
 在专用 Linux 测试机预先构建本目录的 Worker 镜像，在仓库根目录设置 `REACHAI_DOCKER_TEST_IMAGE` 为本地镜像名，运行 `mvn -pl :reachai-runtime-service -am -Dtest=DockerManagedSandboxProvisionerTest -Dsurefire.failIfNoSpecifiedTests=false test`。该可选测试使用本机 Docker Engine 创建无网络临时容器，验证只读根目录下匿名卷初始化、非 root 读取及容器删除，不连接 Git、Runtime 或模型。未设置镜像名时跳过。
+
+## 个人开发机的调度入口
+
+按[本地调度说明](../../docs/operations.md#在个人开发机验证-codex-托管审批)配置单用户 Runtime。在本目录用 `npm ci` 和 `npm run build` 构建。由本机操作者逐个准备任务，禁止由工具、模型或远端请求指定本机目录和启动程序。
+
+- 在任务根目录下创建与任务编号同名的目录。子目录 `workspace` 使用独立、干净的 Git 仓库，无符号链接、子模块、未跟踪或忽略文件、工作区配置 `.codex` 和外部 Git 钩子。请先核对仓库内容和任务目标。
+- 在 `workspace` 旁放入 UTF-8 的 `binding.json`。字段为 `taskId`、`ownerUserId`（平台用户编号字符串）、`projectCode`（大写）、`objectiveSha256`（原任务目标 UTF-8 字节的十六进制小写 SHA-256）、`sourceRevision`（`git rev-parse HEAD` 完整值）。不要将连接令牌、配对码或平台配置写入工作区。
+- Runtime 校验任务绑定并独占创建 `dispatched`，通过标准输入向 Worker 交付执行凭据。Worker 仅连接本机 Runtime，校验提交和领取的任务目标，再进入 Codex。保留同目录的 `state` 与 `output` 用于核对结果。一次授权只能派发一次，故障后先核对原任务状态，避免重复执行。
 
 ## 独立版本与本地单次任务
 

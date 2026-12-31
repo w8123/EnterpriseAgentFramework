@@ -6,7 +6,8 @@
   "outputDirectory": "/run/reachai/output",
   "sandboxProfile": "WORKSPACE_PATCH",
   "maxWallTimeMs": 1800000,
-  "approvalTimeoutMs": 600000,
+  "approvalTimeoutMs": 1800000,
+  "approvalWaitBudgetMs": 7200000,
   "acceptanceCommands": [
     {
       "name": "unit-tests",

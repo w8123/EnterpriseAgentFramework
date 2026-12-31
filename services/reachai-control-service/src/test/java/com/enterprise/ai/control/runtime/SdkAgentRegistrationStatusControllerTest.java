@@ -29,12 +29,16 @@ class SdkAgentRegistrationStatusControllerTest {
         when(access.requireProject(AGENT_READ, 1L, "mall")).thenReturn(session);
         when(history.pending(1L, "mall")).thenReturn(List.of(new SdkAgentRegistrationAttempts.Pending(
                 "orders", 3, "refund", "SDK_AGENT_MODEL_GRANT_REQUIRED", LocalDateTime.now())));
-        when(grants.requireModel(1L, "mall", "refund")).thenReturn("private-instance-id");
+        when(grants.requireDefinitionModel(1L, "mall", "refund")).thenReturn("private-instance-id");
         var row = controller.pending(1, "mall").getBody().items().get(0);
         verify(access).requireProject(session, PLATFORM_READ, 1L, "mall");
         verify(models).resolveGrantedProjectModel("mall", "private-instance-id");
         assertEquals("AVAILABLE", row.currentModelStatus());
         assertEquals("SDK_AGENT_MODEL_GRANT_REQUIRED", row.diagnostic());
         assertFalse(row.toString().contains("private-instance-id"));
+        when(grants.requireDefinitionModel(1L, "mall", "refund"))
+                .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
+        assertEquals("NOT_GRANTED", controller.pending(1, "mall").getBody().items().get(0).currentModelStatus());
+        verifyNoMoreInteractions(models);
     }
 }

@@ -1,24 +1,33 @@
 <template>
-  <div class="office-files" :aria-busy="isBusy">
-    <button type="button" class="office-toggle" :class="{ 'is-open': panelOpen }" :aria-expanded="panelOpen" :aria-controls="panelElementId" :disabled="props.disabled || isBusy" @click="togglePanel">办公文件</button>
+  <div class="office-files" data-reachai-part="office-files" :aria-busy="isBusy">
+    <button type="button" class="office-toggle" :class="{ 'is-open': panelOpen, 'has-selection': selectedIds.length > 0 }" :aria-expanded="panelOpen" :aria-controls="panelElementId" aria-label="办公文件" title="办公文件" :disabled="props.disabled || isBusy" @click="togglePanel">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+      </svg>
+      <span class="office-sr-only">办公文件</span>
+      <span v-if="selectedIds.length" class="office-badge">{{ selectedIds.length }}</span>
+    </button>
     <div v-if="panelOpen" :id="panelElementId" class="office-panel" role="region" aria-label="办公文件">
-      <div class="office-tabs" role="tablist" aria-label="办公文件分类">
-        <button v-for="(tab, tabIndex) in TabItems" :key="tab.key" :id="`${panelElementId}-tab-${tab.key}`" type="button" role="tab" class="office-tab" :class="{ 'is-active': activeTab === tab.key }" :aria-selected="activeTab === tab.key" :aria-controls="`${panelElementId}-panel-${tab.key}`" :tabindex="activeTab === tab.key ? 0 : -1" :disabled="props.disabled" @click="switchTab(tab.key)" @keydown="handleTabKeydown($event, tabIndex)">{{ tab.label }}</button>
+      <div class="office-head">
+        <div class="office-tabs" role="tablist" aria-label="办公文件分类">
+          <button v-for="(tab, tabIndex) in TabItems" :key="tab.key" :id="`${panelElementId}-tab-${tab.key}`" type="button" role="tab" class="office-tab" :class="{ 'is-active': activeTab === tab.key }" :aria-selected="activeTab === tab.key" :aria-controls="`${panelElementId}-panel-${tab.key}`" :tabindex="activeTab === tab.key ? 0 : -1" :disabled="props.disabled" @click="switchTab(tab.key)" @keydown="handleTabKeydown($event, tabIndex)">{{ tab.label }}</button>
+        </div>
+        <button type="button" class="office-close" :disabled="props.disabled || isBusy" aria-label="关闭办公文件" title="关闭" @click="togglePanel">×</button>
       </div>
-      <div :id="`${panelElementId}-panel-${activeTab}`" role="tabpanel" :aria-labelledby="`${panelElementId}-tab-${activeTab}`">
+      <div :id="`${panelElementId}-panel-${activeTab}`" class="office-body" role="tabpanel" :aria-labelledby="`${panelElementId}-tab-${activeTab}`">
         <div class="office-toolbar">
           <span class="office-summary">已选 {{ selectedIds.length }} / {{ files.length }}</span>
           <template v-if="activeTab === 'current'">
-            <button type="button" class="office-btn" :disabled="props.disabled || isBusy" @click="fileInputRef?.click()">上传文件</button>
+            <button ref="uploadButton" type="button" class="office-btn" :disabled="props.disabled || isBusy" @click="fileInputRef?.click()">上传文件</button>
             <input ref="fileInputRef" class="office-input-hidden" type="file" multiple :accept="AcceptedExtensions" :disabled="props.disabled || isBusy" aria-label="上传办公文件" @change="handleFileChange" />
           </template>
         </div>
         <div v-if="errorMessage" class="office-error" role="alert">{{ errorMessage }}</div>
-        <div v-else-if="notice" class="office-meta" role="status">{{ notice }}</div>
+        <div v-else-if="notice" class="office-meta office-notice" role="status">{{ notice }}</div>
         <template v-if="activeTab === 'current'">
           <p v-if="!files.length" class="office-empty">{{ isBusy ? '加载中…' : '暂无办公文件' }}</p>
           <ul v-else class="office-list" aria-label="办公文件列表">
-            <li v-for="artifact in files" :key="artifact.id" class="office-item">
+            <li v-for="artifact in files" :key="artifact.id" class="office-item" :class="{ 'is-selected': selectedIds.includes(artifact.id) }">
               <label class="office-check"><input type="checkbox" :checked="selectedIds.includes(artifact.id)" :disabled="props.disabled || isBusy" :aria-label="`选择 ${artifact.name}`" @change="toggleSelect(artifact)" /><span class="office-name" :title="artifact.name">{{ artifact.name }}</span></label>
               <span class="office-meta">{{ artifact.kind === 'OUTPUT' ? '生成' : '上传' }}<template v-if="artifact.version"> · v{{ artifact.version }}</template><template v-if="formatBytes(artifact.size)"> · {{ formatBytes(artifact.size) }}</template></span>
               <div class="office-actions">
@@ -53,12 +62,12 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 interface Artifact { id: string; name: string; size: number; kind: 'UPLOAD' | 'OUTPUT'; version: number; createdAt: number; expiresAt: number; skill?: string; runId?: string; inputIds: string[] }
 type RemoteBox = 'inbox' | 'reports'
 type TabKey = 'current' | RemoteBox
 const props = withDefaults(defineProps<{ apiBase?: string; ensureSession: () => Promise<string>; resolveToken: () => Promise<string>; sessionId?: string; disabled?: boolean; refresh?: number }>(), { apiBase: '', sessionId: '', disabled: false, refresh: 0 })
-const emit = defineEmits<{ (event: 'select', ids: string[] | undefined): void; (event: 'busy', active: boolean): void }>()
+const emit = defineEmits<{ (event: 'select', ids: string[] | undefined): void; (event: 'select-items', items: Array<{ id: string; name: string }>): void; (event: 'busy', active: boolean): void }>()
 const MaxSelectedFiles = 8, AcceptedExtensions = '.xlsx,.docx,.pptx,.csv,.txt,.json,.png,.pdf'
 const TabItems: ReadonlyArray<{ key: TabKey; label: string }> = [{ key: 'current', label: '当前对话' }, { key: 'inbox', label: '同事分享' }, { key: 'reports', label: '定时报表' }]
 const panelElementId = `office-panel-${Math.random().toString(36).slice(2, 8)}`
@@ -67,6 +76,7 @@ const selectedIds = ref<string[]>([]), sharingFileId = ref(''), recipientInput =
 const notice = ref('')
 const errorMessage = ref(''), busyCount = ref(0), internalSessionId = ref(props.sessionId || '')
 const fileInputRef = ref<HTMLInputElement | null>(null), isBusy = computed(() => busyCount.value > 0)
+const uploadButton = ref<HTMLButtonElement | null>(null)
 const activeRemoteFiles = computed(() => (activeTab.value === 'inbox' ? inboxFiles.value : reportFiles.value))
 let unmounted = false, sessionEpoch = 0, listSequence = 0, currentLoaded = false, lastEmittedSignature = 'undefined'
 let sessionPromise: Promise<string> | null = null
@@ -85,7 +95,7 @@ async function buildAuthHeaders(): Promise<Record<string, string>> {
 async function requestEnvelope<DataType>(url: string, init: RequestInit): Promise<DataType> {
   const response = await fetch(url, init), payload = await response.json().catch(() => null)
   if (response.status === 503) throw new Error('办公文件服务未启用或暂时不可用，请联系管理员')
-  if (!response.ok || !payload || payload.code !== 200) throw new Error(payload?.message || payload?.msg || payload?.error || `请求失败 (${response.status})`)
+  if (!response.ok || !payload || payload.code !== 200) throw new Error(payload?.message || `请求失败 (${response.status})`)
   return payload.data as DataType
 }
 async function resolveSessionId(epoch: number): Promise<string> {
@@ -112,7 +122,22 @@ async function runTask(fallback: string, worker: (epoch: number) => Promise<void
 function emitSelection(nextValue: string[] | undefined) {
   if (unmounted) return
   const payload = nextValue ? [...nextValue] : undefined, signature = payload ? JSON.stringify(payload) : 'undefined'
+  const byId = new Map(files.value.map((item) => [item.id, item.name]))
+  emit('select-items', (payload || []).map((id) => ({ id, name: byId.get(id) || id })))
   if (signature !== lastEmittedSignature) { lastEmittedSignature = signature; emit('select', payload) }
+}
+function removeSelected(id: string) {
+  if (props.disabled || !selectedIds.value.includes(id)) return
+  selectedIds.value = selectedIds.value.filter((item) => item !== id)
+  emitSelection(selectedIds.value)
+}
+async function openPanel() {
+  if (props.disabled || isBusy.value) return
+  const epoch = sessionEpoch
+  if (!panelOpen.value) await togglePanel()
+  else if (activeTab.value !== 'current') await switchTab('current')
+  await nextTick()
+  if (!unmounted && epoch === sessionEpoch && panelOpen.value) uploadButton.value?.focus()
 }
 const formatBytes = (bytes?: number) => typeof bytes !== 'number' || Number.isNaN(bytes) || bytes < 0 ? '' : bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`
 function withoutSameName(targetName: string, excludeId?: string): string[] {
@@ -239,7 +264,7 @@ async function downloadArtifact(artifact: Artifact) {
     const headers = await buildAuthHeaders()
     if (unmounted || epoch !== sessionEpoch) return
     const response = await fetch(buildFilesUrl(activeId, artifact.id), { method: 'GET', headers })
-    if (!response.ok) { const errBody = await response.json().catch(() => null); throw new Error(errBody?.message || errBody?.msg || `下载失败 (${response.status})`) }
+    if (!response.ok) { const errBody = await response.json().catch(() => null); throw new Error(errBody?.message || `下载失败 (${response.status})`) }
     const blob = await response.blob()
     if (unmounted || epoch !== sessionEpoch) return
     const objectUrl = URL.createObjectURL(blob), anchor = document.createElement('a')
@@ -338,30 +363,269 @@ watch(() => props.refresh, (nextVal, prevVal) => {
   else { currentLoaded = false; void loadRemoteFiles(activeTab.value) }
 })
 onBeforeUnmount(() => { unmounted = true; sessionEpoch += 1; listSequence += 1; sessionPromise = null })
+defineExpose({ removeSelected, openPanel })
 </script>
 <style scoped>
-.office-files { width: 100%; box-sizing: border-box; font-size: 13px; color: #1f2937; }
-.office-toggle { padding: 4px 10px; border: 1px solid #d1d5db; border-radius: 6px; background: #ffffff; color: #374151; font-size: 12px; cursor: pointer; }
-.office-toggle.is-open { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
-.office-toggle:disabled, .office-tab:disabled, .office-btn:disabled, .office-link:disabled { opacity: 0.55; cursor: not-allowed; }
-.office-panel { margin-top: 6px; padding: 8px 10px; border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb; }
-.office-tabs { display: flex; gap: 4px; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #e5e7eb; flex-wrap: wrap; }
-.office-tab { padding: 3px 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #4b5563; font-size: 12px; cursor: pointer; }
-.office-tab.is-active { border-color: #bfdbfe; background: #eff6ff; color: #1d4ed8; font-weight: 600; }
-.office-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.office-summary, .office-meta { font-size: 12px; color: #6b7280; white-space: nowrap; }
-.office-empty { margin: 6px 0 2px; font-size: 12px; color: #6b7280; }
-.office-btn { padding: 3px 9px; border: 1px solid #2563eb; border-radius: 5px; background: #2563eb; color: #ffffff; font-size: 12px; cursor: pointer; }
+.office-files {
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 12.5px;
+  color: var(--reachai-chat-text, #0f172a);
+  display: inline-flex;
+  align-items: center;
+}
+.office-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.office-toggle {
+  position: relative;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 130ms ease, background 130ms ease, color 130ms ease;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--reachai-chat-text-secondary, #64748b);
+}
+.office-toggle:hover:not(:disabled) {
+  border-color: var(--reachai-chat-primary, #6366f1);
+  color: var(--reachai-chat-primary, #6366f1);
+  background: var(--reachai-chat-surface-muted, #f1f5f9);
+}
+.office-toggle.is-open,
+.office-toggle.has-selection {
+  border-color: color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 42%, var(--reachai-chat-border, #e2e8f0));
+  background: color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 8%, var(--reachai-chat-surface, #ffffff));
+  color: var(--reachai-chat-primary, #6366f1);
+}
+.office-badge {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--reachai-chat-primary, #6366f1);
+  color: var(--reachai-chat-primary-contrast, #ffffff);
+  font-weight: 700;
+  line-height: 1;
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  font-size: 10px;
+}
+.office-toggle:disabled, .office-tab:disabled, .office-btn:disabled, .office-link:disabled, .office-close:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.office-panel {
+  border: 1px solid var(--reachai-chat-border-strong, rgb(15 23 42 / 0.12));
+  border-radius: var(--reachai-chat-card-radius, 12px);
+  background: var(--reachai-chat-surface, #ffffff);
+  box-shadow: 0 -12px 28px -6px rgb(15 23 42 / 0.16), 0 2px 8px rgb(15 23 42 / 0.06);
+  overflow: hidden;
+  text-align: left;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  margin-top: 0;
+}
+.office-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px 0 10px;
+  border-bottom: 1px solid var(--reachai-chat-border, #e2e8f0);
+  background: var(--reachai-chat-surface-muted, #f8fafc);
+}
+.office-tabs {
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.office-tab {
+  padding: 6px 8px 8px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--reachai-chat-text-muted, #64748b);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.office-tab.is-active {
+  border-bottom-color: var(--reachai-chat-primary, #6366f1);
+  color: var(--reachai-chat-primary, #6366f1);
+  font-weight: 650;
+}
+.office-close {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  margin-bottom: 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--reachai-chat-text-muted, #64748b);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.office-close:hover:not(:disabled) {
+  background: var(--reachai-chat-border, #e2e8f0);
+  color: var(--reachai-chat-text, #0f172a);
+}
+.office-body {
+  padding: 9px 11px 10px;
+}
+.office-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.office-summary, .office-meta {
+  font-size: 12px;
+  color: var(--reachai-chat-text-muted, #64748b);
+  white-space: nowrap;
+}
+.office-notice {
+  display: block;
+  margin-top: 6px;
+  white-space: normal;
+  color: var(--reachai-chat-primary, #6366f1);
+}
+.office-empty {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  color: var(--reachai-chat-text-muted, #64748b);
+  text-align: center;
+}
+.office-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--reachai-chat-primary, #6366f1);
+  border-radius: 7px;
+  background: var(--reachai-chat-primary, #6366f1);
+  color: var(--reachai-chat-primary-contrast, #ffffff);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.office-btn:hover:not(:disabled) {
+  background: var(--reachai-chat-primary-deep, #4f46e5);
+}
 .office-input-hidden { display: none; }
-.office-error { margin-top: 6px; padding: 4px 8px; border-radius: 5px; background: #fef2f2; color: #dc2626; font-size: 12px; }
-.office-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 176px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
-.office-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 4px 6px; border-radius: 5px; background: #ffffff; border: 1px solid #f3f4f6; }
-.office-check { display: flex; align-items: center; gap: 6px; flex: 1 1 140px; min-width: 0; cursor: pointer; }
+.office-error {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--reachai-chat-danger, #b42318) 25%, transparent);
+  background: color-mix(in srgb, var(--reachai-chat-danger, #b42318) 6%, #ffffff);
+  color: var(--reachai-chat-danger, #b42318);
+  font-size: 12px;
+}
+.office-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 172px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.office-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--reachai-chat-surface-muted, #f8fafc);
+  border: 1px solid var(--reachai-chat-border, #e2e8f0);
+}
+.office-item.is-selected {
+  border-color: color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 42%, var(--reachai-chat-border, #e2e8f0));
+  background: color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 8%, var(--reachai-chat-surface, #ffffff));
+}
+.office-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 140px;
+  min-width: 0;
+  cursor: pointer;
+}
+.office-check input {
+  margin: 0;
+  accent-color: var(--reachai-chat-primary, #6366f1);
+}
 .office-remote-name { flex: 1 1 140px; min-width: 0; }
-.office-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.office-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
 .office-actions { display: flex; align-items: center; gap: 6px; }
-.office-link { padding: 2px 4px; border: none; background: transparent; color: #2563eb; font-size: 12px; cursor: pointer; }
-.office-link.is-danger { color: #dc2626; }
-.office-share { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; border-top: 1px solid #f3f4f6; }
-.office-share-input { flex: 1 1 130px; min-width: 0; padding: 3px 6px; border: 1px solid #d1d5db; border-radius: 5px; font-size: 12px; color: #1f2937; background: #ffffff; }
+.office-link {
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--reachai-chat-primary, #6366f1);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.office-link:hover:not(:disabled) { text-decoration: underline; }
+.office-link.is-danger { color: var(--reachai-chat-danger, #b42318); }
+.office-share {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--reachai-chat-border, #e2e8f0);
+}
+.office-share-input {
+  flex: 1 1 130px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--reachai-chat-border-strong, #cbd5e1);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--reachai-chat-text, #0f172a);
+  background: var(--reachai-chat-surface, #ffffff);
+}
+.office-share-input:focus {
+  outline: none;
+  border-color: var(--reachai-chat-primary, #6366f1);
+}
 </style>

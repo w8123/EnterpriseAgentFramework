@@ -69,18 +69,19 @@ public class RuntimeSandboxAdminService {
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
-    public Overview execute(String rawAction, String verifiedActor, JsonNode payload) {
+    public Overview execute(String rawAction, String verifiedActor, String rawActorName, JsonNode payload) {
         if (!StringUtils.hasText(rawAction)) {
             throw SandboxAdminException.badRequest("缺少沙箱管理操作类型 action");
         }
+        String actorName = sanitizeActorName(rawActorName);
         String action = rawAction.trim().toUpperCase(Locale.ROOT);
         return switch (action) {
             case "OVERVIEW" -> overview();
             case "CHECK" -> check();
             case "PROBE_IMAGE" -> probeImage(requireActor(verifiedActor), payload);
-            case "POLICY" -> updatePolicy(requireActor(verifiedActor), payload);
-            case "ENVIRONMENT" -> saveEnvironment(requireActor(verifiedActor), payload);
-            case "DELETE_ENVIRONMENT" -> deleteEnvironment(requireActor(verifiedActor), payload);
+            case "POLICY" -> updatePolicy(requireActor(verifiedActor), actorName, payload);
+            case "ENVIRONMENT" -> saveEnvironment(requireActor(verifiedActor), actorName, payload);
+            case "DELETE_ENVIRONMENT" -> deleteEnvironment(requireActor(verifiedActor), actorName, payload);
             default -> throw SandboxAdminException.badRequest("不支持的沙箱管理操作：" + rawAction.trim());
         };
     }
@@ -108,8 +109,9 @@ public class RuntimeSandboxAdminService {
         return overview();
     }
 
-    public Overview updatePolicy(String verifiedActor, JsonNode payload) {
+    public Overview updatePolicy(String verifiedActor, String actorName, JsonNode payload) {
         String actor = requireActor(verifiedActor);
+        String safeActorName = sanitizeActorName(actorName);
         if (payload == null || !payload.isObject()) {
             throw SandboxAdminException.badRequest("缺少并发策略请求参数");
         }
@@ -126,7 +128,7 @@ public class RuntimeSandboxAdminService {
                     + nextPolicy.limit() + "，"
                     + (nextPolicy.queue() ? "开启排队（等待 " + nextPolicy.waitSeconds() + " 秒）" : "关闭排队")
                     + "，单轮最多调用 " + nextPolicy.calls() + " 次";
-            List<ChangeRecord> nextChanges = prependChange(current.changes(), actor, summary);
+            List<ChangeRecord> nextChanges = prependChange(current.changes(), actor, safeActorName, summary);
             return new SandboxConfigSnapshot(
                     nextRevision,
                     nextPolicy,
@@ -137,8 +139,9 @@ public class RuntimeSandboxAdminService {
         return buildOverview(updated, false);
     }
 
-    public Overview saveEnvironment(String verifiedActor, JsonNode payload) {
+    public Overview saveEnvironment(String verifiedActor, String actorName, JsonNode payload) {
         String actor = requireActor(verifiedActor);
+        String safeActorName = sanitizeActorName(actorName);
         if (payload == null || !payload.isObject()) {
             throw SandboxAdminException.badRequest("缺少沙箱环境请求参数");
         }
@@ -189,19 +192,30 @@ public class RuntimeSandboxAdminService {
         List<String> required = parseAndValidateRequiredComponents(envNode.get("required"));
         List<String> langs = parseAndValidateLanguages(envNode.get("lang"), workerDef);
         boolean openSandbox = "opensandbox".equals(baseProperties.backend());
+        String verifiedImage = "";
+        List<String> verifiedComponents = List.of();
         if (openSandbox || (!required.isEmpty() && "sidecar".equals(baseProperties.backend()))) {
             List<String> needed = new ArrayList<>(required);
             if (openSandbox) {
-                if (workerRegistry.cachedImage(workerDef, image) == null) {
+                var verifiedProbe = workerRegistry.cachedImage(workerDef, image);
+                if (verifiedProbe == null) {
                     throw SandboxAdminException.badRequest("请先检测所选镜像，检测结果有效期为 15 分钟");
                 }
                 needed.addAll(langs);
+                verifiedImage = StringUtils.hasText(image) ? image : workerDef.image();
+                verifiedComponents = verifiedProbe.components().stream()
+                        .filter(c -> c != null && c.available() && StringUtils.hasText(c.id()))
+                        .map(c -> c.id().trim().toLowerCase(Locale.ROOT))
+                        .distinct()
+                        .toList();
             }
             List<String> missing = workerRegistry.missingComponents(workerDef, image, needed, true);
             if (!missing.isEmpty()) {
                 throw SandboxAdminException.badRequest("当前环境缺少所需组件或语言，请更换运行环境后重新检测：" + String.join("、", missing));
             }
         }
+        final String persistedVerifiedImage = verifiedImage;
+        final List<String> persistedVerifiedComponents = verifiedComponents;
         CachedInspection cached = workerRegistry.latestCachedInspection(workerDef.id());
         WorkerStatusView live = cached == null ? null : cached.result().view();
         int timeoutLimit = live != null && live.maxTimeoutMs() != null ? live.maxTimeoutMs() : workerDef.maxTimeoutMs();
@@ -221,14 +235,19 @@ public class RuntimeSandboxAdminService {
             }
         }
 
-        Integer submittedEnvVersion = optionalPositiveInt(envNode, "version");
+        JsonNode version = envNode.get("version");
+        if (version == null || !version.isIntegralNumber() || !version.canConvertToInt() || version.intValue() < 1
+                || creating && version.intValue() != 1) {
+            throw SandboxAdminException.badRequest("新环境版本必须为 1，编辑必须提供当前正整数版本");
+        }
+        int submittedEnvVersion = version.intValue();
 
         SandboxConfigSnapshot updated = configStore.mutate(expectedRevision, current -> {
             EnvironmentConfig existing = creating ? null : current.environmentsById().get(rawId);
             if (!creating && existing == null) {
                 throw SandboxAdminException.notFound("未找到指定的沙箱环境：" + rawId);
             }
-            if (!creating && submittedEnvVersion != null && submittedEnvVersion != existing.version()) {
+            if (!creating && submittedEnvVersion != existing.version()) {
                 throw SandboxAdminException.conflict("沙箱环境版本已变更，请刷新后重试");
             }
             if (creating && current.environments().size() >= SandboxAdminConfigStore.MAX_ENVIRONMENTS) {
@@ -268,7 +287,9 @@ public class RuntimeSandboxAdminService {
                     langs,
                     skills,
                     required,
-                    image);
+                    image,
+                    persistedVerifiedImage,
+                    persistedVerifiedComponents);
 
             List<EnvironmentConfig> nextEnvironments = new ArrayList<>(current.environments().size() + (creating ? 1 : 0));
             if (creating) {
@@ -288,7 +309,7 @@ public class RuntimeSandboxAdminService {
                     + (StringUtils.hasText(savedEnv.image()) ? "，镜像=" + savedEnv.image() : "")
                     + "，最大并发=" + savedEnv.max()
                     + "，超时=" + savedEnv.timeout() + "s）";
-            List<ChangeRecord> nextChanges = prependChange(current.changes(), actor, summary);
+            List<ChangeRecord> nextChanges = prependChange(current.changes(), actor, safeActorName, summary);
 
             return new SandboxConfigSnapshot(
                     nextRevision,
@@ -300,8 +321,9 @@ public class RuntimeSandboxAdminService {
         return buildOverview(updated, false);
     }
 
-    public Overview deleteEnvironment(String verifiedActor, JsonNode payload) {
+    public Overview deleteEnvironment(String verifiedActor, String actorName, JsonNode payload) {
         String actor = requireActor(verifiedActor);
+        String safeActorName = sanitizeActorName(actorName);
         if (payload == null || !payload.isObject()) {
             throw SandboxAdminException.badRequest("缺少删除沙箱环境请求参数");
         }
@@ -331,7 +353,7 @@ public class RuntimeSandboxAdminService {
             int nextRevision = current.revision() + 1;
             String summary = "删除沙箱环境「" + existing.name() + "」（"
                     + existing.id() + " v" + existing.version() + "）";
-            List<ChangeRecord> nextChanges = prependChange(current.changes(), actor, summary);
+            List<ChangeRecord> nextChanges = prependChange(current.changes(), actor, safeActorName, summary);
             return new SandboxConfigSnapshot(
                     nextRevision,
                     current.policy(),
@@ -352,6 +374,7 @@ public class RuntimeSandboxAdminService {
                 .map(WorkerInspectionResult::view)
                 .toList();
         List<CheckItem> checks = buildChecks(snapshot, backend, workflowMode, officeStorage, workerInspections);
+        List<EnvironmentConfig> projectedEnvs = projectEnvironmentsForOverview(snapshot.environments(), backend);
 
         return new Overview(
                 backend,
@@ -359,12 +382,47 @@ public class RuntimeSandboxAdminService {
                 officeStorage,
                 snapshot.revision(),
                 snapshot.policy(),
-                snapshot.environments(),
+                projectedEnvs,
                 workerViews,
                 taskCoordinator.recentTasks(),
                 snapshot.changes(),
                 checks,
-                workerRegistry.allowedOpenSandboxImagePrefixes(), workerRegistry.imageInspections());
+                workerRegistry.allowedOpenSandboxImagePrefixes(),
+                workerRegistry.imageInspections(),
+                taskCoordinator.hourlyMetrics());
+    }
+
+    private List<EnvironmentConfig> projectEnvironmentsForOverview(List<EnvironmentConfig> environments, String backend) {
+        if (!"opensandbox".equals(backend) || environments == null || environments.isEmpty()) {
+            return environments;
+        }
+        List<EnvironmentConfig> projected = new ArrayList<>(environments.size());
+        for (EnvironmentConfig env : environments) {
+            WorkerDefinition def = workerRegistry.worker(env.worker());
+            String effectiveImage = StringUtils.hasText(env.image())
+                    ? env.image()
+                    : (def == null || def.image() == null ? "" : def.image().trim());
+            if (!StringUtils.hasText(effectiveImage)) {
+                projected.add(env);
+                continue;
+            }
+            List<String> attested = workerRegistry.attestedComponents(def, env.image());
+            if (!attested.isEmpty()) {
+                projected.add(new EnvironmentConfig(
+                        env.id(), env.name(), env.worker(), env.version(),
+                        env.max(), env.timeout(), env.out(),
+                        env.lang(), env.skills(), env.required(), env.image(),
+                        effectiveImage, attested));
+            } else if (effectiveImage.equals(env.verifiedImage()) && !env.verifiedComponents().isEmpty()) {
+                projected.add(env);
+            } else {
+                projected.add(new EnvironmentConfig(
+                        env.id(), env.name(), env.worker(), env.version(),
+                        env.max(), env.timeout(), env.out(),
+                        env.lang(), env.skills(), env.required(), env.image()));
+            }
+        }
+        return List.copyOf(projected);
     }
 
     private List<CheckItem> buildChecks(SandboxConfigSnapshot snapshot,
@@ -664,10 +722,13 @@ public class RuntimeSandboxAdminService {
         }
     }
 
-    private List<ChangeRecord> prependChange(List<ChangeRecord> currentChanges, String actor, String message) {
+    private List<ChangeRecord> prependChange(List<ChangeRecord> currentChanges,
+                                             String actor,
+                                             String actorName,
+                                             String message) {
         List<ChangeRecord> updated = new ArrayList<>(
                 Math.min(SandboxAdminConfigStore.MAX_CHANGES, currentChanges.size() + 1));
-        updated.add(new ChangeRecord(clock.millis(), actor, message));
+        updated.add(new ChangeRecord(clock.millis(), actor, message, actorName));
         for (ChangeRecord existing : currentChanges) {
             if (updated.size() >= SandboxAdminConfigStore.MAX_CHANGES) {
                 break;
@@ -675,6 +736,17 @@ public class RuntimeSandboxAdminService {
             updated.add(existing);
         }
         return List.copyOf(updated);
+    }
+
+    private static String sanitizeActorName(String rawActorName) {
+        if (!StringUtils.hasText(rawActorName)) {
+            return "";
+        }
+        String trimmed = rawActorName.trim();
+        if (SandboxAdminConfigStore.hasControlChars(trimmed)) {
+            return "";
+        }
+        return trimmed.length() > 64 ? trimmed.substring(0, 64) : trimmed;
     }
 
     private static String generateUniqueEnvId(Set<String> existingIds) {
@@ -710,18 +782,6 @@ public class RuntimeSandboxAdminService {
             throw SandboxAdminException.badRequest(missingMessage);
         }
         return value.asInt();
-    }
-
-    private static Integer optionalPositiveInt(JsonNode node, String field) {
-        if (node == null || !node.hasNonNull(field)) {
-            return null;
-        }
-        JsonNode value = node.get(field);
-        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
-            return null;
-        }
-        int parsed = value.asInt();
-        return parsed > 0 ? parsed : null;
     }
 
     private static boolean requireBoolean(JsonNode node, String field, String missingMessage) {

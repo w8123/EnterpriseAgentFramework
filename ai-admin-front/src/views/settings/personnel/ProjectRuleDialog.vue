@@ -29,13 +29,7 @@
               :key="role.code"
               :label="role.name"
               :value="role.code"
-              :disabled="!role.grantable"
-            >
-              <div class="role-option">
-                <span>{{ role.name }}</span>
-                <small v-if="!role.grantable">仅平台管理员可授予</small>
-              </div>
-            </el-option>
+            />
           </el-select>
         </el-form-item>
       </div>
@@ -218,14 +212,14 @@ import {
   buildOrgTreeOptions,
   buildRulePayload,
   buildUnitMap,
-  canGrantProjectRole,
+  canGrantByRule,
   computeRuleMatchedPeople,
   formatPersonAppointments,
   formatPersonTeams,
   formatRuleCondition,
   hasRuleCondition,
   normalizeLocalDateTime,
-  PROJECT_ADMIN_ROLE_CODE,
+  parseLocalDateTime,
   type ProjectAutoGrantRule,
   type ProjectDirectoryPerson,
   type ProjectDirectoryUnit,
@@ -272,14 +266,9 @@ const teamOptions = computed<ProjectDirectoryUnit[]>(() => (
   (props.detail?.units ?? []).filter((unit) => unit.kind === 'TEAM')
 ))
 
-const roleOptions = computed(() => {
-  const platformAdmin = Boolean(props.detail?.platformAdmin)
-  return (props.detail?.roles ?? []).filter(role => role.code !== PROJECT_ADMIN_ROLE_CODE).map((role) => ({
-    code: role.code,
-    name: role.name,
-    grantable: canGrantProjectRole(role.code, platformAdmin),
-  }))
-})
+const roleOptions = computed(() => (
+  (props.detail?.roles ?? []).filter(role => canGrantByRule(role.code))
+))
 
 const hasCondition = computed(() => hasRuleCondition(draft))
 
@@ -310,7 +299,7 @@ watch(
       draft.expiresAt = normalizeLocalDateTime(rule.expiresAt)
       draft.enabled = Boolean(rule.enabled)
     } else {
-      const firstGrantable = roleOptions.value.find((role) => role.grantable)
+      const firstGrantable = roleOptions.value[0]
       draft.name = ''
       draft.orgId = null
       draft.positionId = null
@@ -357,8 +346,8 @@ function handleSubmit() {
     validationMessage.value = '请选择授予的项目角色'
     return
   }
-  if (!canGrantProjectRole(draft.roleCode, false)) {
-    validationMessage.value = '项目管理员只能由平台管理员直接任命'
+  if (!roleOptions.value.some(role => role.code === draft.roleCode)) {
+    validationMessage.value = '规则只能授予可用的项目观察者或项目编辑者角色'
     return
   }
   const trimmedReason = reason.value.trim()
@@ -367,6 +356,10 @@ function handleSubmit() {
     return
   }
 
+  if (draft.expiresAt && !parseLocalDateTime(draft.expiresAt)) {
+    validationMessage.value = '授权期限无效，请重新选择日期和时间'
+    return
+  }
   emit('submit', {
     rule: buildRulePayload(draft, props.editingRule?.id ?? null),
     reason: trimmedReason,
@@ -375,6 +368,8 @@ function handleSubmit() {
 </script>
 
 <style scoped lang="scss">
+@use './reasonPresets' as reason;
+
 .rule-form {
   min-width: 0;
 }
@@ -502,55 +497,11 @@ function handleSubmit() {
   }
 }
 
-.role-option {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-
-  small {
-    color: var(--text-muted);
-    font-size: 11px;
-  }
-}
-
 .reason-item {
   margin-bottom: 4px;
 }
 
-.reason-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.preset-chip {
-  padding: 2px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-  background: var(--surface-glass-inset);
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-
-  &:hover {
-    border-color: var(--border-focus);
-    color: var(--text-primary);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--border-focus);
-    outline-offset: 1px;
-  }
-}
-
-.validation-error {
-  margin: 4px 0 0;
-  color: var(--status-danger);
-  font-size: 12px;
-}
+@include reason.presets();
 
 @media (max-width: 680px) {
   .form-grid {

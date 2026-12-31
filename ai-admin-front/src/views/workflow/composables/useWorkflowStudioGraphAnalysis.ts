@@ -1,5 +1,7 @@
 import { computed, type Ref } from 'vue'
+import { resultView } from '@/conversation/renderers/resultView'
 import type { WorkflowConversationVariable } from '@/types/agent'
+import { assertKnowledgeRetrievalConfig } from '@/utils/studio/graphConfig'
 import type { SandboxOptions } from '@/types/sandbox'
 import type { CanvasEdge, CanvasNode, FieldType } from '@/types/studio'
 import {
@@ -41,7 +43,6 @@ export interface UseWorkflowStudioGraphAnalysisDeps {
   edges: Ref<CanvasEdge[]>
   workflowInputSchemaJson?: Ref<string | null | undefined>
   conversationVariables?: Ref<WorkflowConversationVariable[] | null | undefined>
-  graphSpecJson?: Ref<string | null | undefined>
   sandboxOptions?: Ref<SandboxOptions | null>
   sandboxOptionsLoading?: Ref<boolean>
   sandboxOptionsError?: Ref<string>
@@ -53,7 +54,8 @@ export interface UseWorkflowStudioGraphAnalysisDeps {
 }
 
 function nodeInputMapping(data: CanvasNode['data']) {
-  if (data.kind === 'tool') return data.toolConfig?.inputMapping || data.inputMapping || {}
+  if (data.kind === 'pageAction') return data.pageActionConfig?.args || {}
+  if (data.kind === 'tool') return data.toolConfig?.inputMapping || {}
   if (data.kind === 'mcp') return data.mcpConfig?.inputMapping || data.inputMapping || {}
   if (data.kind === 'skill') return data.skillConfig?.inputs || data.inputMapping || {}
   return data.inputMapping || {}
@@ -157,26 +159,8 @@ function isKnownVariableReference(
   return graphVariables.some((item) => item.name === alias || item.nodeId === alias) || alias === currentNodeId
 }
 
-function parseConversationVariablesFromGraphSpec(graphSpecJson: string | null | undefined): WorkflowConversationVariable[] {
-  if (!graphSpecJson) return []
-  try {
-    const parsed = JSON.parse(graphSpecJson) as { conversationVariables?: unknown }
-    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.conversationVariables)) return []
-    return parsed.conversationVariables.filter(
-      (item): item is WorkflowConversationVariable => Boolean(item) && typeof item === 'object' && !Array.isArray(item),
-    )
-  } catch {
-    return []
-  }
-}
-
 export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnalysisDeps) {
-  const resolvedConversationVariables = computed<WorkflowConversationVariable[]>(() => {
-    if (Array.isArray(deps.conversationVariables?.value)) {
-      return deps.conversationVariables.value
-    }
-    return parseConversationVariablesFromGraphSpec(deps.graphSpecJson?.value)
-  })
+  const resolvedConversationVariables = computed(() => deps.conversationVariables?.value ?? [])
 
   const graphVariables = computed<WorkflowStudioGraphVariable[]>(() => {
     const vars: WorkflowStudioGraphVariable[] = []
@@ -516,22 +500,7 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
         for (const rawKey of targets) {
           const rawTarget = rawKey.trim()
           if (!rawTarget) continue
-          if (rawTarget.startsWith('conversation.')) {
-            const convName = rawTarget.slice('conversation.'.length).trim()
-            if (!convName) continue
-            if (!vars.some((v) => v.name === `conversation.${convName}`)) {
-              vars.push({
-                name: `conversation.${convName}`,
-                source: nodeLabel,
-                nodeId: node.id,
-                label: `${nodeLabel} · ${convName}`,
-                group: '对话变量',
-                description: `对话变量赋值：conversation.${convName}`,
-                valueType: 'any',
-              })
-            }
-            continue
-          }
+          if (rawTarget.startsWith('conversation.')) continue
           const clean = rawTarget.replace(/^var\./, '')
           if (!clean) continue
           vars.push({
@@ -649,11 +618,11 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
       const mapping = nodeInputMapping(node.data)
       for (const input of node.data.inputs || []) {
         const target = input.id || input.name || ''
-        if (input.required && target && !mapping[target] && !input.source) {
+        const mappedSource = Object.prototype.hasOwnProperty.call(mapping, target) ? mapping[target] : input.source
+        if (input.required && target && (mappedSource == null || mappedSource === '')) {
           items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 必填输入未绑定：${target}` })
         }
-        const mappedSource = mapping[target]
-        const source = typeof mappedSource === 'string' ? mappedSource : input.source || ''
+        const source = typeof mappedSource === 'string' ? mappedSource : ''
         if (source && isProbablyVariableReference(source) && !isKnownVariableReference(source, graphVariables.value, deps.nodes.value, node.id)) {
           items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 引用了不存在的变量：${source}` })
         }
@@ -736,6 +705,14 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
           if (!['detail', 'card', 'table', 'list_card', 'summary_card', 'output_card', 'markdown'].includes(comp)) {
             items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 展示输出不支持渲染组件：${config?.component}` })
           }
+          const schema = config?.renderSchema
+          if (schema && 'resultView' in schema) {
+            const columns = (schema.schema as Record<string, unknown> | undefined)?.columns ?? schema.columns
+            const count = Array.isArray(columns) && columns.length ? columns.length : 6
+            if (comp !== 'table' || config?.presentation?.mode === 'text_only' || !resultView(schema.resultView, count)) {
+              items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 请检查表格默认视图、类别和数值列或宿主组件标识` })
+            }
+          }
           if (config?.behavior?.blocking === true) {
             items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 展示输出不能设为阻塞等待（blocking=true）` })
           }
@@ -752,11 +729,17 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
           items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 未配置 actionKey` })
         }
       }
-      if (node.data.kind === 'knowledge' && !(node.data.knowledgeConfig?.knowledgeBaseCodes || []).some((code) => code?.trim())) {
-        items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 未配置知识库` })
-      }
       if (node.data.kind === 'knowledge') {
-        const policy = node.data.knowledgeConfig?.evidencePolicy || 'OPTIONAL'
+        const config = node.data.knowledgeConfig
+        try {
+          assertKnowledgeRetrievalConfig(config)
+          if (!config?.knowledgeBaseCodes?.length) {
+            items.push({ level: 'error', nodeId: node.id, message: (node.data.label || node.id) + ' 未配置知识库' })
+          }
+        } catch (err) {
+          items.push({ level: 'error', nodeId: node.id, message: err instanceof Error ? err.message : '知识检索配置无效' })
+        }
+        const policy = node.data.knowledgeConfig?.evidencePolicy ?? 'REQUIRED'
         if (!['REQUIRED', 'OPTIONAL'].includes(policy)) {
           items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 的证据策略无效` })
         }
@@ -781,7 +764,7 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
         }
       }
       if (node.data.kind === 'http') {
-        if (!node.data.httpConfig?.url) {
+        if (!node.data.httpConfig?.marketBinding && !node.data.httpConfig?.url) {
           items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 未配置 URL` })
         }
         const method = (node.data.httpConfig?.method || 'GET').toUpperCase()
@@ -803,7 +786,6 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
         const declaredConvNames = new Set(
           resolvedConversationVariables.value.map((cv) => cv.name?.trim()).filter((n): n is string => Boolean(n)),
         )
-        const hasExplicitConvScope = deps.conversationVariables !== undefined || deps.graphSpecJson !== undefined
         const seenConvMissing = new Set<string>()
         for (const rawKey of [...assignKeys, ...opTargets]) {
           const trimmedTarget = rawKey.trim()
@@ -814,7 +796,7 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
           } else if (!declaredConvNames.has(rootConvName) && !seenConvMissing.has(rootConvName)) {
             seenConvMissing.add(rootConvName)
             items.push({
-              level: hasExplicitConvScope ? 'error' : 'warning',
+              level: 'error',
               nodeId: node.id,
               message: `${node.data.label || node.id} 写入了未在对话变量中声明的变量：conversation.${rootConvName}`,
             })
@@ -836,6 +818,9 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
             }
           }
         }
+      }
+      if (node.data.kind === 'parameter' && !['expression', 'llm'].includes(node.data.parameterConfig?.mode ?? '')) {
+        items.push({ level: 'error', nodeId: node.id, message: '参数提取必须明确选择 expression 或 llm 模式' })
       }
       if (node.data.kind === 'parameter' && !(node.data.parameterConfig?.fields || []).length) {
         items.push({ level: 'warning', nodeId: node.id, message: `${node.data.label || node.id} 没有参数字段` })

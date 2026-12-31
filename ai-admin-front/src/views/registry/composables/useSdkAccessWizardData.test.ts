@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
   getAiOnboardingManifest: vi.fn(),
   getScanProjectDetail: vi.fn(),
   getScanProjects: vi.fn(),
-  createAiCodingTask: vi.fn(),
   getAiCodingTask: vi.fn(),
   issueAiCodingHandoff: vi.fn(),
   runSdkAccessCheck: vi.fn(),
@@ -34,7 +33,6 @@ vi.mock('@/api/scanProject', () => ({
 vi.mock('@/api/aiCodingTasks', () => ({
   answerAiCodingQuestion: vi.fn(),
   cancelAiCodingTask: vi.fn(),
-  createAiCodingTask: mocks.createAiCodingTask,
   finishAiCodingAcceptance: vi.fn(),
   getAiCodingTask: mocks.getAiCodingTask,
   issueAiCodingHandoff: mocks.issueAiCodingHandoff,
@@ -95,8 +93,38 @@ describe('useSdkAccessWizardData', () => {
     })
   })
 
+  it.each([[28, 'demo-project'], [27, 'other-project']])('rejects inconsistent project identity %s / %s before exposing SDK actions', async (id, projectCode) => {
+    mocks.getScanProjectDetail.mockResolvedValueOnce({ data: { id, projectCode, projectKind: 'REGISTERED' } })
+    const data = createData()
+    await data.loadAll()
+    expect(data.project.value).toBeNull()
+    expect(data.loadError.value).toContain('项目详情与所选项目不一致')
+    expect(mocks.getAiOnboardingManifest).not.toHaveBeenCalled()
+  })
+
+  it('uses event metadata for workbench reads and loads full details for the drawer', async () => {
+    const task = { taskId: 'onboarding-1', executionStatus: 'RUNNING', connection: { status: 'ACTIVE' } }
+    const event = { id: 1, eventType: 'PROGRESS', message: '正在核对' }
+    const summary = { task, events: [event], readiness: [], questions: [], artifacts: [] }
+    const full = { ...summary, events: [{ ...event, payload: { inventory: ['orders'] } }] }
+    mocks.listAiCodingTasks.mockResolvedValue({ data: [task] })
+    mocks.getAiCodingTask.mockResolvedValueOnce({ data: summary })
+      .mockResolvedValueOnce({ data: full }).mockResolvedValueOnce({ data: summary })
+    const data = createData()
+    await data.loadAll()
+    expect(mocks.getAiCodingTask).toHaveBeenLastCalledWith(task.taskId, 'workbench')
+    expect(data.latestTaskEvent.value?.message).toBe(event.message)
+    expect(data.fullOnboardingTaskDetail.value).toBeNull()
+    await data.refreshOnboardingTask()
+    expect(mocks.getAiCodingTask).toHaveBeenLastCalledWith(task.taskId)
+    expect(data.fullOnboardingTaskDetail.value).toEqual(full)
+    await data.refreshOnboardingTaskInBackground(() => true)
+    expect(mocks.getAiCodingTask).toHaveBeenLastCalledWith(task.taskId, 'workbench')
+    expect(data.fullOnboardingTaskDetail.value).toBeNull()
+  })
+
   it('keeps the SDK connected when the current task has expired and the instance is offline', async () => {
-    const task = { taskId: 'expired', executionStatus: 'CREATED', connection: { status: 'TIMED_OUT' } }
+    const task = { taskId: 'expired', targets: [{ targetRole: 'PRIMARY', snapshot: { sdkLanguage: 'java' } }], executionStatus: 'CREATED', connection: { status: 'TIMED_OUT' } }
     mocks.listAiCodingTasks.mockResolvedValue({ data: [task] })
     mocks.getAiCodingTask.mockResolvedValue({ data: {
       task,
@@ -128,8 +156,9 @@ describe('useSdkAccessWizardData', () => {
     mocks.runSdkAccessCheck.mockResolvedValue({ data: {
       projectId: 27, projectCode: 'demo-project', overallStatus: 'WARN',
       readiness: [
-        { key: 'CODE_READY', status: 'WARN' },
-        { key: 'SDK_CALLBACK_READY', status: 'PASS' },
+        { key: 'CODE_READY', status: 'PASS' },
+        { key: 'RUNTIME_READY', status: 'PASS' },
+        { key: 'SDK_CALLBACK_READY', status: 'PENDING' },
       ],
       checks: [{ key: 'REGISTRY_CREDENTIAL', status: 'PASS' }, { key: 'AI_CODING_ACCESS', status: 'WARN' }],
     } })
@@ -138,7 +167,7 @@ describe('useSdkAccessWizardData', () => {
 
     expect(mocks.runSdkAccessCheck).toHaveBeenCalledWith(27)
     expect(data.projectSdkAccessState.value).toBe('connected')
-    expect(data.selfCheckVerified.value).toBe(false)
+    expect(data.checkResult.value?.overallStatus).toBe('WARN')
   })
 
   it('reads persisted SDK evidence when the initial heartbeat request fails without an AI task', async () => {
@@ -163,8 +192,8 @@ describe('useSdkAccessWizardData', () => {
       .mockRejectedValueOnce(new Error('registry unavailable'))
     mocks.runSdkAccessCheck.mockResolvedValueOnce({ data: {
       projectId: 27, projectCode: 'demo-project', overallStatus: 'WARN',
-      readiness: [{ key: 'SDK_CALLBACK_READY', status: 'PENDING' }],
-      checks: [{ key: 'REGISTRY_CREDENTIAL', status: 'PASS' }],
+      readiness: [{ key: 'CODE_READY', status: 'PENDING' }, { key: 'SDK_CALLBACK_READY', status: 'PASS' }],
+      checks: [{ key: 'REGISTRY_CREDENTIAL', status: 'WARN' }],
     } })
     const data = createData()
     await data.loadAll()
@@ -195,30 +224,32 @@ describe('useSdkAccessWizardData', () => {
     await data.loadAll()
     expect(data.detectedSdkLanguage.value).toBe('csharp')
     expect(data.effectiveSdkLanguage.value).toBe('csharp')
-    expect(data.selfCheckSource.value).toBe('TASK')
+    expect(data.currentOnboardingTaskDetail.value?.readiness[0]?.key).toBe('CODE_READY')
     expect(manualLanguage.value).toBe('python')
 
     accessMode.value = 'manual'
     expect(data.effectiveSdkLanguage.value).toBe('python')
-    expect(data.selfCheckSource.value).not.toBe('TASK')
+    expect(data.detectedSdkLanguage.value).not.toBe(data.effectiveSdkLanguage.value)
     accessMode.value = 'ai-coding'
     expect(data.effectiveSdkLanguage.value).toBe('csharp')
   })
 
-  it('uses Java for legacy task snapshots and does not infer unsupported languages', async () => {
+  it('does not infer Java when the primary language is missing or unsupported', async () => {
     const accessMode = ref<'manual' | 'ai-coding'>('ai-coding')
     const task = { taskId: 'legacy', executionStatus: 'RUNNING', executorProvider: 'CODEX', connection: { status: 'ACTIVE' } }
     mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [task] })
-    mocks.getAiCodingTask.mockResolvedValueOnce({ data: { task, readiness: [], events: [], questions: [], artifacts: [] } })
+    mocks.getAiCodingTask.mockResolvedValueOnce({ data: { task, readiness: [{ key: 'SDK_CALLBACK_READY', status: 'PASS' }], events: [], questions: [], artifacts: [] } })
     const data = useSdkAccessWizardData({ accessMode, projectCode: ref('demo-project') })
     await data.loadAll()
-    expect(data.detectedSdkLanguage.value).toBe('java')
+    expect(data.detectedSdkLanguage.value).toBeNull()
+    expect(data.effectiveSdkLanguage.value).toBeNull()
+    expect(data.projectSdkAccessState.value).not.toBe('connected')
     const unsupported = { ...task, targets: [{ targetRole: 'PRIMARY', snapshot: { sdkLanguage: 'rust' } }] }
     mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [unsupported] })
     mocks.getAiCodingTask.mockResolvedValueOnce({ data: { task: unsupported, readiness: [{ key: 'CODE_READY', status: 'PASS' }], events: [], questions: [], artifacts: [] } })
     await data.refreshOnboardingTask()
     expect(data.detectedSdkLanguage.value).toBeNull()
-    expect(data.selfCheckSource.value).not.toBe('TASK')
+    expect(data.effectiveSdkLanguage.value).toBeNull()
   })
 
 
@@ -234,11 +265,11 @@ describe('useSdkAccessWizardData', () => {
       readiness: [{ key: 'CODE_READY', label: '代码接入', status: 'PASS', message: '已检查' }],
     }
     expect(data.detectedSdkLanguage.value).toBeNull()
-    expect(data.selfCheckSource.value).toBe('MANUAL')
-    expect(data.selfCheckVerified.value).toBe(false)
+    expect(data.effectiveSdkLanguage.value).toBeNull()
+    expect(data.checkResult.value?.readiness[0]?.status).toBe('PASS')
 
     accessMode.value = 'manual'
-    expect(data.selfCheckVerified.value).toBe(true)
+    expect(data.effectiveSdkLanguage.value).toBe('java')
     accessMode.value = 'ai-coding'
 
     const task = {
@@ -250,8 +281,7 @@ describe('useSdkAccessWizardData', () => {
     mocks.getAiCodingTask.mockResolvedValueOnce({ data: { task, readiness: [], events: [], questions: [], artifacts: [] } })
     await data.refreshOnboardingTask()
     expect(data.detectedSdkLanguage.value).toBeNull()
-    expect(data.selfCheckSource.value).toBe('MANUAL')
-    expect(data.selfCheckVerified.value).toBe(false)
+    expect(data.effectiveSdkLanguage.value).toBeNull()
   })
 
   it('discards a delayed task detail after switching projects', async () => {
@@ -272,7 +302,7 @@ describe('useSdkAccessWizardData', () => {
     resolveOld?.({ data: { task, readiness: [{ key: 'CODE_READY', status: 'PASS' }], events: [], questions: [], artifacts: [] } })
     await oldLoad
     expect(data.detectedSdkLanguage.value).toBeNull()
-    expect(data.selfCheckSource.value).toBe('NONE')
+    expect(data.currentOnboardingTaskDetail.value).toBeFalsy()
   })
 
   it('refreshes the task and instance heartbeat in the background without discarding confirmed state on failure', async () => {
@@ -288,10 +318,9 @@ describe('useSdkAccessWizardData', () => {
     mocks.listRegistryProjectInstances.mockResolvedValueOnce({ data: [{ id: 1, instanceId: 'worker', status: 'ONLINE' }] })
     await data.refreshOnboardingTaskInBackground(() => true)
     expect(data.detectedSdkLanguage.value).toBe('python')
-    expect(data.selfCheckSource.value).toBe('TASK')
+    expect(data.currentOnboardingTaskDetail.value?.readiness[0]?.key).toBe('CODE_READY')
     expect(data.instances.value[0]?.status).toBe('ONLINE')
     expect(data.businessConnectionState.value).toBe('connected')
-    expect(mocks.createAiCodingTask).not.toHaveBeenCalled()
     expect(mocks.issueAiCodingHandoff).not.toHaveBeenCalled()
 
     mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [task] })
@@ -299,7 +328,7 @@ describe('useSdkAccessWizardData', () => {
     mocks.listRegistryProjectInstances.mockRejectedValueOnce(new Error('offline'))
     await expect(data.refreshOnboardingTaskInBackground(() => true)).rejects.toThrow('offline')
     expect(data.detectedSdkLanguage.value).toBe('python')
-    expect(data.selfCheckSource.value).toBe('TASK')
+    expect(data.currentOnboardingTaskDetail.value?.readiness[0]?.key).toBe('CODE_READY')
     expect(data.instances.value[0]?.status).toBe('ONLINE')
     expect(data.businessConnectionState.value).toBe('unknown')
   })
@@ -399,6 +428,7 @@ describe('useSdkAccessWizardData', () => {
   it('uses the current task platform gates before a manual self-check is run', async () => {
     const task = {
       taskId: 'acceptance-ready-task',
+      targets: [{ targetRole: 'PRIMARY', snapshot: { sdkLanguage: 'java' } }],
       executionStatus: 'ACCEPTANCE_READY',
       executorProvider: 'CODEX',
       connection: { status: 'CLOSED' },
@@ -429,9 +459,9 @@ describe('useSdkAccessWizardData', () => {
     await data.loadAll()
 
     expect(data.checkResult.value).toBeNull()
-    expect(data.selfCheckSource.value).toBe('TASK')
-    expect(data.selfCheckReadiness.value).toHaveLength(4)
-    expect(data.selfCheckVerified.value).toBe(true)
+    expect(data.detectedSdkLanguage.value).toBe('java')
+    expect(data.currentOnboardingTaskDetail.value?.readiness).toHaveLength(4)
+    expect(data.taskGuidance.value.action).toBe('acceptance')
   })
 
   it('does not infer a six-step report from a completed legacy task', async () => {
@@ -457,8 +487,8 @@ describe('useSdkAccessWizardData', () => {
 
     expect(data.aiReportAvailable.value).toBe(false)
     expect(data.aiAccessCompletedSteps.value).toBe(0)
-    expect(data.aiAccessTotalSteps.value).toBe(6)
-    expect(data.aiDisplaySteps.value).toHaveLength(6)
+    expect(data.aiAccessTotalSteps.value).toBe(5)
+    expect(data.aiDisplaySteps.value).toHaveLength(5)
     expect(data.aiDisplaySteps.value.every((step) => step.status === 'TODO')).toBe(true)
     expect(data.taskGuidance.value.title).toBe('接入已验收')
   })
@@ -495,7 +525,7 @@ describe('useSdkAccessWizardData', () => {
     ['RUNNING', 'TIMED_OUT', 'start'],
     ['RESULT_SUBMITTED', 'ACTIVE', 'detail'],
     ['RESULT_APPLIED', 'ACTIVE', 'verify'],
-    ['ACCEPTANCE_READY', 'CLOSED', 'acceptance'],
+    ['ACCEPTANCE_READY', 'CLOSED', 'verify'],
     ['FAILED', 'CLOSED', 'detail'],
     ['CANCELLED', 'CLOSED', 'start'],
   ])('offers %s task the appropriate action', async (executionStatus, connectionStatus, action) => {
@@ -525,6 +555,26 @@ describe('useSdkAccessWizardData', () => {
     expect(data.taskGuidance.value.tone).toBe('warning')
   })
 
+  it.each([
+    ['PROJECT', 'STARTER', 'GATEWAY', 'BUSINESS_API', 'EMBED_TOKEN', 'FINAL_CHECK'],
+    ['PROJECT', 'STARTER', 'GATEWAY', 'GATEWAY', 'FINAL_CHECK'],
+    ['PROJECT'],
+  ].map(keys => ({ keys })))('ignores unrecognized report steps $keys', async ({ keys }) => {
+    const task = { taskId: 'invalid-report', executionStatus: 'RESULT_APPLIED', executorProvider: 'CODEX',
+      connection: { status: 'ACTIVE' } }
+    mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [task] })
+    mocks.getAiCodingTask.mockResolvedValueOnce({ data: {
+      task, readiness: [], events: [], questions: [],
+      artifacts: [{ contractKey: 'reachai.project-onboarding-report', processingStatus: 'APPLIED',
+        applicationResult: { codingReport: { steps: keys.map(stepKey => ({ stepKey, status: 'PASS' })) } } }],
+    } })
+    const data = createData()
+    await data.loadAll()
+    expect(data.aiReportAvailable.value).toBe(false)
+    expect(data.aiAccessCompletedSteps.value).toBe(0)
+    expect(data.aiAccessTotalSteps.value).toBe(5)
+  })
+
   it('counts only passing report steps while retaining non-pass results', async () => {
     const task = {
       taskId: 'report-task', executionStatus: 'RESULT_APPLIED', executorProvider: 'CODEX',
@@ -536,7 +586,9 @@ describe('useSdkAccessWizardData', () => {
       artifacts: [{ contractKey: 'reachai.project-onboarding-report', processingStatus: 'APPLIED',
         applicationResult: { codingReport: { steps: [
           { stepKey: 'PROJECT', status: 'PASS' },
+          { stepKey: 'STARTER', status: 'FAIL' },
           { stepKey: 'GATEWAY', status: 'WARN' },
+          { stepKey: 'EMBED_TOKEN', status: 'SKIPPED' },
           { stepKey: 'FINAL_CHECK', status: 'SKIPPED' },
         ] } } }],
     } })
@@ -544,7 +596,7 @@ describe('useSdkAccessWizardData', () => {
     await data.loadAll()
     expect(data.aiReportAvailable.value).toBe(true)
     expect(data.aiAccessCompletedSteps.value).toBe(1)
-    expect(data.aiDisplaySteps.value.map((step) => step.status)).toEqual(['PASS', 'WARN', 'SKIPPED'])
+    expect(data.aiDisplaySteps.value.map((step) => step.status)).toEqual(['PASS', 'FAIL', 'WARN', 'SKIPPED', 'SKIPPED'])
     expect(data.taskGuidance.value.action).toBe('verify')
   })
 
@@ -656,40 +708,15 @@ describe('useSdkAccessWizardData', () => {
     expect(data.projectMissing.value).toBe(true)
     expect(data.checkResult.value).toBeNull()
   })
-  it('does not treat a project-level passing check as Python acceptance even with a Python heartbeat', () => {
-    const data = useSdkAccessWizardData({
-      sdkLanguage: ref('python' as const),
-      projectCode: ref('demo-project'),
-    })
-    data.instances.value = [{ id: 1, projectId: 27, projectCode: 'demo-project', instanceId: 'python',
-      status: 'ONLINE', metadataJson: '{"sdkLanguage":"python"}' }]
+  it.each(['python', 'node', 'go', 'php'] as const)('does not infer a %s task from project evidence', language => {
+    const data = useSdkAccessWizardData({ sdkLanguage: ref(language), projectCode: ref('demo-project') })
+    data.instances.value = [{ id: 1, projectId: 27, projectCode: 'demo-project', instanceId: language,
+      status: 'ONLINE', metadataJson: JSON.stringify({ sdkLanguage: language }) }]
     data.checkResult.value = { projectId: 27, projectCode: 'demo-project', overallStatus: 'PASS', checks: [],
       readiness: [{ key: 'SDK_CALLBACK_READY', label: '回调', status: 'PASS', message: '项目级证据' }] }
-    expect(data.selfCheckVerified.value).toBe(false)
-  })
-
-  it('does not treat a project-level passing check as Node acceptance even with a Node heartbeat', () => {
-    const data = useSdkAccessWizardData({
-      sdkLanguage: ref('node' as const),
-      projectCode: ref('demo-project'),
-    })
-    data.instances.value = [{ id: 1, projectId: 27, projectCode: 'demo-project', instanceId: 'node',
-      status: 'ONLINE', metadataJson: '{"sdkLanguage":"node"}' }]
-    data.checkResult.value = { projectId: 27, projectCode: 'demo-project', overallStatus: 'PASS', checks: [],
-      readiness: [{ key: 'SDK_CALLBACK_READY', label: '回调', status: 'PASS', message: '项目级证据' }] }
-    expect(data.selfCheckVerified.value).toBe(false)
-  })
-
-  it('does not treat a project-level passing check as Go acceptance even with a Go heartbeat', () => {
-    const data = useSdkAccessWizardData({
-      sdkLanguage: ref('go' as const),
-      projectCode: ref('demo-project'),
-    })
-    data.instances.value = [{ id: 1, projectId: 27, projectCode: 'demo-project', instanceId: 'go',
-      status: 'ONLINE', metadataJson: '{"sdkLanguage":"go"}' }]
-    data.checkResult.value = { projectId: 27, projectCode: 'demo-project', overallStatus: 'PASS', checks: [],
-      readiness: [{ key: 'SDK_CALLBACK_READY', label: '回调', status: 'PASS', message: '项目级证据' }] }
-    expect(data.selfCheckVerified.value).toBe(false)
+    expect(data.effectiveSdkLanguage.value).toBe(language)
+    expect(data.detectedSdkLanguage.value).toBeNull()
+    expect(data.taskGuidance.value.action).toBe('start')
   })
 
   it('does not show Java task readiness for C# manual access', async () => {
@@ -707,7 +734,8 @@ describe('useSdkAccessWizardData', () => {
       projectCode: ref('demo-project'),
     })
     await data.loadAll()
-    expect(data.selfCheckVerified.value).toBe(false)
-    expect(data.selfCheckSource.value).not.toBe('TASK')
+    expect(data.effectiveSdkLanguage.value).toBe('csharp')
+    expect(data.detectedSdkLanguage.value).toBe('java')
+    expect(data.projectSdkAccessState.value).not.toBe('connected')
   })
 })

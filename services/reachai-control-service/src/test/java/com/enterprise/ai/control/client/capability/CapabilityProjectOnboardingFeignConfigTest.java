@@ -43,7 +43,7 @@ class CapabilityProjectOnboardingFeignConfigTest {
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         RequestTemplate template = requestTemplate("GET", "/internal/capability/projects/by-id/7/onboarding");
 
-        CapabilityProjectOnboardingFeignConfig.signProjectByIdRead(
+        CapabilityProjectOnboardingFeignConfig.signCapabilityInternalRequest(
                 template, new InternalServiceAuthSigner(SECRET));
 
         assertEquals(List.of(InternalServiceAuthHeaders.CALLER_CONTROL),

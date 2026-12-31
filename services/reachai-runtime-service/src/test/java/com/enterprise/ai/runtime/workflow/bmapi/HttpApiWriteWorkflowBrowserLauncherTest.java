@@ -78,12 +78,14 @@ class HttpApiWriteWorkflowBrowserLauncherTest {
         var api = (ObjectNode)graph.path("nodes").get(0); api.put("name", "选择订单 API"); api.remove("ref");
         api.set("inputs", json.createArrayNode()); api.set("outputs", json.createArrayNode());
         var config = (ObjectNode)api.path("config"); config.remove("httpApiAssetId"); config.set("inputMapping", json.createObjectNode());
-        config.set("toolConfig", json.createObjectNode().put("ref", "").put("projectCode", "orders").set("inputMapping", json.createObjectNode()));
         ((ObjectNode)graph.path("nodes").get(1).path("config")).set("assignments", json.createObjectNode());
         var schema = graph.putObject("inputSchema").put("type", "object"); var props = schema.putObject("properties");
         props.putObject("orderId").put("type", "string");
-        f.writeApiOwner().acceptedContract().path("requestBody").path("schema").path("properties").fields().forEachRemaining(field -> props.set(field.getKey(), field.getValue()));
-        schema.putArray("required").add("orderId").add("note").add("apiKey");
+        var bodySchema = f.writeApiOwner().acceptedContract().path("requestBody").path("schema");
+        bodySchema.path("properties").fields().forEachRemaining(field -> props.set(field.getKey(), field.getValue()));
+        var required = schema.putArray("required").add("orderId");
+        bodySchema.path("required").forEach(field -> required.add(field.asText()));
+        assertEquals(List.of("orderId", "note"), json.convertValue(required, List.class));
         var create = new LinkedHashMap<String, Object>(); create.put("projectId", 41); create.put("projectCode", "orders");
         create.put("keySlug", "bmapi-3cd-browser-write"); create.put("name", "订单备注写入代表流程"); create.put("workflowKind", "GENERAL");
         create.put("executionEngine", "GRAPH_SPEC"); create.put("graphSpecJson", json.writeValueAsString(graph)); create.put("canvasJson", canvas);

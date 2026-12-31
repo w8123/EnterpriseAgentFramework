@@ -39,7 +39,7 @@ class RuntimeHttpApiProjectConnectionTest {
                 {"identity":{"method":"GET","routeTemplate":"/orders","mappingConditions":{}},
                  "sideEffect":"READ_ONLY","parameters":[],"responses":[{"contentTypes":["application/json"],
                  "schema":{"type":"object"}}],"authentication":{"state":"NONE"}}
-                """), true, null);
+                """), true, null, true, null);
         when(capability.getHttpApiExecutionContext(9L, "fixture")).thenReturn(owner);
         // Origin syntax is still checked by the service; egress (DNS) is a separate, mocked policy here.
         service = new RuntimeHttpApiConnectionService(overrides, defaults, capability, credentials,

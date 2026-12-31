@@ -7,27 +7,52 @@ import PluginPicker from '@/views/plugins/PluginPicker.vue'
 import {
   LiquidGlassButton,
   LiquidGlassInput,
+  LiquidGlassNotice,
   LiquidGlassSelect,
   LiquidGlassTabs,
 } from '@/components/common/liquid-glass'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { importAgentSkill } from '@/api/skill'
-import { importSkillMarketCandidate, probeSkillMarketSource } from '@/api/skillMarket'
+import {
+  importSkillMarketCandidate,
+  probeSkillMarketSource,
+} from '@/api/skillMarket'
 import type {
   AgentSkillAccessCapabilities,
   AgentSkillBundleCandidate,
+  AgentSkillSummary,
   AgentSkillVisibility,
 } from '@/types/skill'
-import type { SkillMarketProbeResult } from '@/types/skillMarket'
+import type {
+  SkillMarketImportOrigin,
+  SkillMarketItem,
+  SkillMarketProbeResult,
+} from '@/types/skillMarket'
 import type { ScanProject } from '@/types/scanProject'
 import { useAgentSkillBundleImport } from '../composables/useAgentSkillBundleImport'
+import {
+  defaultMarketVersion,
+  extractErrorMessage,
+  shortSha,
+  formatInstalls,
+  normalizeGitHubPublisher,
+  selectSuggestedCandidate,
+} from '../skillMarketPresentation'
+import SkillMarketBrowser from './SkillMarketBrowser.vue'
 
-const props = defineProps<{
+export type SkillImportTab = 'market' | 'zip' | 'github'
+
+const props = withDefaults(defineProps<{
   modelValue: boolean
   scanProjects: ScanProject[]
   skillAccess: AgentSkillAccessCapabilities
+  canCreateIndependent?: boolean
+  targetSkill?: AgentSkillSummary
   defaultProjectCode?: string | null
-}>()
+  initialTab?: SkillImportTab
+}>(), {
+  initialTab: 'zip',
+})
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -39,8 +64,11 @@ const visible = computed({
   set: (value: boolean) => emit('update:modelValue', value),
 })
 
-const mode = ref<'zip' | 'github'>('zip')
+const mode = ref<SkillImportTab>('zip')
 const importing = ref(false)
+const zipError = ref('')
+let zipGeneration = 0
+const canImportSkills = computed(() => Boolean(props.skillAccess.canImport))
 
 // ZIP upload + multi-skill discovery
 const {
@@ -69,8 +97,14 @@ const githubRepoUrl = ref('')
 const probingGithub = ref(false)
 const githubProbeError = ref('')
 const githubProbeResult = ref<SkillMarketProbeResult | null>(null)
-const selectedGithubRoot = ref('')
+const selectedGithubRoot = ref<string | null>(null)
+let probeGeneration = 0
 const importingGithub = ref(false)
+const probeContext = reactive({
+  provider: 'GITHUB',
+  marketplaceSkillId: '',
+  expectedSkillName: '',
+})
 
 const selectedGithubCandidate = computed(() =>
   githubProbeResult.value?.candidates.find(
@@ -78,22 +112,94 @@ const selectedGithubCandidate = computed(() =>
   ) || null,
 )
 
+const githubWarnings = computed(() => [
+  ...(githubProbeResult.value?.warnings || []),
+  ...(selectedGithubCandidate.value?.warnings || []),
+])
+
+const canSubmitGithubImport = computed(() => {
+  if (!canImportSkills.value || importingGithub.value || !githubProbeResult.value) return false
+  if (!selectedGithubCandidate.value?.selectable || !selectedGithubCandidate.value.selectedSourceSha256) return false
+  if (!importForm.publisher.trim() || !importForm.version.trim()) return false
+  if (importForm.visibility === 'PROJECT' && !importForm.projectCode) return false
+  return true
+})
+
+watch(githubRepoUrl, () => {
+  probeGeneration++
+  probingGithub.value = false
+  githubProbeResult.value = null
+  githubProbeError.value = ''
+  selectedGithubRoot.value = null
+}, { flush: 'sync' })
+
+watch([importFile, selectedCandidateRoot], () => { zipError.value = '' }, { flush: 'sync' })
 watch(() => props.modelValue, (open) => {
+  zipGeneration++
+  importing.value = false
+  zipError.value = ''
+  probeGeneration++
+  probingGithub.value = false
   if (!open) return
-  mode.value = 'zip'
+  mode.value = props.initialTab || 'zip'
   resetImportPackageSelection()
   githubRepoUrl.value = ''
   githubProbeError.value = ''
   githubProbeResult.value = null
-  selectedGithubRoot.value = ''
+  selectedGithubRoot.value = null
+  Object.assign(probeContext, {
+    provider: 'GITHUB',
+    marketplaceSkillId: '',
+    expectedSkillName: '',
+  })
   Object.assign(importForm, {
-    publisher: 'community',
+    publisher: props.targetSkill?.publisher ?? 'community',
     version: '',
-    displayName: '',
-    visibility: (props.defaultProjectCode ? 'PROJECT' : 'PRIVATE') as AgentSkillVisibility,
+    displayName: props.targetSkill?.displayName ?? '',
+    visibility: (props.targetSkill ? 'INDEPENDENT' : props.defaultProjectCode ? 'PROJECT' : 'PRIVATE') as AgentSkillVisibility,
     projectCode: props.defaultProjectCode || '',
   })
+}, { immediate: true })
+
+watch(mode, (nextMode) => {
+  if (nextMode !== 'zip' && importForm.visibility === 'INDEPENDENT') importForm.visibility = 'PRIVATE'
 })
+
+function inspectMarketItem(item: SkillMarketItem) {
+  if (!item.installUrl) return
+  if (!canImportSkills.value) {
+    ElMessage.warning('当前账号为只读访问，没有 skill:import 权限')
+    return
+  }
+  githubRepoUrl.value = item.installUrl
+  Object.assign(probeContext, {
+    provider: 'SKILLS_SH',
+    marketplaceSkillId: item.id,
+    expectedSkillName: item.name,
+  })
+  mode.value = 'github'
+  void runGithubProbe(true)
+}
+
+function inspectCuratedSource(sourceUrl: string, sourceKey: string) {
+  if (!canImportSkills.value) {
+    ElMessage.warning('当前账号为只读访问，没有 skill:import 权限')
+    return
+  }
+  githubRepoUrl.value = sourceUrl
+  Object.assign(probeContext, {
+    provider: sourceKey || 'GITHUB',
+    marketplaceSkillId: '',
+    expectedSkillName: '',
+  })
+  mode.value = 'github'
+  void runGithubProbe(true)
+}
+
+function openImportedSkill(origin: SkillMarketImportOrigin) {
+  visible.value = false
+  emit('imported', { skillId: origin.skillId, versionId: origin.skillVersionId })
+}
 
 function handleVisibilityChange() {
   if (importForm.visibility !== 'PROJECT') {
@@ -109,13 +215,18 @@ async function handleFileChange(event: Event) {
   if (file && file.size > props.skillAccess.maxPackageBytes) {
     resetImportPackageSelection()
     input.value = ''
-    ElMessage.warning(`Skill ZIP 不能超过 ${formatBytes(props.skillAccess.maxPackageBytes)}`)
+    zipError.value = `Skill ZIP 不能超过 ${formatBytes(props.skillAccess.maxPackageBytes)}`
     return
   }
   await selectImportFile(file)
 }
 
 async function submitZipImport() {
+  if (importing.value || mode.value !== 'zip' || !visible.value) return
+  if (!canImportSkills.value) {
+    ElMessage.warning('当前账号没有 skill:import 权限')
+    return
+  }
   if (!importFile.value || !selectedBundleCandidate.value) {
     ElMessage.warning('请先选择一个可导入的 Skill')
     return
@@ -124,57 +235,102 @@ async function submitZipImport() {
     ElMessage.warning('请选择所属项目')
     return
   }
+  const generation = ++zipGeneration
   importing.value = true
+  zipError.value = ''
   try {
     const { data } = await importAgentSkill(importFile.value, {
       ...importForm,
+      skillId: props.targetSkill ? String(props.targetSkill.id) : undefined,
       sourceRoot: selectedBundleCandidate.value.sourceRoot || undefined,
     })
+    if (generation !== zipGeneration || !visible.value) return
     ElMessage.success(data.created ? 'Skill 包已导入，进入详情页审阅发布' : '相同版本已存在')
     visible.value = false
     emit('imported', { skillId: data.skill.id, versionId: data.version.id })
+  } catch (error) {
+    if (generation === zipGeneration && visible.value) {
+      zipError.value = extractErrorMessage(error, 'ZIP 导入未完成，请检查包和版本后重试。')
+    }
   } finally {
-    importing.value = false
+    if (generation === zipGeneration) importing.value = false
   }
 }
 
-async function runGithubProbe() {
+async function runGithubProbe(preserveContext = false) {
   const sourceUrl = githubRepoUrl.value.trim()
   if (!sourceUrl) {
     ElMessage.warning('请填写公开 GitHub 仓库地址（如 https://github.com/owner/repo）')
     return
   }
+  if (!preserveContext) {
+    Object.assign(probeContext, {
+      provider: 'GITHUB',
+      marketplaceSkillId: '',
+      expectedSkillName: '',
+    })
+  }
+  const generation = ++probeGeneration
   probingGithub.value = true
   githubProbeError.value = ''
   githubProbeResult.value = null
-  selectedGithubRoot.value = ''
+  selectedGithubRoot.value = null
   try {
     const { data } = await probeSkillMarketSource({
       sourceUrl,
-      marketplaceProvider: 'GITHUB',
+      marketplaceProvider: probeContext.provider || 'GITHUB',
+      marketplaceSkillId: probeContext.marketplaceSkillId || undefined,
+      expectedSkillName: probeContext.expectedSkillName || undefined,
     })
+    if (generation !== probeGeneration) return
     githubProbeResult.value = data
-    const suggested = (data.suggestedSourceRoot
-      ? data.candidates.find(item => item.selectable && item.sourceRoot === data.suggestedSourceRoot)
-      : null) || data.candidates.find(item => item.selectable)
-    selectedGithubRoot.value = suggested?.sourceRoot ?? ''
-    const ownerSlug = data.repository.owner.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
-    if (ownerSlug && importForm.publisher === 'community') {
-      importForm.publisher = ownerSlug
-    }
-    if (suggested?.name && !importForm.displayName) {
-      importForm.displayName = suggested.name
+    const suggested = selectSuggestedCandidate(data.candidates, data.suggestedSourceRoot)
+    importForm.publisher = normalizeGitHubPublisher(data.repository.owner)
+    if (suggested) {
+      selectGithubCandidate(suggested)
+    } else {
+      importForm.version = defaultMarketVersion(null, data.repository.commitSha)
+      importForm.displayName = probeContext.expectedSkillName || ''
     }
   } catch (error: unknown) {
-    githubProbeError.value = error instanceof Error ? error.message : 'GitHub 仓库检查失败，请核对地址后重试'
+    if (generation !== probeGeneration) return
+    githubProbeError.value = extractErrorMessage(error, 'GitHub 仓库检查失败，请核对地址后重试')
   } finally {
-    probingGithub.value = false
+    if (generation === probeGeneration) probingGithub.value = false
   }
 }
 
+function selectGithubCandidate(candidate: AgentSkillBundleCandidate) {
+  if (!candidate.selectable) return
+  selectedGithubRoot.value = candidate.sourceRoot
+  if (githubProbeResult.value) {
+    importForm.version = defaultMarketVersion(candidate.declaredVersion, githubProbeResult.value.repository.commitSha)
+  }
+  importForm.displayName = candidate.name || probeContext.expectedSkillName || importForm.displayName
+}
+
+function handleGithubCandidateChange(root: unknown) {
+  const matched = githubProbeResult.value?.candidates.find(
+    item => item.selectable && item.sourceRoot === String(root ?? ''),
+  )
+  if (matched) selectGithubCandidate(matched)
+}
+
 async function submitGithubImport() {
+  if (!canImportSkills.value) {
+    ElMessage.warning('当前账号没有 skill:import 权限')
+    return
+  }
   if (!githubProbeResult.value || !selectedGithubCandidate.value?.selectedSourceSha256) {
     ElMessage.warning('请先检查仓库并选择一个可导入的 Skill')
+    return
+  }
+  if (!importForm.publisher.trim()) {
+    ElMessage.warning('请填写发布者标识')
+    return
+  }
+  if (!importForm.version.trim()) {
+    ElMessage.warning('请填写版本号（可锁定上游声明版本或 commit 摘要）')
     return
   }
   if (importForm.visibility === 'PROJECT' && !importForm.projectCode) {
@@ -188,16 +344,19 @@ async function submitGithubImport() {
       commitSha: githubProbeResult.value.repository.commitSha,
       sourceRoot: selectedGithubCandidate.value.sourceRoot,
       expectedSelectedSourceSha256: selectedGithubCandidate.value.selectedSourceSha256,
-      marketplaceProvider: githubProbeResult.value.provider || 'GITHUB',
-      publisher: importForm.publisher.trim() || undefined,
-      version: importForm.version.trim() || undefined,
+      marketplaceProvider: probeContext.provider || githubProbeResult.value.provider || 'GITHUB',
+      marketplaceSkillId: probeContext.marketplaceSkillId || undefined,
+      publisher: importForm.publisher.trim(),
+      version: importForm.version.trim(),
       displayName: importForm.displayName.trim() || undefined,
       visibility: importForm.visibility,
       projectCode: importForm.visibility === 'PROJECT' ? importForm.projectCode : undefined,
     })
-    ElMessage.success(data.imported.created ? '已从 GitHub 引入 Skill，进入详情页审阅' : '相同版本已存在')
+    ElMessage.success(data.imported.created ? '已从 GitHub 引入 Skill，进入详情页审阅' : '相同制品已存在，已打开对应版本')
     visible.value = false
     emit('imported', { skillId: data.imported.skill.id, versionId: data.imported.version.id })
+  } catch (error) {
+    ElMessage.error(extractErrorMessage(error, '引入 GitHub Skill 失败'))
   } finally {
     importingGithub.value = false
   }
@@ -210,35 +369,46 @@ function candidateTitle(candidate: AgentSkillBundleCandidate) {
 }
 
 function formatBytes(value?: number | null) {
-  const size = Number(value || 0)
+  const size = Math.max(0, Number(value || 0))
   if (size < 1024) return `${size} B`
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
+
 </script>
 
 <template>
   <AppDialog
     v-model="visible"
-    title="导入外部 Skill"
-    width="min(740px, 94vw)"
-    top="5vh"
+    :title="targetSkill ? '上传新版本 · ' + targetSkill.name + ' #' + targetSkill.id : mode === 'market' ? 'Skill 精选市场与外部导入' : '导入外部 Skill'"
+    width="min(920px, 95vw)"
+    top="4vh"
     class="skill-import-dialog"
     destroy-on-close
     @closed="resetImportPackageSelection"
   >
-    <LiquidGlassTabs v-model="mode" class="import-mode-tabs">
-      <el-tab-pane label="上传 ZIP 包（支持多 Skill 发现）" name="zip">
-        <el-form label-position="top">
+    <LiquidGlassTabs v-model="mode" :before-leave="() => !importing && !importingGithub" class="import-mode-tabs">
+      <el-tab-pane v-if="!targetSkill" label="精选市场" name="market">
+        <SkillMarketBrowser v-if="visible" :active="mode === 'market'" :can-import-skills="canImportSkills"
+          @inspect="inspectMarketItem" @source="inspectCuratedSource"
+          @github="mode = 'github'" @open="openImportedSkill" />
+      </el-tab-pane>
+
+      <el-tab-pane label="上传 ZIP 包" name="zip" :disabled="!canImportSkills">
+        <el-form label-position="top" :disabled="importing">
           <el-form-item label="ZIP 包" required>
-            <PluginPicker v-if="visible && mode === 'zip' && !importing" :scope="importForm.projectCode"
-              :kinds="['skill']" @select="selectImportFile" />
+            <PluginPicker
+              v-if="visible && mode === 'zip' && !importing && canImportSkills"
+              :scope="importForm.projectCode"
+              :kinds="['skill']"
+              @select="selectImportFile"
+            />
             <label class="file-picker">
-              <input type="file" accept=".zip,application/zip" @change="handleFileChange" />
+              <input type="file" accept=".zip,application/zip" :disabled="!canImportSkills || importing" @change="handleFileChange" />
               <el-icon><Upload /></el-icon>
               <span>
                 <strong>{{ importFile?.name || '选择 Skill 或仓库 ZIP' }}</strong>
-                <small>支持单 Skill、市场仓库与插件包；最大 {{ formatBytes(skillAccess.maxPackageBytes) }}</small>
+                <small>支持单 Skill、多 Skill 仓库与插件包自动发现；最大 {{ formatBytes(skillAccess.maxPackageBytes) }}</small>
               </span>
             </label>
           </el-form-item>
@@ -291,35 +461,74 @@ function formatBytes(value?: number | null) {
             </div>
             <div v-else class="bundle-discovery-placeholder">正在解析 ZIP 中的 SKILL.md…</div>
           </section>
+          <p v-if="zipError" class="zip-error" role="alert">{{ zipError }}</p>
         </el-form>
       </el-tab-pane>
 
-      <el-tab-pane label="从 GitHub 仓库检查导入" name="github">
+      <el-tab-pane v-if="!targetSkill" label="从 GitHub 仓库导入" name="github" :disabled="!canImportSkills">
+        <LiquidGlassButton link type="primary" :disabled="importingGithub" @click="mode = 'market'">返回精选市场</LiquidGlassButton>
         <div class="github-probe-bar">
           <LiquidGlassInput
             v-model="githubRepoUrl"
-            placeholder="粘贴公开 GitHub 仓库或目录地址，如 https://github.com/anthropics/skills"
+            placeholder="粘贴公开 GitHub 仓库、tree 目录或 SKILL.md 地址，如 https://github.com/anthropics/skills"
             class="github-repo-input"
-            @keyup.enter="runGithubProbe"
+            :disabled="!canImportSkills"
+            @keydown.enter="!$event.isComposing && $event.keyCode !== 229 && runGithubProbe(false)"
           />
-          <LiquidGlassButton type="primary" :icon="Search" :loading="probingGithub" @click="runGithubProbe">
+          <LiquidGlassButton
+            type="primary"
+            :icon="Search"
+            :loading="probingGithub"
+            :disabled="!canImportSkills"
+            @click="runGithubProbe(false)"
+          >
             检查仓库
           </LiquidGlassButton>
         </div>
 
-        <div v-if="githubProbeError" class="bundle-discovery-error github-error">
-          <span>{{ githubProbeError }}</span>
-        </div>
+        <LiquidGlassNotice
+          v-if="githubProbeError"
+          type="error"
+          :title="githubProbeError"
+          source="backdrop"
+          class="github-error"
+        />
 
         <section v-if="githubProbeResult" class="bundle-discovery">
           <header>
             <div>
-              <strong>{{ githubProbeResult.repository.owner }}/{{ githubProbeResult.repository.repository }} · 发现 {{ githubProbeResult.candidates.length }} 个 Skill</strong>
-              <small>已锁定 Commit {{ githubProbeResult.repository.commitSha.slice(0, 12) }}</small>
+              <strong>{{ githubProbeResult.repository.owner }}/{{ githubProbeResult.repository.repository }} · 发现 {{ githubProbeResult.candidates.length }} 个候选 Skill</strong>
+              <small>
+                已锁定 Commit {{ githubProbeResult.repository.commitSha }}
+                · Stars {{ formatInstalls(githubProbeResult.repository.stars) }}
+                · 许可 {{ githubProbeResult.repository.license || '未声明' }}
+                · 仓库包 {{ formatBytes(githubProbeResult.bundleSize) }}
+              </small>
             </div>
-            <StatusTag label="GitHub 快照" tone="info" />
+            <div class="github-header-actions">
+              <a
+                v-if="githubProbeResult.repository.repositoryUrl"
+                :href="githubProbeResult.repository.repositoryUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+              >打开 GitHub</a>
+              <StatusTag :label="`commit ${shortSha(githubProbeResult.repository.commitSha)}`" tone="success" />
+            </div>
           </header>
-          <el-radio-group v-model="selectedGithubRoot" class="bundle-candidate-list">
+
+          <LiquidGlassNotice
+            v-if="githubProbeResult.repository.archived"
+            type="warning"
+            title="该上游仓库已归档；除非有明确维护计划，否则不建议引入。"
+            source="backdrop"
+            class="github-notice"
+          />
+
+          <el-radio-group
+            :model-value="selectedGithubRoot"
+            class="bundle-candidate-list"
+            @update:model-value="handleGithubCandidateChange"
+          >
             <el-radio
               v-for="candidate in githubProbeResult.candidates"
               :key="candidate.sourceRoot || '__gh_root__'"
@@ -344,18 +553,41 @@ function formatBytes(value?: number | null) {
               </div>
             </el-radio>
           </el-radio-group>
+
+          <div v-if="selectedGithubCandidate" class="github-evidence-panel">
+            <div class="selected-evidence">
+              <div>
+                <span>选中包 SHA-256</span>
+                <code>{{ selectedGithubCandidate.selectedSourceSha256 || '—' }}</code>
+              </div>
+              <div>
+                <span>文件树 SHA-256</span>
+                <code>{{ selectedGithubCandidate.contentTreeSha256 || '—' }}</code>
+              </div>
+            </div>
+            <LiquidGlassNotice
+              v-if="selectedGithubCandidate.hasScripts"
+              type="warning"
+              title="此 Skill 含 scripts/。ReachAI 仅记录并提示风险，不会因导入或发布自动允许脚本执行。"
+              source="backdrop"
+              class="github-notice"
+            />
+            <ul v-if="githubWarnings.length" class="warning-list">
+              <li v-for="warning in githubWarnings" :key="warning">{{ warning }}</li>
+            </ul>
+          </div>
         </section>
       </el-tab-pane>
     </LiquidGlassTabs>
 
-    <el-form label-position="top" class="import-common-form">
+    <el-form v-if="mode !== 'market'" label-position="top" class="import-common-form" :disabled="!canImportSkills || importing || importingGithub">
       <div class="dialog-grid">
         <el-form-item label="归属范围">
-          <LiquidGlassSelect v-model="importForm.visibility" @change="handleVisibilityChange">
-            <el-option label="私有（仅自己可见）" value="PRIVATE" />
-            <el-option label="项目（指定项目成员）" value="PROJECT" />
-            <el-option label="共享（全平台内部可见）" value="SHARED" :disabled="!skillAccess.canImportSharedOrPublic" />
-            <el-option label="公开（全平台可见）" value="PUBLIC" :disabled="!skillAccess.canImportSharedOrPublic" />
+          <LiquidGlassSelect v-model="importForm.visibility" :disabled="!!targetSkill" @change="handleVisibilityChange">
+            <el-option v-if="mode === 'zip' && (targetSkill || canCreateIndependent)" label="独立授权" value="INDEPENDENT" />
+            <el-option label="私有（仅自己）" value="PRIVATE" />
+            <el-option label="项目内" value="PROJECT" />
+            <el-option label="全平台公开" value="PUBLIC" :disabled="!skillAccess.canImportSharedOrPublic" />
           </LiquidGlassSelect>
         </el-form-item>
         <el-form-item v-if="importForm.visibility === 'PROJECT'" label="所属项目" required>
@@ -372,38 +604,41 @@ function formatBytes(value?: number | null) {
         <el-form-item label="显示名称">
           <LiquidGlassInput v-model="importForm.displayName" placeholder="可选，支持中文" />
         </el-form-item>
-        <el-form-item label="发布者标识">
-          <LiquidGlassInput v-model="importForm.publisher" placeholder="community" />
+        <el-form-item label="发布者标识" :required="mode === 'github'">
+          <LiquidGlassInput v-model="importForm.publisher" :disabled="!!targetSkill" placeholder="community" />
         </el-form-item>
-        <el-form-item label="版本号">
-          <LiquidGlassInput v-model="importForm.version" placeholder="默认读取包内版本号" />
+        <el-form-item label="版本号" :required="mode === 'github'">
+          <LiquidGlassInput
+            v-model="importForm.version"
+            :placeholder="mode === 'github' ? '必填，优先使用 SKILL.md 声明或锁定 commit' : '默认读取包内版本号'"
+          />
         </el-form-item>
       </div>
 
       <div class="import-guardrail">
         <el-icon><Lock /></el-icon>
         <span>
-          导入仅做静态解析，绝不执行脚本；导入后进入「待审核」状态，确认内容后可一键发布。
+          导入仅做静态解析，绝不执行脚本；导入后进入「待审核」状态，确认内容与摘要后可一键发布。
         </span>
       </div>
     </el-form>
 
     <template #footer>
-      <LiquidGlassButton @click="visible = false">取消</LiquidGlassButton>
+      <LiquidGlassButton @click="visible = false">{{ mode === 'market' ? '关闭' : '取消' }}</LiquidGlassButton>
       <LiquidGlassButton
         v-if="mode === 'zip'"
         type="primary"
         :loading="importing"
-        :disabled="!canSubmitImport"
+        :disabled="!canImportSkills || !canSubmitImport"
         @click="submitZipImport"
       >
         确认导入 ZIP
       </LiquidGlassButton>
       <LiquidGlassButton
-        v-else
+        v-else-if="mode === 'github'"
         type="primary"
         :loading="importingGithub"
-        :disabled="!selectedGithubCandidate"
+        :disabled="!canSubmitGithubImport"
         @click="submitGithubImport"
       >
         引入所选 GitHub Skill
@@ -428,15 +663,76 @@ function formatBytes(value?: number | null) {
   flex: 1 1 260px;
 }
 
-.github-error {
-  margin-bottom: 12px;
+.github-error,
+.github-notice {
+  margin-bottom: 10px;
+}
+
+.github-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+
+  a {
+    color: var(--brand-on-surface);
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+}
+
+.github-evidence-panel {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.selected-evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+
+  > div {
+    display: grid;
+    gap: 2px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-glass-control);
+    border: 1px solid var(--border-subtle);
+  }
+
+  span {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  code {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--text-primary);
+  }
+}
+
+.warning-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--status-warning);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .import-common-form {
   margin-top: 8px;
 }
 
+.zip-error { color: var(--status-danger); overflow-wrap: anywhere; }
 .file-picker {
+  position: relative;
   display: flex;
   width: 100%;
   box-sizing: border-box;
@@ -448,7 +744,15 @@ function formatBytes(value?: number | null) {
   cursor: pointer;
   background: var(--surface-glass-inset);
 
-  input { display: none; }
+  input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+  }
+  &:focus-within { outline: 2px solid var(--border-focus); outline-offset: 2px; }
   .el-icon { font-size: 24px; color: var(--brand-on-surface); }
   span { display: grid; gap: 3px; }
   small { color: var(--text-muted); }
@@ -469,8 +773,8 @@ function formatBytes(value?: number | null) {
     gap: 12px;
     margin-bottom: 10px;
 
-    > div { display: grid; gap: 3px; min-width: 0; }
-    small { color: var(--text-muted); }
+    > div:first-child { display: grid; gap: 3px; min-width: 0; }
+    small { color: var(--text-muted); overflow-wrap: anywhere; }
   }
 }
 
@@ -479,7 +783,7 @@ function formatBytes(value?: number | null) {
 .bundle-candidate-list {
   display: grid;
   width: 100%;
-  max-height: 240px;
+  max-height: 220px;
   gap: 8px;
   overflow: auto;
 }
@@ -569,7 +873,7 @@ function formatBytes(value?: number | null) {
 }
 
 :global(.skill-import-dialog .el-dialog__body) {
-  max-height: calc(90vh - 142px);
+  max-height: calc(92vh - 142px);
   overflow-y: auto;
 }
 

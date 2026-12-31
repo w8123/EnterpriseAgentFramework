@@ -1,0 +1,111 @@
+.ai-task-overview {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 24px;
+  padding: 16px 22px;
+  border: 1px solid var(--border-glass-edge);
+  border-radius: var(--radius-lg);
+  background: var(--surface-glass-selected);
+  box-shadow: var(--shadow-glass-frost), var(--glass-rim-double);
+  -webkit-backdrop-filter: blur(var(--glass-blur-frost));
+  backdrop-filter: blur(var(--glass-blur-frost));
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    background:
+      radial-gradient(40% 140% at 8% 50%, rgb(var(--brand-primary-rgb) / 0.12), transparent 72%),
+      radial-gradient(35% 120% at 92% 50%, rgb(var(--brand-hover-rgb) / 0.08), transparent 68%);
+    pointer-events: none;
+  }
+
+  > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  h2 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 16px;
+    font-weight: 750;
+    letter-spacing: -0.015em;
+    line-height: 1.35;
+  }
+
+  p {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+}
+
+.ai-task-overview__content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.ai-task-overview__headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.ai-task-overview__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 11px 3px 9px;
+  border: 1px solid var(--border-glass-edge);
+  border-radius: var(--radius-pill);
+  background: var(--surface-glass-inset);
+  box-shadow: var(--glass-rim-double);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+
+  &[data-state='connected'] {
+    border-color: color-mix(in srgb, var(--status-success) 28%, var(--border-glass-edge));
+    color: var(--status-success);
+  }
+}
+
+.ai-task-overview__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-warning);
+  box-shadow: 0 0 0 3px var(--status-warning-soft);
+}
+
+.ai-task-overview__eyebrow[data-state='connected'] .ai-task-overview__dot {
+  background: var(--status-success);
+  box-shadow: 0 0 0 3px var(--status-success-soft);
+}
+
+.ai-task-overview__eyebrow[data-state='unknown'] .ai-task-overview__dot {
+  background: var(--status-neutral);
+  box-shadow: 0 0 0 3px var(--status-neutral-soft);
+}
+
+.ai-task-overview__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

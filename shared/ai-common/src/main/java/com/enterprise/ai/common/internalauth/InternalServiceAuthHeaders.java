@@ -41,6 +41,12 @@ public final class InternalServiceAuthHeaders {
     /** Control-attested per-workflow external API key bound to a single workflowId. */
     public static final String IDENTITY_SOURCE_WORKFLOW_API_KEY = "WORKFLOW_API_KEY";
 
+    /** Control's background consumer for committed workflow deletions only. */
+    public static final String IDENTITY_SOURCE_WORKFLOW_DELETION = "WORKFLOW_DELETION";
+
+    /** Control service identity restricted to drafting a workflow from a trace candidate. */
+    public static final String IDENTITY_SOURCE_TRACE_WORKFLOW_CANDIDATE = "TRACE_WORKFLOW_CANDIDATE";
+
     public static final String IDENTITY_SOURCE_RUNTIME_TRUSTED = "RUNTIME_TRUSTED_IDENTITY";
     /** Runtime-attested tenant scope without a business user or user-role claims. */
     public static final String IDENTITY_SOURCE_RUNTIME_TENANT_TRUSTED = "RUNTIME_TRUSTED_TENANT";

@@ -103,8 +103,7 @@ public class CapabilityProjectRequestVerificationGateway {
                     result.path("projectId").isIntegralNumber()
                             ? result.path("projectId").asLong() : null,
                     verifiedProject,
-                    credentialId,
-                    result.path("appKeyHash").asText(""));
+                    credentialId);
         } catch (ResponseStatusException expected) {
             throw expected;
         } catch (InterruptedException interrupted) {
@@ -161,8 +160,7 @@ public class CapabilityProjectRequestVerificationGateway {
     public record VerifiedProject(
             Long projectId,
             String projectCode,
-            long credentialId,
-            String appKeyHash
+            long credentialId
     ) {
         public String internalActorId() {
             return "credential:" + credentialId;

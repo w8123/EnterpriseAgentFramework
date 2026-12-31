@@ -1,6 +1,8 @@
 package com.enterprise.ai.control.resources;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -16,6 +18,7 @@ public class ControlProjectResourceGrantEntity {
 
     private String projectCode;
 
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String workspaceId;
 
     private String modelsJson;

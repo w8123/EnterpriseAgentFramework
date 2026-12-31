@@ -1,13 +1,10 @@
 package com.enterprise.ai.service.impl;
 
 import com.enterprise.ai.domain.dto.*;
-import com.enterprise.ai.domain.entity.KnowledgeBase;
-import com.enterprise.ai.repository.KnowledgeBaseLookup;
 import com.enterprise.ai.retrieval.KnowledgeRetrievalEngine;
 import com.enterprise.ai.service.KnowledgeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -17,7 +14,6 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
     private final KnowledgeOperationsQuery operations;
     private final KnowledgeIndexWriteService indexWrites;
-    private final KnowledgeBaseLookup knowledgeBaseLookup;
     private final KnowledgeRetrievalEngine retrievalEngine;
     private final KnowledgeFileDeletionService fileDeletion;
     private final KnowledgeBaseLifecycleService baseLifecycle;
@@ -25,24 +21,9 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     private final KnowledgeChunkEditingService chunkEditing;
 
     @Override
-    public void importChunks(KnowledgeImportRequest request) {
-        indexWrites.importChunks(request);
-    }
-
-    @Override
     public KnowledgeIndexWriteService.WorkflowUpsertOutcome upsertWorkflowText(
             KnowledgeIndexWriteService.WorkflowUpsertCommand command) {
         return indexWrites.upsertWorkflowText(command);
-    }
-
-    @Override
-    public List<KnowledgeBase> resolveKnowledgeBases(List<String> codes) {
-        return knowledgeBaseLookup.resolveActive(codes);
-    }
-
-    @Override
-    public void deleteByFileId(String knowledgeBaseCode, String fileId) {
-        fileDeletion.deleteByFileId(knowledgeBaseCode, fileId);
     }
 
     @Override
@@ -88,12 +69,6 @@ public class KnowledgeServiceImpl implements KnowledgeService {
             return indexWrites.editChunk(chunkId, request, chunkEditing);
         }
         return chunkEditing.updateChunk(chunkId, request);
-    }
-
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public ChunkVO toggleChunk(Long chunkId, Integer enabled) {
-        return chunkEditing.toggleChunk(chunkId, enabled);
     }
 
     @Override

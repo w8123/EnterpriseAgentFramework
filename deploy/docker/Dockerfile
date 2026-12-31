@@ -7,7 +7,7 @@
 # C# SDK 作为业务系统的 NuGet 下载制品随 Control 发布。
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0.403@sha256:212fe4cb74627d5adf9817a4088906ae3edff1bd853bb27565d4b46731efe61e AS dotnet-sdk
 WORKDIR /src/sdks/dotnet
-COPY sdks/dotnet/global.json ./global.json
+COPY sdks/dotnet/global.json sdks/dotnet/LICENSE ./
 COPY sdks/dotnet/ReachAI.AspNetCore ReachAI.AspNetCore
 RUN dotnet pack ReachAI.AspNetCore/ReachAI.AspNetCore.csproj -c Release -o /out \
     -p:Deterministic=true -p:DeterministicTimestamp=2026-01-01T00:00:00Z \
@@ -23,7 +23,7 @@ RUN set -eu; set -- /raw/ReachAI.AspNetCore.*.nupkg; test "$#" = 1; node canonic
 
 FROM --platform=$BUILDPLATFORM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python-sdk-package
 WORKDIR /src
-COPY sdks/python/pyproject.toml sdks/python/pyproject.toml
+COPY sdks/python/pyproject.toml sdks/python/LICENSE sdks/python/
 COPY sdks/python/src sdks/python/src
 COPY scripts/sdk/pack-python-sdk-artifacts.py scripts/sdk/pack-python-sdk-artifacts.py
 COPY sdks/python/wheel-metadata sdks/python/wheel-metadata
@@ -32,7 +32,7 @@ RUN python scripts/sdk/pack-python-sdk-artifacts.py --assemble services/reachai-
 
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node-sdk-package
 WORKDIR /src
-COPY sdks/node/package.json sdks/node/package-lock.json sdks/node/tsconfig.json sdks/node/README.md sdks/node/LICENSE sdks/node/
+COPY sdks/node/package.json sdks/node/package-lock.json sdks/node/tsconfig.json sdks/node/build-html.mjs sdks/node/README.md sdks/node/LICENSE sdks/node/
 COPY sdks/node/src sdks/node/src
 COPY scripts/sdk/pack-node-sdk-artifacts.mjs scripts/sdk/pack-node-sdk-artifacts.mjs
 RUN node scripts/sdk/pack-node-sdk-artifacts.mjs
@@ -119,9 +119,12 @@ LABEL org.opencontainers.image.title="ReachAI server" \
       org.opencontainers.image.version="${REACHAI_VERSION}"
 WORKDIR /app
 COPY services/reachai-document-service/requirements-pdf.txt /opt/reachai-pdf/requirements.txt
+# GHSA-rr9w-vmjp-9cg9: omit the unused native ImageMath extension until Pillow is patched.
 RUN apt-get update && apt-get install -y --no-install-recommends curl python3-venv poppler-utils fonts-wqy-zenhei \
  && python3 -m venv /opt/reachai-pdf/venv \
  && /opt/reachai-pdf/venv/bin/pip install --require-hashes --no-cache-dir --only-binary=:all: -r /opt/reachai-pdf/requirements.txt \
+ && rm -f /opt/reachai-pdf/venv/lib/python*/site-packages/PIL/_imagingmath*.so \
+ && /opt/reachai-pdf/venv/bin/python -I -c "from importlib.util import find_spec; from PIL import Image, ImageChops; assert find_spec('PIL._imagingmath') is None" \
  && /opt/reachai-pdf/venv/bin/python -I -c "import pdfluent, pypdfium2, PIL, fontTools, pikepdf" \
  && rm -rf /var/lib/apt/lists/*
 ENV REACHAI_PDF_PYTHON=/opt/reachai-pdf/venv/bin/python
@@ -179,9 +182,12 @@ ENTRYPOINT ["node", "/app/src/cli.mjs"]
 FROM sandbox AS sandbox-office
 USER root
 COPY workers/sandbox-worker/office-requirements.txt /tmp/office-requirements.txt
+# GHSA-rr9w-vmjp-9cg9: omit the unused native ImageMath extension until Pillow is patched.
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/* \
  && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/office-requirements.txt \
+ && rm -f /usr/local/lib/python*/site-packages/PIL/_imagingmath*.so \
+ && python3 -I -c "from importlib.util import find_spec; from PIL import Image, ImageChops; assert find_spec('PIL._imagingmath') is None" \
  && python3 -c "import openpyxl, docx, pptx, matplotlib, pandas"
 ENV REACHAI_SANDBOX_PROFILE=office
 USER 65532:65532
@@ -204,7 +210,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && chromium --version >/dev/null \
  && tesseract --version >/dev/null \
  && dpkg-query -W fonts-noto-cjk >/dev/null \
- && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/full-requirements.txt
+ && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/full-requirements.txt \
+ && python3 -I -c "from importlib.util import find_spec; assert find_spec('PIL._imagingmath') is None"
 COPY --from=sandbox-full-node-deps /opt/reachai-node/node_modules /opt/reachai-node/node_modules
 RUN chmod -R a+rX /opt/reachai-node \
  && ln -sfn /opt/reachai-node/node_modules /node_modules

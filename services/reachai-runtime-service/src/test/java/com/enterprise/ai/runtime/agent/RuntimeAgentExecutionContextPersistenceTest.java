@@ -220,7 +220,7 @@ class RuntimeAgentExecutionContextPersistenceTest {
                 """);
         database.jdbc().update("""
                 INSERT INTO runtime_workflow_version (id, workflow_id, version, status, snapshot_json, graph_spec_snapshot_json)
-                VALUES (52, 'wf-2', '1', 'RETIRED', '{"defaultModelInstanceId":null}', '{"nodes":[]}')
+                VALUES (52, 'wf-2', '1', 'RETIRED', '{"id":"wf-2","defaultModelInstanceId":null}', '{"nodes":[]}')
                 """);
         database.jdbc().update("UPDATE runtime_agent_workflow_tool SET priority=10 WHERE id=21");
         database.jdbc().update("""
@@ -261,7 +261,8 @@ class RuntimeAgentExecutionContextPersistenceTest {
         RuntimeAgentExecutionContext context = resolver.resolve("agent-1").orElseThrow();
         var supplied = new ArrayList<>(context.tools());
         var request = new SupervisorRuntimeAdapter.SupervisorRequest(
-                context.agentView(), context.config(), supplied, Map.of());
+                context.agentView(), context.config(), supplied, Map.of(),
+                null, null, null, null, List.of(), null, List.of(), List.of(), null, null, null, null);
         supplied.clear();
         assertEquals(1, request.workflowTools().size());
         assertEquals("READ", request.workflowTools().get(0).getRiskLevel());

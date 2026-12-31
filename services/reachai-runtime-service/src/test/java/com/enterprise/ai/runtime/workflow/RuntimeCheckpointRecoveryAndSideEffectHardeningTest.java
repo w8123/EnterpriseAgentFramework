@@ -17,6 +17,7 @@ import com.enterprise.ai.runtime.execution.RuntimeInteractionSessionMapper;
 import com.enterprise.ai.runtime.execution.RuntimeStepExecutionObserver;
 import com.enterprise.ai.runtime.execution.RuntimeWorkflowInteractionSessionService;
 import com.enterprise.ai.runtime.execution.http.WorkflowHttpClient;
+import com.enterprise.ai.runtime.support.RuntimeQueryTestDatabase;
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService.ExecutionException;
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService.ExecutionView;
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService.RunRequest;
@@ -27,6 +28,7 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowCheckpointService.Updat
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.time.Instant;
 import java.util.List;
@@ -57,12 +59,17 @@ import static org.mockito.Mockito.when;
  */
 class RuntimeCheckpointRecoveryAndSideEffectHardeningTest {
 
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final WorkflowPersistenceFixture persistence = new WorkflowPersistenceFixture();
+
+
     private final ObjectMapper mapper = new ObjectMapper();
     private RuntimeWorkflowDefinitionMapper workflowMapper;
     private RuntimeWorkflowVersionMapper versionMapper;
     private RuntimePublishedWorkflowSnapshotQuery snapshotQuery;
     private RuntimeProjectWorkflowExecutionStore executionStore;
-    private RuntimeWorkflowCheckpointStore checkpointStore;
+    @RegisterExtension
+    final RuntimeWorkflowCheckpointFixture checkpoints = new RuntimeWorkflowCheckpointFixture();
     private RuntimeCapabilityCatalogClient capabilityClient;
     private WorkflowHttpClient httpClient;
     private RuntimeWorkflowInteractionSessionService interactionSessionService;
@@ -91,17 +98,14 @@ class RuntimeCheckpointRecoveryAndSideEffectHardeningTest {
         when(sessionMapper.selectById(any())).thenAnswer(inv -> persistedSessions.get(inv.getArgument(0)));
         when(sessionMapper.update(any(), any())).thenReturn(1);
 
-        executionStore = new RuntimeProjectWorkflowExecutionStore(null, mapper);
-        checkpointStore = new RuntimeWorkflowCheckpointStore(null);
+        executionStore = persistence.executionStore(mapper);
         executor = new RuntimeGraphSpecExecutor(
                 mapper,
                 mock(RuntimeModelServiceClient.class),
                 capabilityClient,
                 mock(RuntimeControlCatalogClient.class),
                 mock(RuntimeKnowledgeRetrievalClient.class),
-                httpClient,
-                null,
-                null);
+                httpClient, null);
 
         interactionSessionService = new RuntimeWorkflowInteractionSessionService(sessionMapper, eventMapper, mapper);
         RuntimeInteractionExpiryProcessor expiryProcessor = mock(RuntimeInteractionExpiryProcessor.class);
@@ -110,8 +114,8 @@ class RuntimeCheckpointRecoveryAndSideEffectHardeningTest {
                 interactionSessionService, executor, mapper, expiryProcessor);
 
         checkpointService = new RuntimeWorkflowCheckpointService(
-                checkpointStore, executionStore, snapshotQuery, workflowMapper, executor, mapper,
-                null, interactionSessionService);
+                checkpoints.store(), executionStore, snapshotQuery, workflowMapper, executor, mapper,
+                interactionSessionService);
         executionService = new RuntimeProjectWorkflowExecutionService(
                 workflowMapper, versionMapper, snapshotQuery, executor,
                 interactionSessionService,
@@ -141,7 +145,147 @@ class RuntimeCheckpointRecoveryAndSideEffectHardeningTest {
         when(versionMapper.selectById(versionId)).thenReturn(ver);
 
         when(snapshotQuery.resolve(workflowId, versionId)).thenReturn(
-                new RuntimePublishedWorkflowSnapshot(workflowId, versionId, graphJson, "GENERAL", projectId, projectCode, null, null));
+                new RuntimePublishedWorkflowSnapshot(workflowId, versionId, graphJson, "GENERAL", projectId, projectCode, null, null, null));
+    }
+
+    private static final String HTTP_GRAPH = """
+            {"schemaVersion":2,"entryNodeId":"lookup","exitNodeIds":["write"],
+             "nodes":[{"id":"lookup","type":"HTTP_REQUEST","config":{"method":"GET","url":"https://example.invalid/quote"}},
+                      {"id":"write","type":"HTTP_REQUEST","config":{"method":"POST","url":"https://example.invalid/notify"}}],
+             "edges":[{"from":"lookup","to":"write"}]}
+            """;
+
+    private static RunRequest request(String businessKey, String conversation) {
+        return new RunRequest(101L, "proj_guard", null, "wf_notify", 1L, "run", Map.of(), null, "tester",
+                "key", businessKey, null, null, null, conversation);
+    }
+
+    private void httpFixture(CountDownLatch entered, CountDownLatch resume, AtomicInteger posts) throws Exception {
+        registerWorkflow("wf_notify", "notify", 101L, "proj_guard", 1L, HTTP_GRAPH);
+        doAnswer(inv -> {
+            WorkflowHttpClient.HttpExecutionRequest request = inv.getArgument(0);
+            if ("GET".equals(request.method())) {
+                entered.countDown();
+                assertTrue(resume.await(10, TimeUnit.SECONDS));
+            } else {
+                posts.incrementAndGet();
+            }
+            return new WorkflowHttpClient.HttpExecutionResult(true, "OK", 200, Map.of(), "ok", Map.of("sent", true),
+                    null, 10L, 1, 2, request.url(), false);
+        }).when(httpClient).execute(any());
+    }
+
+    @Test
+    void terminalCheckpointAndChangedRequestCannotReplayPost() throws Exception {
+        var posts = new AtomicInteger();
+        httpFixture(new CountDownLatch(0), new CountDownLatch(0), posts);
+        for (int i = 0; i < 2; i++) {
+            var invalid = request("A", "a".repeat(61));
+            assertEquals(400, assertThrows(ExecutionException.class, () -> executionService.run(invalid)).status());
+            assertTrue(executionService.listByBusinessKey("proj_guard", "A", 1).isEmpty());
+        }
+        var original = request("A", "conv-a");
+        var completed = executionService.run(original);
+        assertEquals("COMPLETED", completed.status());
+        var checkpoints = checkpointService.listCheckpoints("proj_guard", completed.executionId());
+        assertEquals(2, checkpoints.size());
+        for (var cp : checkpoints) {
+            var recovered = checkpointService.recover("proj_guard", 101L, completed.executionId(),
+                    new RecoverRequest(101L, "proj_guard", cp.checkpointId(), false, null, null, "tester"));
+            assertEquals(completed.executionId(), recovered.executionId());
+            assertEquals("COMPLETED", recovered.status());
+        }
+        assertEquals(409, assertThrows(ExecutionException.class,
+                () -> executionService.stream(request("B", "conv-a"))).status());
+        assertEquals(409, assertThrows(ExecutionException.class,
+                () -> executionService.start(request("A", "conv-b"))).status());
+        assertEquals(completed.executionId(), executionService.run(original).executionId());
+        assertEquals(1, posts.get());
+    }
+
+    private RuntimeProjectWorkflowExecutionService replica(RuntimeQueryTestDatabase db) {
+        var store = new RuntimeProjectWorkflowExecutionStore(db.mapper(RuntimeProjectWorkflowExecutionMapper.class), mapper);
+        var service = new RuntimeProjectWorkflowExecutionService(workflowMapper, versionMapper, snapshotQuery, executor,
+                mock(RuntimeWorkflowInteractionSessionService.class), interactionResumeService, mapper, store,
+                new RuntimeWorkflowWebhookDispatcher(mapper), new RuntimeWorkflowOtelTraceExporter(mapper, "", ""));
+        service.setCheckpointService(new RuntimeWorkflowCheckpointService(
+                new RuntimeWorkflowCheckpointStore(db.mapper(RuntimeWorkflowCheckpointMapper.class)),
+                store, snapshotQuery, workflowMapper, executor, mapper, interactionSessionService));
+        return service;
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void twoStoresShareClaimsAndRequireWorkerCancellationAcknowledgement(boolean authorized) throws Exception {
+        var posts = new AtomicInteger();
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        httpFixture(entered, resume, posts);
+        try (var db = new RuntimeQueryTestDatabase(List.of("runtime_project_workflow_execution", "runtime_workflow_checkpoint"),
+                RuntimeProjectWorkflowExecutionMapper.class, RuntimeWorkflowCheckpointMapper.class)) {
+            var owner = replica(db);
+            var peer = replica(db);
+            var command = request("A", null);
+            try {
+                owner.stream(command);
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                var running = peer.run(command);
+                assertEquals("RUNNING", running.status());
+                peer.stream(command);
+                assertEquals(running.executionId(), peer.start(command).executionId());
+                assertEquals(1, peer.listByBusinessKey("proj_guard", "A", 10).size());
+                if (authorized) {
+                    assertEquals("CANCELLING", peer.cancel("proj_guard", 101L, running.executionId()).status());
+                } else {
+                    assertEquals(404, assertThrows(ExecutionException.class,
+                            () -> owner.cancel("proj_other", 202L, running.executionId())).status());
+                }
+                resume.countDown();
+                var result = persistence.awaitCompletion(peer, "proj_guard", running.executionId(), 5000);
+                assertEquals(authorized ? "CANCELLED" : "COMPLETED", result.status());
+                if (!authorized) {
+                    var persisted = new RuntimeWorkflowCheckpointStore(db.mapper(RuntimeWorkflowCheckpointMapper.class));
+                    assertEquals(2, persisted.listByExecution("proj_guard", result.executionId()).size());
+                    assertTrue(persisted.listByExecution("proj_other", result.executionId()).isEmpty());
+                }
+                assertEquals(result.status(), peer.cancel("proj_guard", 101L, running.executionId()).status());
+                assertEquals(result.status(), owner.run(command).status());
+                var feedbackStore = new RuntimeProjectWorkflowExecutionStore(
+                        db.mapper(RuntimeProjectWorkflowExecutionMapper.class), mapper);
+                feedbackStore.updateTrace("proj_guard", running.executionId(), "{}");
+                assertEquals(result.status(), owner.get("proj_guard", running.executionId()).status());
+                if (authorized) {
+                    assertEquals(409, assertThrows(ExecutionException.class, () -> owner.signal(
+                            "proj_guard", 101L, running.executionId(), null)).status());
+                }
+                assertEquals(authorized ? 0 : 1, posts.get());
+            } finally {
+                resume.countDown();
+                owner.shutdownExecutors();
+                peer.shutdownExecutors();
+            }
+        }
+    }
+
+    @Test
+    void aCancellationDuringApprovalRegistrationClosesTheLateWaitingSession() {
+        var now = Instant.now().toString();
+        var running = new ExecutionView("exec_a", "trace_a", "proj_guard", "wf_wait", "wait", 1L,
+                "RUNNING", true, false, "WORKFLOW_EXECUTION_RUNNING", null, null, null, null, null, null,
+                null, now, now);
+        var pending = new ExecutionView("exec_a", "trace_a", "proj_guard", "wf_wait", "wait", 1L,
+                "WAITING_INPUT", true, true, "WAITING_USER", null, null, "approve", "HUMAN_APPROVAL",
+                "ix_pending", Map.of(), null, now, now);
+        var sessions = mock(RuntimeWorkflowInteractionSessionService.class);
+        when(sessions.cancelWaiting(any())).thenReturn(true);
+        executionStore.save(101L, "proj_guard", running, null, null);
+        assertEquals("CANCELLING", executionService.cancel("proj_guard", 101L, "exec_a").status());
+        var finished = executionStore.finishRunning(101L, "proj_guard", pending, null, sessions);
+        assertEquals("CANCELLED", finished.status());
+        org.mockito.Mockito.verify(sessions).cancelWaiting(org.mockito.ArgumentMatchers.argThat(
+                command -> "ix_pending".equals(command.interactionId()) && "trace_a".equals(command.traceId())));
+        assertEquals(409, assertThrows(ExecutionException.class, () -> executionService.signal(
+                "proj_guard", 101L, "exec_a", null)).status());
     }
 
     @Test
@@ -261,6 +405,9 @@ class RuntimeCheckpointRecoveryAndSideEffectHardeningTest {
         assertNotNull(waitingAfterRecover.interactionId());
         assertTrue(persistedSessions.containsKey(waitingAfterRecover.interactionId()),
                 "recover() hitting INTERACTION must persist RuntimeInteractionSessionEntity");
+
+        assertEquals("WORKFLOW_INTERACTION_SIGNAL_REQUIRED", assertThrows(ExecutionException.class,
+                () -> checkpointService.recover("proj_hitl", 101L, pausedAtBp.executionId(), null)).code());
 
         // Now signal() must find the persisted session and complete the workflow (no 404 RUNTIME_INTERACTION_NOT_FOUND!)
         ExecutionView completed = executionService.signal("proj_hitl", 101L, pausedAtBp.executionId(),

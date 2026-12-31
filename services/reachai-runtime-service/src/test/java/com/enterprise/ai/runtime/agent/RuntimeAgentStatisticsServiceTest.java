@@ -21,7 +21,7 @@ class RuntimeAgentStatisticsServiceTest {
         when(agentMapper.selectList(any())).thenReturn(List.of(
                 agent("agent-1", true, 11L),
                 agent("agent-2", false, 12L),
-                agent("agent-3", null, null)));
+                agent("agent-3", true, null)));
         when(workflowToolMapper.selectList(any())).thenReturn(List.of(
                 workflowTool("agent-1", 11L),
                 workflowTool("agent-1", 11L),

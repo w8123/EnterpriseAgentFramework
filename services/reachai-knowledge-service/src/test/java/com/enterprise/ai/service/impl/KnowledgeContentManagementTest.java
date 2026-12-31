@@ -7,7 +7,6 @@ import com.enterprise.ai.retrieval.KnowledgeRetrievalEngine;
 import com.enterprise.ai.support.KnowledgeQueryTestDatabase;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -83,9 +82,9 @@ class KnowledgeContentManagementTest {
     @Test
     void titleOnlyAndEmptyPatchKeepVectorAndOtherFields() {
         var before = service.getChunksByFileId("file").stream().filter(chunk -> chunk.getId() == 11L).findFirst().orElseThrow();
-        var empty = transaction.execute(status -> service.updateChunk(11L, new ChunkUpdateRequest()));
+        var empty = transaction.execute(status -> service.updateChunk(11L, currentSnapshot()));
         assertEquals(before, empty);
-        var patch = new ChunkUpdateRequest(); patch.setTitle("人工标题");
+        var patch = currentSnapshot(); patch.setTitle("人工标题");
         var edited = transaction.execute(status -> service.updateChunk(11L, patch));
         assertEquals("人工标题", edited.getTitle());
         assertEquals(before.getContent(), edited.getContent());
@@ -96,14 +95,14 @@ class KnowledgeContentManagementTest {
 
     @Test
     void blankContentRejectsEntirePatch() {
-        var patch = new ChunkUpdateRequest(); patch.setTitle("不应写入"); patch.setContent(" \n ");
+        var patch = currentSnapshot(); patch.setTitle("不应写入"); patch.setContent(" \n ");
         assertThrows(IllegalArgumentException.class, () -> transaction.execute(status -> service.updateChunk(11L, patch)));
         assertEquals("原标题", db.jdbc().queryForObject("SELECT title FROM knowledge_chunk WHERE id=11", String.class));
     }
 
     @Test
     void outerTransactionFailureRollsBackMetadata() {
-        var patch = new ChunkUpdateRequest(); patch.setTitle("修改标题");
+        var patch = currentSnapshot(); patch.setTitle("修改标题");
         assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status -> {
             assertEquals("修改标题", service.updateChunk(11L, patch).getTitle());
             throw new IllegalStateException("later owner failure");
@@ -111,12 +110,52 @@ class KnowledgeContentManagementTest {
         assertEquals("原标题", db.jdbc().queryForObject("SELECT title FROM knowledge_chunk WHERE id=11", String.class));
     }
 
+    private ChunkUpdateRequest currentSnapshot() {
+        var patch = new ChunkUpdateRequest();
+        patch.setExpectedVectorId("vector-11");
+        patch.setExpectedTitle("原标题");
+        patch.setExpectedEnabled(1);
+        return patch;
+    }
+
+    @Test
+    void explicitEmptyVectorAndTitleMatchMissingValuesButAnOmittedFieldIsInvalid() {
+        db.jdbc().update("UPDATE knowledge_chunk SET title=NULL, vector_id=NULL WHERE id=11");
+        var patch = new ChunkUpdateRequest();
+        patch.setEnabled(0);
+        assertThrows(IllegalArgumentException.class, () -> transaction.execute(status -> service.updateChunk(11L, patch)));
+        patch.setExpectedTitle("");
+        patch.setExpectedEnabled(1);
+        assertThrows(IllegalArgumentException.class, () -> transaction.execute(status -> service.updateChunk(11L, patch)));
+        patch.setExpectedVectorId("");
+        assertEquals(0, transaction.execute(status -> service.updateChunk(11L, patch)).getEnabled());
+        assertThrows(org.springframework.dao.OptimisticLockingFailureException.class,
+                () -> transaction.execute(status -> service.updateChunk(11L, patch)));
+    }
+
     @ParameterizedTest
-    @NullSource
-    @ValueSource(ints = {-1, 0, 1, 2})
-    void toggleNormalizesInputWithoutRewritingVector(Integer enabled) {
-        var updated = transaction.execute(status -> service.toggleChunk(11L, enabled));
-        assertEquals(enabled != null && enabled == 0 ? 0 : 1, updated.getEnabled());
+    @ValueSource(ints = {-1, 2})
+    void invalidEnabledValuesCannotChangeState(Integer enabled) {
+        var patch = currentSnapshot();
+        patch.setEnabled(enabled);
+        assertThrows(IllegalArgumentException.class, () -> transaction.execute(status -> service.updateChunk(11L, patch)));
+        patch.setEnabled(0);
+        patch.setExpectedEnabled(enabled);
+        assertThrows(IllegalArgumentException.class, () -> transaction.execute(status -> service.updateChunk(11L, patch)));
+    }
+
+    @Test
+    void changingEnabledRequiresTheLastObservedTitleAndKeepsTheCurrentVector() {
+        var patch = currentSnapshot();
+        patch.setEnabled(0);
+        patch.setExpectedTitle(null);
+        assertThrows(IllegalArgumentException.class, () -> transaction.execute(status -> service.updateChunk(11L, patch)));
+        patch.setExpectedTitle("过期标题");
+        assertThrows(org.springframework.dao.OptimisticLockingFailureException.class,
+                () -> transaction.execute(status -> service.updateChunk(11L, patch)));
+        patch.setExpectedTitle("原标题");
+        var updated = transaction.execute(status -> service.updateChunk(11L, patch));
+        assertEquals(0, updated.getEnabled());
         assertEquals("vector-11", updated.getVectorId());
         assertEquals("匹配正文", updated.getContent());
     }

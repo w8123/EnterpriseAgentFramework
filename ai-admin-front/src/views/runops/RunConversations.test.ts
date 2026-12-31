@@ -7,14 +7,17 @@ import type { ConversationDetail, ConversationSummary } from '@/types/runops'
 const api = vi.hoisted(() => ({ listRunCenterConversations: vi.fn(), getRunCenterConversation: vi.fn() }))
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), query: {} as Record<string, string> }))
 vi.mock('@/api/runops', () => api)
-vi.mock('@/api/workflow', () => ({ listAgents: vi.fn(async () => ({ data: [{ id: 'agent-1', name: '业务助手' }] })) }))
+vi.mock('@/api/scanProject', () => ({ getScanProjects: vi.fn(async () => ({ data: [{ id: 1, name: '新蜂商城', projectCode: 'newbee2' }] })) }))
+vi.mock('@/api/workflow', () => ({ listAgents: vi.fn(async () => ({ data: [{ id: 'agent-1', name: '业务助手', projectCode: 'newbee2' }] })) }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: navigation.query }), useRouter: () => navigation }))
 vi.mock('@/auth/platformSession', async () => {
   const { ref } = await import('vue')
-  return { platformSessionUser: ref({ permissions: ['runops:read'] }) }
+  return { platformSessionUser: ref({ permissions: ['runops:read', 'agent:evaluate'], permissionGrants: [
+    { permissionCode: 'agent:evaluate', scopeType: 'PROJECT', scopeValue: 'allowed' },
+  ] }) }
 })
 
-const first: ConversationSummary = { sessionId: 'session-1', externalUserName: '用户甲', agentId: 'agent-1', questionCount: 2, lastQuestion: '查询订单', failedRunCount: 1 }
+const first: ConversationSummary = { projectCode: 'newbee2', sessionId: 'session-1', externalUserName: '用户甲', agentId: 'agent-1', questionCount: 2, lastQuestion: '查询订单', failedRunCount: 1 }
 const second: ConversationSummary = { sessionId: 'session-2', externalUserName: '用户乙', agentId: 'agent-1', questionCount: 1, lastQuestion: '查询库存' }
 function detail(row: ConversationSummary): ConversationDetail {
   return { conversation: row, runsAvailable: true, turns: [{ turnNo: 1, question: row.lastQuestion, answer: '本次回答', run: { traceId: `trace-${row.sessionId}`, status: 'FAILED' } }] }
@@ -29,6 +32,17 @@ describe('Conversation workbench selection and display states', () => {
     navigation.query = {}
     api.listRunCenterConversations.mockResolvedValue({ data: [] })
     api.getRunCenterConversation.mockImplementation(async id => ({ data: detail(id === first.sessionId ? first : second) }))
+  })
+
+  it('checks evaluation permission against the actual conversation project', async () => {
+    const row = { ...first, projectCode: 'allowed' }
+    api.listRunCenterConversations.mockResolvedValue({ data: [row] })
+    api.getRunCenterConversation.mockResolvedValue({ data: detail(row) })
+    const wrapper = mountPage()
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('加入评测集')
+    } finally { wrapper.unmount() }
   })
 
   it('shows a single empty state and one query action', async () => {
@@ -78,8 +92,19 @@ describe('Conversation workbench selection and display states', () => {
       expect(navigation.replace).toHaveBeenLastCalledWith({ query: { keyword: 'missing' } })
       await wrapper.findAll('button').find(button => button.text() === '重置筛选')!.trigger('click')
       await flushPromises()
-      expect(api.listRunCenterConversations).toHaveBeenLastCalledWith({ keyword: undefined, agentId: undefined, days: 7, problemsOnly: undefined })
+      expect(api.listRunCenterConversations).toHaveBeenLastCalledWith({ projectCode: undefined, keyword: undefined, agentId: undefined, days: 7, problemsOnly: undefined })
       expect(wrapper.get('.conversation-detail').text()).toContain('用户乙')
+    } finally { wrapper.unmount() }
+  })
+
+  it('filters conversations by projectCode from URL query and resets cleanly', async () => {
+    navigation.query = { projectCode: 'newbee2' }
+    api.listRunCenterConversations.mockResolvedValue({ data: [first] })
+    const wrapper = mountPage()
+    try {
+      await flushPromises()
+      expect(api.listRunCenterConversations).toHaveBeenCalledWith(expect.objectContaining({ projectCode: 'newbee2' }))
+      expect(navigation.replace).toHaveBeenLastCalledWith({ query: { projectCode: 'newbee2', sessionId: 'session-1' } })
     } finally { wrapper.unmount() }
   })
 

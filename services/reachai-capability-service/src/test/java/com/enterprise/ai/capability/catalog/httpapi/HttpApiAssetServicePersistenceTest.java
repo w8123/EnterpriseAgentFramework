@@ -73,7 +73,7 @@ class HttpApiAssetServicePersistenceTest {
         SqlSessionTemplate session = new SqlSessionTemplate(factory.getObject());
         assets = session.getMapper(HttpApiAssetMapper.class);
         bindings = session.getMapper(HttpApiSourceBindingMapper.class);
-        service = new HttpApiAssetService(assets, bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+        service = new HttpApiAssetService(assets, bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper.class));
         tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -205,8 +205,15 @@ class HttpApiAssetServicePersistenceTest {
         assertEquals(HttpApiAssetStatus.SOURCE_MISSING.name(), removeLast.asset().getStatus());
         assertNotNull(assets.selectById(first.asset().getId()), "a removed source never deletes its asset");
         assertEquals(1L, assets.selectCount(null));
-        assertNull(assets.selectById(first.asset().getId()).getAcceptedContractHash());
-        assertNull(assets.selectById(first.asset().getId()).getToolDefinitionId());
+        var retained = assets.selectById(first.asset().getId());
+        assertEquals(first.asset().getQualifiedName(), retained.getQualifiedName());
+        assertEquals(first.asset().getIdentityHash(), retained.getIdentityHash());
+        assertEquals(HttpApiAssetStatus.SOURCE_MISSING.name(), retained.getStatus());
+        assertNull(retained.getAcceptedContractHash());
+        assertNull(retained.getAcceptedContractJson());
+        assertEquals(3L, bindings.selectCount(Wrappers.<HttpApiSourceBindingEntity>lambdaQuery()
+                .eq(HttpApiSourceBindingEntity::getAssetId, retained.getId())
+                .eq(HttpApiSourceBindingEntity::getStatus, HttpApiSourceBindingStatus.REMOVED.name())));
 
         HttpApiAssetService.Removal repeated = remove(ordersProd, HttpApiSourceKind.OPENAPI_SCAN,
                 "scan:orders-controller#find");
@@ -240,7 +247,7 @@ class HttpApiAssetServicePersistenceTest {
     @Test
     void concurrentFirstObservationsOfEquivalentSourcesConvergeThroughDatabaseLocks() throws Exception {
         HttpApiAssetService concurrent = new HttpApiAssetService(
-                blockFirstTwoNullLookups(assets, "selectOne"), bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+                blockFirstTwoNullLookups(assets, "selectOne"), bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper.class));
         runConcurrently(concurrent,
                 new HttpApiAssetService.ObserveRequest(ordersProd, HttpApiSourceKind.STARTER_MVC,
                         "starter:concurrent", "OrdersController.java:42", "r1", contract("READ_ONLY")),
@@ -262,7 +269,7 @@ class HttpApiAssetServicePersistenceTest {
                 contract("READ_ONLY"));
         HttpApiAssetService concurrent = new HttpApiAssetService(assets,
                 blockFirstTwoNullLookups(bindings, "selectOne"),
-                new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+                new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper.class));
         runConcurrently(concurrent,
                 new HttpApiAssetService.ObserveRequest(ordersProd, HttpApiSourceKind.OPENAPI_SCAN,
                         "openapi:same-source", "orders.yaml#/read", "r1", contract("READ_ONLY")),
@@ -291,7 +298,7 @@ class HttpApiAssetServicePersistenceTest {
 
         HttpApiAssetService concurrent = new HttpApiAssetService(assets,
                 blockFirstTwoInserts(bindings),
-                new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+                new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper.class));
         runConcurrently(concurrent,
                 new HttpApiAssetService.ObserveRequest(ordersProd, HttpApiSourceKind.OPENAPI_SCAN,
                         "openapi:shared-source", "orders-left.yaml#/read", "r1", left),
@@ -311,7 +318,7 @@ class HttpApiAssetServicePersistenceTest {
     @Test
     void concurrentDifferentContractsConvergeToConflictInsteadOfStaleDiscoveredState() throws Exception {
         HttpApiAssetService concurrent = new HttpApiAssetService(
-                blockFirstTwoNullLookups(assets, "selectOne"), bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+                blockFirstTwoNullLookups(assets, "selectOne"), bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper.class));
         runConcurrently(concurrent,
                 new HttpApiAssetService.ObserveRequest(ordersProd, HttpApiSourceKind.STARTER_MVC,
                         "starter:conflict", "OrdersController.java:42", "r1", contract("READ_ONLY")),
@@ -372,10 +379,12 @@ class HttpApiAssetServicePersistenceTest {
                 source.getSourceContractJson(), HttpApiSourceBindingStatus.DISCOVERED.name()));
 
         long beforeRejectedObservation = bindings.selectCount(null);
-        assertThrows(IllegalArgumentException.class, () -> observe(ordersProd, HttpApiSourceKind.API_MARKET_OPERATION,
-                "market:orders", "baseUrl=https://private.example", "r1", read));
-        assertThrows(IllegalArgumentException.class, () -> observe(ordersProd, HttpApiSourceKind.API_MARKET_OPERATION,
-                "market:orders", "market.yaml", "r1", operation("GET", "/gateway", "/orders/{id}",
+        assertThrows(IllegalArgumentException.class, () -> observe(ordersProd, HttpApiSourceKind.OPENAPI_SCAN,
+                "market:orders", "orders.yaml", "r1", read));
+        assertThrows(IllegalArgumentException.class, () -> observe(ordersProd, HttpApiSourceKind.OPENAPI_SCAN,
+                "openapi:orders", "baseUrl=https://private.example", "r1", read));
+        assertThrows(IllegalArgumentException.class, () -> observe(ordersProd, HttpApiSourceKind.OPENAPI_SCAN,
+                "openapi:orders", "orders.yaml", "r1", operation("GET", "/gateway", "/orders/{id}",
                         new HttpApiOperationContract.MappingConditions(List.of(), List.of(),
                                 List.of(condition(HttpApiMappingConditionKind.HEADER, "Cookie",
                                         HttpApiMappingConditionOperator.EQUALS, "actual-cookie"))), "READ_ONLY")));
@@ -497,7 +506,7 @@ class HttpApiAssetServicePersistenceTest {
                         stringSchema, List.of("application/json"))),
                 new HttpApiOperationContract.RequestBody(true, objectSchema, List.of("application/json")),
                 List.of(new HttpApiOperationContract.Response("200", objectSchema, List.of("application/json"))),
-                new HttpApiOperationContract.AuthenticationRequirement(true, List.of("oauth2"),
+                new HttpApiOperationContract.AuthenticationRequirement(true, "REQUIRED", List.of("oauth2"),
                         List.of("X-Request-Id")), sideEffect);
     }
 

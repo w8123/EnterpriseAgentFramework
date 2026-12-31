@@ -47,7 +47,7 @@ export function useWorkflowStudioRuntimeValidation({
   async function validateRuntime(options: { silent?: boolean; syncCanvas?: boolean } = {}) {
     const validatedStudio = studio.value
     if (disposed || !validatedStudio || !workflowId.value
-      || (validatedStudio.workflowId || validatedStudio.id) !== workflowId.value) return null
+      || validatedStudio.workflowId !== workflowId.value) return null
     const validationToken = ++validationSequence
     let validatedWorkflowId = workflowId.value
     let validatedGraphSpecJson = graphSpecJson.value

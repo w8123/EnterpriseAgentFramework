@@ -42,10 +42,18 @@ public final class ReachAiInvocationToken {
                                                  String expectedProjectCode,
                                                  String expectedCapabilityName,
                                                  long nowMillis) {
+        ReachAiInvocationClaims claims = verifyProject(secret, token, expectedProjectCode, nowMillis);
+        if (!equalsText(expectedCapabilityName, claims.getCapabilityName())) {
+            throw new IllegalArgumentException("ReachAI invocation token capability does not match");
+        }
+        return claims;
+    }
+
+    private static ReachAiInvocationClaims verifyProject(String secret, String token, String expectedProjectCode, long nowMillis) {
         if (token == null || token.trim().isEmpty()) {
             throw new IllegalArgumentException("ReachAI invocation token is required");
         }
-        String[] parts = token.trim().split("\\.");
+        String[] parts = token.trim().split("\\.", -1);
         if (parts.length != 3) {
             throw new IllegalArgumentException("ReachAI invocation token format is invalid");
         }
@@ -61,10 +69,45 @@ public final class ReachAiInvocationToken {
         if (!equalsText(expectedProjectCode, claims.getProjectCode())) {
             throw new IllegalArgumentException("ReachAI invocation token project does not match");
         }
-        if (!equalsText(expectedCapabilityName, claims.getCapabilityName())) {
-            throw new IllegalArgumentException("ReachAI invocation token capability does not match");
+        return claims;
+    }
+
+    /**
+     * Verifies a signed {@code X-ReachAI-Invocation-Token} for a zero-intrusion Spring MVC {@code HTTP_API}
+     * invocation, binding the token to the project, the {@code http-api:<projectCode>:} namespace, and
+     * the exact HTTP method and request URI path.
+     */
+    public static ReachAiInvocationClaims verifyHttpApi(String secret,
+                                                        String token,
+                                                        String expectedProjectCode,
+                                                        String expectedHttpMethod,
+                                                        String expectedRequestPath,
+                                                        long nowMillis) {
+        String project = requireText(expectedProjectCode, "expectedProjectCode");
+        ReachAiInvocationClaims claims = verifyProject(secret, token, project, nowMillis);
+        String capabilityName = requireText(claims.getCapabilityName(), "capabilityName");
+        if (!capabilityName.startsWith("http-api:" + project + ":")) {
+            throw new IllegalArgumentException("ReachAI invocation token is not scoped to an HTTP API of project " + project);
+        }
+        String method = requireText(expectedHttpMethod, "expectedHttpMethod").toUpperCase(java.util.Locale.ROOT);
+        String path = normalizeRequestPath(requireText(expectedRequestPath, "expectedRequestPath"));
+        if (!(method + " " + path).equals(claims.getRoute())) {
+            throw new IllegalArgumentException("ReachAI invocation token route does not match");
         }
         return claims;
+    }
+
+    private static String normalizeRequestPath(String rawPath) {
+        int query = rawPath.indexOf('?');
+        String clean = query >= 0 ? rawPath.substring(0, query) : rawPath;
+        int semicolon = clean.indexOf(';');
+        if (semicolon >= 0) {
+            clean = clean.substring(0, semicolon);
+        }
+        if (clean.isEmpty()) {
+            return "/";
+        }
+        return clean.startsWith("/") ? clean : "/" + clean;
     }
 
     private static ReachAiInvocationClaims copyWithTimes(ReachAiInvocationClaims claims, long issuedAt, long expiresAt) {

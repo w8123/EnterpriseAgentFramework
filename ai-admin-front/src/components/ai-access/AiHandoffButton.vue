@@ -24,7 +24,6 @@
   >{{ label }}</LiquidGlassButton>
   <AiHandoffDialog v-model="visible" :scenario="scenario" :context="context" :missing-hint="missingHint">
     <template v-if="$slots.notice" #notice><slot name="notice" /></template>
-    <template v-if="$slots.fallback" #fallback><slot name="fallback" /></template>
     <template v-if="$slots.footer" #footer><slot name="footer" /></template>
   </AiHandoffDialog>
 </template>
@@ -38,7 +37,7 @@ import type { AiPromptContext } from './aiPromptScenarios'
 
 defineOptions({ inheritAttrs: false })
 
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
   scenario: string
   context?: AiPromptContext
   label?: string
@@ -48,8 +47,6 @@ const props = withDefaults(defineProps<{
   size?: 'small' | 'default' | 'large'
   type?: 'primary' | 'default'
   disabled?: boolean
-  /** 打开前准备上下文（例如先创建任务、签发领取码）；返回 false 则不打开。 */
-  beforeOpen?: () => Promise<boolean | void> | boolean | void
 }>(), {
   context: () => ({}),
   label: '交给我的 AI',
@@ -59,7 +56,6 @@ const props = withDefaults(defineProps<{
   size: 'default',
   type: 'default',
   disabled: false,
-  beforeOpen: undefined,
 })
 
 const emit = defineEmits<{
@@ -72,11 +68,7 @@ watch(visible, (next, prev) => {
   if (prev && !next) emit('close')
 })
 
-async function open() {
-  if (props.beforeOpen) {
-    const result = await props.beforeOpen()
-    if (result === false) return
-  }
+function open() {
   visible.value = true
 }
 

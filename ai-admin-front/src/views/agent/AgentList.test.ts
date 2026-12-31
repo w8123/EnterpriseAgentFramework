@@ -17,6 +17,7 @@ import {
   type PlatformSessionView,
 } from '@/auth/platformSession'
 import {
+  PLATFORM_PERMISSION_AGENT_DELETE,
   PLATFORM_PERMISSION_AGENT_READ,
   PLATFORM_PERMISSION_AGENT_WRITE,
 } from '@/auth/platformAccess'
@@ -62,7 +63,7 @@ function createProject(id: number, projectCode: string): ScanProject {
     projectCode,
     baseUrl: '',
     contextPath: '',
-    toolCount: 0,
+    apiCount: 0,
     status: 'created',
   }
 }
@@ -87,6 +88,7 @@ function createSession(
   projectCodes: string[],
   writableProjectCodes: string[] = [],
   globalRead = false,
+  deletableProjectCodes: string[] = [],
 ): PlatformSessionView {
   const permissionGrants = projectCodes.map((projectCode) => ({
     permissionCode: PLATFORM_PERMISSION_AGENT_READ,
@@ -107,6 +109,9 @@ function createSession(
       scopeValue: projectCode,
     })
   })
+  for (const projectCode of deletableProjectCodes) {
+    permissionGrants.push({ permissionCode: PLATFORM_PERMISSION_AGENT_DELETE, scopeType: 'PROJECT', scopeValue: projectCode })
+  }
   return {
     sessionId,
     expiresAt: '2030-01-01T00:00:00.000Z',
@@ -215,6 +220,7 @@ function authenticate(
   projectCodes: string[],
   writableProjectCodes: string[] = [],
   globalRead = false,
+  deletableProjectCodes: string[] = [],
 ) {
   sessionSequence += 1
   markPlatformSessionAuthenticated(createSession(
@@ -222,6 +228,7 @@ function authenticate(
     projectCodes,
     writableProjectCodes,
     globalRead,
+    deletableProjectCodes,
   ))
   expect(acknowledgePlatformExplorationNotice()).toBe(true)
 }
@@ -295,6 +302,29 @@ describe('AgentList project scope integration', () => {
     markPlatformSessionAnonymous(false)
     localStorage.clear()
     sessionStorage.clear()
+  })
+
+  it('独立挂载筛选使用显示版本的完整系统身份，不按同编码项目扩大范围', async () => {
+    authenticate(['project-a', 'project-b'], ['project-a'], true)
+    mocks.getScanProjects.mockResolvedValue({ data: [createProject(1, 'project-a'), createProject(2, 'project-b')] })
+    const rows = [42, 52].map(id => ({ ...createAgent('agent-' + id, 1, 'project-a'),
+      projectId: null, projectCode: null, configStatus: id === 42 ? 'DRAFT' : 'ACTIVE',
+      mountedSystems: [{ projectCode: 'erp', projectId: id }] }))
+    mocks.listAgents.mockResolvedValue({ data: [...rows, createAgent('project-1', 1, 'project-a')] })
+    const mounted = await mountAgentList('/agent?scope=all')
+    const vm = mounted.agentWrapper.vm as unknown as {
+      mountedSystems: Array<{ key: string }>
+      filterSystem: string
+      filteredAgents: Array<{ id: string }>
+      mountLabel: (agent: typeof rows[number]) => string
+    }
+    expect(vm.mountedSystems.map(item => item.key)).toEqual(['42:erp', '52:erp'])
+    expect(vm.mountLabel(rows[0])).toContain('草稿挂载')
+    expect(vm.mountLabel(rows[1])).toContain('发布版挂载')
+    vm.filterSystem = '52:erp'
+    await nextTick()
+    expect(vm.filteredAgents.map(item => item.id)).toEqual(['agent-52'])
+    expect(mocks.listAgents).toHaveBeenCalledTimes(1)
   })
 
   it('uses the confirmed project scope for both list and statistics requests', async () => {
@@ -662,7 +692,7 @@ describe('AgentList project scope integration', () => {
   })
 
   it('does not submit a pending delete confirmation after the page is disposed', async () => {
-    authenticate(['project-a'], ['project-a'])
+    authenticate(['project-a'], ['project-a'], false, ['project-a'])
     mocks.getScanProjects.mockResolvedValue({ data: [createProject(1, 'project-a')] })
     mocks.listAgents.mockResolvedValue({ data: [createAgent('agent-a', 1, 'project-a')] })
     let resolveConfirmation!: () => void
@@ -673,6 +703,7 @@ describe('AgentList project scope integration', () => {
     const agentVm = mounted.agentWrapper.vm as unknown as { handleDelete: (id: string) => Promise<void> }
 
     const action = agentVm.handleDelete('agent-a')
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
     mounted.wrapper.unmount()
     resolveConfirmation()
     await action
@@ -681,7 +712,7 @@ describe('AgentList project scope integration', () => {
   })
 
   it('does not submit a delete confirmed under A after the address changes to B', async () => {
-    authenticate(['project-a', 'project-b'], ['project-a', 'project-b'])
+    authenticate(['project-a', 'project-b'], ['project-a', 'project-b'], false, ['project-a'])
     mocks.getScanProjects.mockResolvedValue({
       data: [createProject(1, 'project-a'), createProject(2, 'project-b')],
     })
@@ -697,6 +728,7 @@ describe('AgentList project scope integration', () => {
       handleDelete: (id: string) => Promise<void>
     }
     const pendingDelete = agentVm.handleDelete('agent-a')
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
 
     await mounted.router.push('/agent?projectId=2')
     await settleAgentList()

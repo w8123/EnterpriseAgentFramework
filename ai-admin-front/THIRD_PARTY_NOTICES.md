@@ -10,15 +10,13 @@
 ## 主题壁纸（Unsplash）
 
 - 许可证：[Unsplash License](https://unsplash.com/license)，2026-10-20 核对。允许免费商业使用、修改与分发；不能原样转卖图片或汇编成竞争图片服务。
-- 当前用途：极光青、翡翠绿、日冕金、深海蓝的管理端背景与页头。原紫色与玫紫素材保留在资源目录中。
+- 当前用途：极光青、翡翠绿、日冕金、深海蓝的管理端背景与页头。
 - 处理：通过来源的图片服务导出最大宽度 2560px、质量 82 的 WebP，随应用本地打包，保留原图构图与色彩。阅读保护使用组件局部表面，不依赖运行时外链。
 - 来源、下载参数、字节数、SHA-256 与品牌映射见 `public/theme-wallpapers/manifest.json`。
 
 | 本地资源 | 作者 | 原图 |
 | --- | --- | --- |
-| `public/theme-wallpapers/violet-waves.webp` | Milad Fakurian | [紫色曲面](https://unsplash.com/photos/an-abstract-purple-background-with-wavy-lines-DX7pT_guAyE) |
 | `public/theme-wallpapers/ice-blue.webp` | Rohit Choudhari | [冰蓝流线](https://unsplash.com/photos/abstract-blue-and-white-wavy-lines-background-_E6sXQHsgQc) |
-| `public/theme-wallpapers/rose-glow.webp` | Milad Fakurian | [玫紫光影](https://unsplash.com/photos/abstract-purple-and-pink-gradient-waves-nY14Fs8pxT8) |
 | `public/theme-wallpapers/sage-folds.webp` | Pawel Czerwinski | [灰绿叠层](https://unsplash.com/photos/layered-sage-green-paper-waves-4Ui_7KqNtFg) |
 | `public/theme-wallpapers/gold-curves.webp` | Zulfikar Laode | [暖金曲面](https://unsplash.com/photos/abstract-smooth-yellow-and-orange-curves-LxcVtiEW5dc) |
 | `public/theme-wallpapers/deep-blue.webp` | Paul Sawyer | [深蓝波面](https://unsplash.com/photos/abstract-blue-waves-on-a-dark-background-OyYuvj4Dbek) |

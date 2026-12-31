@@ -10,7 +10,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mocks.push }),
   onBeforeRouteLeave: vi.fn(),
 }))
-vi.mock('@/auth/usePlatformCan', () => ({ usePlatformCan: () => ({ can: () => true }) }))
+vi.mock('@/auth/platformSession', () => ({ platformSessionUser: { value: { permissionGrants: [] } } }))
 vi.mock('@/api/model', () => ({
   getModelInstance: mocks.get, archiveModelInstance: mocks.archive,
   testModelInstance: vi.fn(), testModelInstanceDraft: vi.fn(), updateModelInstance: vi.fn(),
@@ -24,6 +24,7 @@ vi.mock('element-plus', async () => {
 const instance = {
   id: 'model-1', name: '测试模型', modelType: 'EMBEDDING', provider: 'custom',
   modelName: 'embedding', protocol: 'OPENAI_COMPATIBLE', status: 'ACTIVE',
+  resourceRegistered: true, resourceActions: ['READ', 'WRITE', 'DELETE', 'MANAGE'],
   connection: { baseUrl: 'https://example.com/v1', embeddingPath: '/embeddings' },
   apiKeyConfigured: true,
   defaultOptions: { nested: { value: 1 } }, paramsSchema: [{ name: 'example' }],
@@ -55,7 +56,27 @@ function button(wrapper: ReturnType<typeof mountDetail>, label: string) {
 describe('模型详情', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.get.mockResolvedValue({ data: { code: 200, data: structuredClone(instance) } })
+    mocks.get.mockResolvedValue({ data: structuredClone(instance) })
+  })
+
+  it('separates write, archive and saved credential reuse permissions', async () => {
+    mocks.get.mockResolvedValue({ data: { ...instance, resourceActions: ['READ', 'WRITE'] } })
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(wrapper.text()).toContain('编辑配置')
+    expect(wrapper.text()).not.toContain('删除（归档）')
+    expect(wrapper.text()).not.toContain('使用此连接添加模型')
+    expect(wrapper.text()).not.toContain('更换上游模型')
+    wrapper.unmount()
+  })
+
+  it('confirms the visible impact before disabling a model', async () => {
+    mocks.confirm.mockRejectedValueOnce('cancel')
+    const wrapper = mountDetail()
+    await flushPromises()
+    await button(wrapper, '停用').trigger('click')
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.stringContaining('依赖该模型的调用可能失败'), '确认停用模型', expect.any(Object))
+    wrapper.unmount()
   })
 
   it('opens editing with reactive nested configuration and discards cancelled changes', async () => {

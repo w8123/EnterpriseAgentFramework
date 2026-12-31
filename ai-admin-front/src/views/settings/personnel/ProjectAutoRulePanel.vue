@@ -71,11 +71,11 @@
             <div class="role-cell">
               <span>{{ row.roleName }}</span>
               <el-tag
-                v-if="row.rule.roleCode === PROJECT_ADMIN_ROLE_CODE"
+                v-if="!canManageRule(row.rule)"
                 size="small"
                 type="warning"
                 effect="plain"
-              >项目管理员</el-tag>
+              >不支持自动授权</el-tag>
             </div>
           </template>
         </el-table-column>
@@ -108,7 +108,7 @@
           <template #default="{ row }">
             <el-tooltip
               :disabled="canManageRule(row.rule)"
-              content="仅平台管理员可修改授予项目管理员（PROJECT_ADMIN）的规则"
+              content="规则只能授予项目观察者或项目编辑者"
               placement="top"
             >
               <span class="action-wrap">
@@ -216,15 +216,13 @@ import {
 } from '@/components/common/liquid-glass'
 import {
   buildUnitMap,
-  canGrantProjectRole,
-  filterGrantableRoles,
+  canGrantByRule,
   formatDisplayDateTime,
   formatPersonAppointments,
   formatPersonStatusLabel,
   formatPersonTeams,
   formatRuleCondition,
   isPersonActive,
-  PROJECT_ADMIN_ROLE_CODE,
   resolveRoleName,
   resolveRuleMatchedPeople,
   resolveRuleState,
@@ -268,15 +266,15 @@ const previewRuleId = ref<number | null>(null)
 const unitMap = computed(() => buildUnitMap(props.detail?.units ?? []))
 
 const hasGrantableRoles = computed(() => (
-  filterGrantableRoles(props.detail?.roles ?? [], Boolean(props.detail?.platformAdmin)).length > 0
+  (props.detail?.roles ?? []).some(role => canGrantByRule(role.code))
 ))
 
 const ruleRows = computed<RuleViewRow[]>(() => {
   const detail = props.detail
   if (!detail) return []
   return detail.rules.map((rule) => {
-    const matchedPeople = resolveRuleMatchedPeople(rule, detail.people, detail.units)
-    const serverIdsCount = Array.isArray(rule.matchedIds) ? rule.matchedIds.length : matchedPeople.length
+    const matchedPeople = resolveRuleMatchedPeople(rule, detail.people)
+    const serverIdsCount = rule.matchedIds.length
     return {
       rule,
       conditionText: formatRuleCondition(rule, unitMap.value),
@@ -327,7 +325,7 @@ function resetFilters() {
 }
 
 function canManageRule(rule: ProjectAutoGrantRule): boolean {
-  return canGrantProjectRole(rule.roleCode, Boolean(props.detail?.platformAdmin))
+  return canGrantByRule(rule.roleCode)
 }
 
 function openMatchPreview(row: RuleViewRow) {

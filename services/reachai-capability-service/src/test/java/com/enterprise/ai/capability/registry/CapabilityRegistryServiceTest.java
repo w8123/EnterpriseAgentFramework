@@ -29,6 +29,9 @@ import com.enterprise.ai.agent.registry.RegistryContracts.ProjectRegisterRequest
 import com.enterprise.ai.agent.registry.RegistryContracts.RegistryProjectResponse;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
 import com.enterprise.ai.agent.registry.RegistryEnrollmentService;
+import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetMapper;
+import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore;
+import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodRevisionMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.annotation.Isolation;
@@ -58,6 +61,10 @@ class CapabilityRegistryServiceTest {
         var assistant = new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(), "test");
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, ToolDefinitionEntity.class);
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, ScanProjectToolEntity.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, ScanProjectEntity.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, CapabilityDiffItemEntity.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, CapabilitySnapshotEntity.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, CapabilitySourceStateEntity.class);
     }
 
     private final ScanProjectMapper scanProjectMapper = mock(ScanProjectMapper.class);
@@ -74,22 +81,24 @@ class CapabilityRegistryServiceTest {
     private final RegistryEnrollmentService registryEnrollmentService = mock(RegistryEnrollmentService.class);
     private final ObjectMapper registryJson = new ObjectMapper();
     private final CapabilityChangePolicy policy = new CapabilityChangePolicy(registryJson);
-    private final CapabilityChangeLifecycle lifecycle = mock(CapabilityChangeLifecycle.class);
-    private final com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore methodAssets =
-            mock(com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore.class);
+    private final CapabilitySourceStateMapper sources = mock(CapabilitySourceStateMapper.class);
+    private final CapabilityChangeLifecycle lifecycle = new CapabilityChangeLifecycle(
+            snapshotMapper, diffItemMapper, sources, policy, mock(CapabilitySyncReceiptMapper.class));
+    private final BusinessMethodAssetStore methodAssets = mock(BusinessMethodAssetStore.class,
+            org.mockito.Mockito.withSettings().useConstructor(mock(BusinessMethodAssetMapper.class),
+                    mock(BusinessMethodRevisionMapper.class), snapshotMapper, diffItemMapper, policy, registryJson));
     private final java.util.Map<String, com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetEntity> methodOwners =
             new java.util.LinkedHashMap<>();
     private final java.util.Map<String, CapabilityRegistration> methodDeclarations = new java.util.LinkedHashMap<>();
-    private final com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService grouping =
-            mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class);
+    private final CapabilityMethodRemoval removal = mock(CapabilityMethodRemoval.class);
     private final CapabilityCatalogProjectionStore projections = new CapabilityCatalogProjectionStore(
             scanProjectToolMapper, toolDefinitionMapper, registryJson, policy,
-            methodAssets, grouping);
+            methodAssets, removal);
     private final CapabilityReviewEvidenceStore evidence = new CapabilityReviewEvidenceStore(
             snapshotMapper, diffItemMapper, applyRecordMapper);
     private final StarterMvcHttpApiIntakeService httpApiIntake = mock(StarterMvcHttpApiIntakeService.class);
     private final CapabilitySourceIntakeService intake = new CapabilitySourceIntakeService(
-            scanProjectMapper, scanProjectToolMapper, toolDefinitionMapper, syncLogMapper, snapshotMapper,
+            scanProjectToolMapper, toolDefinitionMapper, syncLogMapper, snapshotMapper,
             diffItemMapper, registryJson, policy, lifecycle, projections, evidence, httpApiIntake,
             methodAssets);
     private final CapabilityRegistryService service = new CapabilityRegistryService(
@@ -99,17 +108,22 @@ class CapabilityRegistryServiceTest {
 
     @org.junit.jupiter.api.BeforeEach
     void defaultHttpApiInventoryPlanAndExplicitMethodOwner() {
-        org.mockito.Mockito.doAnswer(invocation -> {
-            for (ScanProjectToolEntity row : invocation.<List<ScanProjectToolEntity>>getArgument(1)) {
-                if (row.getModuleId() == null) row.setModuleId(71L);
-            }
-            return null;
-        }).when(grouping).bootstrap(any(), any());
-        when(httpApiIntake.prepare(any(), any(), any())).thenReturn(
-                new StarterMvcHttpApiIntakeService.Plan(false, null, List.of()));
+        when(scanProjectMapper.setInitialSdkMode(any(), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(1);
+        when(httpApiIntake.prepare(any(), any(), any(), any())).thenReturn(
+                new StarterMvcHttpApiIntakeService.Plan(false, null, null, List.of()));
         when(httpApiIntake.observe(any())).thenReturn(new HttpApiSyncSummary(false, 0, 0, 0));
         when(methodAssets.find(any())).thenAnswer(invocation -> java.util.Optional.ofNullable(
                 methodOwners.get(invocation.<String>getArgument(0))));
+        when(methodAssets.projectAssets(any())).thenAnswer(invocation -> new java.util.LinkedHashMap<>(methodOwners));
+        when(methodAssets.acceptBatch(any(), any(), any())).thenAnswer(invocation -> {
+            Map<Long, CapabilityRegistration> candidates = invocation.getArgument(2);
+            for (var method : candidates.values()) acceptedMethodFixture(invocation.getArgument(0), method);
+            return methodOwners;
+        });
+        when(methodAssets.acceptedSources(any())).thenAnswer(invocation -> methodOwners.values().stream()
+                .collect(java.util.stream.Collectors.toMap(asset -> asset.getId(),
+                        asset -> new com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore.AcceptedSource(
+                                methodAssets.acceptedRevision(asset), methodAssets.acceptedDeclaration(asset), null))));
         when(methodAssets.inventory(any())).thenAnswer(invocation -> methodOwners.values().stream()
                 .filter(asset -> java.util.Objects.equals(asset.getProjectId(), invocation.getArgument(0))
                         && "ACCEPTED".equals(asset.getStatus())).toList());
@@ -124,8 +138,8 @@ class CapabilityRegistryServiceTest {
             revision.setInvocationHash(policy.contractHash(methodDeclarations.get(asset.getQualifiedName())));
             return revision;
         });
-        when(methodAssets.captureState(any())).thenAnswer(invocation -> registryJson.valueToTree(
-                methodOwners.get(invocation.<String>getArgument(0))));
+        when(methodAssets.captureAsset(any())).thenCallRealMethod();
+        when(methodAssets.captureState(any())).thenCallRealMethod();
     }
 
     // These unit tests supply an explicit owner dependency; the H2 suite verifies its persisted proof.
@@ -149,10 +163,8 @@ class CapabilityRegistryServiceTest {
 
     @Test
     void sourceObservationEntryPointsDeclareReadCommittedOnTheirOuterTransaction() throws Exception {
-        assertReadCommitted("sync", String.class, CapabilitySyncRequest.class);
         assertReadCommitted("syncFromProject", String.class, CapabilitySyncRequest.class,
                 RegistrySecurityService.RegistrySignatureHeaders.class);
-        assertReadCommitted("apply", String.class, CapabilitySyncRequest.class);
     }
 
     private static void assertReadCommitted(String methodName, Class<?>... parameterTypes) throws Exception {
@@ -164,16 +176,14 @@ class CapabilityRegistryServiceTest {
     }
 
     @Test
-    void registersProjectIntoScanProjectAndCredentialTables() {
-        AtomicReference<ScanProjectEntity> inserted = new AtomicReference<>();
-        when(scanProjectMapper.selectOne(any())).thenReturn(null);
-        when(scanProjectMapper.insert(any())).thenAnswer(invocation -> {
-            ScanProjectEntity entity = invocation.getArgument(0);
-            entity.setId(42L);
-            inserted.set(entity);
-            return 1;
-        });
-        when(registryEnrollmentService.issueCredential(any(), any()))
+    void registersOnlyAnExistingPendingProjectAndIssuesBoundCredentials() {
+        ScanProjectEntity project = new ScanProjectEntity();
+        project.setId(42L);
+        project.setProjectCode("orders-api");
+        project.setSdkRegistrationStatus(RegistryEnrollmentService.PENDING);
+        when(scanProjectMapper.selectOne(any())).thenReturn(project);
+        when(scanProjectMapper.selectByIdForUpdate(42L)).thenReturn(project);
+        when(registryEnrollmentService.issueCredential("orders-api"))
                 .thenReturn(new RegistryEnrollmentService.RegistryCredential("rak_generated", "ras_generated"));
         RegistryProjectResponse response = service.registerProject(new ProjectRegisterRequest(
                 "Orders API",
@@ -183,8 +193,6 @@ class CapabilityRegistryServiceTest {
                 "SHARED",
                 "http://orders.local",
                 "/orders",
-                "app-key",
-                "app-secret",
                 List.of("http://localhost:5173"),
                 List.of("agent-1"),
                 300,
@@ -194,8 +202,10 @@ class CapabilityRegistryServiceTest {
         assertEquals(42L, response.projectId());
         assertEquals("orders-api", response.projectCode());
         assertEquals("Orders", response.name());
-        ScanProjectEntity project = inserted.get();
-        assertNotNull(project);
+        assertEquals("rak_generated", response.appKey());
+        assertEquals("ras_generated", response.appSecret());
+        verify(scanProjectMapper, never()).insert(any());
+        verify(scanProjectMapper).update(any(), any());
         assertEquals("orders-api", project.getProjectCode());
         assertEquals("REGISTERED", project.getProjectKind());
         assertEquals(true, project.getAiCodingAccessEnabled());
@@ -227,6 +237,8 @@ class CapabilityRegistryServiceTest {
         project.setBaseUrl("http://orders.local");
         project.setContextPath("/orders");
         project.setUpdateTime(previousUpdateTime);
+        project.setSdkPartitioned(false);
+        when(scanProjectMapper.selectByIdForUpdate(42L)).thenReturn(project);
         when(scanProjectMapper.selectOne(any())).thenReturn(project);
 
         RegistrySecurityService.RegistrySignatureHeaders signatureHeaders =
@@ -239,8 +251,6 @@ class CapabilityRegistryServiceTest {
                 "SHARED",
                 "http://orders.local",
                 "/orders",
-                "app-key",
-                "app-secret",
                 List.of("http://localhost:5173"),
                 List.of("agent-1"),
                 300,
@@ -358,13 +368,15 @@ class CapabilityRegistryServiceTest {
         acceptedMethodFixture(project, new CapabilityRegistration("createOrder", "Create order", "Old description",
                 "POST", "http://orders.local", "/orders", "/create", "JSON", "JSON", "WRITE", true, List.of(),
                 Map.of("source", "sdk", "assetType", "BUSINESS_METHOD")));
-        when(toolDefinitionMapper.selectOne(any())).thenReturn(existing);
+        when(toolDefinitionMapper.selectList(any())).thenReturn(List.of(existing));
         AtomicReference<CapabilitySnapshotEntity> insertedSnapshot = new AtomicReference<>();
         AtomicReference<CapabilityDiffItemEntity> insertedDiffItem = new AtomicReference<>();
         AtomicReference<CapabilitySyncLogEntity> insertedLog = new AtomicReference<>();
         when(snapshotMapper.insert(any())).thenAnswer(invocation -> {
             CapabilitySnapshotEntity entity = invocation.getArgument(0);
             entity.setId(21L);
+            assertEquals("DIAGNOSTIC", entity.getIntakeMode());
+            assertTrue(entity.getContentHash().matches("[0-9a-f]{64}"));
             insertedSnapshot.set(entity);
             return 1;
         });
@@ -382,7 +394,7 @@ class CapabilityRegistryServiceTest {
         CapabilitySyncResponse response = service.diff("orders", new CapabilitySyncRequest(
                 "sync-1",
                 "SDK",
-                true,
+                null,
                 List.of(new CapabilityRegistration(
                         "createOrder",
                         "Create order",
@@ -397,7 +409,7 @@ class CapabilityRegistryServiceTest {
                         true,
                         List.of(),
                         Map.of("source", "sdk", "assetType", "BUSINESS_METHOD")
-                ))
+                )), null
         ));
 
         assertEquals("sync-1", response.syncId());
@@ -422,7 +434,7 @@ class CapabilityRegistryServiceTest {
         assertEquals(21L, diffItem.getSnapshotId());
         assertEquals("orders:createOrder", diffItem.getQualifiedName());
         assertEquals("CHANGED", diffItem.getChangeType());
-        assertEquals("PENDING", diffItem.getReviewStatus());
+        assertEquals("DIAGNOSTIC", diffItem.getReviewStatus());
         CapabilitySyncLogEntity log = insertedLog.get();
         assertNotNull(log);
         assertEquals("DIAGNOSTIC", log.getStatus());
@@ -430,7 +442,7 @@ class CapabilityRegistryServiceTest {
     }
 
     @Test
-    void syncIgnoresLegacyApplyFlagAndKeepsSnapshotPending() {
+    void writeMethodSyncKeepsSnapshotPendingUntilReview() {
         ScanProjectEntity project = new ScanProjectEntity();
         project.setId(7L);
         project.setProjectCode("orders");
@@ -460,6 +472,8 @@ class CapabilityRegistryServiceTest {
         when(snapshotMapper.insert(any())).thenAnswer(invocation -> {
             CapabilitySnapshotEntity entity = invocation.getArgument(0);
             entity.setId(21L);
+            assertEquals("SOURCE", entity.getIntakeMode());
+            assertTrue(entity.getContentHash().matches("[0-9a-f]{64}"));
             insertedSnapshot.set(entity);
             return 1;
         });
@@ -478,8 +492,8 @@ class CapabilityRegistryServiceTest {
         CapabilitySyncResponse response = service.syncFromProject("orders", new CapabilitySyncRequest(
                 "sync-2",
                 "SDK",
-                true,
-                List.of(newCapabilityRegistration())
+                null,
+                List.of(newCapabilityRegistration()), null
         ), signatureHeaders);
 
         assertEquals(1, response.added());
@@ -516,7 +530,7 @@ class CapabilityRegistryServiceTest {
         existing.setRequestBodyType("JSON");
         existing.setResponseType("JSON");
         existing.setEnabled(true);
-        existing.setCapabilityMetadataJson("{\"source\":\"sdk\",\"sideEffect\":\"WRITE\"}");
+        existing.setCapabilityMetadataJson("{\"source\":\"sdk\",\"assetType\":\"BUSINESS_METHOD\"}");
         existing.setRemovedFromSource(false);
         when(scanProjectMapper.selectOne(any())).thenReturn(project);
         when(scanProjectToolMapper.selectOne(any())).thenReturn(existing);
@@ -540,12 +554,12 @@ class CapabilityRegistryServiceTest {
             return 1;
         });
 
-        CapabilitySyncResponse response = service.apply("orders", new CapabilitySyncRequest(
+        CapabilitySyncResponse response = service.syncFromProject("orders", new CapabilitySyncRequest(
                 "sync-unchanged",
                 "SDK",
-                true,
-                List.of(newCapabilityRegistration())
-        ));
+                null,
+                List.of(newCapabilityRegistration()), null
+        ), SIGNED);
 
         assertEquals(1, response.added());
         assertEquals(0, response.applied());
@@ -590,14 +604,14 @@ class CapabilityRegistryServiceTest {
             return 1;
         });
 
-        CapabilitySyncResponse response = service.apply("orders", new CapabilitySyncRequest(
+        CapabilitySyncResponse response = service.syncFromProject("orders", new CapabilitySyncRequest(
                 "sync-2",
                 "SDK",
                 null,
                 List.of(new CapabilityRegistration("queryOrder", "查询订单", "Query order", "POST",
                         "http://orders.local", "/orders", "/query", "JSON", "JSON", "READ_ONLY",
-                        true, List.of(), Map.of("source", "sdk", "assetType", "BUSINESS_METHOD")))
-        ));
+                        true, List.of(), Map.of("source", "sdk", "assetType", "BUSINESS_METHOD"))), null
+        ), SIGNED);
 
         assertEquals(1, response.added());
         assertEquals(1, response.applied());
@@ -653,12 +667,12 @@ class CapabilityRegistryServiceTest {
             return 1;
         });
 
-        CapabilitySyncResponse response = service.apply("orders", new CapabilitySyncRequest(
+        CapabilitySyncResponse response = service.syncFromProject("orders", new CapabilitySyncRequest(
                 "sync-3",
                 "SDK",
-                true,
-                List.of()
-        ));
+                null,
+                List.of(), null
+        ), SIGNED);
 
         assertEquals(0, response.received());
         assertEquals(1, response.items().size());
@@ -700,6 +714,13 @@ class CapabilityRegistryServiceTest {
         assertEquals("sync-1", dto.syncId());
         assertEquals("PENDING", dto.status());
         assertEquals(3, dto.received());
+        var queryCaptor = org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.Wrapper.class);
+        verify(snapshotMapper).selectList(queryCaptor.capture());
+        String sqlSelect = queryCaptor.getValue().getSqlSelect();
+        assertNotNull(sqlSelect);
+        org.junit.jupiter.api.Assertions.assertFalse(sqlSelect.contains("payload_json"), "listSnapshots ORDER BY must exclude payload_json");
+        org.junit.jupiter.api.Assertions.assertFalse(queryCaptor.getValue().getSqlSegment().contains("payload_json"),
+                "MySQL also sorts large documents referenced in WHERE");
     }
 
     @Test
@@ -845,13 +866,14 @@ class CapabilityRegistryServiceTest {
         snapshot.setProjectId(7L);
         snapshot.setProjectCode("orders");
         CapabilityDiffItemEntity item = newDiffItem();
+        item.setBeforeStateJson(projections.captureState(item.getQualifiedName(), null, null));
         when(diffItemMapper.selectById(31L)).thenReturn(item);
         when(snapshotMapper.selectById(21L)).thenReturn(snapshot);
         when(scanProjectMapper.selectOne(any())).thenReturn(project);
 
         when(scanProjectToolMapper.selectOne(any())).thenReturn(null);
         when(scanProjectToolMapper.insert(any())).thenAnswer(invocation -> 1);
-        snapshot.setPayloadJson("{\"syncId\":\"sync-1\",\"source\":\"SDK\",\"apply\":false,\"capabilities\":["
+        snapshot.setPayloadJson("{\"syncId\":\"sync-1\",\"source\":\"SDK\",\"capabilities\":["
                 + "{\"name\":\"createOrder\",\"description\":\"Create order\",\"httpMethod\":\"POST\","
                 + "\"baseUrl\":\"http://orders.local\",\"contextPath\":\"/orders\",\"endpointPath\":\"/create\","
                 + "\"requestBodyType\":\"JSON\",\"responseType\":\"JSON\",\"enabled\":true,"
@@ -871,7 +893,7 @@ class CapabilityRegistryServiceTest {
     }
 
     @Test
-    void reviewApplyMarksDeletedDiffItemAsRemovedFromApiCatalog() {
+    void reviewApplyReturnsOneShotDeletionAcknowledgementWithoutSavingRollbackHistory() {
         ScanProjectEntity project = new ScanProjectEntity();
         project.setId(7L);
         project.setProjectCode("orders");
@@ -879,46 +901,27 @@ class CapabilityRegistryServiceTest {
         snapshot.setId(21L);
         snapshot.setProjectId(7L);
         snapshot.setProjectCode("orders");
-        snapshot.setPayloadJson("{\"syncId\":\"sync-1\",\"source\":\"SDK\",\"apply\":false,\"capabilities\":[]}");
+        snapshot.setPayloadJson("{\"syncId\":\"sync-1\",\"source\":\"SDK\",\"capabilities\":[]}");
         CapabilityDiffItemEntity item = newDiffItem();
         item.setChangeType("DELETED");
-        item.setQualifiedName("orders:oldCapability");
-        item.setName("oldCapability");
-        item.setStorageName("orders_oldCapability");
-        ScanProjectToolEntity staleTool = new ScanProjectToolEntity();
-        staleTool.setId(51L);
-        staleTool.setProjectId(7L);
-        staleTool.setName("orders_oldCapability");
-        staleTool.setSourceLocation("sdk:orders:oldCapability");
-        staleTool.setGlobalToolDefinitionId(12L);
-        staleTool.setEnabled(true);
-        ToolDefinitionEntity staleGlobalTool = new ToolDefinitionEntity();
-        staleGlobalTool.setId(12L);
-        staleGlobalTool.setQualifiedName("orders:oldCapability");
-        staleGlobalTool.setEnabled(true);
+        var owner = acceptedMethodFixture(project, newCapabilityRegistration());
+        item.setBeforeStateJson(projections.captureState(item.getQualifiedName(), null, null));
         when(diffItemMapper.selectById(31L)).thenReturn(item);
         when(snapshotMapper.selectById(21L)).thenReturn(snapshot);
         when(scanProjectMapper.selectOne(any())).thenReturn(project);
-        when(scanProjectToolMapper.selectOne(any())).thenReturn(staleTool);
-        when(toolDefinitionMapper.selectById(12L)).thenReturn(staleGlobalTool);
-        AtomicReference<ScanProjectToolEntity> removed = new AtomicReference<>();
-        when(scanProjectToolMapper.updateById(any())).thenAnswer(invocation -> {
-            removed.set(invocation.getArgument(0));
-            return 1;
-        });
 
-        CapabilityDiffItemDTO dto = service.reviewDiffItem(
-                "orders",
-                31L,
-                new CapabilityReviewRequest("APPLY", "alice", "remove")
-        );
+        var dto = service.reviewDiffItem("orders", 31L, new CapabilityReviewRequest("APPLY", "alice", "remove"));
 
         assertEquals("APPLIED", dto.reviewStatus());
-        assertEquals(Boolean.TRUE, removed.get().getRemovedFromSource());
-        assertEquals(Boolean.FALSE, removed.get().getEnabled());
-        assertNotNull(removed.get().getRemovedAt());
-        assertEquals(Boolean.FALSE, staleGlobalTool.getEnabled());
-        verify(applyRecordMapper).insert(any());
+        assertEquals(31L, dto.id());
+        assertEquals("DELETED", dto.changeType());
+        assertEquals("orders:createOrder", dto.qualifiedName());
+        assertEquals("orders_create_order", dto.storageName());
+        assertEquals(Boolean.FALSE, dto.rollbackAvailable());
+        verify(removal).remove(project.getId(), project.getProjectCode(), item, owner.getId());
+        verify(methodAssets).deleteConfirmed(owner);
+        verify(applyRecordMapper, never()).insert(any());
+        verify(diffItemMapper, never()).updateById(any());
     }
 
     @Test
@@ -1058,34 +1061,21 @@ class CapabilityRegistryServiceTest {
         snapshot.setId(21L);
         snapshot.setProjectId(7L);
         snapshot.setProjectCode("orders");
-        snapshot.setPayloadJson("{\"syncId\":\"sync-1\",\"source\":\"SDK\",\"apply\":false,\"capabilities\":["
+        snapshot.setPayloadJson("{\"syncId\":\"sync-1\",\"source\":\"SDK\",\"capabilities\":["
                 + "{\"name\":\"createOrder\",\"description\":\"SDK description\",\"httpMethod\":\"POST\","
                 + "\"enabled\":true,\"sideEffect\":\"WRITE\"}]}");
         CapabilityDiffItemEntity item = newDiffItem();
         item.setChangeType("CHANGED");
-        item.setBeforeStateJson("""
-                {
-                  "businessMethodAsset": null,
-                  "scanTool": {
-                    "id": 51,
-                    "projectId": 7,
-                    "name": "orders_create_order",
-                    "title": "Snapshot title",
-                    "sourceLocation": "sdk:orders:createOrder",
-                    "enabled": true,
-                    "removedFromSource": false
-                  },
-                  "globalTool": null
-                }
-                """);
         ScanProjectToolEntity current = new ScanProjectToolEntity();
         current.setId(51L);
         current.setProjectId(7L);
         current.setName("orders_create_order");
-        current.setTitle("Changed after snapshot");
+        current.setTitle("Snapshot title");
         current.setSourceLocation("sdk:orders:createOrder");
         current.setEnabled(true);
         current.setRemovedFromSource(false);
+        item.setBeforeStateJson(projections.captureState(item.getQualifiedName(), current, null));
+        current.setTitle("Changed after snapshot");
         when(diffItemMapper.selectById(31L)).thenReturn(item);
         when(snapshotMapper.selectById(21L)).thenReturn(snapshot);
         when(scanProjectMapper.selectOne(any())).thenReturn(project);
@@ -1144,6 +1134,12 @@ class CapabilityRegistryServiceTest {
         item.setFieldDiffJson("[]");
         item.setImpactJson("{}");
         item.setReviewStatus("PENDING");
+        item.setIntakeMode("SOURCE");
+        var source = new CapabilitySourceStateEntity();
+        source.setQualifiedName(item.getQualifiedName());
+        source.setDiffItemId(item.getId());
+        source.setSnapshotId(item.getSnapshotId());
+        when(sources.selectOne(any())).thenReturn(source);
         return item;
     }
 

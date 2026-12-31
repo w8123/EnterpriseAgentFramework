@@ -1,18 +1,9 @@
 import type { EvalOpsDatasetSummary, EvalOpsExperimentSummary } from '@/types/agentEval'
-import type { Agent, WorkflowWorkingCopy } from '@/types/workflow'
+import type { Agent, WorkflowWorkingCopy, WorkflowWorkingCopyState } from '@/types/workflow'
 
-export interface EvalAgentRow {
-  agentId: string
-  agentName: string
-  projectCode: string
-  datasetCount: number
-  experimentCount: number
-  latestExperiment?: EvalOpsExperimentSummary
-}
-
-export interface EvalWorkflowRow {
-  workflowId: string
-  workflowName: string
+export interface EvalTargetRow {
+  targetId: string
+  targetName: string
   projectCode: string
   datasetCount: number
   experimentCount: number
@@ -20,6 +11,38 @@ export interface EvalWorkflowRow {
 }
 
 type Tone = 'success' | 'warning' | 'danger' | 'info' | 'primary'
+
+export function workflowEvaluationSelection(options: { id: number; status: string }[], compareDraftTo: unknown) {
+  if (compareDraftTo !== undefined) {
+    const baseline = options.find(item => item.id > 0 && String(item.id) === compareDraftTo)
+    return { baseline: baseline?.id, candidate: options.find(item => item.id === 0)?.id, single: false }
+  }
+  const active = options.find(item => item.status === 'ACTIVE') ?? options[0]
+  const candidate = options.find(item => item.id !== active?.id)
+  return { baseline: active?.id, candidate: candidate?.id, single: options.length < 2 }
+}
+
+/** Only the saved copy determines the candidate. Query parameters describe what the reviewer opened. */
+export function workflowReviewSelection(
+  copy: WorkflowWorkingCopyState, options: { id: number; status: string }[],
+  query: Record<string, unknown>,
+) {
+  const review = copy.improvementReview
+  const requested = query.evolutionRevision
+  const source = review?.baselineVersionId
+  const locked = !!review || requested !== undefined
+  const stale = locked && (!review || !copy.revision || review.revision !== copy.revision
+    || (requested !== undefined && requested !== copy.revision)
+    || (query.evolutionSystem !== undefined && query.evolutionSystem !== copy.projectCode)
+    || (query.compareDraftTo !== undefined && query.compareDraftTo !== String(source))
+    || (review.kind === 'FLOW_SOP' && (!source || copy.activeVersion?.id !== source))
+    || (review.kind === 'FLOW_NEW' && (!!source || !!copy.activeVersion)))
+  const choice = review && !source
+    ? { single: true, baseline: 0, candidate: undefined }
+    : workflowEvaluationSelection(options, source ? String(source) : query.compareDraftTo)
+  return { ...choice, locked, stale: !!stale || (locked && (choice.baseline === undefined
+    || (!choice.single && choice.candidate !== 0))) }
+}
 
 const EXPERIMENT_STATUS: Record<string, { label: string; tone: Tone }> = {
   QUEUED: { label: '排队中', tone: 'info' },
@@ -59,34 +82,35 @@ export function sortExperimentsByRecent(experiments: EvalOpsExperimentSummary[])
  * 按 Agent 汇总评测资产。只列出已有数据集或实验的 Agent；
  * 没有评测的 Agent 通过「新建评测」进入。
  */
-export function buildEvalAgentRows(
-  agents: Agent[],
+export function buildEvalTargetRows(
+  targetType: 'AGENT' | 'WORKFLOW',
+  targets: (Agent | WorkflowWorkingCopy)[],
   datasets: EvalOpsDatasetSummary[],
   experiments: EvalOpsExperimentSummary[],
-): EvalAgentRow[] {
-  const agentById = new Map(agents.map(agent => [agent.id, agent]))
-  const rows = new Map<string, EvalAgentRow>()
-  const rowFor = (agentId: string, projectCode?: string | null): EvalAgentRow => {
-    let row = rows.get(agentId)
+): EvalTargetRow[] {
+  const targetById = new Map(targets.map(target => [target.id, target] as const))
+  const rows = new Map<string, EvalTargetRow>()
+  const rowFor = (targetId: string, projectCode?: string | null): EvalTargetRow => {
+    let row = rows.get(targetId)
     if (!row) {
-      const agent = agentById.get(agentId)
+      const target = targetById.get(targetId)
       row = {
-        agentId,
-        agentName: agent?.name || agent?.keySlug || agentId,
-        projectCode: agent?.projectCode || projectCode || '',
+        targetId,
+        targetName: target?.name || target?.keySlug || targetId,
+        projectCode: target?.projectCode || projectCode || '',
         datasetCount: 0,
         experimentCount: 0,
       }
-      rows.set(agentId, row)
+      rows.set(targetId, row)
     }
     return row
   }
   for (const dataset of datasets) {
-    if (dataset.targetType !== 'AGENT' || !dataset.targetId) continue
+    if (dataset.targetType !== targetType || !dataset.targetId) continue
     rowFor(dataset.targetId, dataset.projectCode).datasetCount += 1
   }
   for (const experiment of sortExperimentsByRecent(experiments)) {
-    if (experiment.targetType !== 'AGENT' || !experiment.targetId) continue
+    if (experiment.targetType !== targetType || !experiment.targetId) continue
     const row = rowFor(experiment.targetId, experiment.projectCode)
     row.experimentCount += 1
     row.latestExperiment ??= experiment
@@ -94,45 +118,6 @@ export function buildEvalAgentRows(
   return [...rows.values()].sort((left, right) => (
     (right.latestExperiment ? experimentTime(right.latestExperiment) : '')
       .localeCompare(left.latestExperiment ? experimentTime(left.latestExperiment) : '')
-    || left.agentName.localeCompare(right.agentName)
-  ))
-}
-
-export function buildEvalWorkflowRows(
-  workflows: WorkflowWorkingCopy[],
-  datasets: EvalOpsDatasetSummary[],
-  experiments: EvalOpsExperimentSummary[],
-): EvalWorkflowRow[] {
-  const wfById = new Map(workflows.map(wf => [wf.id, wf]))
-  const rows = new Map<string, EvalWorkflowRow>()
-  const rowFor = (workflowId: string, projectCode?: string | null): EvalWorkflowRow => {
-    let row = rows.get(workflowId)
-    if (!row) {
-      const wf = wfById.get(workflowId)
-      row = {
-        workflowId,
-        workflowName: wf?.name || wf?.keySlug || workflowId,
-        projectCode: wf?.projectCode || projectCode || '',
-        datasetCount: 0,
-        experimentCount: 0,
-      }
-      rows.set(workflowId, row)
-    }
-    return row
-  }
-  for (const dataset of datasets) {
-    if (dataset.targetType !== 'WORKFLOW' || !dataset.targetId) continue
-    rowFor(dataset.targetId, dataset.projectCode).datasetCount += 1
-  }
-  for (const experiment of sortExperimentsByRecent(experiments)) {
-    if (experiment.targetType !== 'WORKFLOW' || !experiment.targetId) continue
-    const row = rowFor(experiment.targetId, experiment.projectCode)
-    row.experimentCount += 1
-    row.latestExperiment ??= experiment
-  }
-  return [...rows.values()].sort((left, right) => (
-    (right.latestExperiment ? experimentTime(right.latestExperiment) : '')
-      .localeCompare(left.latestExperiment ? experimentTime(left.latestExperiment) : '')
-    || left.workflowName.localeCompare(right.workflowName)
+    || left.targetName.localeCompare(right.targetName)
   ))
 }

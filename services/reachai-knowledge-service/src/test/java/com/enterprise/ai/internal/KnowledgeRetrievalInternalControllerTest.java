@@ -45,11 +45,11 @@ class KnowledgeRetrievalInternalControllerTest {
                         .build()))
                 .totalResults(1)
                 .build());
-        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core);
+        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core, mock(com.enterprise.ai.repository.KnowledgeBaseRepository.class));
 
         ApiResult<KnowledgeRetrievalInternalController.RetrievalData> result = controller.retrieve(
                 new KnowledgeRetrievalInternalController.RetrievalRequest(
-                        "q", List.of("kb1"), "u1", 3, 0.2f, "keyword", false));
+                        "q", List.of("kb1"), "u1", 3, 0.2f, "keyword", false, null, null, null, null, null, null, null, null, null, false, false));
 
         ArgumentCaptor<KnowledgeRetrievalCoreRequest> captor = ArgumentCaptor.forClass(KnowledgeRetrievalCoreRequest.class);
         verify(core).retrieve(captor.capture());
@@ -69,11 +69,11 @@ class KnowledgeRetrievalInternalControllerTest {
     void returnsNoEvidenceWhenRetrievalFindsNothing() {
         KnowledgeRetrievalCore core = mock(KnowledgeRetrievalCore.class);
         when(core.retrieve(any())).thenReturn(KnowledgeRetrievalCoreResponse.builder().items(List.of()).build());
-        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core);
+        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core, mock(com.enterprise.ai.repository.KnowledgeBaseRepository.class));
 
         ApiResult<KnowledgeRetrievalInternalController.RetrievalData> result = controller.retrieve(
                 new KnowledgeRetrievalInternalController.RetrievalRequest(
-                        "q", List.of("kb1"), "u1", 5, null, "hybrid", true));
+                        "q", List.of("kb1"), "u1", 5, null, "hybrid", true, null, null, null, null, null, null, null, null, null, false, false));
 
         assertEquals(0, result.getData().hitCount());
         assertTrue(result.getData().hits().isEmpty());
@@ -85,9 +85,9 @@ class KnowledgeRetrievalInternalControllerTest {
     @Test
     void failedOrPartiallyFailedRetrievalIsNotReportedAsNoEvidence() {
         KnowledgeRetrievalCore core = mock(KnowledgeRetrievalCore.class);
-        var controller = new KnowledgeRetrievalInternalController(core);
+        var controller = new KnowledgeRetrievalInternalController(core, mock(com.enterprise.ai.repository.KnowledgeBaseRepository.class));
         var request = new KnowledgeRetrievalInternalController.RetrievalRequest(
-                "q", List.of("kb1"), "u1", 5, null, "vector", false);
+                "q", List.of("kb1"), "u1", 5, null, "vector", false, null, null, null, null, null, null, null, null, null, false, false);
         var partialHit = RetrievalTestResponse.RetrievalItem.builder()
                 .chunkId("c1").fileId("f1").content("partial evidence").score(1f).build();
         for (var items : List.of(List.<RetrievalTestResponse.RetrievalItem>of(), List.of(partialHit))) {
@@ -112,11 +112,11 @@ class KnowledgeRetrievalInternalControllerTest {
                         RetrievalTestResponse.RetrievalItem.builder()
                                 .chunkId("c2").fileId(null).content("nope").score(1f).build()))
                 .build());
-        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core);
+        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core, mock(com.enterprise.ai.repository.KnowledgeBaseRepository.class));
 
         ApiResult<KnowledgeRetrievalInternalController.RetrievalData> result = controller.retrieve(
                 new KnowledgeRetrievalInternalController.RetrievalRequest(
-                        "q", List.of("kb1"), "u1", 5, null, "vector", true));
+                        "q", List.of("kb1"), "u1", 5, null, "vector", true, null, null, null, null, null, null, null, null, null, false, false));
 
         assertEquals(1, result.getData().hitCount());
         assertEquals("ok", result.getData().hits().get(0).content());
@@ -142,11 +142,11 @@ class KnowledgeRetrievalInternalControllerTest {
                         "queryLength", 99,
                         "unsafeMetric", 12))
                 .build());
-        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core);
+        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core, mock(com.enterprise.ai.repository.KnowledgeBaseRepository.class));
 
         ApiResult<KnowledgeRetrievalInternalController.RetrievalData> result = controller.retrieve(
                 new KnowledgeRetrievalInternalController.RetrievalRequest(
-                        "q", List.of("kb1"), "u1", 20, null, "hybrid", true));
+                        "q", List.of("kb1"), "u1", 20, null, "hybrid", true, null, null, null, null, null, null, null, null, null, false, false));
 
         assertEquals(6, result.getData().hits().size());
         assertTrue(result.getData().hits().stream().allMatch(hit -> hit.content().length() == 4_000));
@@ -184,7 +184,7 @@ class KnowledgeRetrievalInternalControllerTest {
     private static MockMvc mockMvc(KnowledgeRetrievalCore core,
                                    org.springframework.validation.beanvalidation.LocalValidatorFactoryBean validator) {
         return MockMvcBuilders
-                .standaloneSetup(new KnowledgeRetrievalInternalController(core))
+                .standaloneSetup(new KnowledgeRetrievalInternalController(core, mock(com.enterprise.ai.repository.KnowledgeBaseRepository.class)))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setValidator(validator)
                 .setMessageConverters(new MappingJackson2HttpMessageConverter())

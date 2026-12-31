@@ -79,13 +79,11 @@ class RegistryClient:
                 "visibility": "PRIVATE",
                 "baseUrl": self.options.base_url,
                 "contextPath": self.options.context_path,
-                "appKey": self.credentials.app_key if self.credentials else None,
             }
             origins = [o.strip() for o in self.options.allowed_origins if isinstance(o, str) and o.strip()]
             if origins:
                 body["allowedOrigins"] = origins
             response = await self.post("/api/registry/projects/register", body, enrollment=enrollment)
-            response = response.get("data", response)
             if not isinstance(response, dict) or response.get("projectCode") != self.options.project_code:
                 raise RuntimeError("registration project mismatch or incomplete response")
             if enrollment:
@@ -99,10 +97,9 @@ class RegistryClient:
     async def heartbeat(self) -> dict[str, Any]:
         result = await self.post(self._project_path("instances/heartbeat"), {
             "instanceId": self.instance_id, "baseUrl": self.options.base_url, "host": socket.gethostname(),
-            "sdkVersion": "1.1.0", "metadata": {"runtimePlacement": "CAPABILITY_HOST",
-            "runtimeTypes": ["FASTAPI_CAPABILITY_HOST"], "supportsTools": True, "sdkLanguage": "python"}})
-        payload = result.get("data", result)
-        instance = payload.get("instance") if isinstance(payload, dict) else None
+            "sdkVersion": "2.0.1", "metadata": {"runtimePlacement": "CAPABILITY_HOST",
+            "runtimeTypes": ["FASTAPI_CAPABILITY_HOST"], "supportsTools": self.catalog.configured, "sdkLanguage": "python"}})
+        instance = result.get("instance")
         if not isinstance(instance, dict) or instance.get("instanceId") != self.instance_id:
             raise RuntimeError("heartbeat response is incomplete")
         return result
@@ -114,15 +111,14 @@ class RegistryClient:
         sync_id = str(uuid.uuid4())
         inventory = self.catalog.registrations()
         result = await self.post(self._project_path("capabilities/sync"), {"syncId": sync_id,
-            "source": source, "apply": False, "capabilities": inventory})
-        payload = result.get("data", result)
-        # Existing Capability versions return the reused snapshot's syncId when
+            "source": source, "capabilities": inventory})
+        # Capability returns the reused snapshot's syncId when
         # an identical inventory is reported under a new request id.  It is a
         # snapshot identity, not proof that the response echoes this request.
-        returned_id = payload.get("syncId") if isinstance(payload, dict) else None
-        received = payload.get("received") if isinstance(payload, dict) else None
+        returned_id = result.get("syncId")
+        received = result.get("received")
         if (not isinstance(returned_id, str) or not returned_id.strip() or len(returned_id) > 64
-                or payload.get("projectCode") != self.options.project_code
+                or result.get("projectCode") != self.options.project_code
                 or isinstance(received, bool) or not isinstance(received, int) or received != len(inventory)):
             raise RuntimeError("capability sync response is incomplete")
         return result
@@ -158,7 +154,7 @@ class RegistryClient:
                 chunks.append(chunk)
             value = json.loads(b"".join(chunks) or b"{}")
             if not isinstance(value, dict): raise ValueError("invalid ReachAI response")
-            if "code" in value and str(value["code"]) != "200": raise RuntimeError("ReachAI application request failed")
+            if "code" in value and (type(value["code"]) is not int or value["code"] != 200): raise RuntimeError("ReachAI application request failed")
             return value
 
     async def verify_callback(self, key: str, timestamp: str, nonce: str, signature: str) -> bool:

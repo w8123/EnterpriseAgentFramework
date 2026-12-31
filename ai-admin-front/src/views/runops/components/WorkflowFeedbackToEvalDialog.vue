@@ -23,11 +23,11 @@
             v-model="form.message"
             type="textarea"
             :rows="2"
-            placeholder="留空时自动取工作流输入中的 query/message 或反馈备注"
+            placeholder="留空时使用输入中的 query、message 或反馈备注"
           />
         </el-form-item>
 
-        <el-form-item label="工作流输入参数 JSON（留空自动从首步检查点恢复）">
+        <el-form-item :label="creatingDataset ? '工作流输入参数 JSON（预填首步参数，无入参时填写 {}）' : '工作流输入参数 JSON（留空由运行服务从首步恢复）'">
           <el-input
             v-model="form.inputJson"
             type="textarea"
@@ -45,7 +45,7 @@
             class="mono"
           />
           <p class="hint">
-            已自动融合反馈中的修正载荷（<code>correction</code>）。保存后生成不可变评测集新版本，不影响历史实验。
+            留空时按反馈中的修正内容生成断言。填写 JSON 对象将使用指定断言。
           </p>
         </el-form-item>
       </el-form>
@@ -113,18 +113,14 @@ const visible = computed({
 
 const creatingDataset = computed(() => form.datasetId === NEW_DATASET)
 
-function buildInitialExpected(fb?: WorkflowExecutionFeedbackItem | null): Record<string, unknown> {
+function newDatasetExpected(fb?: WorkflowExecutionFeedbackItem | null): Record<string, unknown> {
   const expected: Record<string, unknown> = { success: true }
   if (fb?.correction && typeof fb.correction === 'object') {
-    Object.assign(expected, fb.correction)
-    const candidateAnswer =
-      typeof fb.correction.expectedAnswer === 'string'
-        ? fb.correction.expectedAnswer.trim()
-        : typeof fb.correction.answer === 'string'
-          ? fb.correction.answer.trim()
-          : ''
-    if (candidateAnswer && expected.answerEquals === undefined && expected.answerContains === undefined) {
-      expected.answerEquals = candidateAnswer
+    const { expectedAnswer, answer, ...assertions } = fb.correction
+    Object.assign(expected, assertions)
+    const corrected = [expectedAnswer, answer].find((value): value is string => typeof value === 'string' && !!value.trim())
+    if (corrected && expected.answerEquals === undefined && expected.answerContains === undefined) {
+      expected.answerEquals = corrected.trim()
     }
   }
   return expected
@@ -141,7 +137,7 @@ watch(
       props.initialInput && Object.keys(props.initialInput).length
         ? JSON.stringify(props.initialInput, null, 2)
         : ''
-    form.expectedJson = JSON.stringify(buildInitialExpected(props.feedback), null, 2)
+    form.expectedJson = ''
 
     if (!props.workflowTargetId) {
       datasets.value = []
@@ -155,7 +151,7 @@ watch(
         targetType: 'WORKFLOW',
       })
       datasets.value = Array.isArray(data)
-        ? data.filter((d) => d.status !== 'ARCHIVED' && d.targetType === 'WORKFLOW')
+        ? data.filter((d) => d.status !== 'ARCHIVED' && d.targetType === 'WORKFLOW' && d.targetId === props.workflowTargetId)
         : []
       form.datasetId = datasets.value[0]?.id ?? NEW_DATASET
     } catch {
@@ -183,7 +179,7 @@ function parseOptionalObject(raw: string, label: string): Record<string, unknown
 }
 
 async function save() {
-  if (!form.datasetId) {
+  if (!props.workflowTargetId || !form.datasetId || (!creatingDataset.value && !datasets.value.some(row => row.id === form.datasetId && row.targetId === props.workflowTargetId))) {
     ElMessage.warning('请选择评测集')
     return
   }
@@ -195,7 +191,7 @@ async function save() {
   let expectedObj: Record<string, unknown> | undefined
   try {
     inputObj = parseOptionalObject(form.inputJson, '工作流输入参数')
-    expectedObj = parseOptionalObject(form.expectedJson, '期望断言结果') || { success: true }
+    expectedObj = parseOptionalObject(form.expectedJson, '期望断言结果')
   } catch (err) {
     ElMessage.warning((err as Error).message)
     return
@@ -205,6 +201,13 @@ async function save() {
   try {
     const fb = props.feedback
     if (creatingDataset.value) {
+      const input = inputObj ?? props.initialInput
+      if (!input) {
+        ElMessage.warning('未取得首步输入，请提供参数，无入参时请填写 {}。')
+        return
+      }
+      const message = [form.message, input.query, input.message, fb?.comment]
+        .find((value): value is string => typeof value === 'string' && !!value.trim())?.trim()
       const baseKey = (fb?.feedbackId || props.executionId).replace(/[^A-Za-z0-9_-]/g, '').slice(-48)
       await createEvalOpsDataset({
         targetType: 'WORKFLOW',
@@ -215,9 +218,9 @@ async function save() {
         items: [
           {
             itemKey: `fb-${baseKey}`,
-            message: form.message.trim() || undefined,
-            input: inputObj || {},
-            expected: expectedObj,
+            message,
+            input,
+            expected: expectedObj ?? newDatasetExpected(fb),
             metadata: {
               source: 'FEEDBACK',
               sourceExecutionId: props.executionId,
@@ -236,7 +239,7 @@ async function save() {
         ...(fb?.feedbackId ? { feedbackId: fb.feedbackId } : {}),
         ...(form.message.trim() ? { message: form.message.trim() } : {}),
         ...(inputObj && Object.keys(inputObj).length ? { input: inputObj } : {}),
-        expected: expectedObj,
+        ...(expectedObj ? { expected: expectedObj } : {}),
         changeNote: `从运行反馈 ${fb?.feedbackId || props.executionId} 沉淀`,
       })
       ElMessage.success('已沉淀至工作流评测集并发布新版本')

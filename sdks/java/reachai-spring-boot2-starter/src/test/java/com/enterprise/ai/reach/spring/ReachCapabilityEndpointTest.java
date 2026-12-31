@@ -8,6 +8,7 @@ import com.enterprise.ai.reach.sdk.auth.ReachAiSignatureHeaders;
 import com.enterprise.ai.reach.sdk.auth.ReachAiSigner;
 import com.enterprise.ai.reach.sdk.client.ReachAiClientConfig;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.access.AccessDeniedException;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -18,6 +19,41 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ReachCapabilityEndpointTest {
+
+    @Test
+    void returnsOpaqueForbiddenForSpringSecurityDenialsOnly() throws Exception {
+        class PolicyDenied extends AccessDeniedException {
+            PolicyDenied() { super("private rule"); }
+        }
+        class Orders {
+            @ReachCapability(name = "readOrder", sideEffect = com.enterprise.ai.reach.sdk.annotation.ReachSideEffectLevel.READ)
+            public void readOrder() { throw new AccessDeniedException("private order"); }
+            @ReachCapability(name = "createOrder")
+            public void createOrder() { throw new PolicyDenied(); }
+            @ReachCapability(name = "otherFailure")
+            public void otherFailure() { throw new IllegalStateException("AccessDeniedException", new PolicyDenied()); }
+        }
+        var endpoint = new ReachCapabilityEndpoint(new ReachCapabilityInvoker(new Object[]{new Orders()}),
+                new ReachCapabilityInvocationVerifier(invocationProperties()), Collections.emptyList());
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(endpoint)
+                .setControllerAdvice(new HostExceptionAdvice()).build();
+        for (String name : new String[]{"readOrder", "createOrder", "otherFailure"}) {
+            String token = ReachAiInvocationToken.sign("secret", ReachAiInvocationClaims.builder()
+                    .projectCode("bzsdk").appKey("demo-key").capabilityName(name).build(), System.currentTimeMillis(), 120);
+            var result = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .post("/reachai/capabilities/{name}/invoke", name)
+                    .header(ReachAiInvocationToken.HEADER_NAME, token)
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content("{}")).andReturn();
+            boolean denied = !"otherFailure".equals(name);
+            assertEquals(denied ? 403 : 500, result.getResponse().getStatus());
+            var response = new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readValue(result.getResponse().getContentAsByteArray(), Map.class);
+            assertEquals(denied
+                    ? Map.of("success", false, "code", "CAPABILITY_ACCESS_DENIED", "message", "当前员工无权执行此业务操作")
+                    : Map.of("success", false, "code", "CAPABILITY_EXECUTION_FAILED", "message", "业务方法执行失败"),
+                    response);
+        }
+    }
 
     @Test
     void exposesOnlyExplicitRefusalsFromSignedReadOnlyCallbacks() {
@@ -38,23 +74,24 @@ class ReachCapabilityEndpointTest {
                 endpoint.invoke("lookup", token.apply("lookup"), Collections.emptyMap());
         assertEquals(422, refused.getStatusCodeValue());
         assertEquals("无法查询这笔订单。", ((Map<?, ?>) refused.getBody()).get("publicMessage"));
-        for (Object result : new Object[]{endpoint.invoke("cancel", token.apply("cancel"), Collections.emptyMap()),
-                new ReachCapabilityEndpoint(invoker).invoke("lookup", null, Collections.emptyMap())}) {
-            org.springframework.http.ResponseEntity<?> opaque = (org.springframework.http.ResponseEntity<?>) result;
-            assertEquals(500, opaque.getStatusCodeValue());
-            assertEquals(false, ((Map<?, ?>) opaque.getBody()).containsKey("publicMessage"));
-        }
+        org.springframework.http.ResponseEntity<?> opaque = (org.springframework.http.ResponseEntity<?>)
+                endpoint.invoke("cancel", token.apply("cancel"), Collections.emptyMap());
+        assertEquals(500, opaque.getStatusCodeValue());
+        assertEquals(false, ((Map<?, ?>) opaque.getBody()).containsKey("publicMessage"));
+        assertThrows(ReachAiInvocationUnauthorizedException.class, () -> endpoint.invoke("lookup", null, Collections.emptyMap()));
         assertThrows(IllegalArgumentException.class, () -> new com.enterprise.ai.reach.sdk.capability.ReachBusinessRefusal("<script>"));
     }
 
     @Test
     void capabilityExceptionCannotBeTurnedIntoHttpSuccessByHostAdvice() throws Exception {
         ReachCapabilityEndpoint endpoint = new ReachCapabilityEndpoint(
-                new ReachCapabilityInvoker(new Object[]{new FailingCapability()}));
+                new ReachCapabilityInvoker(new Object[]{new FailingCapability()}),
+                new ReachCapabilityInvocationVerifier(invocationProperties()), Collections.emptyList());
         org.springframework.test.web.servlet.MockMvc mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
                 .standaloneSetup(endpoint).setControllerAdvice(new HostExceptionAdvice()).build();
         org.springframework.test.web.servlet.MvcResult result = mvc.perform(
                 org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/reachai/capabilities/fail/invoke")
+                        .header(ReachAiInvocationToken.HEADER_NAME, signedToken("fail"))
                         .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().is5xxServerError())
                 .andReturn();
@@ -98,11 +135,12 @@ class ReachCapabilityEndpointTest {
     @Test
     void delegatesInvokeRequestToCapabilityInvoker() {
         ReachCapabilityEndpoint endpoint = new ReachCapabilityEndpoint(
-                new ReachCapabilityInvoker(new Object[]{new ContractCapability()}));
+                new ReachCapabilityInvoker(new Object[]{new ContractCapability()}),
+                new ReachCapabilityInvocationVerifier(invocationProperties()), Collections.emptyList());
         Map<String, Object> arguments = new LinkedHashMap<String, Object>();
         arguments.put("contractNo", "HT-002");
 
-        Object result = endpoint.invoke("contract.query", arguments);
+        Object result = endpoint.invoke("contract.query", signedToken("contract.query"), arguments);
 
         assertEquals("contract:HT-002", result);
     }
@@ -177,25 +215,6 @@ class ReachCapabilityEndpointTest {
     }
 
     @Test
-    void syncEndpointMarksReachAiInitiatedManualScanAsCallbackEvidence() {
-        ReachAiRegistryProperties properties = registryProperties();
-        RecordingRegistryClient registryClient = new RecordingRegistryClient(properties);
-        ReachCapabilitySyncEndpoint endpoint = new ReachCapabilitySyncEndpoint(
-                registryClient,
-                new ReachAiRegistryRequestVerifier(properties));
-        ReachAiSignatureHeaders headers = ReachAiSigner.sign(registryClientConfig(properties),
-                String.valueOf(System.currentTimeMillis()), "nonce-callback");
-
-        endpoint.sync(
-                headers.getAppKey(),
-                headers.getTimestamp(),
-                headers.getNonce(),
-                headers.getSignature());
-
-        assertEquals(ReachAiRegistryClient.CALLBACK_SYNC_SOURCE, registryClient.lastSyncSource);
-    }
-
-    @Test
     void syncEndpointRejectsInvalidPlatformSignature() {
         ReachAiRegistryProperties properties = registryProperties();
         RecordingRegistryClient registryClient = new RecordingRegistryClient(properties);
@@ -236,12 +255,16 @@ class ReachCapabilityEndpointTest {
         assertEquals(1, registryClient.scanCalls);
     }
 
-    private ReachAiRegistryProperties invocationProperties() {
+    static String signedToken(String name) {
+        return ReachAiInvocationToken.sign("secret", ReachAiInvocationClaims.builder()
+                .projectCode("bzsdk").appKey("demo-key").capabilityName(name).build(), System.currentTimeMillis(), 120);
+    }
+
+    static ReachAiRegistryProperties invocationProperties() {
         ReachAiRegistryProperties properties = new ReachAiRegistryProperties();
         properties.getProject().setCode("bzsdk");
         properties.getRegistry().setAppKey("demo-key");
         properties.getRegistry().setAppSecret("secret");
-        properties.getCapability().setRequireInvocationToken(true);
         return properties;
     }
 
@@ -305,14 +328,14 @@ class ReachCapabilityEndpointTest {
         @Override
         public ManualCapabilitySyncResponse scanAndSyncCapabilities() {
             scanCalls++;
-            return new ManualCapabilitySyncResponse("instance-1", 2, "{}");
+            return new ManualCapabilitySyncResponse("instance-1", 2, 0, "{}");
         }
 
         @Override
         ManualCapabilitySyncResponse scanAndSyncCapabilitiesFromPlatformCallback() {
             scanCalls++;
             lastSyncSource = ReachAiRegistryClient.CALLBACK_SYNC_SOURCE;
-            return new ManualCapabilitySyncResponse("instance-1", 2, "{}");
+            return new ManualCapabilitySyncResponse("instance-1", 2, 0, "{}");
         }
     }
 }

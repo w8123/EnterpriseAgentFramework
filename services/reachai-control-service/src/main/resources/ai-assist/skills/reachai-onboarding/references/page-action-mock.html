@@ -33,9 +33,9 @@
       }
     }
 
-    async function postPageActionResult(result) {
+    async function postPageAction(operation, result) {
       const response = await fetch(
-        `${embedApiRoot}/chat/sessions/${encodeURIComponent(sessionId)}/page-actions/${encodeURIComponent(result.requestId)}/result`,
+        `${embedApiRoot}/chat/sessions/${encodeURIComponent(sessionId)}/page-actions/${encodeURIComponent(result.requestId)}/${operation}`,
         {
           method: 'POST',
           headers: {
@@ -45,16 +45,26 @@
           body: JSON.stringify(result)
         }
       )
-      append(`POST ${result.requestId}: ${response.status}`)
+      if (!response.ok) throw new Error(`${operation} failed: ${response.status}`)
+      const receipt = await response.json()
+      if (receipt.code !== 200) throw new Error(`${operation} was rejected`)
+      append(`POST ${operation} ${result.requestId}: ${response.status}`)
+      return receipt.data
     }
 
     async function consumePageActionQueue(chatResponse) {
-      const data = chatResponse.data || chatResponse
+      if (chatResponse.code !== 200 || !chatResponse.data) throw new Error("Chat failed")
+      const data = chatResponse.data
       const queue = Array.isArray(data.metadata && data.metadata.pageActionQueue)
         ? data.metadata.pageActionQueue
         : []
       for (const request of queue) {
-        const targetPageKey = (request.metadata && request.metadata.pageKey) || pageKey
+        const targetPageKey = request.metadata?.pageKey
+        // This example only dispatches the read-only demo action. Use the SDK for confirmation flows.
+        if (targetPageKey !== pageKey || request.actionKey !== 'getPageState' ||
+            request.confirmRequired || request.riskLevel === 'HIGH' || !request.requestId) continue
+        const claim = await postPageAction('claim', { requestId: request.requestId, actionKey: request.actionKey })
+        if (claim?.claimed !== true) continue
         const bridgeResult = await window.__REACHAI_PAGE_BRIDGE__.execute(
           targetPageKey,
           request.actionKey,
@@ -65,7 +75,7 @@
           : bridgeResult.error && bridgeResult.error.message
             ? String(bridgeResult.error.message)
             : undefined
-        await postPageActionResult({
+        await postPageAction('result', {
           protocolVersion: request.protocolVersion || '1.0',
           type: 'page.action.result',
           requestId: request.requestId,

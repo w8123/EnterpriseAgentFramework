@@ -1,6 +1,5 @@
 import type { Anchor, Block, DocComment, Suggestion, TextRun } from '../types'
 
-export type InlineStyleKey = 'bold' | 'italic' | 'underline' | 'fontSize' | 'fontFamily' | 'color'
 
 export interface RenderSegment {
   key: string
@@ -180,19 +179,7 @@ export function concatRuns(
   return normalizeRuns(combinedText, [...leftList, ...rightList])
 }
 
-/**
- * Preserves inline run formatting when plain text inside a block changes (typing, deletion, replacement).
- */
-export function applyTextEditToRuns(
-  oldText: string,
-  oldRuns: TextRun[] | undefined,
-  newText: string,
-): TextRun[] | undefined {
-  if (!newText) return undefined
-  const baseRuns = normalizeRuns(oldText, oldRuns)
-  if (!baseRuns) return undefined
-  if (oldText === newText) return baseRuns
-
+export function textEditBounds(oldText: string, newText: string) {
   let prefixLen = 0
   const maxPrefix = Math.min(oldText.length, newText.length)
   while (prefixLen < maxPrefix && oldText[prefixLen] === newText[prefixLen]) {
@@ -209,14 +196,31 @@ export function applyTextEditToRuns(
   }
 
   const oldEditEnd = oldText.length - suffixLen
-  const insertedText = newText.slice(prefixLen, newText.length - suffixLen)
+  return { prefixLen, oldEditEnd, newEditEnd: newText.length - suffixLen }
+}
+
+/**
+ * Preserves inline run formatting when plain text inside a block changes (typing, deletion, replacement).
+ */
+export function applyTextEditToRuns(
+  oldText: string,
+  oldRuns: TextRun[] | undefined,
+  newText: string,
+): TextRun[] | undefined {
+  if (!newText) return undefined
+  const baseRuns = normalizeRuns(oldText, oldRuns)
+  if (!baseRuns) return undefined
+  if (oldText === newText) return baseRuns
+
+  const { prefixLen, oldEditEnd, newEditEnd } = textEditBounds(oldText, newText)
+  const insertedText = newText.slice(prefixLen, newEditEnd)
 
   const leftRuns = sliceRuns(baseRuns, oldText, 0, prefixLen)
   const rightRuns = sliceRuns(baseRuns, oldText, oldEditEnd, oldText.length)
 
-  // Inherit style from the character immediately preceding insertion, or the first replaced/following run
+  // A replacement keeps the selected run’s style. A pure insertion inherits its left neighbour.
   let inheritedStyle: Omit<TextRun, 'text'> = {}
-  const probeOffset = prefixLen > 0 ? prefixLen - 1 : 0
+  const probeOffset = oldEditEnd > prefixLen ? prefixLen : Math.max(0, prefixLen - 1)
   let cursor = 0
   for (const run of baseRuns) {
     const end = cursor + run.text.length
@@ -228,7 +232,7 @@ export function applyTextEditToRuns(
   }
 
   const leftText = newText.slice(0, prefixLen)
-  const rightText = newText.slice(newText.length - suffixLen)
+  const rightText = newText.slice(newEditEnd)
   const midRuns: TextRun[] | undefined = insertedText
     ? [{ ...inheritedStyle, text: insertedText }]
     : undefined
@@ -376,27 +380,12 @@ export function buildRenderSegments(input: BuildSegmentsInput): RenderSegment[] 
 
   const pendingSuggestions = showRevisions
     ? suggestions
-        .filter((s) => s.blockId === block.id && s.status === 'pending')
-        .map((s) => ({ id: s.id, ...resolveAnchorRange(text, s) }))
+        .filter((s) => s.blockId === block.id && s.status === 'pending'
+        && Number.isInteger(s.start) && Number.isInteger(s.end) && s.start >= 0 && s.end > s.start
+        && s.end <= text.length && text.slice(s.start, s.end) === s.quote)
     : []
 
-  if (len === 0) {
-    const pointSuggestions = pendingSuggestions.map((s) => s.id)
-    if (pointSuggestions.length === 0) return []
-    return [
-      {
-        key: `${block.id}-0-0`,
-        start: 0,
-        end: 0,
-        text: '',
-        commentIds: [],
-        suggestionIds: [],
-        afterSuggestionIds: pointSuggestions,
-        searchState: 'none',
-        flashed: Boolean(flashRange),
-      },
-    ]
-  }
+  if (len === 0) return []
 
   const runs = getEffectiveRuns(block)
   const boundaries = new Set<number>([0, len])
@@ -426,24 +415,6 @@ export function buildRenderSegments(input: BuildSegmentsInput): RenderSegment[] 
   const sortedBounds = [...boundaries].sort((a, b) => a - b)
   const segments: RenderSegment[] = []
 
-  // Point suggestions at index 0 before any text
-  const leadingZeroSuggestions = pendingSuggestions
-    .filter((s) => s.start === 0 && s.end === 0)
-    .map((s) => s.id)
-  if (leadingZeroSuggestions.length > 0) {
-    segments.push({
-      key: `${block.id}-lead-0`,
-      start: 0,
-      end: 0,
-      text: '',
-      commentIds: [],
-      suggestionIds: [],
-      afterSuggestionIds: leadingZeroSuggestions,
-      searchState: 'none',
-      flashed: false,
-    })
-  }
-
   let runIdx = 0
   let runStart = 0
   for (let i = 0; i < sortedBounds.length - 1; i += 1) {
@@ -462,11 +433,11 @@ export function buildRenderSegments(input: BuildSegmentsInput): RenderSegment[] 
       .map((c) => c.id)
 
     const suggestionIds = pendingSuggestions
-      .filter((s) => s.end > s.start && s.start <= segStart && s.end >= segEnd)
+      .filter((s) => s.start <= segStart && s.end >= segEnd)
       .map((s) => s.id)
 
     const afterSuggestionIds = pendingSuggestions
-      .filter((s) => s.end === segEnd && (s.end > s.start || segEnd > 0))
+      .filter((s) => s.end === segEnd)
       .map((s) => s.id)
 
     let searchState: 'none' | 'match' | 'active' = 'none'

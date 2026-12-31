@@ -92,7 +92,7 @@ export const PERMISSION_CATEGORIES: readonly PermissionCategoryMeta[] = [
   {
     key: 'PLATFORM_SECURITY',
     label: '平台资源与安全合规',
-    description: '平台全局治理、模型网关、身份映射、会话保留与数据擦除',
+    description: '平台全局治理、模型网关、会话保留与数据擦除',
     order: 5,
   },
   {
@@ -119,7 +119,6 @@ const CATEGORY_MAP = new Map<PermissionCategoryKey, PermissionCategoryMeta>(
 export const RESOURCE_LABELS: Record<string, string> = {
   A2A: 'A2A 互联',
   MCP: 'MCP 开放',
-  A2A_CONFORMANCE: 'A2A 诊断与一致性',
   A2A_CREDENTIAL: 'A2A 凭证',
   A2A_HUB: 'A2A 互联',
   A2A_PAYLOAD: 'A2A 留存载荷',
@@ -139,7 +138,6 @@ export const RESOURCE_LABELS: Record<string, string> = {
   MCP_PUBLICATION: 'MCP 服务发布',
   MEMORY_ERASURE: '跨域数据擦除',
   RUNTIME_SESSION: '会话保留',
-  RUNTIME_USER_MAPPING: '运行时用户映射',
   TOOL_ACL: '调用权限',
   WORKFLOW_CREDENTIAL: 'Workflow 执行凭证',
   OTHER: '其他权限',
@@ -171,9 +169,12 @@ const MODULE_ORDER: Record<string, number> = {
   TOOL_ACL: 130,
   PLATFORM: 140,
   MODEL: 150,
-  RUNTIME_USER_MAPPING: 160,
   MEMORY_ERASURE: 170,
   RUNTIME_SESSION: 180,
+}
+
+export function canAssignPermission(permission: PlatformPermissionView): boolean {
+  return !permission.reservedForSystemRole
 }
 
 const SPECIAL_PERMISSION_CODES = new Set([
@@ -189,7 +190,6 @@ const SPECIAL_PERMISSION_CODES = new Set([
   'a2a-hub:trust:manage',
   'a2a-hub:credential:manage',
   'a2a-hub:payload:read',
-  'context:runtime-user:mapping:manage',
   'context:memory:erasure:manage',
   'runtime:session:retention:manage',
 ])
@@ -242,7 +242,6 @@ export function permissionMatrixModule(permission: PlatformPermissionView): stri
   if (code.startsWith('identity:business-user:')) return 'BUSINESS_USER'
   if (code.startsWith('tool-acl:')) return 'TOOL_ACL'
   if (code.startsWith('model:')) return 'MODEL'
-  if (code.startsWith('context:runtime-user:')) return 'RUNTIME_USER_MAPPING'
   if (code.startsWith('context:memory:erasure:')) return 'MEMORY_ERASURE'
   if (code.startsWith('runtime:session:')) return 'RUNTIME_SESSION'
   return 'OTHER'
@@ -270,7 +269,6 @@ export function resolveCategoryForDomain(domain: string): PermissionCategoryKey 
       return 'RUN_GOVERNANCE'
     case 'PLATFORM':
     case 'MODEL':
-    case 'RUNTIME_USER_MAPPING':
     case 'MEMORY_ERASURE':
     case 'RUNTIME_SESSION':
       return 'PLATFORM_SECURITY'
@@ -299,7 +297,7 @@ export function resolveMatrixColumn(permission: PlatformPermissionView): MatrixC
   const rawType = (permission.resourceType || '').trim().toUpperCase()
 
   if (
-    permission.reservedForSystemRole ||
+    !canAssignPermission(permission) ||
     SPECIAL_PERMISSION_CODES.has(code) ||
     rawType.endsWith('_PAYLOAD') ||
     action === '*' ||

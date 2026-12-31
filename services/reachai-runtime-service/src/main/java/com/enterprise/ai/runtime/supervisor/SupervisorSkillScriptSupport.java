@@ -77,8 +77,8 @@ final class SupervisorSkillScriptSupport {
             return null;
         }
         return switch (rawLanguage.trim().toLowerCase(Locale.ROOT)) {
-            case "python", "py" -> "python";
-            case "javascript", "js", "node", "nodejs" -> "node";
+            case "python" -> "python";
+            case "javascript" -> "node";
             default -> null;
         };
     }

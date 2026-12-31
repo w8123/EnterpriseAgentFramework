@@ -85,16 +85,6 @@ final class RuntimeLlmToolLoopSupport {
                             RuntimeNodeExecutionContext execution,
                             String modelInstanceId,
                             List<ChatMessage> initialMessages,
-                            Map<String, Object> options) {
-        return execute(node, config, context, execution, modelInstanceId, initialMessages, options, false, false, false);
-    }
-
-    ToolLoopOutcome execute(GraphSpec.Node node,
-                            Map<String, Object> config,
-                            Map<String, Object> context,
-                            RuntimeNodeExecutionContext execution,
-                            String modelInstanceId,
-                            List<ChatMessage> initialMessages,
                             Map<String, Object> options,
                             boolean publicUserOutput,
                             boolean structuredRequested,
@@ -108,11 +98,14 @@ final class RuntimeLlmToolLoopSupport {
         List<AllowedTool> allowedTools = parseAllowedTools(config.get("agentTools"));
         if (allowedTools.isEmpty()) {
             return ToolLoopOutcome.error("RUNTIME_GRAPH_LLM_TOOLS_INVALID",
-                    "agentTools must contain at least one valid tool entry");
+                    "agentTools must be a nonempty list of qualified tool names");
         }
         Map<String, AllowedTool> byFunctionName = new LinkedHashMap<>();
         for (AllowedTool tool : allowedTools) {
-            byFunctionName.put(tool.functionName(), tool);
+            if (byFunctionName.putIfAbsent(tool.functionName(), tool) != null) {
+                return ToolLoopOutcome.error("RUNTIME_GRAPH_LLM_TOOLS_INVALID",
+                        "agentTools must have distinct model function names");
+            }
         }
 
         int maxIterations = resolveMaxIterations(config.get("maxToolIterations"));
@@ -313,7 +306,7 @@ final class RuntimeLlmToolLoopSupport {
         childVars.put(RuntimeInvocationScope.KEY,
                 RuntimeInvocationScope.from(parentContext).child("llm-tool:" + llmNode.getId() + ":" + seq));
         RuntimeNodeExecutionContext childExec = new RuntimeNodeExecutionContext(
-                execution.graph(), childVars, execution.eventSink(), execution.cancellation());
+                execution.graph(), childVars, execution.eventSink(), execution.cancellation(), 1);
         return toolExecutor.execute(toolNode, childExec);
     }
 
@@ -321,20 +314,9 @@ final class RuntimeLlmToolLoopSupport {
         if (!(raw instanceof List<?> list)) return List.of();
         List<AllowedTool> out = new ArrayList<>();
         for (Object item : list) {
-            if (item instanceof CharSequence cs) {
-                String qn = cs.toString().trim();
-                if (!StringUtils.hasText(qn)) continue;
-                out.add(new AllowedTool(toFunctionName(qn), qn, "Invoke read-only capability " + qn, defaultObjectSchema()));
-            } else if (item instanceof Map<?, ?> map) {
-                String qn = firstText(text(map.get("qualifiedName")), text(map.get("capability")), text(map.get("name")));
-                if (!StringUtils.hasText(qn)) continue;
-                String fn = firstText(text(map.get("functionName")), text(map.get("name")), toFunctionName(qn));
-                String desc = firstText(text(map.get("description")), "Invoke read-only capability " + qn);
-                @SuppressWarnings("unchecked")
-                Map<String, Object> params = map.get("parameters") instanceof Map<?, ?> pm
-                        ? (Map<String, Object>) pm : defaultObjectSchema();
-                out.add(new AllowedTool(toFunctionName(fn), qn, desc, params));
-            }
+            if (!(item instanceof String name) || !StringUtils.hasText(name)) return List.of();
+            String qn = name.trim();
+            out.add(new AllowedTool(toFunctionName(qn), qn, "Invoke read-only capability " + qn, defaultObjectSchema()));
         }
         return out;
     }
@@ -392,18 +374,5 @@ final class RuntimeLlmToolLoopSupport {
 
     private static Map<String, Object> defaultObjectSchema() {
         return Map.of("type", "object", "properties", Map.of(), "additionalProperties", true);
-    }
-
-    private static String text(Object val) {
-        if (val == null) return null;
-        String s = String.valueOf(val).trim();
-        return s.isEmpty() ? null : s;
-    }
-
-    private static String firstText(String... values) {
-        for (String v : values) {
-            if (StringUtils.hasText(v)) return v.trim();
-        }
-        return "";
     }
 }

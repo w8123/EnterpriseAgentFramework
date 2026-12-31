@@ -62,7 +62,7 @@ class RuntimeBusinessMethodScalarOutputParityTest {
         var gateway = new RuntimeCapabilityCatalogGateway(transport,
                 new RuntimeCapabilityInternalAuthSigner("scalar-output-parity-auth-secret-32bytes"), json);
         var executor = new RuntimeGraphSpecExecutor(json, mock(RuntimeModelServiceClient.class), gateway,
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
         var input = Map.<String, Object>of("params", Map.of("orderNo", "A-1024"));
         var studioIdentity = WorkflowExecutionIdentity.fromAttestedStudioProjectTest(41L, "orders", "42");
         var pin = new WorkflowReadOnlyTrialPolicy.BusinessMethodTrialScope(41L, "orders", Map.of("method", owner),

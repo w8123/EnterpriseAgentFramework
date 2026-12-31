@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.execution;
 
+import com.enterprise.ai.runtime.client.capability.CapabilityResponses;
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -34,13 +36,46 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
     private final RuntimeCapabilityCatalogClient capabilityClient = mock(RuntimeCapabilityCatalogClient.class);
     private final RuntimeControlCatalogClient controlClient = mock(RuntimeControlCatalogClient.class);
     private final RuntimeGraphSpecExecutor executor =
-            new RuntimeGraphSpecExecutor(new ObjectMapper(), modelClient, capabilityClient, controlClient);
+            new RuntimeGraphSpecExecutor(new ObjectMapper(), modelClient, capabilityClient, controlClient, null, null, null);
+
+    @Test
+    void aSearchMethodReturnsItsAuthorizedRowsWithoutImplicitToolCalls() {
+        String graph = """
+                {"schemaVersion":2,"entryNodeId":"n","exitNodeIds":["n"],"edges":[],
+                 "nodes":[{"id":"n","type":"TOOL","ref":{"qualifiedName":"inventory:search"}}]}
+                """;
+        var rows = java.util.List.of(Map.of("bizId", "A-14", "score", 0.9, "matchContent", "Projector"));
+        when(capabilityClient.invokeTool(any(), any())).thenAnswer(CapabilityResponses.returning(rows));
+
+        var result = executor.execute(graph, Map.of());
+
+        assertEquals(true, result.success(), result::answer);
+        assertEquals(true, result.metadata().get("confirmedBusinessData"));
+        assertEquals(rows, result.metadata().get("structuredOutput"));
+        verify(capabilityClient).invokeTool(any(), any());
+    }
+
+    @Test
+    void aVoidToolProducesNoBusinessPayloadAndAMissingReceiptFails() {
+        String graph = """
+                {"schemaVersion":2,"entryNodeId":"n","exitNodeIds":["n"],"edges":[],
+                 "nodes":[{"id":"n","type":"TOOL","ref":{"qualifiedName":"orders:ack"}}]}
+                """;
+        when(capabilityClient.invokeTool(any(), any()))
+                .thenAnswer(CapabilityResponses.returning(null)).thenReturn(null);
+        var empty = executor.execute(graph, Map.of());
+        assertEquals(true, empty.success(), empty::answer);
+        assertFalse(empty.metadata().containsKey("structuredOutput"));
+        assertEquals(false, empty.metadata().get("confirmedBusinessData"));
+        assertFalse(empty.answer().contains("invocationId"));
+        assertFalse(executor.execute(graph, Map.of()).success());
+    }
 
     @Test
     void everyHandledNodeTypeIsDispatchedByRealHandler() {
         when(modelClient.chat(any(ModelChatRequest.class))).thenReturn(new ModelChatResult(
-                0, "ok", new ModelChatData("llm-answer", "gpt-test", "openai", null, null, null, "stop")));
-        when(capabilityClient.executeTool(any(), any())).thenReturn(Map.of("data", "tool-ok"));
+                200, "ok", new ModelChatData("llm-answer", "gpt-test", "openai", null, null, null, "stop")));
+        when(capabilityClient.invokeTool(any(), any())).thenAnswer(CapabilityResponses.returning("tool-ok"));
 
         Map<String, String> codes = new LinkedHashMap<>();
         for (String nodeType : new TreeSet<>(RuntimeGraphSpecExecutor.handledNodeTypes())) {
@@ -74,18 +109,22 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
     }
 
     @Test
-    void everyUnhandledProtocolTypeReturnsUnsupported() {
-        Set<String> handled = RuntimeGraphSpecExecutor.handledNodeTypes();
-        for (AgentGraphNodeType type : AgentGraphNodeType.values()) {
-            if (handled.contains(type.type())) {
-                continue;
-            }
-            RuntimeGraphSpecExecutionResult result = executor.execute("""
-                    {"entryNodeId":"n1","nodes":[{"id":"n1","type":"%s"}],"exitNodeIds":["n1"]}
-                    """.formatted(type.type()), Map.of("message", "x"));
-            assertFalse(result.success(), type.type());
-            assertEquals(UNSUPPORTED, result.code(), type.type());
-        }
+    void unrecognizedProtocolTypeFailsAtCompilation() {
+        var result = executor.execute("""
+                {"entryNodeId":"n1","nodes":[{"id":"n1","type":"UNKNOWN_NODE"}],"exitNodeIds":["n1"]}
+                """, Map.of("message", "x"));
+        assertFalse(result.success());
+        assertEquals("RUNTIME_GRAPH_NODE_TYPE_INVALID", result.code());
+    }
+
+    @Test
+    void extractsAndAggregatesUsingPersistedFields() {
+        var extraction = executor.execute(minimalGraph("PARAMETER_EXTRACT"), Map.of("input", "alice"));
+        assertEquals(true, extraction.success(), extraction::answer);
+        assertEquals(Map.of("owner", "alice"), extraction.metadata().get("structuredOutput"));
+        var aggregation = executor.execute(minimalGraph("VARIABLE_AGGREGATOR"), Map.of("input", "alice"));
+        assertEquals(true, aggregation.success(), aggregation::answer);
+        assertEquals(Map.of("v", "alice"), aggregation.metadata().get("structuredOutput"));
     }
 
     @Test
@@ -140,7 +179,7 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
                     """;
             case "LLM" -> """
                     {"entryNodeId":"n1","nodes":[{"id":"n1","type":"LLM","config":{
-                      "modelInstanceId":"model-1","userPrompt":"{{ input }}"
+                      "modelInstanceId":"model-1","messages":[{"role":"user","content":"{{ input }}"}]
                     }}],"exitNodeIds":["n1"]}
                     """;
             case "TOOL" -> """
@@ -171,8 +210,8 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
                     """;
             case "PARAMETER_EXTRACT" -> """
                     {"entryNodeId":"n1","nodes":[{"id":"n1","type":"PARAMETER_EXTRACT","config":{
-                      "mode":"expression",
-                      "fields":[{"name":"owner","expression":"input"}]
+                      "extractMode":"expression",
+                      "fields":[{"name":"owner","source":"input"}]
                     }}],"exitNodeIds":["n1"]}
                     """;
             case "VARIABLE_ASSIGN" -> """
@@ -187,13 +226,13 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
                     """;
             case "VARIABLE_AGGREGATOR" -> """
                     {"entryNodeId":"n1","nodes":[{"id":"n1","type":"VARIABLE_AGGREGATOR","config":{
-                      "mode":"object",
+                      "aggregateMode":"object",
                       "items":[{"name":"v","source":"input"}]
                     }}],"exitNodeIds":["n1"]}
                     """;
             case "KNOWLEDGE_RETRIEVAL" -> """
                     {"entryNodeId":"n1","nodes":[{"id":"n1","type":"KNOWLEDGE_RETRIEVAL","config":{
-                      "knowledgeBaseCodes":["kb"],"query":"input"
+                      "evidencePolicy":"OPTIONAL","knowledgeBaseCodes":["kb"],"query":"input"
                     }}],"exitNodeIds":["n1"]}
                     """;
             case "HTTP_REQUEST" -> """

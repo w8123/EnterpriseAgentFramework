@@ -7,7 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -29,19 +29,13 @@ public final class RuntimeSdkWorkflowHotTuneSupport {
 
     private static final Map<String, Set<String>> ALLOWED_FIELDS_BY_TYPE = Map.of(
             "LLM", Set.of("systemPrompt", "userPrompt", "temperature", "topP", "maxTokens", "outputFormat"),
-            "KNOWLEDGE_RETRIEVAL", Set.of("topK", "similarityThreshold", "scoreThreshold", "query"),
+            "KNOWLEDGE_RETRIEVAL", Set.of("topK", "similarityThreshold", "query"),
             "TEMPLATE", Set.of("template"),
             "ANSWER", Set.of("template"),
-            "INTENT_CLASSIFIER", Set.of("instruction", "categories"),
+            "INTENT_CLASSIFIER", Set.of("llmPrompt"),
             "HUMAN_APPROVAL", Set.of("title", "prompt")
     );
 
-    private static final Map<String, String> NESTED_CONFIG_KEY_BY_TYPE = Map.of(
-            "LLM", "llmConfig",
-            "KNOWLEDGE_RETRIEVAL", "knowledgeConfig",
-            "ANSWER", "answerConfig",
-            "INTENT_CLASSIFIER", "classifierConfig"
-    );
 
     private RuntimeSdkWorkflowHotTuneSupport() {
     }
@@ -51,7 +45,7 @@ public final class RuntimeSdkWorkflowHotTuneSupport {
     }
 
     /**
-     * Normalizes an override map by trimming keys, normalizing alias fields (e.g. scoreThreshold -> similarityThreshold),
+     * Normalizes an override map by trimming keys
      * and dropping empty node patches or explicit null field removals.
      */
     public static Map<String, Map<String, Object>> normalizeOverrides(Map<String, Map<String, Object>> overrides) {
@@ -68,11 +62,7 @@ public final class RuntimeSdkWorkflowHotTuneSupport {
                 if (field.getKey() == null || field.getValue() == null) continue;
                 String key = field.getKey().trim();
                 if (key.isEmpty()) continue;
-                if ("scoreThreshold".equals(key)) {
-                    fields.put("similarityThreshold", field.getValue());
-                } else {
-                    fields.put(key, field.getValue());
-                }
+                fields.put(key, field.getValue());
             }
             if (!fields.isEmpty()) {
                 normalized.put(nodeId, fields);
@@ -118,36 +108,19 @@ public final class RuntimeSdkWorkflowHotTuneSupport {
             if (patch == null || patch.isEmpty()) continue;
             Map<String, Object> config = node.getConfig() == null
                     ? new LinkedHashMap<>() : new LinkedHashMap<>(node.getConfig());
-            String nestedKey = NESTED_CONFIG_KEY_BY_TYPE.get(nodeType);
-            Map<String, Object> nested = nestedKey != null && config.get(nestedKey) instanceof Map<?, ?> rawNested
-                    ? new LinkedHashMap<>((Map<String, Object>) rawNested) : null;
             for (Map.Entry<String, Object> field : patch.entrySet()) {
                 String rawKey = field.getKey() == null ? "" : field.getKey().trim();
                 if (!allowedKeys.contains(rawKey)) {
                     throw new RuntimeWorkflowEditingException("SDK_HOT_TUNE_FIELD_FORBIDDEN",
                             "节点 " + nodeId + " (" + nodeType + ") 不允许热调受保护字段: " + rawKey);
                 }
-                String canonicalKey = "KNOWLEDGE_RETRIEVAL".equals(nodeType) && "scoreThreshold".equals(rawKey)
-                        ? "similarityThreshold" : rawKey;
-                Object value = field.getValue();
-                if (value == null) {
-                    config.remove(canonicalKey);
-                    if ("similarityThreshold".equals(canonicalKey)) {
-                        config.remove("scoreThreshold");
-                    }
-                    if (nested != null) {
-                        nested.remove(canonicalKey);
-                    }
+                if (field.getValue() == null) continue;
+                Object value = validateFieldValue(nodeId, rawKey, field.getValue());
+                if ("LLM".equals(nodeType)) {
+                    applyLlmOption(nodeId, config, rawKey, value);
                 } else {
-                    Object validated = validateFieldValue(spec, nodeId, nodeType, canonicalKey, value);
-                    config.put(canonicalKey, validated);
-                    if (nested != null && (nested.containsKey(canonicalKey) || "KNOWLEDGE_RETRIEVAL".equals(nodeType))) {
-                        nested.put(canonicalKey, validated);
-                    }
+                    config.put(rawKey, value);
                 }
-            }
-            if (nested != null && nestedKey != null) {
-                config.put(nestedKey, nested);
             }
             node.setConfig(config);
         }
@@ -158,11 +131,40 @@ public final class RuntimeSdkWorkflowHotTuneSupport {
         }
     }
 
-    private static Object validateFieldValue(GraphSpec spec,
-                                             String nodeId,
-                                             String nodeType,
-                                             String key,
-                                             Object value) {
+    // The override API names a small set of editable fields. It never accepts arbitrary JSON paths.
+    @SuppressWarnings("unchecked")
+    private static void applyLlmOption(String nodeId, Map<String, Object> config, String key, Object value) {
+        if (config.get("modelOperation") instanceof String op && !op.isBlank()) {
+            throw invalidValue(nodeId, key, "媒体节点不支持对话参数热调");
+        }
+        if ("outputFormat".equals(key)) {
+            config.put(key, value);
+            config.put("structuredOutput", "json".equals(value));
+            return;
+        }
+        if (Set.of("temperature", "topP", "maxTokens").contains(key)) {
+            var params = (Map<String, Object>) config.computeIfAbsent("modelParams", ignored -> new LinkedHashMap<>());
+            params.put(key, value);
+            return;
+        }
+        String role = "systemPrompt".equals(key) ? "system" : "user";
+        var messages = (List<Map<String, Object>>) config.computeIfAbsent("messages", ignored -> new ArrayList<>());
+        Map<String, Object> target = null;
+        for (var message : messages) {
+            if (role.equals(message.get("role")) && !Boolean.FALSE.equals(message.get("enabled"))) {
+                target = message;
+                if ("system".equals(role)) break;
+            }
+        }
+        if (target == null) {
+            target = new LinkedHashMap<>();
+            target.put("role", role);
+            messages.add("system".equals(role) ? 0 : messages.size(), target);
+        }
+        target.put("content", value);
+    }
+
+    private static Object validateFieldValue(String nodeId, String key, Object value) {
         return switch (key) {
             case "temperature" -> {
                 double n = requireNumber(nodeId, key, value);
@@ -209,46 +211,10 @@ public final class RuntimeSdkWorkflowHotTuneSupport {
             case "title" -> requireString(nodeId, key, value, 256);
             case "query" -> requireString(nodeId, key, value, 4000);
             case "prompt" -> requireString(nodeId, key, value, 8000);
-            case "systemPrompt", "userPrompt", "instruction" -> requireString(nodeId, key, value, 32768);
+            case "systemPrompt", "userPrompt", "llmPrompt" -> requireString(nodeId, key, value, 32768);
             case "template" -> requireString(nodeId, key, value, 65536);
-            case "categories" -> validateClassifierCategories(spec, nodeId, value);
             default -> value;
         };
-    }
-
-    private static List<?> validateClassifierCategories(GraphSpec spec, String nodeId, Object value) {
-        if (!(value instanceof List<?> list) || list.isEmpty() || list.size() > 32) {
-            throw invalidValue(nodeId, "categories", "必须包含 1 到 32 个分类项");
-        }
-        Set<String> providedIds = new LinkedHashSet<>();
-        for (Object item : list) {
-            if (item instanceof String text && StringUtils.hasText(text)) {
-                providedIds.add(text.trim());
-            } else if (item instanceof Map<?, ?> map) {
-                Object id = map.get("id") != null ? map.get("id") : map.get("name");
-                if (id == null || !StringUtils.hasText(String.valueOf(id))) {
-                    throw invalidValue(nodeId, "categories", "每个分类项必须包含非空 id 或 name");
-                }
-                providedIds.add(String.valueOf(id).trim());
-            } else {
-                throw invalidValue(nodeId, "categories", "分类项格式无效");
-            }
-        }
-        if (spec.getEdges() != null) {
-            for (GraphSpec.Edge edge : spec.getEdges()) {
-                if (edge == null || !nodeId.equals(edge.getFrom()) || edge.getCondition() == null) continue;
-                String cond = edge.getCondition().trim();
-                if (cond.startsWith("route:")) {
-                    String routeId = cond.substring("route:".length()).trim();
-                    if (!routeId.isEmpty() && !"fallback".equalsIgnoreCase(routeId)
-                            && !"default".equalsIgnoreCase(routeId) && !providedIds.contains(routeId)) {
-                        throw invalidValue(nodeId, "categories",
-                                "不能删除已被骨架连线引用的分类路由: " + routeId);
-                    }
-                }
-            }
-        }
-        return list;
     }
 
     private static double requireNumber(String nodeId, String key, Object value) {
@@ -315,6 +281,7 @@ public final class RuntimeSdkWorkflowHotTuneSupport {
             GraphSpec.Node node = nodesById.get(entry.getKey());
             if (node == null || entry.getValue() == null) continue;
             String nodeType = AgentGraphNodeType.normalize(node.getType());
+            if ("LLM".equals(nodeType) && node.configOrEmpty().get("modelOperation") instanceof String op && !op.isBlank()) continue;
             Set<String> allowed = ALLOWED_FIELDS_BY_TYPE.get(nodeType);
             if (allowed == null) continue;
             Map<String, Object> safePatch = new LinkedHashMap<>();

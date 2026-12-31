@@ -47,7 +47,7 @@ class PageWorkbenchWorkflowDeliveryApplicationServiceTest {
                 2,
                 "orders_page_assistant",
                 "ACTIVE",
-                true);
+                true, "wf-old");
         when(runtimeClient.deliverPageWorkbenchWorkflow(
                 org.mockito.ArgumentMatchers.eq("orders"),
                 org.mockito.ArgumentMatchers.eq("wf-new"),
@@ -78,6 +78,7 @@ class PageWorkbenchWorkflowDeliveryApplicationServiceTest {
         assertEquals("v1.0.0", request.getValue().get("version"));
         assertEquals("wf-old", request.getValue().get("replaceWorkflowId"));
         assertEquals("orders.detail", result.pageKey());
+        assertEquals("wf-old", result.replacedWorkflowId());
     }
 
     private TaskDetailView taskDetail() {
@@ -89,6 +90,7 @@ class PageWorkbenchWorkflowDeliveryApplicationServiceTest {
                 PageWorkbenchTaskProvider.WORKFLOW_ENGINEERING,
                 "v1",
                 "TRAE",
+                "EXTERNAL_CLIENT", null, null, null, null,
                 "Workflow 工程",
                 "建立页面助手",
                 "READ_ONLY",

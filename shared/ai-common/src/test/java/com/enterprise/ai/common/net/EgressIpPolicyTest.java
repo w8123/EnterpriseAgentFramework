@@ -49,6 +49,9 @@ class EgressIpPolicyTest {
         assertFalse(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://127.0.0.1:48080/admin-api"), loopback));
         assertFalse(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://10.1.2.3:18601/api"), intranet));
 
+        assertTrue(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://127.0.0.1:18609"), loopback));
+        assertTrue(EgressIpPolicy.isDeniedPrivateOrLoopbackPlatformPort(
+                URI.create("http://reachai-document-service:18609/internal/document"), intranet));
         assertTrue(EgressIpPolicy.isReachAiInternalPort(18608));
         assertTrue(EgressIpPolicy.isReachAiInternalPort(URI.create("http://reachai-sandbox:18608/v1/python/execute")));
         assertFalse(EgressIpPolicy.isReachAiInternalPort(URI.create("http://ollama.local:11434/v1/models")));
@@ -59,7 +62,7 @@ class EgressIpPolicyTest {
         assertFalse(EgressIpPolicy.isDeniedPrivateOrLoopbackPlatformPort(
                 URI.create("http://10.1.2.3:11434/v1/models"), intranet));
         assertTrue(EgressIpPolicy.reachAiInternalPorts().containsAll(
-                java.util.Set.of(18601, 18602, 18603, 18604, 18605, 18608)));
+                java.util.Set.of(18601, 18602, 18603, 18604, 18605, 18608, 18609)));
     }
 
     @Test

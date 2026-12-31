@@ -71,7 +71,7 @@
               <strong class="role-item__name">{{ role.roleName }}</strong>
             </span>
             <small class="role-item__code">
-              {{ role.roleCode }} · {{ roleScopeShortLabel(role.roleCode) }}
+              {{ role.roleCode }} · {{ roleScopeShortLabel(role) }}
             </small>
           </span>
 
@@ -115,7 +115,7 @@
                 size="small"
                 effect="plain"
               >
-                {{ roleScopePolicyLabel(selectedRole.roleCode) }}
+                {{ availableScopeLabel(selectedRole) }}
               </el-tag>
               <el-tag
                 v-if="selectedRole"
@@ -128,7 +128,7 @@
             </div>
             <p class="role-subtitle">
               <template v-if="creating">
-                定义自定义角色并按分类矩阵勾选操作权限，创建后可在「组织与人员」按项目或全局范围分配。
+                创建自定义角色后可在「组织与人员」按项目或全局范围分配。仅含独立资源相关权限的角色还可按独立资源分配。
               </template>
               <template v-else-if="isReadOnly">
                 {{ selectedRole?.description || '系统预置角色，权限基线与适用范围由平台统一维护。' }}
@@ -505,7 +505,7 @@
                                 <el-checkbox
                                   v-else
                                   :model-value="isPermissionChecked(mod.cells[col.key]!.permission.id)"
-                                  :disabled="mod.cells[col.key]!.permission.reservedForSystemRole"
+                                  :disabled="!canAssignPermission(mod.cells[col.key]!.permission)"
                                   :aria-label="`${mod.cells[col.key]!.permission.permissionName} (${mod.cells[col.key]!.permission.permissionCode})`"
                                   @change="togglePermission(mod.cells[col.key]!.permission.id)"
                                 />
@@ -579,7 +579,7 @@
                         <el-checkbox
                           v-else
                           :model-value="isPermissionChecked(item.permission.id)"
-                          :disabled="item.permission.reservedForSystemRole"
+                          :disabled="!canAssignPermission(item.permission)"
                           :aria-label="item.permission.permissionName"
                           @change="togglePermission(item.permission.id)"
                         >
@@ -683,7 +683,7 @@
                       <el-checkbox
                         v-else
                         :model-value="isPermissionChecked(permission.id)"
-                        :disabled="permission.reservedForSystemRole"
+                        :disabled="!canAssignPermission(permission)"
                         :aria-label="permission.permissionName"
                         @change="togglePermission(permission.id)"
                       ><span class="permission-name">{{ permission.permissionName }}</span></el-checkbox>
@@ -765,12 +765,14 @@ import {
   normalizeRoleCode,
   resolveRoleScopePolicy,
   roleScopePolicyLabel,
+  supportsIndependentScope,
 } from '@/utils/platformUserGrants'
 import {
   PERMISSION_CATEGORIES,
   buildCategorizedPermissionGroups,
   buildCategorizedPermissionMatrix,
   classifyPermission,
+  canAssignPermission,
   isHighRiskPermission,
   matchesPermissionSearch,
   type PermissionCategoryKey,
@@ -850,7 +852,7 @@ const filteredRoles = computed(() => {
     if (roleKindFilter.value === 'SYSTEM' && !builtIn) return false
     if (roleKindFilter.value === 'CUSTOM' && builtIn) return false
     if (!term) return true
-    return [role.roleCode, role.roleName, role.description, roleScopePolicyLabel(role.roleCode)]
+    return [role.roleCode, role.roleName, role.description, availableScopeLabel(role)]
       .some((value) => value?.toLowerCase().includes(term))
   })
 })
@@ -991,8 +993,13 @@ watch(
   { immediate: true },
 )
 
-function roleScopeShortLabel(roleCode?: string | null): string {
-  const policy = resolveRoleScopePolicy(roleCode)
+function availableScopeLabel(role: PlatformRoleManagementView): string {
+  return supportsIndependentScope(role) ? '项目 / 全局 / 独立资源' : roleScopePolicyLabel(role.roleCode)
+}
+
+function roleScopeShortLabel(role: PlatformRoleManagementView): string {
+  if (supportsIndependentScope(role)) return '项目/全局/独立资源'
+  const policy = resolveRoleScopePolicy(role.roleCode)
   if (policy === 'GLOBAL_ONLY') return '仅全局'
   if (policy === 'PROJECT_ONLY') return '仅项目'
   return '项目/全局'
@@ -1028,16 +1035,12 @@ function isPermissionChecked(permissionId: number): boolean {
 }
 
 function hasAssignablePermissions(groupPermissions: readonly PlatformPermissionView[]): boolean {
-  return groupPermissions.some((permission) => !permission.reservedForSystemRole)
+  return groupPermissions.some(canAssignPermission)
 }
 
 function togglePermission(permissionId: number) {
-  if (
-    isReadOnly.value ||
-    props.permissions.find((permission) => permission.id === permissionId)?.reservedForSystemRole
-  ) {
-    return
-  }
+  const permission = props.permissions.find(item => item.id === permissionId)
+  if (isReadOnly.value || !permission || !canAssignPermission(permission)) return
   const index = roleForm.permissionIds.indexOf(permissionId)
   if (index >= 0) {
     roleForm.permissionIds.splice(index, 1)
@@ -1047,13 +1050,13 @@ function togglePermission(permissionId: number) {
 }
 
 function isGroupSelected(groupPermissions: readonly PlatformPermissionView[]) {
-  const available = groupPermissions.filter((permission) => !permission.reservedForSystemRole)
+  const available = groupPermissions.filter(canAssignPermission)
   return available.length > 0 && available.every((permission) => isPermissionChecked(permission.id))
 }
 
 function toggleGroupSelection(groupPermissions: readonly PlatformPermissionView[]) {
   if (isReadOnly.value) return
-  const availablePermissions = groupPermissions.filter((p) => !p.reservedForSystemRole)
+  const availablePermissions = groupPermissions.filter(canAssignPermission)
   if (!availablePermissions.length) return
   const allSelected = availablePermissions.every((p) => roleForm.permissionIds.includes(p.id))
 
@@ -1071,7 +1074,7 @@ function selectAllCurrentFiltered() {
   if (isReadOnly.value) return
   const currentSet = new Set(roleForm.permissionIds)
   filteredClassifiedPermissions.value.forEach((item) => {
-    if (!item.permission.reservedForSystemRole) {
+    if (canAssignPermission(item.permission)) {
       currentSet.add(item.permission.id)
     }
   })
@@ -1080,7 +1083,8 @@ function selectAllCurrentFiltered() {
 
 function clearAllSelected() {
   if (isReadOnly.value) return
-  roleForm.permissionIds = []
+  const selectable = new Set(props.permissions.filter(canAssignPermission).map(p => p.id))
+  roleForm.permissionIds = roleForm.permissionIds.filter(id => !selectable.has(id))
 }
 
 function applyRole(role: PlatformRoleManagementView) {
@@ -1124,10 +1128,8 @@ function startCreate() {
 }
 
 function copyRoleAsCustom(sourceRole: PlatformRoleManagementView) {
-  const reservedSet = new Set(
-    props.permissions.filter((p) => p.reservedForSystemRole).map((p) => p.id),
-  )
-  const assignableIds = sourceRole.permissionIds.filter((id) => !reservedSet.has(id))
+  const selectable = new Set(props.permissions.filter(canAssignPermission).map(p => p.id))
+  const assignableIds = sourceRole.permissionIds.filter(id => selectable.has(id))
   startCreate()
   Object.assign(roleForm, {
     roleCode: '',
@@ -1159,6 +1161,7 @@ function copyCode(text: string) {
 }
 
 async function saveRole() {
+  if (saving.value || isReadOnly.value || props.loading) return
   const normalizedCode = normalizeRoleCode(roleForm.roleCode)
   if (!normalizedCode) return ElMessage.warning('请输入角色编码')
   if (creating.value && isReservedSystemRoleCode(normalizedCode)) {
@@ -1173,19 +1176,20 @@ async function saveRole() {
   if (
     !creating.value &&
     selectedRole.value &&
-    selectedRole.value.status === 'ACTIVE' &&
     roleForm.status === 'INACTIVE' &&
-    selectedRole.value.userCount > 0
+    selectedRole.value.grantCount > 0
   ) {
+    const role = selectedRole.value
     try {
       await ElMessageBox.confirm(
-        `该角色当前关联 ${selectedRole.value.userCount} 个账号。停用后它将停止参与新授权，是否确认？`,
+        `该角色的 ${role.grantCount} 条授权涉及 ${role.userCount} 个账号。停用期间现有授权均不生效，是否确认？`,
         '确认停用角色',
         { type: 'warning', confirmButtonText: '确认停用' },
       )
     } catch {
       return
     }
+    if (selectedRole.value !== role || roleForm.status !== 'INACTIVE' || creating.value || props.loading || saving.value) return
     acknowledgeAssignedUsers = true
   }
 

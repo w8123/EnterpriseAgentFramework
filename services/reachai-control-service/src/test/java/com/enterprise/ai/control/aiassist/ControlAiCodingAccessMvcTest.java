@@ -4,7 +4,7 @@ import com.enterprise.ai.control.identity.ControlAiCodingAccessGuard;
 
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
-import com.enterprise.ai.control.runtime.ControlRuntimePublicController;
+import com.enterprise.ai.control.runtime.RuntimeControllerFixture;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -87,20 +87,20 @@ class ControlAiCodingAccessMvcTest {
         CapabilityProjectOnboardingClient capabilityClient = mock(CapabilityProjectOnboardingClient.class);
         RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
         when(capabilityClient.getOnboardingProjectById(7L)).thenReturn(project(7L, true, "rac_secret"));
-        when(runtimeClient.createWorkflowAiCodingWorkflow(Map.of("projectId", 7, "name", "Draft")))
-                .thenReturn(ResponseEntity.ok(Map.of("workflowId", "wf-1")));
+        when(runtimeClient.createWorkflowAiCodingWorkflow(Map.of("projectId", 7, "keySlug", "draft", "name", "Draft")))
+                .thenReturn(ResponseEntity.ok(Map.of("workflow", Map.of("id", "wf-1", "projectId", 7L, "keySlug", "draft"))));
         ControlAiCodingAccessGuard guard = new ControlAiCodingAccessGuard(capabilityClient, runtimeClient);
         MockMvc mockMvc = MockMvcBuilders
-                .standaloneSetup(new ControlRuntimePublicController(runtimeClient, guard))
+                .standaloneSetup(new RuntimeControllerFixture(runtimeClient).guard(guard).build())
                 .addInterceptors(new ControlAiCodingAccessInterceptor(guard))
                 .build();
 
         mockMvc.perform(post("/api/workflows/ai-coding/workflows")
                         .header(ControlAiCodingAccessGuard.AI_CODING_HEADER, "rac_secret")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"projectId\":7,\"name\":\"Draft\"}"))
+                        .content("{\"projectId\":7,\"keySlug\":\"draft\",\"name\":\"Draft\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.workflowId").value("wf-1"));
+                .andExpect(jsonPath("$.workflow.id").value("wf-1"));
     }
 
     private static MockMvc projectMockMvc(CapabilityProjectOnboardingClient capabilityClient,
@@ -109,7 +109,7 @@ class ControlAiCodingAccessMvcTest {
         return MockMvcBuilders
                 .standaloneSetup(new ControlAiCodingProjectController(
                         capabilityClient,
-                        runtimeClient,
+                        mock(ControlAiCodingWorkflowAttachmentGateway.class),
                         mock(ControlProjectAgentProvisioningService.class)))
                 .addInterceptors(new ControlAiCodingAccessInterceptor(guard))
                 .build();
@@ -119,7 +119,7 @@ class ControlAiCodingAccessMvcTest {
                                            RuntimeProxyClient runtimeClient) {
         ControlAiCodingAccessGuard guard = new ControlAiCodingAccessGuard(capabilityClient, runtimeClient);
         return MockMvcBuilders
-                .standaloneSetup(new ControlRuntimePublicController(runtimeClient, null))
+                .standaloneSetup(new RuntimeControllerFixture(runtimeClient).build())
                 .addInterceptors(new ControlAiCodingAccessInterceptor(guard))
                 .build();
     }

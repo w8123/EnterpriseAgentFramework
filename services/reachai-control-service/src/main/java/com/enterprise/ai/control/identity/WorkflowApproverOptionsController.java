@@ -39,7 +39,7 @@ public class WorkflowApproverOptionsController {
         List<Map<String, Object>> users = new ArrayList<>();
         for (PlatformUserEntity user : userMapper.selectList(new LambdaQueryWrapper<PlatformUserEntity>()
                 .orderByAsc(PlatformUserEntity::getId))) {
-            if (user.getStatus() != null && !"ACTIVE".equalsIgnoreCase(user.getStatus())) continue;
+            if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) continue;
             Map<String, Object> option = new LinkedHashMap<>();
             option.put("username", user.getUsername());
             option.put("displayName", StringUtils.hasText(user.getDisplayName()) ? user.getDisplayName() : user.getUsername());

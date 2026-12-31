@@ -19,25 +19,18 @@ class HttpApiContractCanonicalizerTest {
     private final HttpApiServiceScope ordersProd = new HttpApiServiceScope(7L, "Orders", "Prod");
 
     @Test
-    void marketNamespaceSeparatesSameOperationWithoutChangingLegacyInternalBytes() throws Exception {
+    void projectScopeSerializesOnlyProjectCodeAndEnvironment() throws Exception {
         var operation = standardContract("GET", "/gateway", "/orders/{id}", orderedConditions(), schemaOne());
         var internal = canonicalizer.canonicalize(ordersProd, operation);
-        var alpha = canonicalizer.canonicalize(new HttpApiServiceScope(7L, "Orders", "Prod", "api-market:alpha"), operation);
-        var beta = canonicalizer.canonicalize(new HttpApiServiceScope(7L, "Orders", "Prod", "api-market:beta"), operation);
-        assertNotEquals(internal.identityHash(), alpha.identityHash());
-        assertNotEquals(alpha.identityHash(), beta.identityHash());
         assertFalse(internal.contractJson().contains("externalServiceKey"));
-        assertEquals(internal.contractJson(), canonicalizer.canonicalize(new HttpApiServiceScope(7L, "Orders", "Prod", null), operation).contractJson());
-        var legacyTree = json.readTree(internal.contractJson());
-        assertEquals("{\"environment\":\"prod\",\"projectCode\":\"orders\"}", legacyTree.path("scope").toString());
-        String legacyIdentity = "{\"identity\":" + legacyTree.path("identity") + ",\"scope\":{" +
+        var contractTree = json.readTree(internal.contractJson());
+        assertEquals("{\"environment\":\"prod\",\"projectCode\":\"orders\"}", contractTree.path("scope").toString());
+        String expectedIdentity = "{\"identity\":" + contractTree.path("identity") + ",\"scope\":{" +
                 "\"environment\":\"prod\",\"projectCode\":\"orders\"}}";
-        String legacyIdentityHash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                .digest(legacyIdentity.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        assertEquals(legacyIdentityHash, internal.identityHash());
-        assertEquals("http-api:orders:prod:" + legacyIdentityHash, internal.qualifiedName());
-        assertTrue(alpha.qualifiedName().startsWith("http-api:orders:prod:market:"));
-        assertEquals(alpha.identityHash(), canonicalizer.canonicalize(new HttpApiServiceScope(999L, "orders", "prod", "api-market:alpha"), operation).identityHash());
+        String expectedIdentityHash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(expectedIdentity.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertEquals(expectedIdentityHash, internal.identityHash());
+        assertEquals("http-api:orders:prod:" + expectedIdentityHash, internal.qualifiedName());
     }
 
     @Test
@@ -146,7 +139,7 @@ class HttpApiContractCanonicalizerTest {
                 baseline.responses(), baseline.authentication(), baseline.sideEffect());
         HttpApiOperationContract changedAuthentication = operation(baseline.httpMethod(), baseline.contextPath(),
                 baseline.endpointPath(), baseline.mappingConditions(), baseline.parameters(), baseline.requestBody(),
-                baseline.responses(), new HttpApiOperationContract.AuthenticationRequirement(true,
+                baseline.responses(), new HttpApiOperationContract.AuthenticationRequirement(true, "REQUIRED",
                         List.of("mtls"), List.of("X-Client-Cert")), baseline.sideEffect());
         HttpApiOperationContract changedSideEffect = operation(baseline.httpMethod(), baseline.contextPath(),
                 baseline.endpointPath(), baseline.mappingConditions(), baseline.parameters(), baseline.requestBody(),
@@ -238,6 +231,20 @@ class HttpApiContractCanonicalizerTest {
         assertNotEquals(unknownCanonical.contractHash(), canonicalizer.canonicalize(ordersProd, none).contractHash());
     }
 
+    @Test
+    void missingAuthenticationStateCannotBeInferredFromRequired() {
+        for (boolean required : List.of(true, false)) {
+            for (String state : java.util.Arrays.asList(null, " ")) {
+                var incomplete = operation("GET", "/gateway", "/orders", mapping(List.of()),
+                        List.of(), null, List.of(),
+                        new HttpApiOperationContract.AuthenticationRequirement(required, state, List.of(), List.of()),
+                        "READ_ONLY");
+                var error = assertThrows(IllegalArgumentException.class, () -> canonicalizer.canonicalize(ordersProd, incomplete));
+                assertTrue(error.getMessage().contains("authentication state"));
+            }
+        }
+    }
+
     private HttpApiOperationContract standardContract(String method, String contextPath, String endpointPath,
                                                        HttpApiOperationContract.MappingConditions conditions,
                                                        JsonNode parameterSchema) throws Exception {
@@ -250,7 +257,7 @@ class HttpApiContractCanonicalizerTest {
                 List.of(
                         new HttpApiOperationContract.Response("404", simpleSchema("string"), List.of("application/json")),
                         new HttpApiOperationContract.Response("200", schemaTwo(), List.of("APPLICATION/JSON"))),
-                new HttpApiOperationContract.AuthenticationRequirement(true,
+                new HttpApiOperationContract.AuthenticationRequirement(true, "REQUIRED",
                         List.of("OAuth2", "oauth2"), List.of("X-Request-Id")), "READ_ONLY");
     }
 
@@ -258,7 +265,7 @@ class HttpApiContractCanonicalizerTest {
         return operation("GET", "/gateway", "/schemas", mapping(List.of()), List.of(
                         parameter("payload", HttpApiParameterLocation.BODY, true, schema, List.of("application/json"))),
                 null, List.of(new HttpApiOperationContract.Response("200", simpleSchema("string"), List.of())),
-                new HttpApiOperationContract.AuthenticationRequirement(false, List.of(), List.of()), "READ_ONLY");
+                new HttpApiOperationContract.AuthenticationRequirement(false, "NONE", List.of(), List.of()), "READ_ONLY");
     }
 
     private HttpApiOperationContract operation(String method, String contextPath, String endpointPath,

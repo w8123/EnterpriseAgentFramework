@@ -2,7 +2,7 @@ import { reactive } from 'vue'
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
-import type { AgentForm, WorkflowGraphSpec } from '@/types/agent'
+import type { WorkflowCanvasSource, WorkflowGraphSpec } from '@/types/agent'
 import { canvasToDefinition, createDefaultNodeData, definitionToCanvas } from '@/utils/studio'
 import { graphConfigToNodeData } from './fromGraphNode'
 import { canvasNodeToGraphNode } from './toGraphNode'
@@ -10,12 +10,11 @@ import ErrorHandlingSection from '@/views/workflow/studio-panels/ErrorHandlingSe
 import LlmConfigPanel from '@/views/workflow/studio-panels/LlmConfigPanel.vue'
 
 describe('Studio S4 GraphSpec round-trip and panel bindings', () => {
-  const baseForm = {
-    name: 'S4 往返工作流',
+  const baseForm: WorkflowCanvasSource = {
     keySlug: 's4-roundtrip',
     modelInstanceId: 'qwen-max',
     systemPrompt: '',
-  } as AgentForm
+  }
 
   it('round-trips FILE_INPUT, FILE_OUTPUT, MCP_CALL.retryAllowNonIdempotent, LLM.schemaRepairRetries + nested schema + memory + messages, HUMAN_APPROVAL.defaultRoute, and node retry/errorPolicy', () => {
     const spec: WorkflowGraphSpec = {

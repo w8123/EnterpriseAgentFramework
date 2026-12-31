@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { credentialBlocker, useCredentialClock } from '../credentialValidity'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, MoreFilled, Plus, Search } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
@@ -33,7 +34,7 @@ import type {
   A2aTrustProfileUpsertRequest,
 } from '@/types/a2aHub'
 import { a2aFormatDate, a2aLabel, a2aTone } from '@/utils/a2aHub'
-import { listAgents } from '@/api/agent'
+import { listAgents } from '@/api/workflow'
 import type { Agent } from '@/types/workflow'
 
 const { can } = usePlatformCan()
@@ -92,8 +93,9 @@ const principalTrustProfiles = computed(() => profiles.value.filter((item) => {
     : ['INBOUND', 'BIDIRECTIONAL']
   return directions.includes(item.direction)
 }))
+const now = useCredentialClock()
 const activeCredentials = computed(() => credentials.value.filter((item) =>
-  item.status === 'ACTIVE' && item.direction === 'INBOUND',
+  !credentialBlocker(item, now.value) && item.direction === 'INBOUND',
 ))
 
 function emptyProfile(): A2aTrustProfileUpsertRequest {
@@ -312,7 +314,7 @@ async function createCredential() {
 }
 
 async function rotateCredential(credential: A2aCredential) {
-  if (!can('a2a-hub:credential:manage')) return
+  if (!can('a2a-hub:credential:manage') || credentialBlocker(credential)) return
   if (credential.direction === 'OUTBOUND') {
     const result = await ElMessageBox.prompt(
       '请输入新的远端 API Key 或 Bearer Token。系统只接收一次并立即加密，不会回显。',
@@ -323,7 +325,7 @@ async function rotateCredential(credential: A2aCredential) {
         inputValidator: (input: string) => input.length >= 16 || '秘密至少需要 16 个字符',
       },
     ).catch(() => null)
-    if (!result) return
+    if (!result || credentialBlocker(credential) || !can('a2a-hub:credential:manage')) return
     await rotateA2aOutboundSecret(credential.id, {
       secret: result.value,
       expiresAt: credential.expiresAt ?? undefined,
@@ -331,7 +333,7 @@ async function rotateCredential(credential: A2aCredential) {
     ElMessage.success('出站凭据已轮换，现有外部 Agent 绑定已原子迁移')
   } else {
     const confirmed = await ElMessageBox.confirm('轮换会签发新 API Key、重绑定调用身份，并立即吊销当前版本。', '轮换入站凭据', { type: 'warning' }).then(() => true, () => false)
-    if (!confirmed) return
+    if (!confirmed || credentialBlocker(credential) || !can('a2a-hub:credential:manage')) return
     const { data } = await rotateA2aCredential(credential.id)
     showIssue(data)
   }
@@ -339,9 +341,9 @@ async function rotateCredential(credential: A2aCredential) {
 }
 
 async function revokeCredential(credential: A2aCredential) {
-  if (!can('a2a-hub:credential:manage')) return
+  if (!can('a2a-hub:credential:manage') || credential.status !== 'ACTIVE') return
   const confirmed = await ElMessageBox.confirm('吊销后使用该凭据的远程主体将无法认证。', '吊销凭据', { type: 'warning' }).then(() => true, () => false)
-  if (!confirmed) return
+  if (!confirmed || credential.status !== 'ACTIVE' || !can('a2a-hub:credential:manage')) return
   await revokeA2aCredential(credential.id)
   ElMessage.success('凭据已吊销')
   await reload()
@@ -411,7 +413,8 @@ async function savePrincipal() {
     ElMessage.warning('请选择该 Principal 代表的本地 Runtime Agent')
     return
   }
-  if (!localAgentPrincipal.value && !trust.allowAnonymous && !principalForm.credentialId) {
+  if (!localAgentPrincipal.value && !trust.allowAnonymous && !credentials.value.some(item =>
+    item.id === principalForm.credentialId && item.direction === 'INBOUND' && !credentialBlocker(item))) {
     ElMessage.warning('API Key Trust Profile 必须绑定一个有效凭据')
     return
   }
@@ -532,13 +535,13 @@ onMounted(reload)
         <el-table-column label="方向" width="90"><template #default="{ row }"><el-tag size="small" effect="plain">{{ a2aLabel(row.direction) }}</el-tag></template></el-table-column>
         <el-table-column prop="credentialType" label="类型" width="110"><template #default="{ row }">{{ a2aLabel(row.credentialType) }}</template></el-table-column>
         <el-table-column label="有效期" width="170"><template #default="{ row }">{{ a2aFormatDate(row.expiresAt) }}</template></el-table-column>
-        <el-table-column label="状态" width="90"><template #default="{ row }"><el-tag :type="a2aTone(row.status)" size="small">{{ a2aLabel(row.status) }}</el-tag></template></el-table-column>
+        <el-table-column label="状态" width="90"><template #default="{ row }"><el-tag :type="credentialBlocker(row, now) ? 'danger' : a2aTone(row.status)" size="small">{{ credentialBlocker(row, now) || a2aLabel(row.status) }}</el-tag></template></el-table-column>
         <el-table-column label="操作" width="120" fixed="right"><template #default="{ row }"><div class="row-actions">
           <el-button link type="primary" @click="selectedCredential = row; credentialDetailVisible = true">查看</el-button>
-          <LiquidGlassDropdown v-if="can('a2a-hub:credential:manage') && ['ACTIVE', 'GRACE'].includes(row.status)" trigger="click" @command="(command: string) => credentialCommand(command, row)">
+          <LiquidGlassDropdown v-if="can('a2a-hub:credential:manage') && row.status === 'ACTIVE'" trigger="click" @command="(command: string) => credentialCommand(command, row)">
             <LiquidGlassButton circle :icon="MoreFilled" :aria-label="`${row.name}的更多操作`" title="更多" />
             <template #dropdown><el-dropdown-menu>
-              <el-dropdown-item command="rotate">轮换</el-dropdown-item>
+              <el-dropdown-item v-if="!credentialBlocker(row, now)" command="rotate">轮换</el-dropdown-item>
               <el-dropdown-item divided command="revoke">吊销</el-dropdown-item>
             </el-dropdown-menu></template>
           </LiquidGlassDropdown>
@@ -568,7 +571,7 @@ onMounted(reload)
         <el-descriptions-item label="标识">{{ selectedCredential.credentialKey }}</el-descriptions-item>
         <el-descriptions-item label="方向">{{ a2aLabel(selectedCredential.direction) }}</el-descriptions-item>
         <el-descriptions-item label="类型">{{ a2aLabel(selectedCredential.credentialType) }}</el-descriptions-item>
-        <el-descriptions-item label="状态">{{ a2aLabel(selectedCredential.status) }}</el-descriptions-item>
+        <el-descriptions-item label="状态">{{ credentialBlocker(selectedCredential, now) || a2aLabel(selectedCredential.status) }}</el-descriptions-item>
         <el-descriptions-item label="版本">{{ selectedCredential.versionNo }}</el-descriptions-item>
         <el-descriptions-item label="指纹"><code>{{ selectedCredential.fingerprint }}</code></el-descriptions-item>
         <el-descriptions-item label="有效期">{{ a2aFormatDate(selectedCredential.expiresAt) }}</el-descriptions-item>
@@ -580,22 +583,22 @@ onMounted(reload)
       <el-form label-position="top" class="policy-form" :disabled="!canEditProfile">
         <div class="form-grid"><el-form-item label="策略标识"><el-input v-model="profileForm.profileKey" :disabled="!!editingProfileId" placeholder="例如 partner-agent-dev" /></el-form-item><el-form-item label="名称"><el-input v-model="profileForm.name" /></el-form-item></div>
         <el-form-item label="说明"><el-input v-model="profileForm.description" type="textarea" :rows="2" /></el-form-item>
-        <div class="form-grid form-grid--4"><el-form-item label="方向"><el-select v-model="profileForm.direction"><el-option v-for="value in ['INBOUND','OUTBOUND','BIDIRECTIONAL']" :key="value" :value="value" :label="a2aLabel(value)" /></el-select></el-form-item><el-form-item label="环境"><el-select v-model="profileForm.environment"><el-option v-for="value in ['DEVELOPMENT','TEST','STAGING','PRODUCTION']" :key="value" :value="value" :label="a2aLabel(value)" /></el-select></el-form-item><el-form-item label="信任等级"><el-select v-model="profileForm.trustLevel"><el-option v-for="value in ['UNTRUSTED','KNOWN','TRUSTED','PRIVILEGED']" :key="value" :value="value" :label="a2aLabel(value)" /></el-select></el-form-item><el-form-item label="认证方式"><el-select v-model="profileForm.authenticationMethods" multiple @change="normalizeAuthContract"><el-option v-for="value in ['API_KEY','BEARER','HMAC','OAUTH2_CLIENT_CREDENTIALS','MTLS','ANONYMOUS']" :key="value" :value="value" :label="a2aLabel(value)" /></el-select></el-form-item></div>
+        <div class="form-grid form-grid--4"><el-form-item label="方向"><el-select v-model="profileForm.direction" @change="normalizeAuthContract"><el-option v-for="value in ['INBOUND','OUTBOUND','BIDIRECTIONAL']" :key="value" :value="value" :label="a2aLabel(value)" /></el-select></el-form-item><el-form-item label="环境"><el-select v-model="profileForm.environment" @change="normalizeAuthContract"><el-option v-for="value in ['DEVELOPMENT','TEST','STAGING','PRODUCTION']" :key="value" :value="value" :label="a2aLabel(value)" /></el-select></el-form-item><el-form-item label="信任等级"><el-select v-model="profileForm.trustLevel"><el-option v-for="value in ['UNTRUSTED','KNOWN','TRUSTED','PRIVILEGED']" :key="value" :value="value" :label="a2aLabel(value)" /></el-select></el-form-item><el-form-item label="认证方式"><el-select v-model="profileForm.authenticationMethods" multiple @change="normalizeAuthContract"><el-option v-for="value in (profileForm.direction === 'OUTBOUND' ? ['API_KEY','BEARER'] : profileForm.environment === 'DEVELOPMENT' ? ['API_KEY','ANONYMOUS'] : ['API_KEY'])" :key="value" :value="value" :label="a2aLabel(value)" /></el-select></el-form-item></div>
         <el-divider content-position="left">最小授权</el-divider>
-        <div class="form-grid"><el-form-item label="Publication allowlist"><el-select v-model="profileForm.authorizationPolicy.publicationKeys" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="Remote Agent allowlist"><el-select v-model="profileForm.authorizationPolicy.remoteAgentKeys" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="协议 AgentSkill allowlist"><el-select v-model="profileForm.authorizationPolicy.protocolSkillIds" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="Operations"><el-select v-model="profileForm.authorizationPolicy.operations" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="租户 allowlist"><el-select v-model="profileForm.authorizationPolicy.tenantScopes" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="Principal Scopes"><el-select v-model="profileForm.allowedScopes" multiple filterable allow-create default-first-option /></el-form-item></div>
+        <div class="form-grid"><el-form-item label="允许的对外服务"><el-select v-model="profileForm.authorizationPolicy.publicationKeys" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="允许的外部 Agent"><el-select v-model="profileForm.authorizationPolicy.remoteAgentKeys" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="允许的对外能力项"><el-select v-model="profileForm.authorizationPolicy.protocolSkillIds" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="允许的操作"><el-select v-model="profileForm.authorizationPolicy.operations" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="允许的租户范围"><el-select v-model="profileForm.authorizationPolicy.tenantScopes" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="允许的权限范围"><el-select v-model="profileForm.allowedScopes" multiple filterable allow-create default-first-option /></el-form-item></div>
         <el-divider content-position="left">数据与容量边界</el-divider>
-        <div class="form-grid form-grid--4"><el-form-item label="数据等级"><el-select v-model="profileForm.dataPolicy.allowedDataClassifications" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="正文保留（天）"><el-input-number v-model="profileForm.dataPolicy.payloadRetentionDays" :min="0" :max="3650" /></el-form-item><el-form-item label="每分钟请求"><el-input-number v-model="profileForm.rateLimitPerMinute" :min="1" /></el-form-item><el-form-item label="并发 Task"><el-input-number v-model="profileForm.maxConcurrentTasks" :min="1" /></el-form-item><el-form-item label="请求上限（bytes）"><el-input-number v-model="profileForm.maxRequestBytes" :min="1" /></el-form-item><el-form-item label="Artifact 上限（bytes）"><el-input-number v-model="profileForm.maxArtifactBytes" :min="1" /></el-form-item><el-form-item label="Task 超时（ms）"><el-input-number v-model="profileForm.taskTimeoutMs" :min="1000" /></el-form-item></div>
-        <div class="switch-row"><el-checkbox v-model="profileForm.dataPolicy.allowTextParts">允许 Text Part</el-checkbox><el-checkbox v-model="profileForm.dataPolicy.allowFileParts">允许 File Part</el-checkbox><el-checkbox v-model="profileForm.dataPolicy.allowUrlParts">允许 URL Part</el-checkbox></div>
-        <div class="form-grid"><el-form-item label="委派用户身份"><el-select v-model="profileForm.delegatedIdentityPolicy"><el-option label="禁止" value="DENY" /><el-option label="仅接受可验证声明" value="ATTESTED_ONLY" /></el-select></el-form-item><el-form-item label="Personal Memory"><el-select v-model="profileForm.personalMemoryPolicy"><el-option label="禁用（默认）" value="DISABLED" /><el-option label="仅验证用户" value="ATTESTED_USER_ONLY" /></el-select></el-form-item></div>
-        <LiquidGlassNotice v-if="profileForm.authenticationMethods.includes('ANONYMOUS')" type="error" title="匿名仅限 DEVELOPMENT，且不能与其他认证方式混用；页面已自动收紧这些字段。" />
+        <div class="form-grid form-grid--4"><el-form-item label="数据等级"><el-select v-model="profileForm.dataPolicy.allowedDataClassifications" multiple filterable allow-create default-first-option /></el-form-item><el-form-item label="正文保留（天）"><el-input-number v-model="profileForm.dataPolicy.payloadRetentionDays" :min="0" :max="3650" /></el-form-item><el-form-item label="每分钟请求"><el-input-number v-model="profileForm.rateLimitPerMinute" :min="1" /></el-form-item><el-form-item label="并发任务数"><el-input-number v-model="profileForm.maxConcurrentTasks" :min="1" /></el-form-item><el-form-item label="请求大小上限（字节）"><el-input-number v-model="profileForm.maxRequestBytes" :min="1" /></el-form-item><el-form-item label="产物大小上限（字节）"><el-input-number v-model="profileForm.maxArtifactBytes" :min="1" /></el-form-item><el-form-item label="任务超时（毫秒）"><el-input-number v-model="profileForm.taskTimeoutMs" :min="1000" /></el-form-item></div>
+        <div class="switch-row"><el-checkbox v-model="profileForm.dataPolicy.allowTextParts">允许文本消息</el-checkbox><el-checkbox v-model="profileForm.dataPolicy.allowFileParts">允许文件附件</el-checkbox><el-checkbox v-model="profileForm.dataPolicy.allowUrlParts">允许外部链接</el-checkbox></div>
+        <div class="form-grid"><el-form-item label="委派用户身份"><el-select v-model="profileForm.delegatedIdentityPolicy"><el-option label="禁止" value="DENY" /><el-option label="仅接受可验证声明" value="ATTESTED_ONLY" /></el-select></el-form-item><el-form-item label="个人记忆访问"><el-select v-model="profileForm.personalMemoryPolicy"><el-option label="禁用（默认）" value="DISABLED" /><el-option label="仅验证用户" value="ATTESTED_USER_ONLY" /></el-select></el-form-item></div>
+        <LiquidGlassNotice v-if="profileForm.authenticationMethods.includes('ANONYMOUS')" type="error" title="匿名仅限开发环境，且不能与其他认证方式混用；页面已自动收紧这些字段。" />
       </el-form>
       <template #footer><LiquidGlassButton @click="profileDialogVisible = false">{{ canEditProfile ? '取消' : '关闭' }}</LiquidGlassButton><LiquidGlassButton v-if="canEditProfile" type="primary" :loading="profileSubmitting" @click="saveProfile">保存策略</LiquidGlassButton></template>
     </AppDialog>
 
     <AppDialog
       v-model="credentialDialogVisible"
-      :title="credentialDirection === 'OUTBOUND' ? '保存出站凭据' : '签发入站 API Key'"
-      :description="credentialDirection === 'OUTBOUND' ? '远端秘密只提交一次，并使用独立 AES-GCM 密钥加密；任何 API 都不会回显。' : '平台仅保存 BCrypt 哈希与指纹；原始 Key 只在下一步显示一次。'"
+      :title="credentialDirection === 'OUTBOUND' ? '保存外部协作凭据' : '签发对外服务 API Key'"
+      :description="credentialDirection === 'OUTBOUND' ? '远端密钥只提交一次并加密保存；保存后不可回显，只能轮换。' : '原始 API Key 仅在下一步展示一次，请妥善保存。'"
       width="560px"
       :close-on-click-modal="false"
       @closed="credentialForm.secret = ''"

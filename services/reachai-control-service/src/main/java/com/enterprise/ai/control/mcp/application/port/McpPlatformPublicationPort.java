@@ -15,7 +15,7 @@ public interface McpPlatformPublicationPort {
     ResponseEntity<?> read(PlatformAuthenticatedSession actor, Read operation, Long publicationId, Map<String, Object> query);
 
     /** Draft edits only change the next revision; what clients see changes when a revision is published. */
-    enum Draft { CREATE, RENAME, ADD_ITEM, REMOVE_ITEM }
+    enum Draft { CREATE, RENAME, ADD_ITEM, ADD_ITEMS_BATCH, REMOVE_ITEM }
     ResponseEntity<?> draft(PlatformAuthenticatedSession actor, Draft operation, Long publicationId, Long itemId, Map<String, Object> body);
 
     enum Change { PUBLISH, SUSPEND, RESUME, ARCHIVE, ROLLBACK, EMPLOYEE_ACCESS, CLIENT_UPDATE, CLIENT_REVOKE }

@@ -6,6 +6,8 @@ export interface PromptMessageItem {
 }
 
 export interface PromptTemplateSummary {
+  templateId?: number
+  resourceActions?: string[]
   projectCode: string
   promptKey: string
   name: string
@@ -18,6 +20,7 @@ export interface PromptTemplateSummary {
 }
 
 export interface PromptVersionView {
+  templateId?: number
   projectCode: string
   promptKey: string
   name: string

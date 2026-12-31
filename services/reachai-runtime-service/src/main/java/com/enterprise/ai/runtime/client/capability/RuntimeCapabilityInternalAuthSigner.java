@@ -15,10 +15,10 @@ import java.util.regex.Pattern;
 @Component
 public class RuntimeCapabilityInternalAuthSigner {
 
-    public static final String TOOL_EXECUTE_PATH_TEMPLATE =
-            "/internal/capability/tools/{qualifiedName}/execute";
     public static final String CAPABILITY_INVOCATION_PATH =
             "/internal/capability/invocations";
+    public static final String HTTP_API_MCP_EXECUTION_PATH =
+            "/internal/capability/http-apis/execution-context";
 
     public static String httpApiExecutionPath(Long apiId) {
         if (apiId == null || apiId <= 0) throw new IllegalArgumentException("apiId must be positive");
@@ -49,8 +49,18 @@ public class RuntimeCapabilityInternalAuthSigner {
                 projectCode, "", exactBody);
     }
 
+    public Map<String, String> signHttpApiMcpExecution(String projectCode, byte[] exactBody) {
+        return sign(HTTP_API_MCP_EXECUTION_PATH,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_TENANT_TRUSTED,
+                projectCode, "", exactBody);
+    }
+
     public static String businessMethodExecutionPath(String qualifiedName) {
-        toolExecutePath(qualifiedName); // Same bounded stable-reference character policy.
+        if (qualifiedName == null
+                || !qualifiedName.equals(qualifiedName.trim())
+                || !QUALIFIED_NAME.matcher(qualifiedName).matches()) {
+            throw new IllegalArgumentException("qualifiedName contains unsupported path characters");
+        }
         return "/internal/capability/business-methods/" + qualifiedName + "/execution-context";
     }
 
@@ -138,15 +148,6 @@ public class RuntimeCapabilityInternalAuthSigner {
         headers.put(InternalServiceAuthHeaders.BODY_SHA256, bodySha256);
         headers.put(InternalServiceAuthHeaders.SIGNATURE, signature);
         return headers;
-    }
-
-    public static String toolExecutePath(String qualifiedName) {
-        if (qualifiedName == null
-                || !qualifiedName.equals(qualifiedName.trim())
-                || !QUALIFIED_NAME.matcher(qualifiedName).matches()) {
-            throw new IllegalArgumentException("qualifiedName contains unsupported path characters");
-        }
-        return "/internal/capability/tools/" + qualifiedName + "/execute";
     }
 
     private static String safeHeader(String value, String field, boolean optional) {

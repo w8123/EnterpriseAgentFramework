@@ -1,15 +1,17 @@
 package com.enterprise.ai.capability.catalog.httpapi;
 
+import static com.enterprise.ai.capability.catalog.scan.openapi.OpenApiTestDocuments.scanDocument;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
+import com.enterprise.ai.agent.registry.RegistryContracts.HttpApiRegistration;
+import com.enterprise.ai.agent.registry.RegistryContracts.HttpApiParameterRegistration;
+import com.enterprise.ai.agent.registry.RegistryContracts.HttpApiResponseRegistration;
+import com.enterprise.ai.capability.registry.StarterMvcHttpApiIntakeService;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
-import com.enterprise.ai.capability.catalog.scan.CapabilityScannerClient;
 import com.enterprise.ai.capability.catalog.scan.ScannerHttpApiIntakeService;
 import com.enterprise.ai.capability.catalog.scan.ScannerHttpApiContractAdapter;
 import com.enterprise.ai.capability.catalog.scan.openapi.HttpApiOperation;
-import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiToolManifestScanner;
-import com.enterprise.ai.capability.catalog.scan.openapi.ProjectMetadata;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -57,7 +59,7 @@ class HttpApiCatalogAcceptancePersistenceTest {
             String[] parts = function.split(":");
             jdbc.execute("CREATE ALIAS " + parts[0] + " FOR '" + HttpApiSqlTestFunctions.class.getName() + "." + parts[1] + "'");
         }
-        for (String table : List.of("capability_scan_project", "capability_scan_module", "capability_catalog_group_member", "capability_http_api_asset",
+        for (String table : List.of("capability_scan_project", "capability_http_api_asset",
                 "capability_http_api_source_binding", "capability_http_api_inventory_state",
                 "capability_http_api_inventory_member", "capability_http_api_acceptance")) createTable(table);
         MybatisConfiguration config = new MybatisConfiguration();
@@ -74,7 +76,7 @@ class HttpApiCatalogAcceptancePersistenceTest {
         members = session.getMapper(HttpApiInventoryMemberMapper.class);
         acceptances = session.getMapper(HttpApiAcceptanceMapper.class);
         projects = session.getMapper(ScanProjectMapper.class);
-        assetService = new HttpApiAssetService(assets, bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+        assetService = new HttpApiAssetService(assets, bindings, new HttpApiContractCanonicalizer(json), projects);
         catalog = new HttpApiCatalogService(assets, bindings, inventories, members, acceptances, projects, json,
                 new HttpApiContractCanonicalizer(json));
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
@@ -95,6 +97,11 @@ class HttpApiCatalogAcceptancePersistenceTest {
                 before.summary().sourceSetRevision(), "actor-1"));
         assertEquals("ACCEPTED", accepted.summary().sourceStatus());
         assertEquals(observed.binding().getSourceContractHash(), accepted.summary().acceptedContractHash());
+        String ref = accepted.summary().qualifiedName();
+        assertEquals(java.util.Map.of(ref, catalog.mcpContract(ref)),
+                catalog.mcpContracts(41L, "orders", List.of(ref, "missing")));
+        assertTrue(catalog.mcpContracts(42L, "orders", List.of(ref)).isEmpty());
+        assertTrue(catalog.mcpContracts(41L, "other", List.of(ref)).isEmpty());
         assertEquals(observed.binding().getSourceContractJson(), assets.selectById(id).getAcceptedContractJson(),
                 "the accepted hash must continue to describe the exact persisted canonical bytes");
         tx.execute(status -> catalog.accept(id, before.summary().sourceSetRevision(), "actor-1"));
@@ -152,6 +159,7 @@ class HttpApiCatalogAcceptancePersistenceTest {
                 paths:
                   /orders/{orderId}:
                     get:
+                      x-reachai-side-effect: READ_ONLY
                       security: [{ OrderKey: [] }]
                       parameters:
                         - name: orderId
@@ -168,21 +176,22 @@ class HttpApiCatalogAcceptancePersistenceTest {
                             application/json:
                               schema: { type: object, properties: { orderId: { type: string } } }
                 """);
-        var scan = new OpenApiToolManifestScanner().scan(spec,
-                new ProjectMetadata("orders", "https://unused.invalid", ""), null);
-        assertTrue(scan.httpApiInventoryComplete());
-        assertEquals(1, scan.httpApis().size());
-        HttpApiOperation operation = scan.httpApis().get(0);
+        var scan = scanDocument(spec, "");
+        assertTrue(scan.complete());
+        assertEquals(1, scan.operations().size());
+        HttpApiOperation operation = scan.operations().get(0);
         ScannerHttpApiIntakeService intake = new ScannerHttpApiIntakeService(new HttpApiInventoryIntakeService(assetService, bindings,
                 new HttpApiInventoryStateService(inventories, members)), new ScannerHttpApiContractAdapter());
         ScanProjectEntity project = new ScanProjectEntity();
         project.setId(41L); project.setProjectCode("orders"); project.setEnvironment("dev");
         project.setContextPath("");
-        var plan = intake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, List.of(scannerData(operation)), true);
+        var plan = intake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, List.of(operation), true);
         tx.execute(status -> intake.observe(plan));
         HttpApiAssetEntity asset = assets.selectList(null).get(0);
         HttpApiSourceBindingEntity binding = bindings.selectList(null).get(0);
         assertEquals(1, count("capability_http_api_inventory_state"));
+        assertEquals(List.of(new HttpApiAssetMapper.ProjectCount(asset.getProjectId(), 1L)),
+                assets.countByProject(List.of(asset.getProjectId(), 999999L)));
         assertEquals(1, count("capability_http_api_inventory_member"));
         assertEquals(inventories.selectList(null).get(0).getInventoryToken(),
                 members.selectList(null).get(0).getInventoryToken());
@@ -202,7 +211,7 @@ class HttpApiCatalogAcceptancePersistenceTest {
     @Test
     void normalControllerAndOpenApiGetShareOneAssetAndExposeBothConflictContracts(@TempDir Path root) throws Exception {
         ScanProjectEntity project = projects.selectById(41L);
-        Path controller = controllerSource(root, false);
+        var controller = controllerInventory();
         observeController(project, controller);
         Path spec = openApiSource(root, "string", false);
         observeOpenApi(project, root, spec);
@@ -269,7 +278,7 @@ class HttpApiCatalogAcceptancePersistenceTest {
     @Test
     void normalPartialUnknownAndCompleteScansDoNotDeleteTheOtherSource(@TempDir Path root) throws Exception {
         ScanProjectEntity project = projects.selectById(41L);
-        Path controller = controllerSource(root, false);
+        var controller = controllerInventory();
         Path spec = openApiSource(root, "string", false);
         observeController(project, controller);
         observeOpenApi(project, root, spec);
@@ -286,9 +295,8 @@ class HttpApiCatalogAcceptancePersistenceTest {
         assertEquals(2, catalog.detail(id).summary().activeSourceCount());
         assertTrue(bindings.selectList(null).stream().noneMatch(b -> "REMOVED".equals(b.getStatus())));
 
-        // An opaque external annotation must not fabricate a complete empty Controller scan.
-        controllerSource(root, true);
-        observeController(project, controller);
+        // An absent Starter inventory cannot confirm or remove previously reported operations.
+        observeController(project, null);
         assertEquals(2, catalog.detail(id).summary().activeSourceCount());
         assertEquals("SOURCE_UNCONFIRMED", catalog.detail(id).summary().sourceStatus());
 
@@ -296,7 +304,6 @@ class HttpApiCatalogAcceptancePersistenceTest {
         observeOpenApi(project, root, spec);
         assertEquals(1, catalog.detail(id).summary().activeSourceCount());
         assertEquals("SOURCE_UNCONFIRMED", catalog.detail(id).summary().sourceStatus());
-        controllerSource(root, false);
         observeController(project, controller);
         var remaining = catalog.detail(id);
         assertEquals("ACCEPTED", remaining.summary().sourceStatus());
@@ -304,15 +311,14 @@ class HttpApiCatalogAcceptancePersistenceTest {
         assertEquals(List.of("STARTER_MVC"), remaining.summary().sourceKinds());
         assertEquals(1, remaining.sources().stream().filter(s -> "REMOVED".equals(s.status())).count());
 
-        Files.writeString(controller, "openapi: 3.0.3\ninfo: {title: Orders, version: '3'}\npaths: {}\n");
-        observeController(project, controller);
+        observeController(project, List.of());
         assertEquals("SOURCE_MISSING", catalog.detail(id).summary().sourceStatus());
         assertEquals(accepted, catalog.detail(id).summary().acceptedContractHash());
     }
 
     @Test
     void registeredServiceAndEnvironmentScopesDoNotMergeTheSameGet(@TempDir Path root) throws Exception {
-        Path controller = controllerSource(root, false);
+        var controller = controllerInventory();
         Path spec = openApiSource(root, "string", false);
         ScanProjectEntity orders = projects.selectById(41L);
         observeController(orders, controller);
@@ -332,26 +338,19 @@ class HttpApiCatalogAcceptancePersistenceTest {
         assertEquals(2, catalog.detail(assets.selectList(null).get(0).getId()).summary().activeSourceCount());
     }
 
-    private Path controllerSource(Path root, boolean opaque) throws Exception {
-        Path source = root.resolve("starter").resolve("orders.yaml");
-        Files.createDirectories(source.getParent());
-        Files.writeString(source, """
-                openapi: 3.0.3
-                info: {title: Orders, version: '1'}
-                paths:
-                  /orders/{orderId}:
-                    get:
-                      %s
-                      parameters:
-                        - {name: orderId, in: path, required: true, schema: {type: string}}
-                        - {name: detailLevel, in: query, required: false, schema: {type: string}}
-                      responses:
-                        default:
-                          content:
-                            application/json:
-                              schema: {type: object, properties: {orderId: {type: string}, detailLevel: {type: string}, state: {type: string}}}
-                """.formatted(opaque ? "security: [{UnavailableScheme: []}]" : "description: Starter report"));
-        return source;
+    private List<HttpApiRegistration> controllerInventory() {
+        var stringSchema = json.createObjectNode().put("type", "string");
+        var response = json.createObjectNode().put("type", "object");
+        var properties = response.putObject("properties");
+        for (String name : List.of("orderId", "detailLevel", "state")) {
+            properties.set(name, stringSchema.deepCopy());
+        }
+        return List.of(new HttpApiRegistration("mvc:orders#get", "mvc:OrdersController#get(String,String)",
+                "GET", null, "/orders/{orderId}", List.of(), List.of("application/json"), List.of(), List.of(
+                new HttpApiParameterRegistration("orderId", "PATH", true, stringSchema, List.of()),
+                new HttpApiParameterRegistration("detailLevel", "QUERY", false, stringSchema, List.of())),
+                null, List.of(new HttpApiResponseRegistration("DEFAULT", response, List.of("application/json"))),
+                "UNKNOWN", List.of(), List.of(), "READ_ONLY", List.of()));
     }
 
     private Path openApiSource(Path root, String stateType, boolean reorder) throws Exception {
@@ -364,6 +363,7 @@ class HttpApiCatalogAcceptancePersistenceTest {
                 paths:
                   /orders/{orderId}:
                     get:
+                      x-reachai-side-effect: READ_ONLY
                       description: %s
                       parameters:
                         - {name: orderId, in: path, required: true, schema: {type: string}}
@@ -377,31 +377,18 @@ class HttpApiCatalogAcceptancePersistenceTest {
         return spec;
     }
 
-    /** A second, independent source (the SDK starter's MVC report) for multi-source assertions. */
-    private void observeController(ScanProjectEntity project, Path source) {
-        var manifest = new OpenApiToolManifestScanner().scan(source,
-                new ProjectMetadata(project.getProjectCode(), project.getBaseUrl(), ""), null);
-        var inventory = new HttpApiInventoryIntakeService(assetService, bindings,
-                new HttpApiInventoryStateService(inventories, members));
-        var adapter = new ScannerHttpApiContractAdapter();
-        var scope = new HttpApiServiceScope(project.getId(), project.getProjectCode(), project.getEnvironment());
-        var data = manifest.httpApis().stream().map(this::scannerData).toList();
-        var prepared = inventory.prepare(scope, HttpApiSourceKind.STARTER_MVC, data, "Starter HTTP API 清单",
-                item -> new HttpApiAssetService.ObserveRequest(scope, HttpApiSourceKind.STARTER_MVC, "mvc:" + item.sourceKey(),
-                        item.sourceLocation(), item.sourceRevision(), adapter.contract(project, item), item.businessGroups()));
-        boolean complete = manifest.httpApiInventoryComplete();
-        tx.execute(status -> inventory.observe(scope, HttpApiSourceKind.STARTER_MVC, true, complete,
-                prepared.stream().map(item -> item.request()).toList(),
-                complete ? null : "本次 HTTP API 清单不完整；未报告的旧来源尚未重新确认"));
+    private void observeController(ScanProjectEntity project, List<HttpApiRegistration> registrations) {
+        var starter = new StarterMvcHttpApiIntakeService(new HttpApiInventoryIntakeService(assetService, bindings,
+                new HttpApiInventoryStateService(inventories, members)), json);
+        var plan = starter.prepare(project, "starter-r1", null, registrations);
+        tx.execute(status -> starter.observe(plan));
     }
 
     private void observeOpenApi(ScanProjectEntity project, Path root, Path spec) {
-        var manifest = new OpenApiToolManifestScanner().scan(spec,
-                new ProjectMetadata(project.getProjectCode(), project.getBaseUrl(), ""), null);
+        var manifest = scanDocument(spec, "");
         var intake = new ScannerHttpApiIntakeService(new HttpApiInventoryIntakeService(assetService, bindings,
                 new HttpApiInventoryStateService(inventories, members)), new ScannerHttpApiContractAdapter());
-        tx.execute(status -> intake.observe(intake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, manifest.httpApis().stream()
-                .map(this::scannerData).toList(), manifest.httpApiInventoryComplete())));
+        tx.execute(status -> intake.observe(intake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, manifest.operations(), manifest.complete())));
     }
 
     @Test
@@ -470,94 +457,53 @@ class HttpApiCatalogAcceptancePersistenceTest {
         assertEquals(0, catalog.list(41L, "dev", "item-1%", "GET", null, 1, 5).total(),
                 "keyword wildcards are literal text, not a broader SQL pattern");
         assertEquals(0, catalog.list(41L, "dev", null, "POST", null, 1, 5).total());
-        var selected = assetIds.subList(0, 6);
-        var groupPage = catalog.list(41L, "dev", null, "GET", null, 2, 5, selected);
-        assertEquals(6, groupPage.total());
-        assertEquals(1, groupPage.records().size());
-        assertTrue(selected.contains(groupPage.records().get(0).id()));
-        assertEquals(4, catalog.list(41L, "dev", null, "GET", "DISCOVERED", 1, 5, selected).total());
-        assertEquals(0, catalog.list(41L, "dev", null, "GET", null, 1, 5, List.of()).total());
-
-        jdbc.update("INSERT INTO capability_scan_module(id,project_id,name) VALUES (4,41,'Orders'),(5,42,'Foreign')");
-        jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES (41,4,'HTTP_API',?)", assetIds.get(0));
-        jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES (41,4,'BUSINESS_METHOD',?)", assetIds.get(1));
-        // An invalid foreign-group row or a foreign project membership cannot hide this project's API.
-        jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES (41,5,'HTTP_API',?)", assetIds.get(1));
-        jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES (42,4,'HTTP_API',?)", assetIds.get(2));
-
-        var grouping = mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class);
-        var group = new com.enterprise.ai.agent.capability.catalog.scan.ScanModuleEntity(); group.setId(4L); group.setProjectId(41L); group.setName("Orders");
-        when(grouping.list(41L)).thenReturn(List.of(group));
-        var adjunctMembers = mock(com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberMapper.class);
-        var groupedApi = new com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberEntity();
-        groupedApi.setProjectId(41L); groupedApi.setGroupId(4L); groupedApi.setSubjectType("HTTP_API"); groupedApi.setSubjectId(assetIds.get(0));
-        var sameNumericMethod = new com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberEntity();
-        sameNumericMethod.setProjectId(41L); sameNumericMethod.setGroupId(4L); sameNumericMethod.setSubjectType("BUSINESS_METHOD"); sameNumericMethod.setSubjectId(assetIds.get(1));
-        when(adjunctMembers.selectList(any())).thenReturn(List.of(groupedApi, sameNumericMethod));
-        var subjects = new com.enterprise.ai.capability.catalog.enrichment.CatalogSubjectResolver(projects,
-                mock(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper.class),
-                mock(com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetMapper.class),
-                mock(com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore.class), assets, bindings, catalog, grouping, json);
-        var classification = new com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationService(subjects, grouping, adjunctMembers);
-        var selection = new com.enterprise.ai.capability.catalog.enrichment.CatalogGroupSelection(grouping, classification);
-        var complete = classification.index(41L, "HTTP_API");
-        assertEquals(25, complete.memberships().size()); assertEquals(24, complete.ungroupedCount());
-        assertEquals(1, complete.groups().get(0).memberCount());
-        var controller = new HttpApiCatalogInternalController(catalog, selection);
-        var classified = (HttpApiCatalogService.ApiPage) controller.list(41L, "dev", null, "GET", null, 1, 5, 4L, false).getBody();
-        assertNotNull(classified); assertEquals(1, classified.total());
-        assertEquals(assetIds.get(0), classified.records().get(0).id());
-        assertEquals(0, ((HttpApiCatalogService.ApiPage) controller.list(41L, "dev", null, "GET", "DISCOVERED", 1, 5, 4L, false).getBody()).total());
-        var ungroupedPage = (HttpApiCatalogService.ApiPage) controller.list(41L, "dev", null, "GET", null, 5, 5, null, true).getBody();
-        assertNotNull(ungroupedPage); assertEquals(24, ungroupedPage.total()); assertEquals(4, ungroupedPage.records().size());
-        assertTrue(ungroupedPage.records().stream().noneMatch(row -> row.id().equals(assetIds.get(0))));
-        var ungroupedStatus = (HttpApiCatalogService.ApiPage) controller.list(41L, "dev", null, "GET", "DISCOVERED", 1, 5, null, true).getBody();
-        assertNotNull(ungroupedStatus); assertEquals(23, ungroupedStatus.total());
-        assertEquals(400, controller.list(41L, "dev", null, "GET", null, 1, 5, 4L, true).getStatusCode().value());
+        var controller = new HttpApiCatalogInternalController(catalog);
+        var page = (HttpApiCatalogService.ApiPage) controller.list(41L, "dev", null, "GET", "DISCOVERED", 5, 5, Map.of()).getBody();
+        assertNotNull(page);
+        assertEquals(23, page.total());
+        assertEquals(3, page.records().size());
     }
 
     @Test
-    void marketStatusFilteringUsesBoundedBatchesAndCountsAfterLateSelectionInvalidation() throws Exception {
-        for (int index = 0; index < 101; index++) {
-            int item = index;
-            HttpApiOperationContract itemContract = contract("READ_ONLY", "/bounded/" + item);
-            tx.execute(status -> assetService.observe(new HttpApiAssetService.ObserveRequest(
-                    new HttpApiServiceScope(41L, "orders", "dev"), HttpApiSourceKind.OPENAPI_SCAN,
-                    "openapi:bounded-" + item, "orders.yaml#/" + item, "scan-r1",
-                    itemContract)));
+    void obsoleteFiltersCannotBroadenTheHttpCatalogQuery() throws Exception {
+        var service = mock(HttpApiCatalogService.class);
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
+                .standaloneSetup(new HttpApiCatalogInternalController(service)).build();
+        for (String key : List.of("groupId", "ungrouped")) {
+            for (String value : List.of("", "false", "4")) {
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                                .get("/internal/capability/http-apis").param("projectId", "41").param(key, value))
+                        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());
+            }
         }
-        jdbc.update("UPDATE capability_http_api_source_binding SET source_kind='API_MARKET_OPERATION'");
-        var market = mock(com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService.class);
-        var invalid = new java.util.concurrent.atomic.AtomicBoolean(false);
-        when(market.confirmationReasons(any(), any(), any(), any())).thenAnswer(call -> {
-            List<HttpApiAssetEntity> batch = call.getArgument(0);
-            List<HttpApiSourceBindingEntity> sources = call.getArgument(1);
-            com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService.ConfirmationSession session = call.getArgument(3);
-            batch.forEach(row -> session.recordSelection(row.getId(), 100L));
-            // A late operation from one integration invalidates the whole selection. Counting must
-            // not keep an earlier batch's success after this current owner fact has been observed.
-            if (batch.size() == 1) { invalid.set(true); session.rejectIntegration(100L); }
-            Map<Long, String> reasons = new java.util.HashMap<>();
-            sources.forEach(source -> reasons.put(source.getId(), invalid.get() ? "selection BROKEN" : null));
-            return reasons;
-        });
-        HttpApiAssetMapper countedAssets = spy(assets);
-        HttpApiCatalogService counted = new HttpApiCatalogService(countedAssets, bindings,
-                inventories, members, acceptances, projects, json, new HttpApiContractCanonicalizer(json));
-        counted.setMarketBindings(market);
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
 
-        var discovered = counted.list(41L, "dev", null, "GET", "DISCOVERED", 1, 5);
-        assertEquals(0, discovered.total());
-        assertTrue(discovered.records().isEmpty());
-        var unconfirmed = counted.list(41L, "dev", null, "GET", "SOURCE_UNCONFIRMED", 2, 5);
-        assertEquals(101, unconfirmed.total());
-        assertEquals(21, unconfirmed.pages());
-        assertEquals(5, unconfirmed.records().size());
-        assertTrue(unconfirmed.records().stream().allMatch(row -> !row.sourceConfirmed()));
-        verify(countedAssets, times(4)).selectList(argThat(wrapper ->
-                wrapper.getSqlSegment().contains("LIMIT 100 OFFSET ")));
-        verify(countedAssets, never()).selectList(argThat(wrapper ->
-                !wrapper.getSqlSegment().contains("LIMIT")));
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"API_MARKET_OPERATION", "UNKNOWN"})
+    void unsupportedSourcesCannotReuseAConfirmedInventoryOrAnAcceptedContract(String kind) throws Exception {
+        var observed = observe(contract("READ_ONLY"), "scan-r1");
+        long id = observed.asset().getId();
+        confirm(observed.binding().getId(), "inventory-r1", true, null);
+        var before = catalog.detail(id);
+        var accepted = tx.execute(status -> catalog.accept(id, before.summary().sourceSetRevision(), "actor-1"));
+        assertTrue(HttpApiCatalogService.hasCurrentAcceptance(accepted));
+        assertThrows(org.springframework.dao.DataAccessException.class,
+                () -> jdbc.update("UPDATE capability_http_api_source_binding SET source_kind=?", kind));
+        assertTrue(HttpApiCatalogService.hasCurrentAcceptance(catalog.detail(id)));
+        // Only this test's UUID-scoped H2 database simulates corruption beyond the schema boundary.
+        jdbc.execute("ALTER TABLE capability_http_api_source_binding ALTER COLUMN source_kind VARCHAR(32) NOT NULL");
+        assertEquals(1, jdbc.update("UPDATE capability_http_api_source_binding SET source_kind=?", kind));
+        jdbc.update("UPDATE capability_http_api_inventory_state SET source_kind=?", kind);
+        var rejected = catalog.detail(id);
+        assertEquals("SOURCE_UNCONFIRMED", rejected.summary().sourceStatus());
+        assertFalse(HttpApiCatalogService.hasCurrentAcceptance(rejected));
+        assertFalse(HttpApiCatalogService.hasConfirmedStarterMvcSource(rejected));
+        assertEquals(0, catalog.list(41L, "dev", null, "GET", "ACCEPTED", 1, 5).total());
+        assertEquals(1, catalog.list(41L, "dev", null, "GET", "SOURCE_UNCONFIRMED", 1, 5).total());
+        assertThrows(HttpApiCatalogService.Conflict.class, () -> tx.execute(status ->
+                catalog.accept(id, rejected.summary().sourceSetRevision(), "actor-2")));
+        assertEquals(1, count("capability_http_api_acceptance"));
     }
 
     @Test
@@ -652,22 +598,6 @@ class HttpApiCatalogAcceptancePersistenceTest {
         });
         assertNull(inventories.selectList(null).get(0).getReason());
         assertTrue(catalog.detail(observed.asset().getId()).summary().sourceConfirmed());
-    }
-
-    private CapabilityScannerClient.HttpApiData scannerData(HttpApiOperation operation) {
-        return new CapabilityScannerClient.HttpApiData(operation.sourceKey(), operation.sourceLocation(),
-                operation.sourceRevision(), operation.httpMethod(), operation.contextPath(), operation.endpointPath(),
-                operation.consumes(), operation.produces(), operation.mappingConditions().stream().map(item ->
-                new CapabilityScannerClient.HttpApiMappingConditionData(item.kind(), item.name(),
-                        item.operator(), item.value())).toList(), operation.parameters().stream().map(item ->
-                new CapabilityScannerClient.HttpApiParameterData(item.name(), item.location(), item.required(),
-                        item.schema(), item.contentTypes())).toList(), operation.requestBody() == null ? null
-                : new CapabilityScannerClient.HttpApiRequestBodyData(operation.requestBody().location(),
-                        operation.requestBody().required(), operation.requestBody().schema(),
-                        operation.requestBody().contentTypes()), operation.responses().stream().map(item ->
-                new CapabilityScannerClient.HttpApiResponseData(item.status(), item.schema(),
-                        item.contentTypes())).toList(), operation.authenticationState(),
-                operation.authenticationSchemes(), operation.requiredHeaderNames(), operation.sideEffect());
     }
 
     @Test
@@ -821,11 +751,5 @@ class HttpApiCatalogAcceptancePersistenceTest {
                 .replaceAll("(?i)COLLATE \\w+", "")
                 .replaceAll("(?i)(KEY\\s+)`([^`]+)`", "$1`" + table + "_$2`")
                 .replaceAll("(?i)\\bJSON\\b", "LONGTEXT"));
-        var additions = Pattern.compile("CALL add_col_if_absent\\('" + table
-                + "', '([^']+)', '((?:''|[^'])*)'\\);").matcher(baseline);
-        while (additions.find()) {
-            jdbc.execute("ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS `" + additions.group(1) + "` "
-                    + additions.group(2).replace("''", "'").replaceAll("(?i) AFTER `[^`]+`", ""));
-        }
     }
 }

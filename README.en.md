@@ -5,7 +5,7 @@
 <h1 align="center">Bring AI Into Existing Business Apps Fast:<br />Query Data, Operate Pages, and Execute Workflows Under Per-User Permissions</h1>
 
 <p align="center">
-  An open-source, self-hosted enterprise AI agent platform for existing and new ERP, CRM, OA, eHR, and internal systems.<br />
+  A self-hosted AI agent platform for ERP, CRM, OA, HR and internal systems. Source is available for free internal use. Commercial delivery requires separate licensing.<br />
   <strong>Ready-to-use Full-Stack SDKs · Explicit Page Control · Existing App Permissions · Centralized Governance</strong>
 </p>
 
@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="README.md"><strong>简体中文</strong></a> ·
-  <a href="https://reachai.w8123.com:9443/"><strong>Website</strong></a> ·
+  <a href="https://reachai.w8123.com/"><strong>Website</strong></a> ·
   <a href="https://reachaiconsole.w8123.com:9443/"><strong>Live Admin Demo</strong></a> ·
   <a href="https://yudao.w8123.com:9443/index"><strong>Live ERP Demo</strong></a> ·
   <a href="#quick-start"><strong>Quick Start</strong></a> ·
@@ -32,7 +32,7 @@
     <td width="33%" align="center">
       <strong>Explore ReachAI</strong><br />
       <sub>Product overview, comparisons, and full documentation</sub><br /><br />
-      <a href="https://reachai.w8123.com:9443/" target="_blank" rel="noopener noreferrer"><strong>Visit ReachAI Website →</strong></a>
+      <a href="https://reachai.w8123.com/" target="_blank" rel="noopener noreferrer"><strong>Visit ReachAI Website →</strong></a>
     </td>
     <td width="35%" align="center">
       <strong>Zero-Install Live Demos</strong><br />
@@ -136,7 +136,7 @@ const bridge = ReachAI.createEafPageBridge({ route: '/erp/product/product' })
 bridge.registerAction('erp.product.filterByName', async ({ name }) => {
   queryParams.name = name
   await getList()
-  return { status: 'OK' }
+  return { status: 'SUCCESS' }
 })
 
 // 2. Embed the assistant in your app; your backend issues short-lived employee tokens
@@ -166,7 +166,7 @@ await ReachAI.createEafChat({
 ### 1. Break the "Flexible vs. Deterministic" Trade-off: Agent → Workflow → Skill
 
 - **Agents explore new demands:** Reason over authorized capabilities without requiring up-front flowcharts for every edge case.
-- **Workflows crystallize hot paths:** [Workflow Evolution](docs/manager/evolution.md) clusters frequent slow-reasoning trails and crystallizes them into sub-second direct workflows or approval-gated drafts (with AI-assisted editing, sandbox debugging, Dify/n8n import, and Java/Python/TS export).
+- **Improve workflows.** [Workflow Improvement](docs/manager/evolution.md) brings together changes to existing workflows and new drafts based on repeated calls. Review the evidence, test business outcomes, and approve publication and agent version changes separately.
 - **Skills compound team know-how:** Package proven practices into reviewed `SKILL.md` bundles reusable across teams.
 
 <table>
@@ -176,8 +176,9 @@ await ReachAI.createEafChat({
       <strong>Workflow Studio</strong> · AI-assisted authoring, sandbox debugging, Dify/n8n import & versioning
     </td>
     <td width="50%" align="center">
-      <a href="docs/images/readme-v2/workflow-evolution.jpg"><img src="docs/images/readme-v2/workflow-evolution.jpg" alt="ReachAI Workflow Evolution heatmap and one-click crystallization" width="100%" /></a><br />
-      <strong>Workflow Evolution</strong> · Spot frequent slow reasoning and crystallize into sub-second direct flows
+      <strong><a href="docs/manager/evolution.md">Workflow Improvement</a></strong><br /><br />
+      <a href="docs/manager/evolution.md#核对流程改进建议">Improve a workflow</a> · If the agent often requests five rows instead of ten, should the default change?<br /><br />
+      <a href="docs/manager/evolution.md#提炼新流程">Draft a new workflow</a> · Does the inventory lookup use the same product ID returned by the search?
     </td>
   </tr>
 </table>
@@ -242,7 +243,11 @@ irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy
 
 Manage the installation via `reachai status / doctor / logs / backup / upgrade`. See the [Installation Guide](docs/admin/install.md) and [Operations Guide](docs/admin/operations.md).
 
+Use a dedicated empty database or schema for a new installation. For existing deployments, [check the database](sql/README.md#版本检查与升级) with the target release first. If the database uses the old version history or has tables but no recorded version, keep it intact and install into a separate empty database. `reachai upgrade` does not migrate existing databases.
+
 ### Option 2: Run the Full Yudao ERP Demo Locally
+
+If you have run the demo before, [check the database version and volumes](deploy/quickstart/README.md#启动) before replacing any configuration. Keep the original settings and data.
 
 Starts ReachAI together with a pre-integrated open-source Yudao ERP (`http://localhost:48080` and `http://localhost:18080`, local demo login `admin` / `admin123`):
 
@@ -262,7 +267,7 @@ docker compose up -d --build
 ./dev.sh up          # Windows PowerShell: .\dev.ps1 up
 ```
 
-Automatically generates local secrets, starts MySQL 8 with `sql/initV2.sql`, and launches backend services + admin UI (`http://localhost:5200`, local login `admin` / `admin123`). Milvus, Docling, MinIO / S3, and Redis are optional. See [Build & Run](docs/development.md#构建与启动).
+By default, the first service to start initializes an empty database and generates local secrets. The script starts MySQL 8, builds the backend services and admin UI, and launches them (`http://localhost:5200`, local login `admin` / `admin123`). Milvus, Docling, MinIO / S3, and Redis are optional. See [Build & Run](docs/development.md#构建与启动).
 
 </details>
 
@@ -310,7 +315,7 @@ flowchart LR
 | `reachai-model-service` | 18601 | Model Gateway: model catalog, provider accounts, Chat / Vision / Embedding / Rerank / OCR / Speech (`/model`) |
 | `reachai-document-service` | 18609 | Document Workspace: collaborative document editing & immutable versions (optional deployment) |
 
-- **Stack:** Java 17 (Java 8 compatible SDKs & Starter), Spring Boot 3.5, Spring Cloud, AgentScope, LangGraph4j, Vue 3 + TypeScript + Element Plus; supports MySQL 8 and Dameng DM8 with strict per-service [table ownership](docs/contracts/tables.md) (see [sql/README.md](sql/README.md)).
+- **Stack:** Java 17 (core SDK and Boot 2 Starter support Java 8, Workflow JVM requires Java 17), Spring Boot 3.5, Spring Cloud, AgentScope, LangGraph4j, Vue 3 + TypeScript + Element Plus; supports MySQL 8 and Dameng DM8 with strict per-service [table ownership](docs/contracts/tables.md) (see [sql/README.md](sql/README.md)).
 
 </details>
 
@@ -318,7 +323,7 @@ flowchart LR
 | --- | --- |
 | **Getting Started** | [What is ReachAI](docs/start/what-is-reachai.md) · [How One Prompt Becomes an ERP Action](docs/start/how-it-works.md) · [Local Demo](docs/start/try-in-10-minutes.md) |
 | **Developers** | [Choose by Goal](docs/developer/overview.md) · [AI Coding Handoff](docs/developer/ai-tool-handoff.md) · [Java Starter](docs/developer/java-starter.md) · [Java Definitions](docs/developer/java-definitions.md) · [Embed Chat](docs/developer/embed-chat.md) · [All 6 SDKs](sdks/README.md) · [Yudao Example](docs/developer/yudao-example.md) |
-| **Business & Managers** | [Use Assistant](docs/business/use-assistant.md) · [Own AI Tools](docs/business/own-ai-tool.md) · [Manager Workspace](docs/manager/workspace.md) · [Workflow Evolution](docs/manager/evolution.md) · [Permissions](docs/manager/permissions.md) · [Approvals](docs/manager/approvals.md) · [Usage](docs/manager/usage.md) |
+| **Business & Managers** | [Use Assistant](docs/business/use-assistant.md) · [Own AI Tools](docs/business/own-ai-tool.md) · [Manager Workspace](docs/manager/workspace.md) · [Workflow Improvement](docs/manager/evolution.md) · [Permissions](docs/manager/permissions.md) · [Approvals](docs/manager/approvals.md) · [Usage](docs/manager/usage.md) |
 | **Ops & Architecture** | [Install](docs/admin/install.md) · [Operations](docs/admin/operations.md) · [Verify source releases](docs/release-source.md) · [Product](docs/product.md) · [Architecture](docs/architecture.md) · [Security](docs/security.md) · [Current Scope](docs/status.md) |
 
 > **Community & Contributions:** Join the community group above or open an [Issue](https://github.com/w8123/EnterpriseAgentFramework/issues) to share your integration use case. See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [SECURITY.md](SECURITY.md).

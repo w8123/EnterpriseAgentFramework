@@ -6,10 +6,12 @@ import {
   type EafPageBridge,
   type PageActionResult,
 } from './eafPageBridge'
+import { resultComponents, validResultKey } from '../conversation/renderers/resultView'
 import EmbedChatHost from './EmbedChatHost.vue'
 import {
   dispatchPageActionExactlyOnce,
   pageActionQueueFromResponse,
+  targetsCurrentPage,
   pollPendingPageActions,
   processMessagePageActionQueue,
   type PageActionResultDelivered,
@@ -25,6 +27,7 @@ import {
 import { createPendingPageActionPollScheduler } from './pendingPageActionPollScheduler'
 import {
   createEmbedChatShell,
+  type EafChatLauncherVariant,
   type EmbedChatShellController,
 } from './embedChatShell'
 import {
@@ -34,6 +37,7 @@ import {
 } from './themePresets'
 
 export type {
+  EafChatLauncherVariant,
   EafChatPageSessionPayload,
   EafChatSessionPayload,
   EafPageDescriptor,
@@ -88,7 +92,19 @@ export interface EafChatAuthState {
   error?: Omit<EafChatError, 'cause'>
 }
 
+/** Display-only projections. Treat every string as text, including headings. */
+export interface EafResultData {
+  readonly title: string
+  readonly headers: readonly string[]
+  readonly rows: readonly (readonly string[])[]
+}
+
+/** Mount synchronously and optionally return an unmount function. */
+export type EafResultComponent = (target: HTMLElement, data: EafResultData) => void | (() => void)
+
 export interface EafChatOptions {
+  /** Trusted local renderers for Workflow table views. Scoped to this chat instance. */
+  resultComponents?: Readonly<Record<string, EafResultComponent>>
   agentId: string
   mount: string | HTMLElement
   tokenProvider: EafChatTokenProvider
@@ -107,6 +123,8 @@ export interface EafChatOptions {
   memories?: boolean
   /** Show 在我的 AI 工具中使用 (connect the user's own Claude Code / Codex as themselves). Defaults to true. */
   aiTools?: boolean
+  /** Enable the employee form only on a host supporting interactive confirmation. */
+  businessWrites?: boolean
   /** Show 快捷操作 a manager recommended for the current page once the chat is opened. Defaults to true. */
   shortcuts?: boolean
   /** Show the one-turn delegation request control for a configured Agent. Off by default. */
@@ -115,6 +133,8 @@ export interface EafChatOptions {
   locale?: 'zh-CN' | 'en-US' | string
   position?: EafChatPosition
   initialOpen?: boolean
+  /** 是否渲染 SDK 内置收起态悬浮球；设为 false 时可由宿主自有悬浮按钮（如 3D 头像）配合 open()/close()/onOpenChange 控制，默认 true。 */
+  launcher?: boolean
   /** 是否允许用户调整对话框宽高，默认 true。 */
   resizable?: boolean
   /** 浮动模式下是否允许拖动悬浮球并吸附到视口边缘，默认 true。 */
@@ -125,11 +145,14 @@ export interface EafChatOptions {
   onEvent?: (event: EafChatEvent) => void
   onError?: (error: EafChatError) => void
   onStateChange?: (state: EafChatAuthState) => void
+  /** 对话框展开/收起状态变化回调，便于宿主联动隐藏或恢复自有悬浮入口。 */
+  onOpenChange?: (open: boolean) => void
 }
 
 export interface EafChatClient {
   readonly bridge: EafPageBridge
   readonly sessionId: string | null
+  isOpen(): boolean
   open(): void
   close(): void
   toggle(): void
@@ -192,6 +215,32 @@ export interface EafChatTheme {
   /** 显式品牌主色；存在时覆盖 preset */
   primaryColor?: string
   brandName?: string
+  /** 顶栏可选副标题；省略时标题单行居中展示 */
+  brandSubtitle?: string
+  /** 顶栏与悬浮入口的可选品牌图标地址（仅支持 http/https 或同源相对路径） */
+  brandLogoUrl?: string
+  /** 收起态悬浮入口形态：默认 'badge'（品牌色圆形徽章），可选 'pill'（胶囊带名称）、'prism'（棱镜球）或 'none'（不渲染内置入口，由宿主自定义触发器接管） */
+  launcherVariant?: EafChatLauncherVariant
+  /** 顶栏背景覆盖（合法 CSS 颜色或渐变，等价于 --reachai-chat-header-bg） */
+  headerBackground?: string
+  /** 顶栏文字颜色覆盖（等价于 --reachai-chat-header-text） */
+  headerTextColor?: string
+  /** 面板外圆角（数字按 px 或 CSS 长度，等价于 --reachai-chat-panel-radius） */
+  panelRadius?: number | string
+  /** 内部卡片与输入框圆角（等价于 --reachai-chat-card-radius） */
+  cardRadius?: number | string
+  /** 浮动面板默认宽度（等价于 --reachai-chat-width） */
+  width?: number | string
+  /** 浮动面板默认高度（等价于 --reachai-chat-height） */
+  height?: number | string
+  /** 距视口左右边缘偏移（等价于 --reachai-chat-offset-x） */
+  offsetX?: number | string
+  /** 展开面板底部偏移，默认 20px。 */
+  panelOffsetY?: number | string
+  /** 收起入口底部偏移，默认 24px。 */
+  launcherOffsetY?: number | string
+  /** 浮动容器层级（等价于 --reachai-chat-z-index） */
+  zIndex?: number
 }
 
 export interface EafChatEvent {
@@ -243,10 +292,11 @@ type EmbedChatHostInstance = ComponentPublicInstance & {
   retryAuthentication: () => Promise<string>
   clearContext: () => Promise<void>
   openAiTools: () => void
+  toggleMoreMenu: (trigger?: HTMLElement | null) => void
+  closeMoreMenu: () => void
   activateShortcuts?: () => void
   refreshToken: (reason?: EafChatTokenReason) => Promise<string>
-  setContext: (context: Record<string, unknown>) => void
-  getSessionId: () => string | null
+  resolvePageToken: () => Promise<string>
   getExistingSessionId: () => string | null
   restoreHistory: () => Promise<unknown>
   continueDocumentNavigation: (requestId: string, cancel?: boolean) => Promise<void>
@@ -256,7 +306,33 @@ type EmbedChatHostInstance = ComponentPublicInstance & {
   disposeHost: () => void
 }
 
-/** 只写入品牌锚点与 RGB；光谱 / 氛围由 conversation-tokens 内 color-mix 派生 */
+function normalizeThemeLength(value?: number | string | null): string | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 ? `${value}px` : null
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return /^\d+(?:\.\d+)?(?:px|rem|em|vw|vh|%)$/i.test(trimmed) ? trimmed : null
+  }
+  return null
+}
+
+function sanitizeThemePaint(value?: string | null): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || /[;{}<>]|url\s*\(|expression\s*\(/i.test(trimmed)) return null
+  return trimmed
+}
+
+function sanitizeBrandLogoUrl(value?: string | null): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || /[\u0000-\u001F"'<>\\]/.test(trimmed)) return null
+  if (/^(?:https?:\/\/|\/(?!\/)|\.\.?\/)/i.test(trimmed)) return trimmed
+  return null
+}
+
+/** 写入品牌锚点及可选公开外观覆盖；未显式传入的布局变量保留给宿主容器 CSS 级联覆盖 */
 function applyChatTheme(
   root: HTMLElement,
   theme?: EafChatTheme,
@@ -275,6 +351,28 @@ function applyChatTheme(
   } else {
     delete root.dataset.chatPreset
   }
+
+  const setOptionalVar = (name: string, value: string | null) => {
+    if (value !== null) root.style.setProperty(name, value)
+  }
+  const headerBg = sanitizeThemePaint(theme?.headerBackground)
+  setOptionalVar('--reachai-chat-header-bg', headerBg)
+  if (headerBg && /^(?:#fff(?:fff)?|white|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))$/i.test(headerBg)) {
+    root.dataset.headerTone = 'light'
+  } else {
+    delete root.dataset.headerTone
+  }
+  setOptionalVar('--reachai-chat-header-text', sanitizeThemePaint(theme?.headerTextColor))
+  setOptionalVar('--reachai-chat-panel-radius', normalizeThemeLength(theme?.panelRadius))
+  setOptionalVar('--reachai-chat-card-radius', normalizeThemeLength(theme?.cardRadius))
+  setOptionalVar('--reachai-chat-width', normalizeThemeLength(theme?.width))
+  setOptionalVar('--reachai-chat-height', normalizeThemeLength(theme?.height))
+  setOptionalVar('--reachai-chat-offset-x', normalizeThemeLength(theme?.offsetX))
+  setOptionalVar('--reachai-chat-panel-offset-y', normalizeThemeLength(theme?.panelOffsetY))
+  setOptionalVar('--reachai-chat-launcher-offset-y', normalizeThemeLength(theme?.launcherOffsetY))
+  if (typeof theme?.zIndex === 'number' && Number.isFinite(theme.zIndex)) {
+    root.style.setProperty('--reachai-chat-z-index', String(Math.round(theme.zIndex)))
+  }
 }
 
 export async function createEafChat(options: EafChatOptions): Promise<EafChatClient> {
@@ -292,7 +390,6 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
   const locale = options.locale || 'zh-CN'
   let token = ''
   let context: Record<string, unknown> = { ...(options.context || {}) }
-  const pendingPageActions = new Set<string>()
   const handledPageActions = new Set<string>()
   const inFlightPageActions = new Map<string, Promise<void>>()
   const pendingPageActionResults = new Map<string, PageActionResult>()
@@ -342,9 +439,9 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
   })
 
   function publishPageActionDelivered(result: PageActionResultDelivered, sessionId: string) {
-    options.onEvent?.({ type: 'page.action.result.delivered', data: result, sessionId })
     if (!destroyed) pageActionTurnCompletion.delivered(sessionId, result)
     if (!destroyed) documentNavigationReadiness.delivered(sessionId, result)
+    options.onEvent?.({ type: 'page.action.result.delivered', data: result, sessionId })
   }
 
   /**
@@ -355,6 +452,7 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
     request: unknown,
     extras: { sessionId?: string; turnId?: string } = {},
   ): boolean {
+    if (!targetsCurrentPage(request, activeBridge)) return false
     const data = request && typeof request === 'object'
       ? request as Record<string, unknown>
       : {}
@@ -391,7 +489,7 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
     sessionId: string | undefined,
     responseMetadata?: Record<string, unknown>,
   ) {
-    if (destroyed) return
+    if (destroyed || token.startsWith('hosted.')) return
     if (!sessionId) {
       reportError(new Error('Page action requires an active embed session; no sessionId available'))
       return
@@ -432,7 +530,6 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
       : {}
     if (data.sessionId != null && String(data.sessionId)) return String(data.sessionId)
     return hostInstance?.getExistingSessionId()
-      || hostInstance?.getSessionId()
       || undefined
   }
 
@@ -441,6 +538,14 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
    * 契约顺序：message.delta → ui.requested → page.action.requested → message.completed
    * Bridge/result 可晚于 completed；pending poll 属迟到补偿。
    */
+  function forCurrentPage(response: EafChatMessageResponse): EafChatMessageResponse {
+    const queue = response?.metadata?.pageActionQueue
+    if (!Array.isArray(queue)) return response
+    const visible = queue.filter(request => targetsCurrentPage(request, activeBridge))
+    if (visible.length === queue.length) return response
+    return { ...response, metadata: { ...response.metadata, pageActionQueue: visible } }
+  }
+
   function emitPublicEvent(event: EafChatEvent) {
     // This event is generated only after the SDK validates the result POST ACK.
     // Never forward a similarly named event from the upstream conversation stream.
@@ -482,7 +587,7 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
       return
     }
     if (event.type === 'message.completed') {
-      const response = event.data as EafChatMessageResponse
+      const response = forCurrentPage(event.data as EafChatMessageResponse)
       if (event.terminal === true && response?.metadata?.code === 'SUPERVISOR_COMPLETED') {
         pageActionTurnCompletion.completed(event.sessionId || response.sessionId, response.metadata.traceId, event.turnId)
       }
@@ -497,7 +602,7 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
       for (const request of pageActionQueueFromResponse(response)) {
         publishPageActionRequested(request, { sessionId: response.sessionId, turnId: response.turnId })
       }
-      options.onEvent?.(event)
+      options.onEvent?.({ ...event, data: response })
       // Bridge / result POST 可晚于 completed（与 SSE 共用 dispatch 去重）
       void processMessageCompletion(response).catch(reportError)
       pendingPollScheduler.notifyActivity()
@@ -507,10 +612,9 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
   }
 
   async function processMessageCompletion(response: EafChatMessageResponse | null | undefined) {
-    if (!response || destroyed) return
+    if (!response || destroyed || token.startsWith('hosted.')) return
     const sessionId = response.sessionId
       || hostInstance?.getExistingSessionId()
-      || hostInstance?.getSessionId()
     const queue = pageActionQueueFromResponse(response)
     if (!sessionId) {
       if (queue.length > 0) {
@@ -552,7 +656,7 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
   }
 
   async function pollPendingPageActionsOnce() {
-    if (destroyed) return
+    if (destroyed || pageRebinding || token.startsWith('hosted.')) return
     const existingSessionId = hostInstance?.getExistingSessionId()
     if (!existingSessionId) return
     const pageBridge = activeBridge
@@ -563,7 +667,6 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
       sessionId: existingSessionId,
       bridge: pageBridge,
       handledPageActions,
-      pendingPageActions,
       inFlightPageActions,
       pendingPageActionResults,
       context,
@@ -592,7 +695,7 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
 
   const pendingPollScheduler = createPendingPageActionPollScheduler({
     getSessionId: () => hostInstance?.getExistingSessionId() || null,
-    hasRegisteredActions: () => pollableActionCount(activeBridge) > 0,
+    hasRegisteredActions: () => !token.startsWith('hosted.') && pollableActionCount(activeBridge) > 0,
     isDestroyed: () => destroyed,
     poll: pollPendingPageActionsOnce,
     onError: reportError,
@@ -616,23 +719,42 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
     )
   }
 
+  function notifyOpenChange(open: boolean) {
+    try {
+      options.onOpenChange?.(open)
+    } catch (error) {
+      reportError(error)
+    }
+  }
+
+  const effectiveLauncherVariant: EafChatLauncherVariant | undefined =
+    options.launcher === false ? 'none' : options.theme?.launcherVariant
+
   shell = createEmbedChatShell({
     mount,
     position: options.position,
     initialOpen: options.initialOpen,
     brandName: options.theme?.brandName || 'ReachAI',
+    brandSubtitle: options.theme?.brandSubtitle,
+    brandLogoUrl: sanitizeBrandLogoUrl(options.theme?.brandLogoUrl),
+    launcherVariant: effectiveLauncherVariant,
     locale,
     resizable: options.resizable,
     launcherDraggable: options.launcherDraggable,
-    aiTools: options.aiTools,
-    onAiTools: () => hostInstance?.openAiTools(),
+    moreMenu: true,
+    onMoreMenuToggle: (trigger) => hostInstance?.toggleMoreMenu(trigger),
     onOpen: () => {
       unread = false
       syncLauncherVisualState()
       pendingPollScheduler.notifyActivity()
       hostInstance?.activateShortcuts?.()
     },
+    onClose: () => {
+      hostInstance?.closeMoreMenu()
+    },
+    onOpenChange: notifyOpenChange,
   })
+  shell.setMoreMenuAvailable(options.memories !== false || options.aiTools !== false)
   const { root, body: bodyEl, connectionStatus } = shell
   applyChatTheme(root, options.theme)
 
@@ -640,7 +762,8 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
     authStatus = state.status
     root.dataset.authState = state.status
     connectionStatus.hidden = state.status === 'ready'
-    if (shell.aiToolsButton) shell.aiToolsButton.disabled = state.status !== 'ready'
+    if (shell.moreButton) shell.moreButton.disabled = state.status !== 'ready'
+    if (state.status !== 'ready') hostInstance?.closeMoreMenu()
     connectionStatus.classList.toggle('is-error', state.status === 'error')
     connectionStatus.textContent = state.status === 'loading'
       ? (locale === 'en-US' ? 'Connecting' : '正在连接')
@@ -671,16 +794,18 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
     tokenTimeoutMs: options.tokenTimeoutMs,
     bridge: activeBridge,
     page: activePage,
-    context,
     locale,
     placeholder: locale === 'zh-CN' ? '输入消息' : 'Type a message',
     preferStream: options.stream !== false,
     memoryPanel: options.memories !== false,
     aiToolPanel: options.aiTools !== false,
-    aiToolHeaderEntry: true,
+    businessWrites: options.businessWrites === true,
+    shellHeaderMenu: true,
     shortcutsEnabled: options.shortcuts !== false,
     showDelegationRequest: options.showDelegationRequest === true,
     pageAwareness: options.pageAwareness === true,
+    onMoreMenuExpandedChange: (expanded: boolean) => shell.setMoreMenuExpanded(expanded),
+    onMoreMenuAvailableChange: (available: boolean) => shell.setMoreMenuAvailable(available),
     onEvent: emitPublicEvent,
     onError: (error: EafChatError) => options.onError?.(error),
     onAuthStateChange: handleAuthState,
@@ -695,6 +820,11 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
       pendingPollScheduler.notifyActivity()
     },
   })
+  if (options.resultComponents) {
+    const renderers = Object.entries(options.resultComponents)
+      .filter(([key, render]) => validResultKey(key) && typeof render === 'function')
+    chatApp.provide(resultComponents, new Map(renderers))
+  }
   hostInstance = chatApp.mount(bodyEl) as EmbedChatHostInstance
   if (shell.isOpen()) hostInstance?.activateShortcuts?.()
 
@@ -712,23 +842,24 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
 
   schedulePageCatalogRegistration(0)
 
-  function reportPageCatalogError(error: unknown) {
-    const wrapped = { message: error instanceof Error ? error.message : String(error), cause: error }
-    options.onError?.(wrapped)
-  }
-
   function schedulePageCatalogRegistration(delay = 250) {
-    if (!options.pageRegistry || options.pageRegistry.registerOnStart === false || !activePage || !token) return
+    if (!options.pageRegistry || options.pageRegistry.registerOnStart === false || !activePage || !token || token.startsWith('hosted.')) return
     if (pageCatalogTimer) window.clearTimeout(pageCatalogTimer)
     pageCatalogTimer = window.setTimeout(() => {
       pageCatalogTimer = undefined
-      void registerPageCatalog().catch(reportPageCatalogError)
+      void registerPageCatalog().catch(reportError)
     }, delay)
   }
 
   async function registerPageCatalog() {
-    if (destroyed) return
-    await registerPageCatalogIfConfigured(apiBase, token, options, activeBridge, activePage)
+    if (destroyed || !options.pageRegistry || !activePage) return
+    if (!hostInstance || pageRebinding) throw new Error('Page registration requires a stable binding')
+    const epoch = pageBindingEpoch
+    const currentToken = await hostInstance.resolvePageToken()
+    if (destroyed || pageRebinding || epoch !== pageBindingEpoch) {
+      throw new DOMException('The page binding changed', 'AbortError')
+    }
+    await registerPageCatalogIfConfigured(apiBase, currentToken, options, activeBridge, activePage)
   }
 
   async function refreshTokenForCurrentSession() {
@@ -748,7 +879,7 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
     pendingPollScheduler.notifyActivity()
     try {
       // 会话由 EmbedChatHost / EmbedTransport 唯一创建；完成事件由 Host onPublicEvent 转发
-      const response = await hostInstance.sendMessage(text)
+      const response = forCurrentPage(await hostInstance.sendMessage(text))
       // 与 UI 路径共用 processMessageCompletion；requestId/in-flight 保证精确一次
       await processMessageCompletion(response)
       pendingPollScheduler.notifyActivity()
@@ -768,7 +899,10 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
       return activeBridge
     },
     get sessionId() {
-      return hostInstance?.getSessionId() || null
+      return hostInstance?.getExistingSessionId() || null
+    },
+    isOpen() {
+      return shell.isOpen()
     },
     open() {
       shell.open()
@@ -880,7 +1014,6 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
     registerPageCatalog,
     setContext(nextContext: Record<string, unknown>) {
       context = { ...context, ...(nextContext || {}) }
-      hostInstance?.setContext(nextContext || {})
     },
     destroy() {
       destroyed = true
@@ -917,7 +1050,7 @@ async function registerPageCatalogIfConfigured(
   bridge: EafPageBridge,
   page: EafPageDescriptor | undefined,
 ) {
-  if (!options.pageRegistry || !page || !token) return
+  if (!options.pageRegistry || !page || !token || token.startsWith('hosted.')) return
   const response = await fetch(`${embedApiRoot}/pages/register`, {
     method: 'POST',
     headers: {
@@ -928,15 +1061,17 @@ async function registerPageCatalogIfConfigured(
       pageKey: page.pageKey,
       name: page.name || page.pageKey,
       routePattern: page.routePattern || bridge.route || location.pathname,
-      pageInstanceId: bridge.pageInstanceId,
       replaceActions: true,
       actions: bridge.actionDefinitions.map(toCatalogAction),
       metadata: page.metadata || {},
     }),
   })
   const payload = await response.json().catch(() => ({}))
-  if (!response.ok || (payload.code && payload.code !== 200 && payload.code !== 0)) {
-    throw requestError(payload.message || `Page catalog registration failed: ${response.status}`, response.status)
+  if (!response.ok || !payload || typeof payload !== 'object' || 'code' in payload
+      || payload.source !== 'SDK' || payload.page?.pageKey !== page.pageKey
+      || !Array.isArray(payload.actions) || !payload.actions.every((action: { pageKey?: unknown; actionKey?: unknown } | null) =>
+        action?.pageKey === page.pageKey && typeof action.actionKey === 'string' && action.actionKey.trim())) {
+    throw requestError(payload?.message || `Page catalog registration failed: ${response.status}`, response.status)
   }
 }
 

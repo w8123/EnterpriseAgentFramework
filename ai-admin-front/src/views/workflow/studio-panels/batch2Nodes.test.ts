@@ -1,21 +1,25 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { createDefaultNodeData } from '@/utils/studio/defaultNode'
 import { canvasNodeToGraphNode } from '@/utils/studio/toGraphNode'
 import { graphConfigToNodeData } from '@/utils/studio/fromGraphNode'
-import type { AgentForm } from '@/types/agent'
+import type { WorkflowCanvasSource } from '@/types/agent'
 import type { CanvasNode, CanvasNodeData } from '@/types/studio'
 import ListOperatorConfigPanel from './ListOperatorConfigPanel.vue'
 import CodeConfigPanel from './CodeConfigPanel.vue'
 import PageActionConfigPanel from './PageActionConfigPanel.vue'
 import { defaultOutputAlias } from '@/utils/studio/defaults'
 import { CONDITION_OPERATORS, isUnaryOperator } from './conditionOperators'
+import { reactive } from 'vue'
+import { listPageRegistry, listPageActionCatalog } from '@/api/embedOps'
 import { createPinia } from 'pinia'
 import { useProjectStore } from '@/store/project'
 import { flushPromises } from '@vue/test-utils'
 
-const base = {} as AgentForm
+vi.mock('@/api/embedOps', () => ({ listPageRegistry: vi.fn(), listPageActionCatalog: vi.fn() }))
+
+const base = {} satisfies WorkflowCanvasSource
 
 function node(kind: CanvasNode['data']['kind']): CanvasNode {
   return { id: `${kind}_1`, type: kind, position: { x: 0, y: 0 }, data: createDefaultNodeData(kind, kind) } as CanvasNode
@@ -100,7 +104,8 @@ describe('batch 2 workflow nodes', () => {
     expect(wrapper.text()).not.toContain('默认限时 3 秒')
     expect(wrapper.find('[data-testid="code-execution-mode"]').exists()).toBe(false)
     const saved = canvasNodeToGraphNode(item, base)
-    expect(saved.config).toMatchObject({ ...config, codeConfig: config })
+    expect(saved.config).toMatchObject(config)
+    expect(saved.config).not.toHaveProperty('codeConfig')
     expect(canvasNodeToGraphNode(node('code'), base).config).not.toHaveProperty('pluginProcess')
     wrapper.unmount()
   })
@@ -171,7 +176,7 @@ describe('batch 2 workflow nodes', () => {
     })
   })
 
-  it('round-trips interaction message/options/actions/protectedAction, nested pageAction/documentExtract, top-level subWorkflow labels, and approval_result default alias', () => {
+  it('round-trips interaction message/options/actions/protectedAction, pageAction/documentExtract, subWorkflow labels, and approval_result default alias', () => {
     expect(defaultOutputAlias('approval')).toBe('approval_result')
     const approvalNode = node('approval')
     expect(approvalNode.data.outputAlias).toBe('approval_result')
@@ -199,25 +204,19 @@ describe('batch 2 workflow nodes', () => {
       actions: [{ id: 'confirm', label: '确定', style: 'primary' }],
       protectedAction: 'orders.forceApprove',
     })
-    expect((graphInteraction.config?.interactionConfig as Record<string, unknown>)).toMatchObject({
-      message: '请选择下一步处理方案',
-      protectedAction: 'orders.forceApprove',
-    })
+    expect(graphInteraction.config).not.toHaveProperty('interactionConfig')
 
-    // Also normalizes string options and nested-only interactionConfig
     const restoredInteraction: CanvasNodeData = graphConfigToNodeData('interaction', '选择', {
-      interactionConfig: {
-        interactionType: 'USER_CHOICE',
-        title: '嵌套选择',
-        message: '来自 interactionConfig',
-        options: ['approve', { value: 'reject', label: '驳回', route: 'rej' }],
-        actions: [{ id: 'submit', label: '提交' }],
-        protectedAction: 'orders.delete',
-      },
+      interactionType: 'USER_CHOICE',
+      title: '选择操作',
+      message: '请选择下一步',
+      options: ['approve', { value: 'reject', label: '驳回', route: 'rej' }],
+      actions: [{ id: 'submit', label: '提交' }],
+      protectedAction: 'orders.delete',
     }, {} as never)
     expect(restoredInteraction.interactionConfig).toMatchObject({
-      title: '嵌套选择',
-      message: '来自 interactionConfig',
+      title: '选择操作',
+      message: '请选择下一步',
       options: [
         { value: 'approve', label: 'approve' },
         { value: 'reject', label: '驳回', route: 'rej' },
@@ -227,13 +226,11 @@ describe('batch 2 workflow nodes', () => {
     })
 
     const restoredPageAction: CanvasNodeData = graphConfigToNodeData('pageAction', '动作', {
-      pageActionConfig: {
-        projectCode: 'crm',
-        pageKey: 'customers.detail',
-        actionKey: 'customers.openDrawer',
-        confirm: true,
-        args: { id: 'params.customerId' },
-      },
+      projectCode: 'crm',
+      pageKey: 'customers.detail',
+      actionKey: 'customers.openDrawer',
+      confirm: true,
+      args: { id: 'params.customerId' },
     }, {} as never)
     expect(restoredPageAction.pageActionConfig).toMatchObject({
       projectCode: 'crm',
@@ -244,12 +241,10 @@ describe('batch 2 workflow nodes', () => {
     })
 
     const restoredDocExtract: CanvasNodeData = graphConfigToNodeData('documentExtract', '抽取', {
-      documentExtractConfig: {
-        sourceExpression: 'params.pdf',
-        format: 'markdown',
-        fields: [{ name: 'amount', type: 'number' }],
-        maxChars: 20000,
-      },
+      sourceExpression: 'params.pdf',
+      format: 'markdown',
+      fields: [{ name: 'amount', type: 'number' }],
+      maxChars: 20000,
     }, {} as never)
     expect(restoredDocExtract.documentExtractConfig).toMatchObject({
       sourceExpression: 'params.pdf',
@@ -314,4 +309,59 @@ describe('batch 2 workflow nodes', () => {
     expect(pageActionData.pageActionConfig?.args).toEqual({ teamId: 'params.orderId' })
     wrapper.unmount()
   })
+})
+
+it('isolates project and page action requests and drops arguments of the previous action', async () => {
+  const pinia = createPinia()
+  const store = useProjectStore(pinia)
+  store.projects = [{ id: 1, projectCode: 'orders', name: 'orders' } as never]
+  const data = reactive(createDefaultNodeData('pageAction', '动作'))
+  const config = data.pageActionConfig!
+  config.projectCode = ''
+  const wrapper = mount(PageActionConfigPanel, { props: { data, requestScopeKey: 'first' },
+    global: { plugins: [ElementPlus, pinia] } })
+  const state = (wrapper.vm as unknown as { $: { setupState: {
+    handleProjectCodeChange: () => void
+    selectCatalogPage: (key: string) => void
+    applyCatalogAction: (key: string) => void
+    catalogPages: { pageKey: string }[]
+  } } }).$.setupState
+  try {
+    expect(config.projectCode).toBe('')
+    expect(listPageRegistry).not.toHaveBeenCalled()
+    let release!: () => void
+    vi.mocked(listPageRegistry).mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ data: [{ projectCode: 'orders', pageKey: 'expired' }] } as never)
+    })).mockResolvedValueOnce({ data: [
+      { projectCode: 'orders', pageKey: 'first', routePattern: '/one' },
+      { projectCode: 'orders', pageKey: 'second' },
+      { projectCode: 'other', pageKey: 'outside' },
+    ] } as never)
+    vi.mocked(listPageActionCatalog).mockResolvedValueOnce({ data: [] } as never).mockResolvedValueOnce({ data: [
+      { projectCode: 'orders', pageKey: 'first', actionKey: 'open', id: 4, sampleArgsJson: '{"a":1}' },
+      { projectCode: 'orders', pageKey: 'second', actionKey: 'open', id: 5 },
+    ] } as never)
+    config.projectCode = 'orders'
+    state.handleProjectCodeChange()
+    await wrapper.setProps({ requestScopeKey: 'second' })
+    await flushPromises()
+    release()
+    await flushPromises()
+    expect(state.catalogPages.map(item => item.pageKey)).toEqual(['first', 'second'])
+    state.selectCatalogPage('first')
+    state.applyCatalogAction('open')
+    expect(config).toMatchObject({ routePattern: '/one', args: { a: 1 }, metadata: { catalogActionId: 4 } })
+    state.selectCatalogPage('second')
+    expect(config.routePattern).toBeUndefined()
+    expect(config).toMatchObject({ actionKey: '', args: {}, metadata: {} })
+    state.applyCatalogAction('open')
+    expect(config.args).toEqual({})
+    expect(config.metadata?.catalogActionId).toBe(5)
+    config.projectCode = ''
+    state.handleProjectCodeChange()
+    expect(config.metadata).toEqual({})
+    expect(config.actionKey).toBe('')
+  } finally {
+    wrapper.unmount()
+  }
 })

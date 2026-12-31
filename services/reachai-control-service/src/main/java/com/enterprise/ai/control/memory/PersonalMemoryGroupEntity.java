@@ -14,6 +14,7 @@ public class PersonalMemoryGroupEntity {
 
     @TableId(type = IdType.AUTO)
     private Long id;
+    private String revisionKey;
     private String tenantId;
     private String ownerId;
     private String ownerDomain;
@@ -22,8 +23,10 @@ public class PersonalMemoryGroupEntity {
     /** Display snapshot of the project name; the code is the identity. */
     private String projectName;
     private String name;
-    /** PREFERENCE groups are always handed to the AI; NOTE groups only when relevant. */
+    /** Initial suggestion for new entries only. Moving or renaming a group never changes stored usage. */
     private String kind;
+    /** Stored separately from the editable name and suggested usage. */
+    private String groupOrigin;
     private Integer sortOrder;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

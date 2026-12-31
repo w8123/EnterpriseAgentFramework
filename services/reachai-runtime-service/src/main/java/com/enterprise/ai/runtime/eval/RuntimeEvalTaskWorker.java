@@ -229,6 +229,14 @@ public class RuntimeEvalTaskWorker {
             input.put("evalDatasetItemId", datasetItem.getId());
             input.put("evalVariantId", variant.getId());
 
+            var gate = json.readMap(experiment.getGateConfigJson());
+            boolean rehearsal = gate.containsKey("rehearsalVersion");
+            if (!RuntimeEvalRehearsalPlan.matchesMode(gate, RuntimeEvalRehearsalPlan.tagged(json, datasetItem))
+                    || rehearsal && !"WORKFLOW".equals(experiment.getTargetType())) {
+                throw new IllegalStateException("演练用例与评测目标不匹配");
+            }
+            var suiteConfig = json.readMap(suite.getConfigJson());
+            RuntimeEvalRehearsal.Result rehearsalResult = null;
             String targetFingerprint;
             long startedNanos;
             Map<String, Object> response;
@@ -248,8 +256,10 @@ public class RuntimeEvalTaskWorker {
                 input.put("workflowId", workflowTarget.workflowId());
                 if (workflowTarget.projectId() != null) input.put("projectId", workflowTarget.projectId());
                 if (StringUtils.hasText(workflowTarget.projectCode())) input.put("projectCode", workflowTarget.projectCode());
+                input.remove("defaultModelInstanceId");
+                input.remove("workflowDefaultModelInstanceId");
                 if (StringUtils.hasText(workflowTarget.defaultModelInstanceId())) {
-                    input.putIfAbsent("defaultModelInstanceId", workflowTarget.defaultModelInstanceId());
+                    input.put("workflowDefaultModelInstanceId", workflowTarget.defaultModelInstanceId());
                 }
                 if (!input.containsKey("query") && StringUtils.hasText(text(input.get("message")))) {
                     input.put("query", text(input.get("message")));
@@ -264,14 +274,22 @@ public class RuntimeEvalTaskWorker {
                                 experiment.getTenantId(), workflowTarget.projectId(), workflowTarget.projectCode(), null)
                         : WorkflowExecutionIdentity.untrustedDebug();
                 startedNanos = System.nanoTime();
-                RuntimeGraphSpecExecutionResult wfResult = graphSpecExecutor.execute(
-                        workflowTarget.graphSpecJson(),
-                        input,
-                        RuntimeGraphSpecExecutionEventSink.NOOP,
-                        RuntimeGraphSpecExecutionCancellation.none(),
-                        identity,
-                        evalContext);
-                response = toWorkflowEvalResponse(wfResult);
+                if (rehearsal) {
+                    if (!Objects.equals(workflowTarget.workflowId(), experiment.getTargetId())
+                            || !Objects.equals(workflowTarget.projectCode(), experiment.getProjectCode())
+                            || !Objects.equals(workflowTarget.snapshot().getTenantId(), experiment.getTenantId())) {
+                        throw new IllegalStateException("演练目标与实验范围不匹配");
+                    }
+                    rehearsalResult = new RuntimeEvalRehearsal(json, graphSpecExecutor)
+                            .execute(workflowTarget, datasetItem, input, identity, evalContext, suiteConfig, gate,
+                                    this::toWorkflowEvalResponse);
+                    response = rehearsalResult.response();
+                } else {
+                    RuntimeGraphSpecExecutionResult wfResult = graphSpecExecutor.execute(
+                            workflowTarget.graphSpecJson(), input, RuntimeGraphSpecExecutionEventSink.NOOP,
+                            RuntimeGraphSpecExecutionCancellation.none(), identity, evalContext);
+                    response = toWorkflowEvalResponse(wfResult);
+                }
             } else {
                 RuntimeEvalTargetSnapshotService.CapturedTarget target =
                         targetSnapshotService.loadAgentSnapshot(variant.getTargetSnapshotId());
@@ -293,11 +311,16 @@ public class RuntimeEvalTaskWorker {
             }
             int elapsedMs = elapsedMillis(startedNanos);
             Map<String, Object> expected = json.readMap(datasetItem.getExpectedJson());
-            Map<String, Object> suiteConfig = json.readMap(suite.getConfigJson());
             RuntimeEvalDeterministicJudge.Judgement judgement =
                     judge.evaluate(response, expected, suiteConfig, elapsedMs, input);
             Map<String, Object> metadata = json.map(response.get("metadata"));
             Map<String, Object> evidence = new LinkedHashMap<>(metadata);
+            evidence.remove(RuntimeEvalRehearsalPlan.KEY);
+            if (rehearsalResult != null) {
+                var report = rehearsalResult.report(judgement.passed());
+                evidence.put(RuntimeEvalRehearsalPlan.KEY, report);
+                judgement = rehearsalResult.qualify(judgement, report);
+            }
             evidence.put("targetFingerprint", targetFingerprint);
             evidence.put("datasetItemFingerprint", datasetItem.getContentSha256());
             evidence.put("evaluatorSuiteFingerprint", suite.getFingerprintSha256());
@@ -415,9 +438,10 @@ public class RuntimeEvalTaskWorker {
         if (result != null && StringUtils.hasText(result.nodeType())) metadata.put("nodeType", result.nodeType());
         metadata.put("interactionPending", result != null && result.isWaitingUser());
         metadata.put("workflowCallCount", 1);
+        metadata.put("confirmedBusinessData", result != null && result.hasBusinessDataEvidence());
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("success", success);
-        response.put("answer", result == null ? "" : firstText(result.answer(), ""));
+        response.put("answer", result == null || result.answer() == null ? "" : result.answer().trim());
         if (metadata.get("structuredOutput") != null) {
             response.put("structuredOutput", metadata.get("structuredOutput"));
         }

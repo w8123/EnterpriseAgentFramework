@@ -21,6 +21,7 @@ const quickReferenceSource = resolve(
 )
 
 await mkdir(outDir, { recursive: true })
+await copyFile(resolve(root, 'src/sdk/LICENSE'), resolve(outDir, 'LICENSE'))
 
 // Generate self-contained index.d.ts from real SDK TypeScript sources (not a hand-copied contract).
 const gen = spawnSync(process.execPath, [resolve(root, 'scripts', 'generate-embed-chat-dts.mjs')], {
@@ -51,6 +52,7 @@ const assetFiles = (await readdir(outDir))
 const manifest = {
   name: '@reachai/embed-chat',
   version: '1.0.0-SNAPSHOT',
+  license: 'MIT',
   private: false,
   type: 'module',
   types: './index.d.ts',
@@ -71,6 +73,7 @@ const manifest = {
     'reachai-chat-embed.umd.js',
     'style.css',
     'README.md',
+    'LICENSE',
     ...assetFiles,
   ],
 }

@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.compliance;
 
+import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,11 +49,14 @@ public class PersonalMemoryKnowledgeErasureClient {
         this.knowledgeServiceUrl = normalize(knowledgeServiceUrl);
     }
 
-    public OwnerProjectionStatus status(String tenantId, String runtimeUserId) {
+    public OwnerProjectionStatus status(PersonalMemoryPrincipal owner) {
+        String tenantId = owner.tenantId();
+        String runtimeUserId = owner.runtimeUserId();
         try {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("tenantId", tenantId);
             request.put("runtimeUserId", runtimeUserId);
+            request.put("ownerDomain", owner.ownerDomain());
             byte[] body = objectMapper.writeValueAsBytes(request);
             Map<String, String> headers = signer.sign(
                     "POST", OWNER_STATUS_PATH, "MEMORY_INDEXER",

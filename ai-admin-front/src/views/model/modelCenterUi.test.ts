@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelInstance, ModelTemplate } from '@/types/model'
+import { isSupportedModelType } from '@/utils/modelSelection'
 import {
   MODEL_TYPES,
+  normalizeListPayload,
   applyTemplateToDraft,
   buildDraftTestRequest,
   buildProviderGroups,
-  draftFromTemplate,
-  draftRuntimeFingerprint,
+  draftFromInstance,
   extractBaseUrlAuthority,
   filterModelInstances,
   filterProviderGroups,
@@ -16,12 +17,17 @@ import {
   findProviderGroup,
   hasBaseUrlAuthorityChanged,
   isMaskedApiKey,
-  isSupportedModelType,
   modelTestFailureHint,
   runtimeStatusLabel,
   testStatusLabel,
   validateDraftForSave,
 } from './modelCenterUi'
+
+it('rejects malformed model lists instead of showing an empty directory', () => {
+  expect(normalizeListPayload([])).toEqual([])
+  expect(() => normalizeListPayload(null)).toThrow('未返回列表')
+  expect(() => normalizeListPayload({ data: [] })).toThrow('未返回列表')
+})
 
 function sampleTemplate(partial?: Partial<ModelTemplate>): ModelTemplate {
   return {
@@ -75,6 +81,8 @@ function sampleInstance(partial?: Partial<ModelInstance>): ModelInstance {
 describe('modelCenterUi V2 contract helpers', () => {
   it('keeps vision as a capability and exposes six operations', () => {
     expect(MODEL_TYPES).toEqual(['LLM', 'EMBEDDING', 'RERANKER', 'OCR', 'TTS', 'ASR'])
+    expect(MODEL_TYPES.every(isSupportedModelType)).toBe(true)
+    expect(isSupportedModelType('toString')).toBe(false)
     expect(isSupportedModelType('VISION')).toBe(false)
     expect(isSupportedModelType('LLM')).toBe(true)
     expect(isSupportedModelType('STT')).toBe(false)
@@ -141,41 +149,18 @@ describe('modelCenterUi V2 contract helpers', () => {
 
   it('treats masked api key as configured marker, not plaintext input', () => {
     expect(isMaskedApiKey('sk-li******abcd')).toBe(true)
-    const draft = draftFromTemplate(sampleTemplate())
+    const draft = draftFromInstance(sampleInstance({ connection: { apiKey: 'sk-li******abcd' } }))
     expect(draft.connection.apiKey).toBeUndefined()
   })
 
-  it('converts template snapshot into create draft and draft-test payload', () => {
-    const template = sampleTemplate({
-      defaultOptions: { temperature: 0.5, max_tokens: 1024 },
-      connectionDefaults: {
-        baseUrl: 'https://api.deepseek.com',
-        chatPath: '/chat/completions',
-      },
-      provider: 'deepseek',
-      modelName: 'deepseek-chat',
-    })
-    const draft = draftFromTemplate(template, 'DeepSeek 接入')
-    expect(draft.templateId).toBe(template.id)
-    expect(draft.provider).toBe('deepseek')
-    expect(draft.modelType).toBe('LLM')
-    expect(draft.connection.baseUrl).toBe('https://api.deepseek.com')
-    expect(draft.defaultOptions).toEqual({ temperature: 0.5, max_tokens: 1024 })
-
-    const payload = buildDraftTestRequest(draft, 'sk-test-key')
-    expect(payload).toMatchObject({
-      provider: 'deepseek',
-      modelType: 'LLM',
-      modelName: 'deepseek-chat',
-      protocol: 'OPENAI_COMPATIBLE',
-      connection: {
-        baseUrl: 'https://api.deepseek.com',
-        chatPath: '/chat/completions',
-        apiKey: 'sk-test-key',
-      },
-      defaultOptions: { temperature: 0.5, max_tokens: 1024 },
-    })
-    expect(payload).not.toHaveProperty('templateId')
+  it('preserves the configured auth prefix and protocol when replacing an upstream', () => {
+    const draft = draftFromInstance(sampleInstance({ modelType: 'OCR', protocol: 'MEDIA_JSON',
+      connection: { baseUrl: 'https://example.com', authPrefix: 'Token ' } }))
+    expect(buildDraftTestRequest(draft, '').connection.authPrefix).toBe('Token ')
+    const updated = applyTemplateToDraft(draft, sampleTemplate({ modelType: 'OCR', protocol: 'MEDIA_JSON',
+      connectionDefaults: { baseUrl: 'https://example.com', authPrefix: '' } }))
+    expect(buildDraftTestRequest(updated, '')).toMatchObject({ protocol: 'MEDIA_JSON', connection: { authPrefix: '' } })
+    expect(buildDraftTestRequest(draftFromInstance(sampleInstance()), '').connection.authPrefix).toBe('Bearer ')
   })
 
   it('filters same-type templates and rejects type change on replace', () => {
@@ -186,7 +171,7 @@ describe('modelCenterUi V2 contract helpers', () => {
     const onlyLlm = filterTemplates(templates, { modelType: 'LLM' })
     expect(onlyLlm.map((item) => item.id)).toEqual(['t1'])
 
-    const draft = draftFromTemplate(sampleTemplate({ modelType: 'LLM' }))
+    const draft = draftFromInstance(sampleInstance())
     expect(() =>
       applyTemplateToDraft(
         draft,
@@ -201,32 +186,12 @@ describe('modelCenterUi V2 contract helpers', () => {
     expect(findProtectedOptionKeys('RERANKER', { top_n: 3 })).toEqual(['top_n'])
   })
 
-  it('still-save path can skip retest by fingerprint reuse', () => {
-    const draft = draftFromTemplate(sampleTemplate())
-    const fp1 = draftRuntimeFingerprint(draft, 'sk-1')
-    const fp2 = draftRuntimeFingerprint(draft, 'sk-1')
-    const fp3 = draftRuntimeFingerprint(
-      { ...draft, connection: { ...draft.connection, baseUrl: 'https://api.deepseek.com' } },
-      'sk-1',
-    )
-    expect(fp1).toBe(fp2)
-    expect(fp1).not.toBe(fp3)
-  })
-
-  it('marks config changes as requiring validation before create', () => {
-    const draft = draftFromTemplate(sampleTemplate())
-    expect(validateDraftForSave(draft, '', { mode: 'create', credentialSchema: sampleTemplate().credentialSchema })).toBe(
-      '请填写 API Key',
-    )
-    expect(validateDraftForSave(draft, 'sk-ok', { mode: 'create' })).toBeNull()
-  })
-
-  it('invalidates successful draft fingerprint when runtime config changes', () => {
-    const draft = draftFromTemplate(sampleTemplate())
-    const before = draftRuntimeFingerprint(draft, 'sk-ok')
-    draft.modelName = 'gpt-4.1-mini'
-    const after = draftRuntimeFingerprint(draft, 'sk-ok')
-    expect(before).not.toBe(after)
+  it('requires a new key on authority change for an existing secured connection', () => {
+    const draft = draftFromInstance(sampleInstance())
+    expect(validateDraftForSave(draft, '')).toBeNull()
+    draft.connection.baseUrl = 'https://different.example.com'
+    expect(validateDraftForSave(draft, '')).toContain('服务地址已变化')
+    expect(validateDraftForSave(draft, 'new-key')).toBeNull()
   })
 })
 
@@ -331,10 +296,4 @@ describe('provider-first catalog grouping', () => {
     expect(filterProviderModels(deepseek!.templates, { keyword: 'gpt' })).toEqual([])
   })
 
-  it('onboarding type chip filter can narrow a provider model list', () => {
-    const openai = findProviderGroup(buildProviderGroups(catalog), 'openai')
-    expect(filterProviderModels(openai!.templates, { modelType: 'EMBEDDING' }).map((item) => item.id)).toEqual([
-      'oa-emb',
-    ])
-  })
 })

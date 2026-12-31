@@ -20,6 +20,8 @@ import org.springframework.core.DefaultParameterNameDiscoverer;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.ResolvableType;
+import org.springframework.util.AntPathMatcher;
+import org.springframework.util.ReflectionUtils;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -68,6 +70,11 @@ import java.util.TreeSet;
  */
 final class ReachSpringMvcEndpointScanner {
 
+    private static final AntPathMatcher PATH_MATCHER = new AntPathMatcher();
+    // Earlier Spring 5 converters only expose a single ObjectMapper.
+    private static final Method MAPPERS_FOR_TYPE = ReflectionUtils.findMethod(
+            AbstractJackson2HttpMessageConverter.class, "getObjectMappersForType", Class.class);
+
     private ReachSpringMvcEndpointScanner() {
     }
 
@@ -79,13 +86,18 @@ final class ReachSpringMvcEndpointScanner {
         return scanClass(type, converters, null);
     }
 
+    static List<ReachHttpApiDescriptor> scanClass(Class<?> type, List<HttpMessageConverter<?>> converters,
+                                                  String pathPrefix) {
+        return scanClass(type, converters, pathPrefix, Collections.<String>emptyList());
+    }
+
     /**
      * @param pathPrefix the prefix Spring MVC itself adds to this controller through
      *                   {@code PathMatchConfigurer#addPathPrefix} (for example yudao's {@code /admin-api});
      *                   without it the reported route would not be callable.
      */
     static List<ReachHttpApiDescriptor> scanClass(Class<?> type, List<HttpMessageConverter<?>> converters,
-                                                  String pathPrefix) {
+                                                  String pathPrefix, List<String> readOnlyPostPathPatterns) {
         if (type == null || !AnnotatedElementUtils.hasAnnotation(type, RestController.class)) {
             return Collections.emptyList();
         }
@@ -115,13 +127,13 @@ final class ReachSpringMvcEndpointScanner {
             List<ReachHttpApiMappingCondition> conditions = mappingConditions(mapping);
             ParameterFacts parameterFacts = parameters(method, consumes);
             inferRequestMedia(method, parameterFacts, converters);
-            inferJsonRequestSchema(method, parameterFacts, converters);
+            resolveRequestSchema(method, parameterFacts, converters);
             for (String classPath : classPaths) {
                 for (String methodPath : methodPaths) {
                     String endpointPath = combinePath(classPath, methodPath);
                     for (RequestMethod httpMethod : methods) {
                         descriptors.add(descriptor(type, method, httpMethod.name(), endpointPath, consumes, produces,
-                                conditions, parameterFacts, converters));
+                                conditions, parameterFacts, converters, readOnlyPostPathPatterns));
                     }
                 }
             }
@@ -143,7 +155,8 @@ final class ReachSpringMvcEndpointScanner {
                                                        List<String> produces,
                                                        List<ReachHttpApiMappingCondition> conditions,
                                                        ParameterFacts parameterFacts,
-                                                       List<HttpMessageConverter<?>> converters) {
+                                                       List<HttpMessageConverter<?>> converters,
+                                                       List<String> readOnlyPostPathPatterns) {
         ReachHttpApiDescriptor descriptor = new ReachHttpApiDescriptor();
         descriptor.setHttpMethod(httpMethod);
         descriptor.setBusinessGroups(businessGroups(type, method));
@@ -156,21 +169,20 @@ final class ReachSpringMvcEndpointScanner {
         ReachHttpApiResponse response = new ReachHttpApiResponse();
         // DEFAULT means unknown/dynamic, not an invented 200. Explicit Spring status stays factual.
         response.setStatus(responseStatus(type, method));
-        response.setSchema(schema(responseBodyType(method.getGenericReturnType())));
         ResolvableType responseType = responseBodyType(method.getGenericReturnType());
         response.setContentTypes(produces.isEmpty() && (jsonObjectType(responseType) || jsonArrayType(responseType))
                 && supportsJsonWrite(converters, responseType)
                 ? Collections.singletonList("application/json") : produces);
         MediaType jsonResponseMedia = jsonMedia(response.getContentTypes());
-        if (jsonResponseMedia != null) {
-            response.setSchema(jsonSchema(responseType, jsonMapper(converters, responseType,
-                    method.getDeclaringClass(), jsonResponseMedia, false)));
-        }
+        response.setSchema(jsonResponseMedia == null ? schema(responseType) : jsonSchema(responseType,
+                jsonMapper(converters, responseType, method.getDeclaringClass(), jsonResponseMedia, false)));
         descriptor.setResponses(Collections.singletonList(response));
         descriptor.setAuthenticationState("UNKNOWN");
         ReachHttpOperation effect = AnnotatedElementUtils.findMergedAnnotation(method, ReachHttpOperation.class);
         if (effect == null) effect = AnnotatedElementUtils.findMergedAnnotation(type, ReachHttpOperation.class);
-        descriptor.setSideEffect(effect == null ? readOnlyMethod(httpMethod) ? "READ_ONLY" : "WRITE"
+        descriptor.setSideEffect(effect == null
+                ? (readOnlyMethod(httpMethod) || matchesReadOnlyPostPattern(httpMethod, endpointPath, readOnlyPostPathPatterns)
+                        ? "READ_ONLY" : "WRITE")
                 : effect.sideEffect() == ReachSideEffectLevel.READ ? "READ_ONLY" : effect.sideEffect().name());
         String sourceLocation = sourceLocation(type, method);
         descriptor.setSourceLocation(sourceLocation);
@@ -181,26 +193,18 @@ final class ReachSpringMvcEndpointScanner {
 
     /** Actual adapter converters are evidence of a supported media type, not a mapping restriction. */
     private static void inferRequestMedia(Method method, ParameterFacts facts, List<HttpMessageConverter<?>> converters) {
-        if (facts.requestBody == null || !facts.requestBody.getContentTypes().isEmpty()) return;
-        for (Parameter parameter : method.getParameters()) {
-            ResolvableType type = ResolvableType.forType(parameter.getParameterizedType());
-            if (parameter.getAnnotation(RequestBody.class) != null || HttpEntity.class.isAssignableFrom(parameter.getType())) {
-                if (HttpEntity.class.isAssignableFrom(parameter.getType())) type = type.as(HttpEntity.class).getGeneric(0);
-                while (Optional.class.equals(type.resolve())) type = type.getGeneric(0);
-                if (String.class.equals(type.resolve())) {
-                    inferStringRequestMedia(method, type, facts.requestBody, converters);
-                } else if (jsonObjectType(type) || jsonArrayType(type)) {
-                    for (HttpMessageConverter<?> converter : converters) {
-                        // Lists must retain their actual element Type. A raw List.class check can
-                        // claim support even when a generic converter rejects the declared DTOs.
-                        if (!(converter instanceof GenericHttpMessageConverter) && jsonArrayType(type)) continue;
-                        if (canRead(converter, type, method.getDeclaringClass(), MediaType.APPLICATION_JSON)) {
-                            facts.requestBody.setContentTypes(Collections.singletonList("application/json"));
-                            break;
-                        }
-                    }
+        if (facts.bodyType == null || !facts.requestBody.getContentTypes().isEmpty()) return;
+        ResolvableType type = facts.bodyType;
+        if (String.class.equals(type.resolve())) {
+            inferStringRequestMedia(method, type, facts.requestBody, converters);
+        } else if (jsonObjectType(type) || jsonArrayType(type)) {
+            for (HttpMessageConverter<?> converter : converters) {
+                // A raw List.class check loses the declared element type.
+                if (!(converter instanceof GenericHttpMessageConverter) && jsonArrayType(type)) continue;
+                if (canRead(converter, type, method.getDeclaringClass(), MediaType.APPLICATION_JSON)) {
+                    facts.requestBody.setContentTypes(Collections.singletonList("application/json"));
+                    break;
                 }
-                return;
             }
         }
     }
@@ -237,18 +241,12 @@ final class ReachSpringMvcEndpointScanner {
                 || raw.isArray() && !byte[].class.equals(raw) && !char[].class.equals(raw));
     }
 
-    private static void inferJsonRequestSchema(Method method, ParameterFacts facts, List<HttpMessageConverter<?>> converters) {
-        if (facts.requestBody == null) return;
+    private static void resolveRequestSchema(Method method, ParameterFacts facts, List<HttpMessageConverter<?>> converters) {
+        ResolvableType type = facts.bodyType;
+        if (type == null) return;
         MediaType media = jsonMedia(facts.requestBody.getContentTypes());
-        if (media == null) return;
-        for (Parameter parameter : method.getParameters()) {
-            if (parameter.getAnnotation(RequestBody.class) == null && !HttpEntity.class.isAssignableFrom(parameter.getType())) continue;
-            ResolvableType type = ResolvableType.forType(parameter.getParameterizedType());
-            if (HttpEntity.class.isAssignableFrom(parameter.getType())) type = type.as(HttpEntity.class).getGeneric(0);
-            while (Optional.class.equals(type.resolve())) type = type.getGeneric(0);
-            facts.requestBody.setSchema(jsonSchema(type, jsonMapper(converters, type, method.getDeclaringClass(), media, true)));
-            return;
-        }
+        facts.requestBody.setSchema(media == null ? schema(type) : jsonSchema(type,
+                jsonMapper(converters, type, method.getDeclaringClass(), media, true)));
     }
 
     private static MediaType jsonMedia(List<String> contentTypes) {
@@ -274,7 +272,10 @@ final class ReachSpringMvcEndpointScanner {
             if (!supported) continue;
             if (!(converter instanceof AbstractJackson2HttpMessageConverter)) return null;
             AbstractJackson2HttpMessageConverter jackson = (AbstractJackson2HttpMessageConverter) converter;
-            Map<MediaType, ObjectMapper> mappings = jackson.getObjectMappersForType(raw);
+            if (MAPPERS_FOR_TYPE == null) return jackson.getObjectMapper();
+            @SuppressWarnings("unchecked")
+            Map<MediaType, ObjectMapper> mappings = (Map<MediaType, ObjectMapper>)
+                    ReflectionUtils.invokeMethod(MAPPERS_FOR_TYPE, jackson, raw);
             if (mappings != null && !mappings.isEmpty()) {
                 for (Map.Entry<MediaType, ObjectMapper> mapping : mappings.entrySet()) {
                     if (mapping.getKey().includes(media)) return mapping.getValue();
@@ -344,6 +345,7 @@ final class ReachSpringMvcEndpointScanner {
     private static ParameterFacts parameters(Method method, List<String> consumes) {
         List<ReachHttpApiParameter> parameters = new ArrayList<ReachHttpApiParameter>();
         ReachHttpApiRequestBody requestBody = null;
+        ResolvableType bodyType = null;
         Map<String, Object> multipartProperties = new TreeMap<String, Object>();
         List<String> multipartRequired = new ArrayList<String>();
         Parameter[] declared = method.getParameters();
@@ -363,7 +365,7 @@ final class ReachSpringMvcEndpointScanner {
                     if (requestBody != null) throw new IllegalArgumentException("Spring MVC operation has multiple request bodies: " + method.toGenericString());
                     requestBody = new ReachHttpApiRequestBody();
                     requestBody.setRequired(false);
-                    requestBody.setSchema(schema(ResolvableType.forType(parameter.getParameterizedType()).as(HttpEntity.class).getGeneric(0)));
+                    bodyType = ResolvableType.forType(parameter.getParameterizedType()).as(HttpEntity.class).getGeneric(0);
                     requestBody.setContentTypes(consumes);
                     continue;
                 }
@@ -385,7 +387,7 @@ final class ReachSpringMvcEndpointScanner {
                 }
                 requestBody = new ReachHttpApiRequestBody();
                 requestBody.setRequired(body.required() && !optionalType(parameter.getParameterizedType()));
-                requestBody.setSchema(schema(parameter.getParameterizedType()));
+                bodyType = ResolvableType.forType(parameter.getParameterizedType());
                 requestBody.setContentTypes(consumes);
                 continue;
             }
@@ -443,7 +445,8 @@ final class ReachSpringMvcEndpointScanner {
             requestBody.setSchema(bodySchema);
             requestBody.setContentTypes(consumes.isEmpty() ? Collections.singletonList("multipart/form-data") : consumes);
         }
-        return new ParameterFacts(parameters, requestBody);
+        while (bodyType != null && Optional.class.equals(bodyType.resolve())) bodyType = bodyType.getGeneric(0);
+        return new ParameterFacts(parameters, requestBody, bodyType);
     }
 
     /** Spring's default ModelAttribute binder writes JavaBean properties, not Jackson fields. */
@@ -464,14 +467,16 @@ final class ReachSpringMvcEndpointScanner {
                 String name = prefix + property.getName();
                 ResolvableType value = ResolvableType.forMethodParameter(new MethodParameter(setter, 0), type);
                 Class<?> valueClass = value.resolve(Object.class);
-                if (BeanUtils.isSimpleProperty(valueClass)) {
+                boolean collection = java.util.Collection.class.isAssignableFrom(valueClass) || valueClass.isArray();
+                if (BeanUtils.isSimpleProperty(valueClass) || collection) {
                     ReachHttpApiParameter item = new ReachHttpApiParameter();
                     item.setLocation("QUERY");
                     item.setName(name);
                     // Bean construction/default values and optional validation are not an HTTP
                     // required=true declaration. Preserve optional binding without inventing one.
                     item.setRequired(false);
-                    item.setSchema(nonNullSchema(schema(value)));
+                    item.setSchema(collection ? modelCollectionSchema(value, visiting, method, index)
+                            : nonNullSchema(schema(value)));
                     parameters.add(item);
                 } else {
                     modelParameters(parameters, value, name + ".", visiting, method, index);
@@ -484,6 +489,36 @@ final class ReachSpringMvcEndpointScanner {
         } finally {
             visiting.remove(type.toString());
         }
+    }
+
+    /** Preserve the declared element shape. An indexed collection of beans cannot be
+     * flattened into ordinary scalar parameters or encoded as a comma-separated list. */
+    private static Map<String, Object> modelCollectionSchema(ResolvableType value, Set<String> visiting,
+                                                              Method method, int index) {
+        ResolvableType element = value.isArray() ? value.getComponentType() : value.as(Iterable.class).getGeneric(0);
+        Class<?> itemClass = element.resolve(Object.class);
+        Map<String, Object> items;
+        if (BeanUtils.isSimpleProperty(itemClass) && !itemClass.isArray()) {
+            items = schema(element);
+        } else {
+            if (!value.isArray() && !List.class.isAssignableFrom(value.resolve(Object.class))) {
+                throw new IllegalArgumentException("Cannot represent unindexed Spring MVC ModelAttribute collection for "
+                        + method.toGenericString() + " parameter " + index);
+            }
+            List<ReachHttpApiParameter> members = new ArrayList<ReachHttpApiParameter>();
+            modelParameters(members, element, "", visiting, method, index);
+            Map<String, Object> properties = new TreeMap<String, Object>();
+            for (ReachHttpApiParameter member : members) {
+                properties.put(member.getName(), member.getSchema());
+            }
+            items = new LinkedHashMap<String, Object>();
+            items.put("type", "object");
+            items.put("properties", properties);
+        }
+        Map<String, Object> array = new LinkedHashMap<String, Object>();
+        array.put("type", "array");
+        array.put("items", items);
+        return array;
     }
 
     private static boolean frameworkArgument(Class<?> raw) {
@@ -1002,6 +1037,19 @@ final class ReachSpringMvcEndpointScanner {
                 || "TRACE".equals(method);
     }
 
+    private static boolean matchesReadOnlyPostPattern(String method, String endpointPath, List<String> patterns) {
+        if (!"POST".equals(method) || !StringUtils.hasText(endpointPath) || patterns == null || patterns.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < patterns.size(); i++) {
+            String pattern = patterns.get(i);
+            if (StringUtils.hasText(pattern) && PATH_MATCHER.match(pattern.trim(), endpointPath)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String sha256(String value) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes("UTF-8"));
@@ -1034,7 +1082,11 @@ final class ReachSpringMvcEndpointScanner {
         private final List<ReachHttpApiParameter> parameters;
         private final ReachHttpApiRequestBody requestBody;
 
-        private ParameterFacts(List<ReachHttpApiParameter> parameters, ReachHttpApiRequestBody requestBody) {
+        private final ResolvableType bodyType;
+
+        private ParameterFacts(List<ReachHttpApiParameter> parameters, ReachHttpApiRequestBody requestBody,
+                               ResolvableType bodyType) {
+            this.bodyType = bodyType;
             this.parameters = parameters;
             this.requestBody = requestBody;
         }

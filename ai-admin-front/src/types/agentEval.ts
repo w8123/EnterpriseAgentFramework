@@ -53,10 +53,8 @@ export interface EvalOpsDatasetDetail {
 
 export interface EvalOpsDatasetItemInput {
   itemKey?: string
-  caseNo?: string
   message?: string
   input?: Record<string, unknown>
-  inputParams?: Record<string, unknown>
   expected?: Record<string, unknown>
   metadata?: Record<string, unknown>
   tags?: unknown
@@ -138,6 +136,15 @@ export interface EvalOpsExperimentVariant {
   summary: Partial<EvalOpsVariantSummary>
 }
 
+export interface RehearsalScenario {
+  kind: 'APPROVED' | 'REJECTED' | 'TOOL_FAILURE'
+  nodeId?: string | null
+  passed: boolean
+  message: string
+  approvals: Record<string, string>
+  calls: string[]
+}
+
 export interface EvalOpsExperimentItem {
   id: number
   experimentId: number
@@ -151,7 +158,9 @@ export interface EvalOpsExperimentItem {
   elapsedMs?: number | null
   answer?: string | null
   traceId?: string | null
-  executionMetadata: Record<string, unknown>
+  executionMetadata: Record<string, unknown> & {
+    rehearsal?: { passed: boolean; scenarios: RehearsalScenario[] } | null
+  }
   evaluatorResults: Array<Record<string, unknown>>
   errorCode?: string | null
   errorMessage?: string | null
@@ -210,6 +219,7 @@ export interface EvalOpsEvaluatorSuiteVersion {
 }
 
 export interface EvalOpsExperimentCreateRequest {
+  workflowDraftRevision?: string
   targetType: EvalTargetType
   targetId: string
   projectCode?: string

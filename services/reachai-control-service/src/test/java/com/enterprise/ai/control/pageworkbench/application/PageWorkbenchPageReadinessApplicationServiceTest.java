@@ -128,7 +128,7 @@ class PageWorkbenchPageReadinessApplicationServiceTest {
                 "/orders/:id",
                 "http://localhost:5173/orders/1",
                 "src/views/orders/Detail.vue",
-                "AI_CODING",
+                "AI_SCAN",
                 "ACTIVE",
                 null,
                 null,
@@ -147,7 +147,7 @@ class PageWorkbenchPageReadinessApplicationServiceTest {
                 "读取页面状态",
                 null,
                 "QUERY",
-                "LOW",
+                "READ",
                 false,
                 null,
                 null,
@@ -158,7 +158,7 @@ class PageWorkbenchPageReadinessApplicationServiceTest {
                 "MANUAL",
                 "ACTIVE",
                 null,
-                null);
+                null, null);
     }
 
     private SessionObservation session() {

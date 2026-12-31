@@ -15,4 +15,11 @@ describe('business documentation Markdown', () => {
     expect(html).toContain('https://example.com/a.png')
     expect(html).toContain('链接')
   })
+  it('renders single-newline bullets and soft line breaks cleanly in assistant replies', () => {
+    const html = renderSafeMarkdown('您好，可提供以下服务：\n🔹 **实时查询**\n- 年假余额\n- 华东商机预警')
+    expect(html).toContain('<br>')
+    expect(html).toContain('<ul>')
+    expect(html).toContain('<li>年假余额</li>')
+    expect(html).toContain('<li>华东商机预警</li>')
+  })
 })

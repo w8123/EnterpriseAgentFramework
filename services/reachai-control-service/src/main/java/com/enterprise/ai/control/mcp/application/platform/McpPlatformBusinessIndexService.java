@@ -20,7 +20,7 @@ import java.util.Set;
 
 /**
  * A new business index starts empty and a rebuild re-embeds records already pushed by the business system, so both are
- * as direct as the console buttons. Editing an index changes how every Agent that searches it sees its records, and
+ * as direct as the console buttons. Editing an index changes how the project retrieves its records, and
  * deleting one drops all of them, so those go to owner review and run once against the reviewed definition.
  */
 @Service
@@ -29,11 +29,12 @@ public class McpPlatformBusinessIndexService {
     public static final String STATE_CHANGED = "BUSINESS_INDEX_CHANGED";
     public enum Change { UPDATE, DELETE }
     private static final TypeReference<LinkedHashMap<String, Object>> MAP = new TypeReference<>() { };
-    private static final Set<String> FIELDS = Set.of("indexCode", "indexName", "sourceSystem", "textTemplate", "fieldSchema",
+    private static final Set<String> FIELDS = Set.of("indexCode", "indexName", "textTemplate", "fieldSchema",
             "embeddingModelInstanceId", "dimension", "remark", "projectCode", "tenantId",
-            "agentReferenceEnabled", "resolverCapabilityKey");
-    private static final Set<String> EDITABLE = Set.of("indexName", "sourceSystem", "textTemplate", "fieldSchema",
-            "embeddingModelInstanceId", "dimension", "remark", "agentReferenceEnabled", "resolverCapabilityKey");
+            "rerankModelInstanceId", "sdkWriteEnabled", "sdkSearchEnabled");
+    private static final Set<String> EDITABLE = Set.of("indexName", "textTemplate", "fieldSchema",
+            "embeddingModelInstanceId", "dimension", "remark", "projectCode", "tenantId",
+            "rerankModelInstanceId", "sdkWriteEnabled", "sdkSearchEnabled");
     // Business systems keep pushing records, so counts move on their own and are not part of what the owner approves.
     private static final Set<String> VOLATILE = Set.of("recordCount", "totalVectorCount");
     private final McpPlatformKnowledgePort knowledge;
@@ -41,16 +42,23 @@ public class McpPlatformBusinessIndexService {
     private final ObjectMapper json;
 
     public ResponseEntity<?> create(ConnectionIdentity actor, Map<String, Object> index) {
-        requireWrite(actor);
         if (index == null || !FIELDS.containsAll(index.keySet()) || !(index.get("indexCode") instanceof String)) {
             return ResponseEntity.badRequest().build();
         }
+        String projectCode = index.get("projectCode") instanceof String s && !s.isBlank() ? s.trim() : null;
+        requireWrite(actor, projectCode);
         return direct(actor, IndexChange.CREATE, (String) index.get("indexCode"), index);
     }
 
     public ResponseEntity<?> rebuild(ConnectionIdentity actor, String indexCode) {
-        requireWrite(actor);
+        String projectCode = lookupProjectCode(actor, indexCode);
+        requireWrite(actor, projectCode);
         return direct(actor, IndexChange.REBUILD, indexCode, null);
+    }
+
+    public ResponseEntity<?> retry(ConnectionIdentity actor, String indexCode, java.util.List<String> ids) {
+        requireWrite(actor, lookupProjectCode(actor, indexCode));
+        return direct(actor, IndexChange.RETRY, indexCode, Map.of("bizIds", ids));
     }
 
     private ResponseEntity<?> direct(ConnectionIdentity actor, IndexChange change, String indexCode, Map<String, Object> body) {
@@ -58,13 +66,14 @@ public class McpPlatformBusinessIndexService {
         try { response = knowledge.changeBusinessIndex(actor.session(), change, indexCode, body); }
         catch (ResponseStatusException definite) { throw definite; }
         catch (RuntimeException lost) { response = null; }
-        if (response == null || response.getStatusCode().is5xxServerError()) {
+        if (response == null || response.getStatusCode().is5xxServerError()
+                || response.getStatusCode().is2xxSuccessful() && !confirmed(response) && !rejected(response)) {
             Map<String, Object> unknown = new LinkedHashMap<>();
             unknown.put("status", "UNKNOWN"); unknown.put("indexCode", indexCode);
             unknown.put("message", "结果未确认，请先用 reachai_business_index_get 或 reachai_business_index_stats 查看，不要直接再次执行。");
             return ResponseEntity.accepted().body(unknown);
         }
-        return rejected(response) ? ResponseEntity.status(HttpStatus.CONFLICT).body(response.getBody()) : response;
+        return response.getStatusCode().is2xxSuccessful() && rejected(response) ? ResponseEntity.status(HttpStatus.CONFLICT).body(response.getBody()) : response;
     }
 
     public ResponseEntity<?> request(ConnectionIdentity actor, Change change, String indexCode, Map<String, Object> fields, String invocationId) {
@@ -90,6 +99,11 @@ public class McpPlatformBusinessIndexService {
             latest.put("invocationId", frozen.get("invocationId"));
             if (!json.valueToTree(latest).equals(json.valueToTree(frozen))) throw changed();
             after = latest.get("after") == null ? null : json.convertValue(latest.get("after"), MAP);
+            if (after != null) {
+                Map<String, Object> before = json.convertValue(latest.get("before"), MAP);
+                after.put("expectedSdkWriteEnabled", Boolean.TRUE.equals(before.get("sdkWriteEnabled")));
+                after.put("expectedSdkSearchEnabled", Boolean.TRUE.equals(before.get("sdkSearchEnabled")));
+            }
         } catch (RuntimeException denied) {
             approvals.finish(actor, approvalId, "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
             return refusal(denied);
@@ -108,22 +122,20 @@ public class McpPlatformBusinessIndexService {
             approvals.finish(actor, approvalId, "FAILED", "PLATFORM_APPROVAL_BUSINESS_INDEX_REJECTED");
             return response.getStatusCode().is4xxClientError() ? response : ResponseEntity.status(HttpStatus.CONFLICT).body(response.getBody());
         }
-        if (response == null || !response.getStatusCode().is2xxSuccessful()) return unknown(actor, approvalId, indexCode);
+        if (response == null || !response.getStatusCode().is2xxSuccessful() || !confirmed(response)) return unknown(actor, approvalId, indexCode);
         approvals.finish(actor, approvalId, "SUCCEEDED", null);
         return response;
     }
 
     private Map<String, Object> snapshot(ConnectionIdentity actor, Change change, String indexCode, Map<String, Object> input) {
-        requireWrite(actor);
         if (indexCode == null || !indexCode.matches("[A-Za-z][A-Za-z0-9_]{1,62}")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         Map<String, Object> request = input == null ? Map.of() : input;
-        var detail = knowledge.getBusinessIndex(actor.session(), indexCode);
-        if (detail == null || !detail.getStatusCode().is2xxSuccessful() || detail.getBody() == null) {
-            throw new ResponseStatusException(detail == null ? HttpStatus.SERVICE_UNAVAILABLE : detail.getStatusCode());
+        JsonNode data = detail(actor, indexCode);
+        String existingProject = data.path("projectCode").isTextual() ? data.path("projectCode").asText(null) : null;
+        requireWrite(actor, existingProject);
+        if (request.get("projectCode") instanceof String targetProject && !targetProject.isBlank()) {
+            requireWrite(actor, targetProject.trim());
         }
-        JsonNode root = json.valueToTree(detail.getBody());
-        JsonNode data = root.has("data") ? root.path("data") : root;
-        if (!data.isObject() || !indexCode.equals(data.path("indexCode").asText())) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         Map<String, Object> before = json.convertValue(data, MAP);
         VOLATILE.forEach(before::remove);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -134,6 +146,7 @@ public class McpPlatformBusinessIndexService {
             if (request.isEmpty() || !EDITABLE.containsAll(request.keySet())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             Map<String, Object> after = new LinkedHashMap<>();
             after.put("indexCode", indexCode);
+            after.put("sourceSystem", before.get("sourceSystem"));
             for (String field : EDITABLE) after.put(field, request.containsKey(field) ? request.get(field) : before.get(field));
             boolean unchanged = EDITABLE.stream().allMatch(field -> String.valueOf(after.get(field)).equals(String.valueOf(before.get(field))));
             if (unchanged) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -146,15 +159,47 @@ public class McpPlatformBusinessIndexService {
         catch (Exception invalid) { throw changed(); }
     }
 
-    /** Knowledge answers with an ApiResult envelope; a non-success code inside a 200 is a definite refusal. */
-    private boolean rejected(ResponseEntity<?> response) {
-        if (response.getBody() == null) return false;
-        JsonNode code = json.valueToTree(response.getBody()).path("code");
-        return code.isNumber() && code.asInt() != 200 && code.asInt() != 0;
+    private JsonNode responseCode(ResponseEntity<?> response) {
+        return json.valueToTree(response.getBody()).path("code");
     }
 
-    private static void requireWrite(ConnectionIdentity actor) {
-        if (!actor.session().hasGlobalPermission(PlatformPermissions.KNOWLEDGE_WRITE)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    private boolean confirmed(ResponseEntity<?> response) {
+        JsonNode code = responseCode(response);
+        return code.isIntegralNumber() && code.canConvertToInt() && code.intValue() == 200;
+    }
+
+    private boolean rejected(ResponseEntity<?> response) {
+        JsonNode code = responseCode(response);
+        return code.isIntegralNumber() && code.canConvertToInt() && code.intValue() != 200;
+    }
+
+    private JsonNode detail(ConnectionIdentity actor, String indexCode) {
+        var detail = knowledge.getBusinessIndex(actor.session(), indexCode);
+        if (detail == null || !detail.getStatusCode().is2xxSuccessful()) {
+            throw new ResponseStatusException(detail == null ? HttpStatus.SERVICE_UNAVAILABLE : detail.getStatusCode());
+        }
+        if (!confirmed(detail)) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+        JsonNode data = json.valueToTree(detail.getBody()).path("data");
+        if (!data.isObject() || !indexCode.equals(data.path("indexCode").textValue())) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if (data.hasNonNull("projectCode") && !data.get("projectCode").isTextual()) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+        return data;
+    }
+
+    private String lookupProjectCode(ConnectionIdentity actor, String indexCode) {
+        JsonNode data = detail(actor, indexCode);
+        return data.path("projectCode").isTextual() ? data.path("projectCode").asText(null) : null;
+    }
+
+    private static void requireWrite(ConnectionIdentity actor, String projectCode) {
+        if (projectCode != null && !projectCode.isBlank()) {
+            if (!actor.session().hasResourcePermission(PlatformPermissions.KNOWLEDGE_WRITE, "PROJECT", null, projectCode.trim())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            }
+            return;
+        }
+        if (!actor.session().hasGlobalPermission(PlatformPermissions.KNOWLEDGE_WRITE)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
     }
 
     private static ResponseStatusException changed() {
@@ -172,7 +217,7 @@ public class McpPlatformBusinessIndexService {
         approvals.finish(actor, approvalId, "UNKNOWN", "PLATFORM_APPROVAL_EXECUTION_UNKNOWN");
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("status", "UNKNOWN"); body.put("approvalId", approvalId); body.put("indexCode", indexCode);
-        body.put("message", "业务索引修改结果未确认，请查询原审批并重新读取业务索引；不要新建申请直接重试。");
+        body.put("message", "业务数据索引修改结果未确认，请查询原审批并重新读取业务数据索引；不要新建申请直接重试。");
         return ResponseEntity.accepted().body(body);
     }
 }

@@ -36,7 +36,7 @@
             </el-checkbox>
             <div v-if="!allowNonIdempotentRetry" class="hint is-error">
               <template v-if="isMcpCall">
-                MCP 工具调用开启重试必须勾选此项，或关闭失败重试，否则无法发布。
+                多次尝试 MCP 工具调用前必须确认幂等性，否则无法发布。
               </template>
               <template v-else>
                 {{ httpMethod }} 请求开启重试必须勾选此项，或关闭失败重试，否则无法发布。
@@ -108,7 +108,7 @@ const httpMethod = computed(() => (props.data.httpConfig?.method || 'GET').toUpp
 const isNonIdempotentHttp = computed(() => props.data.kind === 'http'
   && !['GET', 'HEAD', 'OPTIONS'].includes(httpMethod.value))
 const isMcpCall = computed(() => props.data.kind === 'mcp')
-const requiresNonIdempotentConfirm = computed(() => isNonIdempotentHttp.value || isMcpCall.value)
+const requiresNonIdempotentConfirm = computed(() => (isNonIdempotentHttp.value || isMcpCall.value) && retryMaxAttempts.value > 1)
 
 const allowNonIdempotentRetry = computed({
   get: () => {
@@ -243,7 +243,7 @@ const fallbackOptions = computed(() => {
 
 const summary = computed(() => {
   const parts: string[] = []
-  if (retryable.value && retry.value.enabled) parts.push(`重试 ${retry.value.maxAttempts} 次`)
+  if (retryable.value && retry.value.enabled) parts.push('最多尝试 ' + retryMaxAttempts.value + ' 次（含首次）')
   if (policy.value.timeoutMs) parts.push(`超时 ${Math.round(policy.value.timeoutMs / 1000)} 秒`)
   parts.push(policy.value.strategy === 'CONTINUE'
     ? '失败用默认值继续'

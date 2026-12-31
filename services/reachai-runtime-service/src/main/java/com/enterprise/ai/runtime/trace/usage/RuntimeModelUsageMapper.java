@@ -11,6 +11,19 @@ import java.util.List;
 @Mapper
 public interface RuntimeModelUsageMapper extends BaseMapper<RuntimeModelUsageEntity> {
 
+    record AgentTotals(long requests, long inputTokens, long outputTokens) {}
+
+    /** One trusted run across all waits. Child Workflow calls have their own source and accounting. */
+    @Select("""
+            SELECT COUNT(*) AS requests, COALESCE(SUM(u.input_tokens),0) AS inputTokens,
+                   COALESCE(SUM(u.output_tokens),0) AS outputTokens
+            FROM runtime_model_usage u
+            WHERE u.trace_id=#{traceId} AND u.usage_source IN ('AGENT','AGENT_COMPACTION')
+              AND EXISTS (SELECT 1 FROM runtime_run r
+                          WHERE r.trace_id=u.trace_id AND r.project_code=#{projectCode})
+            """)
+    AgentTotals selectAgentTotals(@Param("traceId") String traceId, @Param("projectCode") String projectCode);
+
     /**
      * Token totals grouped by day, person, system, entry and model. Calls outside a run keep a NULL entry and
      * person, and are left out when a system filter is given (they belong to no system).

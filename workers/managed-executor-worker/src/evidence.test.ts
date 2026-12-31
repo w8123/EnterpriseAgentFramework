@@ -111,6 +111,8 @@ async function createGitFixture(
       workspaceRoot: workspace,
       objectiveFile,
       outputDirectory: output,
+      executorProvider: 'CODEX',
+      approvalWaitBudgetMs: 7_200_000,
       sandboxProfile,
       acceptanceCommands: sandboxProfile === 'WORKSPACE_PATCH' ? [{
         name: 'sanitized-output',

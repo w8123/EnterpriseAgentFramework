@@ -19,6 +19,10 @@ public class CapabilityInvocationPolicyChain {
             reject("CAPABILITY_DEADLINE_EXCEEDED", CapabilityInvocationFailureCategory.TIMEOUT,
                     "Capability invocation deadline has already expired");
         }
+        validateOwner(request, asset);
+    }
+
+    static void validateOwner(CapabilityInvocationRequest request, CapabilityInvocationAsset asset) {
         if (!asset.enabled()) {
             reject("CAPABILITY_TOOL_DISABLED", CapabilityInvocationFailureCategory.DISABLED,
                     "Capability Tool is disabled: " + asset.qualifiedName());
@@ -50,8 +54,10 @@ public class CapabilityInvocationPolicyChain {
         if (evalMode != null && !"NONE".equalsIgnoreCase(evalMode)) {
             String sideEffect = asset.sideEffect() == null
                     ? "" : asset.sideEffect().toUpperCase(Locale.ROOT);
-            if (!"READ".equals(sideEffect) && !"READ_ONLY".equals(sideEffect)
-                    && !"NONE".equals(sideEffect)) {
+            boolean readOnly = "READ_ONLY".equals(sideEffect)
+                    || asset.source() == CapabilityInvocationAsset.Source.STARTER_MVC_HTTP_API
+                    && ("NONE".equals(sideEffect) || "READ".equals(sideEffect));
+            if (!readOnly) {
                 reject("CAPABILITY_EVAL_SIDE_EFFECT_BLOCKED",
                         CapabilityInvocationFailureCategory.POLICY_REJECTED,
                         "Evaluation can invoke only read-only Capability Tools");

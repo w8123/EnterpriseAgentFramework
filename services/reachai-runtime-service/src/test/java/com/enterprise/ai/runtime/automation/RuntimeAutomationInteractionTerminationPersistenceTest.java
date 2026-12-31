@@ -236,6 +236,8 @@ class RuntimeAutomationInteractionTerminationPersistenceTest {
         row.setStatus(status);
         row.setRevision(7);
         row.setSourceType("WORKFLOW");
+        row.setCheckpointSchemaVersion(1);
+        row.setExecutionEngineVersion("RUNTIME_KERNEL_V2");
         row.setNodeId("approval-node");
         row.setInteractionType("CONFIRM_ACTION");
         sessions.insert(row);

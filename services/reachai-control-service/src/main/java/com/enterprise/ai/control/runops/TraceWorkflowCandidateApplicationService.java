@@ -56,17 +56,12 @@ public class TraceWorkflowCandidateApplicationService {
 
         Map<String, Object> project = capabilityClient.getProjectByCode(
                 eligibility.projectCode());
-        Long projectId = projectId(project);
+        Long projectId = CapabilityProjectOnboardingClient.summaryProjectId(project);
         if (projectId == null) {
             throw new IllegalArgumentException(
                     "selected trace project is not registered in Capability service");
         }
-        String actualProjectCode = text(project == null
-                ? null
-                : project.get("projectCode"));
-        if (StringUtils.hasText(actualProjectCode)
-                && !eligibility.projectCode().equalsIgnoreCase(
-                actualProjectCode.trim())) {
+        if (!eligibility.projectCode().equals(project.get("projectCode"))) {
             throw new IllegalArgumentException(
                     "Capability project identity does not match the selected trace");
         }
@@ -97,7 +92,7 @@ public class TraceWorkflowCandidateApplicationService {
                         eligibility.traceId(),
                         "PRIMARY",
                         "READ_WRITE",
-                        snapshot))));
+                        snapshot)), "EXTERNAL_CLIENT", null));
         return new CandidateTaskView(
                 "reachai.runops.trace-workflow-candidate-task.v1",
                 true,
@@ -109,21 +104,6 @@ public class TraceWorkflowCandidateApplicationService {
         return reusableTasks.latestForPrimaryTarget(TraceWorkflowCandidateTaskProvider.TASK_KIND,
                         executorProvider, TraceWorkflowCandidateEligibility.PRIMARY_TARGET_TYPE, traceId)
                 .map(taskService::task).orElse(null);
-    }
-
-    private static Long projectId(Map<String, Object> project) {
-        if (project == null) return null;
-        Long id = longValue(project.get("projectId"));
-        return id != null ? id : longValue(project.get("id"));
-    }
-
-    private static Long longValue(Object value) {
-        if (value instanceof Number number) return number.longValue();
-        try {
-            return value == null ? null : Long.valueOf(String.valueOf(value));
-        } catch (NumberFormatException ex) {
-            return null;
-        }
     }
 
     private static String firstText(String first, String fallback) {

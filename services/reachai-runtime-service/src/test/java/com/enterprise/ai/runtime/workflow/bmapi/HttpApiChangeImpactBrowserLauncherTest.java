@@ -22,6 +22,7 @@ class HttpApiChangeImpactBrowserLauncherTest {
         long deadline = System.nanoTime() + Duration.ofMinutes(90).toNanos();
         try (var fixture = new BusinessMethodWorkflowMcpE2eIntegrationTest.Fixture(json)) {
             fixture.start(); var surface = fixture.prepareChangeImpactSurface();
+            fixture.observeStarterReport();
             Map<String, Object> state = new LinkedHashMap<>();
             state.put("controlOrigin", surface.controlOrigin()); state.put("workflowId", surface.workflowId());
             state.put("projectId", 41); state.put("projectCode", "orders"); state.put("publicationId", fixture.changePublicationId());
@@ -31,18 +32,24 @@ class HttpApiChangeImpactBrowserLauncherTest {
             await(root, "initial-published", deadline);
             var accepted = fixture.multiSourceDetail(); assertEquals("ACCEPTED", accepted.summary().sourceStatus());
             assertEquals(2, accepted.summary().activeSourceCount()); fixture.assertMultiSourceWorkflowSelection();
-            state.put("initialCall", fixture.changeInitialPublished()); state.put("firstPublishedEvidence", fixture.changeEvidence());
-            fixture.changeSources("display"); ready(manifest, json, state, "DISPLAY_SOURCE_READY");
+            var initialCall = fixture.changeInitialPublished();
+            state.put("initialCall", initialCall); state.put("firstPublishedEvidence", fixture.changeEvidence());
+            fixture.changeSources("display"); fixture.uploadCurrentOpenApi(); ready(manifest, json, state, "DISPLAY_SOURCE_READY");
             await(root, "display-scanned", deadline);
             var display = fixture.multiSourceDetail(); assertEquals("ACCEPTED", display.summary().sourceStatus());
             assertEquals(accepted.summary().acceptedContractHash(), display.summary().candidateContractHash());
-            assertNotEquals(accepted.summary().sourceSetRevision(), display.summary().sourceSetRevision());
-            state.put("displayOldCallCode", fixture.changeRejectPublished()); fixture.changeAssertOriginalUntouched(true);
+            assertEquals(accepted.summary().sourceSetRevision(), display.summary().sourceSetRevision());
+            var displayCall = fixture.changeCall();
+            assertEquals(initialCall.get("workflowVersionId"), displayCall.get("workflowVersionId"));
+            state.put("displayCall", displayCall);
+            fixture.changeAssertOriginalUntouched(true);
             state.put("displayEvidence", fixture.changeEvidence());
-            fixture.changeSources("required"); ready(manifest, json, state, "OPENAPI_CONTRACT_SOURCE_READY");
+            fixture.changeSources("required"); fixture.uploadCurrentOpenApi(); ready(manifest, json, state, "OPENAPI_CONTRACT_SOURCE_READY");
             await(root, "conflict-scanned", deadline);
             assertEquals("CONFLICT", fixture.multiSourceDetail().summary().sourceStatus()); fixture.changeRejectPublished();
-            state.put("conflictEvidence", fixture.changeEvidence()); ready(manifest, json, state, "CONTROLLER_CONTRACT_SOURCE_READY");
+            state.put("conflictEvidence", fixture.changeEvidence());
+            fixture.observeStarterReport();
+            ready(manifest, json, state, "CONTROLLER_CONTRACT_SOURCE_READY");
             await(root, "contract-scanned", deadline);
             assertEquals("CONTRACT_DRIFT", fixture.multiSourceDetail().summary().sourceStatus()); fixture.changeRejectPublished();
             state.put("driftEvidence", fixture.changeEvidence()); ready(manifest, json, state, "WAITING_FOR_OWNER_ACCEPTANCE");

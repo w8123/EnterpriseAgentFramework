@@ -103,6 +103,9 @@ public class A2aOutboundTargetPolicy {
 
     private String canonicalHost(String value) {
         String normalized = value == null ? "" : value.toLowerCase(Locale.ROOT);
+        if (normalized.startsWith("[") && normalized.endsWith("]")) {
+            return normalized.substring(1, normalized.length() - 1);
+        }
         return normalized.indexOf(':') >= 0 ? normalized : IDN.toASCII(normalized);
     }
 

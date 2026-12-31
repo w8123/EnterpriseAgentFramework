@@ -95,15 +95,15 @@ class SupervisorExecutionPhasesTest {
     void terminationPreservesCompletedPhasesAndStableSequenceAndIsIdempotent() {
         List<Object> events = new ArrayList<>();
         SupervisorExecutionPhases phases = new SupervisorExecutionPhases((event, data) -> events.add(data));
-        for (String state : List.of("completed", "started", "waiting", "active", "failed")) {
+        for (String state : List.of("completed", "started", "waiting", "failed")) {
             phases.emit(state, "workflow", state, "runtime", state, null);
         }
         phases.terminateActive("cancelled", "Stopped");
         phases.terminateActive("cancelled", "Stopped again");
-        assertEquals(List.of("completed", "cancelled", "cancelled", "cancelled", "failed"),
+        assertEquals(List.of("completed", "cancelled", "cancelled", "failed"),
                 phases.snapshot().stream().map(phase -> phase.get("state")).toList());
-        assertEquals(List.of(1, 2, 3, 4, 5), phases.snapshot().stream().map(phase -> phase.get("sequence")).toList());
-        assertEquals(8, events.size());
+        assertEquals(List.of(1, 2, 3, 4), phases.snapshot().stream().map(phase -> phase.get("sequence")).toList());
+        assertEquals(6, events.size());
     }
 
     @Test

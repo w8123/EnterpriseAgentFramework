@@ -137,6 +137,14 @@ async function reload() {
       page.value === 'audit' ? listPlatformAuthAuditEvents({ limit: 200 }) : null,
     ])
     if (turn !== loadId) return
+    const revision = users.headers['x-reachai-directory-revision']
+    if (typeof revision !== 'string' || !revision.trim() || revision !== data.data.revision) {
+      ready.value = false
+      selected.value = undefined
+      error.value = '账号与人员目录版本不一致，请重新加载后再编辑。'
+      return
+    }
+    if (directory.value.revision !== revision) selected.value = undefined
     directory.value = data.data
     accounts.value = users.data.filter(u => u.sourceProvider !== 'ARCHIVED_SDK')
     roles.value = managed.data
@@ -147,6 +155,7 @@ async function reload() {
   } catch {
     if (turn === loadId) {
       ready.value = false
+      selected.value = undefined
       error.value = '加载失败，请检查服务连接及人员目录升级状态。'
     }
   } finally {
@@ -168,12 +177,6 @@ watch(page, () => {
 @media (max-width: 1000px) { .directory-split { grid-template-columns: minmax(0,1fr); } }
 .platform-identity-page {
   color: var(--text-primary);
-}
-
-.refresh-time {
-  color: var(--text-on-wallpaper-secondary);
-  font-size: 12px;
-  white-space: nowrap;
 }
 
 .identity-workbench {

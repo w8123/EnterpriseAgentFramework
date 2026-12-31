@@ -8,14 +8,12 @@ withDefaults(
   defineProps<{
     instanceId: string
     title: string
-    subtitle?: string
     editing?: boolean
     selected?: boolean
     /** 裸模式（KPI 卡片）：常态不渲染标题栏，卡片自身标签即标题；编辑态仍显示可拖动标题栏。 */
     bare?: boolean
   }>(),
   {
-    subtitle: '',
     editing: false,
     selected: false,
     bare: false,
@@ -77,12 +75,7 @@ function onHandleKeydown(event: KeyboardEvent) {
       @keydown="onHandleKeydown"
     >
       <div class="dash-frame__heading">
-        <slot name="heading">
-          <slot name="heading-icon" />
-          <h3 class="dash-frame__title">{{ title }}</h3>
-          <slot name="heading-extra" />
-          <p v-if="subtitle" class="dash-frame__subtitle">{{ subtitle }}</p>
-        </slot>
+        <h3 class="dash-frame__title">{{ title }}</h3>
       </div>
       <div v-if="!editing" class="dash-frame__actions">
         <slot name="actions" />
@@ -157,15 +150,6 @@ function onHandleKeydown(event: KeyboardEvent) {
   color: var(--ops-text-strong);
   font-size: 16px;
   font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dash-frame__subtitle {
-  margin: 0;
-  overflow: hidden;
-  color: var(--ops-text-muted);
-  font-size: 9px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

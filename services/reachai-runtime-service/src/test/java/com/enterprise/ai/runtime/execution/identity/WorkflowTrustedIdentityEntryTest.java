@@ -51,7 +51,7 @@ class WorkflowTrustedIdentityEntryTest {
     private static final String KNOWLEDGE = """
             {"schemaVersion":2,"entryNodeId":"probe","exitNodeIds":["probe"],"nodes":[{
               "id":"probe","type":"KNOWLEDGE_RETRIEVAL","config":{
-                "knowledgeBaseCodes":["kb-one"],"query":"input"
+                "evidencePolicy":"OPTIONAL","knowledgeBaseCodes":["kb-one"],"query":"input"
               }}]}
             """;
     private final ObjectMapper json = new ObjectMapper();
@@ -75,7 +75,7 @@ class WorkflowTrustedIdentityEntryTest {
                 new RuntimeTraceRootService(spans, json), new RuntimeTraceSpanTerminationService(spans));
         knowledge = mock(RuntimeKnowledgeRetrievalClient.class);
         when(knowledge.retrieve(any())).thenReturn(new RuntimeKnowledgeRetrievalClient.KnowledgeRetrievalResult(
-                0, "ok", new RuntimeKnowledgeRetrievalClient.KnowledgeRetrievalData("query", List.of(), 0)));
+                200, "ok", new RuntimeKnowledgeRetrievalClient.KnowledgeRetrievalData("query", List.of(), 0, "NO_EVIDENCE", true, Map.of())));
         interactions = mock(RuntimeWorkflowInteractionSessionService.class);
     }
 
@@ -105,8 +105,7 @@ class WorkflowTrustedIdentityEntryTest {
     }
 
     static Stream<WorkflowExecutionIdentity> withoutBusinessUser() {
-        return Stream.concat(Stream.of(null, WorkflowExecutionIdentity.untrustedDebug(),
-                WorkflowExecutionIdentity.untrustedDebug()), projectOnlyAndMachines());
+        return Stream.concat(Stream.of(null, WorkflowExecutionIdentity.untrustedDebug()), projectOnlyAndMachines());
     }
 
     @ParameterizedTest
@@ -199,15 +198,18 @@ class WorkflowTrustedIdentityEntryTest {
     void identityJsonCreatorIsNotPubliclyWritable() {
         assertTrue(java.util.Arrays.stream(WorkflowExecutionIdentity.class.getConstructors())
                 .noneMatch(ctor -> ctor.getParameterCount() > 0 && java.lang.reflect.Modifier.isPublic(ctor.getModifiers())));
-        assertTrue(java.util.Arrays.stream(WorkflowExecutionIdentity.class.getDeclaredAnnotations())
-                .noneMatch(annotation -> annotation.annotationType().getSimpleName().equals("JsonCreator")));
+        var constructors = java.util.Arrays.stream(WorkflowExecutionIdentity.class.getDeclaredConstructors());
+        var factories = java.util.Arrays.stream(WorkflowExecutionIdentity.class.getDeclaredMethods())
+                .filter(method -> java.lang.reflect.Modifier.isStatic(method.getModifiers()));
+        assertTrue(Stream.concat(constructors, factories)
+                .noneMatch(member -> member.isAnnotationPresent(com.fasterxml.jackson.annotation.JsonCreator.class)));
     }
 
     private void run(WorkflowExecutionIdentity identity, String graph, boolean global) {
         var control = mock(RuntimeControlCatalogClient.class);
         var capabilities = mock(RuntimeCapabilityCatalogClient.class);
         RuntimeModelServiceClient model = scriptedModel();
-        var executor = spy(new RuntimeGraphSpecExecutor(json, model, capabilities, control, knowledge, null));
+        var executor = spy(new RuntimeGraphSpecExecutor(json, model, capabilities, control, knowledge, null, null));
         doAnswer(call -> {
             graphIdentity.set(call.getArgument(4));
             var result = (RuntimeGraphSpecExecutionResult) call.callRealMethod();
@@ -218,7 +220,9 @@ class WorkflowTrustedIdentityEntryTest {
                 mock(SupervisorApprovalInteractionService.class), json);
         var supervisor = new AgentScopeSupervisorRuntimeAdapter(model, null, control,
                 mock(RuntimeWorkflowExecutionQuery.class), executor, interactions,
-                RuntimeSessionMemoryService.transientOnly(), policy, traces, json, null, null);
+                RuntimeSessionMemoryService.transientOnly(), policy, traces, json, null, null,
+            new com.enterprise.ai.runtime.supervisor.SupervisorMiddlewarePipeline(json, null),
+            new com.enterprise.ai.runtime.supervisor.SupervisorWorkspaceToolbox(json));
         supervisor.setBusinessMethodRiskGuard(mock(com.enterprise.ai.runtime.supervisor.SupervisorBusinessMethodRiskGuard.class));
         var tool = RuntimeAgentWorkflowToolSnapshot.builder().agentId("demo-agent").agentConfigVersionId(10L)
                 .workflowId("wf-one").workflowVersionId(11L).toolName("identity_probe")
@@ -226,7 +230,7 @@ class WorkflowTrustedIdentityEntryTest {
         var workflow = RuntimeWorkflowExecutionView.builder().id("wf-one").keySlug("identity_probe").name("Probe")
                 .status("ACTIVE").executionEngine("GRAPH_SPEC").inputSchemaJson("{\"type\":\"object\",\"additionalProperties\":true}").build();
         var version = RuntimeWorkflowPublishedVersionView.builder().id(11L).workflowId("wf-one").version("1")
-                .status("ACTIVE").snapshotJson("{\"defaultModelInstanceId\":null}").graphSpecSnapshotJson(graph).build();
+                .status("ACTIVE").snapshotJson("{\"id\":\"wf-one\",\"defaultModelInstanceId\":null}").graphSpecSnapshotJson(graph).build();
         var agent = new RuntimeAgentExecutionView("demo-agent", global ? null : 1L, global ? null : "demo",
                 "demo-agent", "Demo", null, global ? "GLOBAL" : "PROJECT", null, true, 10L, null, null, "STUDIO");
         var config = RuntimeAgentConfigSnapshot.builder().id(10L).agentId("demo-agent").versionNo(1)

@@ -23,6 +23,7 @@
     >
       <div class="node-quick-actions-pill">
         <button
+          v-if="canDebug"
           type="button"
           class="node-qa-btn"
           title="单步试跑此节点"
@@ -42,6 +43,7 @@
           <el-icon><CopyDocument /></el-icon>
         </button>
         <button
+          v-if="canDebug"
           type="button"
           class="node-qa-btn"
           :class="{ 'is-active': isPinned }"
@@ -217,6 +219,7 @@ const props = defineProps<{
   runClass?: string | string[]
   /** Debug/trace state label; the badge shows only while the node has one. */
   runLabel?: string
+  canDebug?: boolean
   readOnly?: boolean
   selected?: boolean
   isPinned?: boolean
@@ -583,27 +586,6 @@ function formatTokenCost(tokens: number) {
   --node-color: var(--status-success);
   --node-soft: rgba(34, 197, 94, 0.1);
   --node-line: rgba(34, 197, 94, 0.24);
-}
-
-.condition-routes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 9px;
-}
-
-.condition-route {
-  display: inline-flex;
-  min-height: 22px;
-  align-items: center;
-  padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--status-warning) 26%, transparent);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--status-warning) 12%, var(--surface-solid-opaque-raised));
-  color: var(--status-warning);
-  font-size: 11px;
-  font-weight: 750;
-  line-height: 22px;
 }
 
 .classifier-routes {

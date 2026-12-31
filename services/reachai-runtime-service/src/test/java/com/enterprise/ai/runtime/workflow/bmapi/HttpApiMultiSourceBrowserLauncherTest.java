@@ -31,6 +31,7 @@ class HttpApiMultiSourceBrowserLauncherTest {
             fixture.start();
             var surface = fixture.prepareMultiSourceBrowserSurface();
             fixture.grantExpectedMultiSourceBrowserAcl(); // explicit synthetic authorization, before any discovery
+            fixture.observeStarterReport();
             Map<String, Object> state = new LinkedHashMap<>();
             state.put("status", "READY_FOR_NORMAL_SCANS"); state.put("controlOrigin", surface.controlOrigin());
             state.put("workflowId", surface.workflowId()); state.put("projectId", 41); state.put("projectCode", "orders");
@@ -48,6 +49,7 @@ class HttpApiMultiSourceBrowserLauncherTest {
             fixture.assertMultiSourceWorkflowSelection();
             state.put("successEvidence", successful);
             fixture.changeMultiSourceSpec("conflict");
+            fixture.uploadCurrentOpenApi();
             state.put("status", "WAITING_FOR_NORMAL_CONFLICT_RESCAN"); write(manifest, json, state);
             System.out.println("BMAPI_3B3_CONFLICT_SOURCE_READY");
             await(root, "conflict", deadline);
@@ -57,6 +59,7 @@ class HttpApiMultiSourceBrowserLauncherTest {
                     fixture.multiSourceInvocationBody(owner.summary().acceptedContractHash())).statusCode());
             state.put("conflictEvidence", fixture.multiSourceEvidence());
             fixture.changeMultiSourceSpec("unknown");
+            fixture.uploadCurrentOpenApi();
             state.put("status", "WAITING_FOR_NORMAL_UNKNOWN_RESCAN"); write(manifest, json, state);
             System.out.println("BMAPI_3B3_UNKNOWN_SOURCE_READY");
             await(root, "unknown", deadline);

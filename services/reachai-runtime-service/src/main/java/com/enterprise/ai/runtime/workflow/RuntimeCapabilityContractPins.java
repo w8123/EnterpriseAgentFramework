@@ -1,12 +1,14 @@
 package com.enterprise.ai.runtime.workflow;
 
+import com.enterprise.ai.agent.graph.BusinessReadBinding;
+import com.enterprise.ai.runtime.execution.business.RuntimeBusinessReadService;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.agent.graph.GraphSpecToolContract;
+import com.enterprise.ai.agent.graph.GraphSpecSop;
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.common.resources.SdkAgentDependencies.Method;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -17,25 +19,18 @@ import java.util.Objects;
 /** Immutable releases pin the owner-provided execution contract, never a caller-provided hash. */
 @Service
 public class RuntimeCapabilityContractPins {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RuntimeBusinessReadService businessReads;
+
     private final RuntimeCapabilityCatalogClient catalog;
     private final ObjectMapper mapper;
     private final RuntimeWorkflowHttpApiService httpApis;
 
-    @Autowired
     public RuntimeCapabilityContractPins(RuntimeCapabilityCatalogClient catalog, ObjectMapper mapper,
                                          RuntimeWorkflowHttpApiService httpApis) {
         this.catalog = catalog;
         this.mapper = mapper;
-        this.httpApis = httpApis;
-    }
-
-    /** Existing non-API isolated fixtures do not need the HTTP API projection. */
-    public RuntimeCapabilityContractPins(RuntimeCapabilityCatalogClient catalog, ObjectMapper mapper) {
-        this(catalog, mapper, null);
-    }
-
-    public String pin(String graphJson) {
-        return pin(graphJson, null);
+        this.httpApis = Objects.requireNonNull(httpApis);
     }
 
     /** Check accepted method sources without persisting HTTP API pins or publishing a version. */
@@ -43,6 +38,14 @@ public class RuntimeCapabilityContractPins {
         GraphSpec graph = parse(workflow.getGraphSpecJson());
         for (GraphSpec.Node node : graph.getNodes()) {
             if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+            if (BusinessReadBinding.present(node)) {
+                if (workflow.getProjectId() != null || workflow.getProjectCode() != null
+                        || "SDK".equals(workflow.getDefinitionAuthority()) || businessReads == null) {
+                    throw new IllegalArgumentException("独立工作流来源不可用");
+                }
+                businessReads.verify(workflow.getId(), node);
+                continue;
+            }
             String reference = GraphSpecToolContract.resolve(node);
             if (!isHttpApi(node, reference)) resolveBusinessMethod(node, workflow, reference);
         }
@@ -53,6 +56,10 @@ public class RuntimeCapabilityContractPins {
         var methods = new ArrayList<Method>();
         for (var node : parse(workflow.getGraphSpecJson()).getNodes()) {
             if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+            if (BusinessReadBinding.present(node)) {
+                BusinessReadBinding.read(node);
+                continue;
+            }
             String name = GraphSpecToolContract.resolve(node);
             if (isHttpApi(node, name)) continue;
             String status;
@@ -75,20 +82,29 @@ public class RuntimeCapabilityContractPins {
     }
 
     public String pin(String graphJson, RuntimeWorkflowDefinitionEntity workflow) {
+        if (workflow == null) throw new IllegalArgumentException("Workflow is required to pin capability contracts");
         GraphSpec graph = parse(graphJson);
         boolean changed = false;
         for (GraphSpec.Node node : graph.getNodes() == null ? List.<GraphSpec.Node>of() : graph.getNodes()) {
             if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+            if (BusinessReadBinding.present(node)) {
+                if (workflow.getProjectId() != null || workflow.getProjectCode() != null
+                        || "SDK".equals(workflow.getDefinitionAuthority()) || businessReads == null) {
+                    throw new IllegalArgumentException("独立工作流来源不可用");
+                }
+                businessReads.publish(workflow.getId(), node);
+                changed = true;
+                continue;
+            }
             String reference = GraphSpecToolContract.resolve(node);
             if (isHttpApi(node, reference)) {
-                if (httpApis == null) throw new IllegalArgumentException("HTTP_API_WORKFLOW_PROJECTION_UNAVAILABLE");
                 RuntimeWorkflowHttpApiService.ReleasePin pin = httpApis.pin(node, workflow, reference);
                 GraphSpec.CapabilityRef ref = node.getRef() == null ? new GraphSpec.CapabilityRef() : node.getRef();
                 Object apiId = node.getConfig() == null ? null : node.getConfig().get("httpApiAssetId");
                 if (!(apiId instanceof Number asset) || asset.longValue() <= 0) {
                     throw new IllegalArgumentException("HTTP_API_OWNER_REFERENCE_REQUIRED");
                 }
-                requireMatchingOwner(ref, "HTTP_API", asset.longValue(), workflow == null ? null : workflow.getProjectCode());
+                requireMatchingOwner(ref, "HTTP_API", asset.longValue(), workflow.getProjectCode());
                 ref.setKind("TOOL");
                 ref.setQualifiedName(reference);
                 ref.setDefinitionId(pin.id());
@@ -129,12 +145,17 @@ public class RuntimeCapabilityContractPins {
     private Map<String, Object> resolveBusinessMethod(GraphSpec.Node node, RuntimeWorkflowDefinitionEntity workflow,
                                                       String reference) {
         Map<String, Object> definition = requireDefinition(reference);
+        if (node.getConfig() != null && node.getConfig().containsKey(GraphSpecSop.KEY)
+                && !GraphSpecSop.FIXED.equals(GraphSpecSop.requirement(node))
+                && !GraphSpecSop.readOnly(definition.get("sideEffect"))) {
+            throw new IllegalArgumentException("GRAPH_SOP_TOOL_FIXED: 非只读业务方法只能固定执行");
+        }
         Object revision = node.getConfig() == null ? null : node.getConfig().get("implementationRevision");
         if (revision != null && !revision.equals(definition.get("implementationRevision"))) {
             throw new IllegalArgumentException("BUSINESS_METHOD_IMPLEMENTATION_REVISION_MISMATCH");
         }
-        if (workflow != null && (!Objects.equals(workflow.getProjectCode(), definition.get("projectCode"))
-                || !Objects.equals(workflow.getProjectId(), ((Number) definition.get("projectId")).longValue()))) {
+        if (!Objects.equals(workflow.getProjectCode(), definition.get("projectCode"))
+                || !Objects.equals(workflow.getProjectId(), ((Number) definition.get("projectId")).longValue())) {
             throw new IllegalArgumentException("BUSINESS_METHOD_WORKFLOW_PROJECT_MISMATCH");
         }
         if (node.getRef() != null) {
@@ -156,8 +177,11 @@ public class RuntimeCapabilityContractPins {
         GraphSpec graph = parse(graphJson);
         for (GraphSpec.Node node : graph.getNodes() == null ? List.<GraphSpec.Node>of() : graph.getNodes()) {
             if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+            if (BusinessReadBinding.present(node)) {
+                BusinessReadBinding.published(node);
+                continue;
+            }
             if (isHttpApi(node, GraphSpecToolContract.resolve(node))) {
-                if (httpApis == null) throw new IllegalArgumentException("HTTP_API_WORKFLOW_PROJECTION_UNAVAILABLE");
                 httpApis.validatePinned(node);
                 continue;
             }
@@ -166,17 +190,35 @@ public class RuntimeCapabilityContractPins {
     }
 
     private void assertBusinessMethodPin(GraphSpec.Node node, Map<String, Object> definition) {
-        GraphSpec.CapabilityRef ref = node.getRef();
-        if (ref == null || !"BUSINESS_METHOD".equals(ref.getAssetType())
-                || !Objects.equals(ref.getAssetId(), ((Number) definition.get("assetId")).longValue())
-                || !Objects.equals(ref.getAcceptedRevisionId(), ((Number) definition.get("acceptedRevisionId")).longValue())
-                || !Objects.equals(ref.getProjectCode(), definition.get("projectCode"))
-                || !Objects.equals(ref.getBusinessContractHash(), definition.get("businessContractHash"))
-                || !Objects.equals(ref.getBindingHash(), definition.get("bindingHash"))
-                || !Objects.equals(ref.getExecutionRevision(), definition.get("executionRevision"))
-                || !Objects.equals(ref.getContractHash(), definition.get("contractHash"))) {
+        if (!GraphSpecToolContract.matchesBusinessMethodPin(node, definition)) {
             throw new IllegalArgumentException("已发布能力契约不再匹配，请校验并重新发布 Workflow");
         }
+    }
+
+    /** Derive the side effect from the accepted release, never from author-editable graph config. */
+    public Map<String,RuntimeWorkflowRehearsal.Contract> reviewContracts(String graphJson) {
+        var result = new java.util.TreeMap<String,RuntimeWorkflowRehearsal.Contract>();
+        for (var node : parse(graphJson).getNodes()) {
+            if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+            var ref = GraphSpecToolContract.resolve(node);
+            RuntimeWorkflowRehearsal.Contract contract;
+            if (BusinessReadBinding.present(node)) {
+                BusinessReadBinding.published(node);
+                contract = new RuntimeWorkflowRehearsal.Contract("READ", null);
+            } else if (isHttpApi(node, ref)) {
+                contract = httpApis.reviewContract(node);
+            } else {
+                var definition = requireDefinition(ref);
+                assertBusinessMethodPin(node, definition);
+                String effect = String.valueOf(definition.get("sideEffect")).toUpperCase(java.util.Locale.ROOT);
+                if (!List.of("READ", "NONE", "READ_ONLY", "IDEMPOTENT_WRITE", "WRITE", "IRREVERSIBLE").contains(effect)) {
+                    throw new IllegalArgumentException("未确认能力的读写类型，无法开展改进评测");
+                }
+                contract = new RuntimeWorkflowRehearsal.Contract(effect, null);
+            }
+            if (result.put(node.getId(), contract) != null) throw new IllegalArgumentException("工具节点标识重复");
+        }
+        return result;
     }
 
     /** Owner declarations are trusted only while every published business-method pin still matches. */
@@ -188,6 +230,11 @@ public class RuntimeCapabilityContractPins {
         for (GraphSpec.Node node : graph.getNodes()) {
             if (node == null) throw new IllegalArgumentException("WORKFLOW_NODE_INVALID");
             if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+            if (BusinessReadBinding.present(node)) {
+                BusinessReadBinding.published(node);
+                found = true;
+                continue;
+            }
             String reference = GraphSpecToolContract.resolve(node);
             if (isHttpApi(node, reference)) continue;
             Map<String, Object> definition = requireDefinition(reference);
@@ -206,8 +253,11 @@ public class RuntimeCapabilityContractPins {
         GraphSpec graph = parse(graphJson);
         for (GraphSpec.Node node : graph.getNodes() == null ? List.<GraphSpec.Node>of() : graph.getNodes()) {
             if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+            if (BusinessReadBinding.present(node)) {
+                BusinessReadBinding.published(node);
+                continue;
+            }
             if (isHttpApi(node, GraphSpecToolContract.resolve(node))) {
-                if (httpApis == null) throw new IllegalArgumentException("HTTP_API_WORKFLOW_PROJECTION_UNAVAILABLE");
                 httpApis.bindVersion(node, versionId);
             }
         }
@@ -218,7 +268,6 @@ public class RuntimeCapabilityContractPins {
         GraphSpec graph = parse(graphJson);
         for (GraphSpec.Node node : graph.getNodes()) {
             if ("TOOL".equals(AgentGraphNodeType.normalize(node.getType())) && isHttpApi(node, GraphSpecToolContract.resolve(node))) {
-                if (httpApis == null) throw new IllegalArgumentException("HTTP_API_WORKFLOW_PROJECTION_UNAVAILABLE");
                 if ("WRITE".equals(httpApis.publishedRiskFloor(node))) return "WRITE";
             }
         }

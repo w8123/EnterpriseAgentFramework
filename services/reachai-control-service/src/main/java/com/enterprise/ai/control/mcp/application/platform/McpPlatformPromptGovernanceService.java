@@ -164,16 +164,19 @@ public class McpPlatformPromptGovernanceService {
         JsonNode templatesNode = unwrapApiResultData(listRes);
         int currentLatestVersion = 0;
         Map<String, Object> currentLabels = Map.of();
-        if (templatesNode != null && templatesNode.isArray()) {
-            for (JsonNode tpl : templatesNode) {
-                if (promptKey.equals(tpl.path("promptKey").asText())) {
-                    currentLatestVersion = tpl.path("latestVersion").asInt(0);
-                    if (tpl.hasNonNull("labels") && tpl.get("labels").isObject()) {
-                        currentLabels = json.convertValue(tpl.get("labels"), MAP);
-                    }
-                    break;
-                }
+        if (!templatesNode.isArray()) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+        for (JsonNode tpl : templatesNode) {
+            if (!tpl.path("promptKey").isTextual() || tpl.path("promptKey").textValue().isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
             }
+            if (!promptKey.equals(tpl.path("promptKey").textValue())) continue;
+            JsonNode latest = tpl.path("latestVersion");
+            if (currentLatestVersion != 0 || !latest.isIntegralNumber() || !latest.canConvertToInt()
+                    || latest.intValue() < 1 || !tpl.path("labels").isObject()) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+            }
+            currentLatestVersion = latest.intValue();
+            currentLabels = json.convertValue(tpl.get("labels"), MAP);
         }
 
         Map<String, Object> command = new LinkedHashMap<>();
@@ -212,7 +215,8 @@ public class McpPlatformPromptGovernanceService {
     private JsonNode unwrapApiResultData(ResponseEntity<?> response) {
         if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
             throw new ResponseStatusException(
-                    response == null ? HttpStatus.SERVICE_UNAVAILABLE : response.getStatusCode());
+                    response == null ? HttpStatus.SERVICE_UNAVAILABLE
+                    : response.getStatusCode().is2xxSuccessful() ? HttpStatus.BAD_GATEWAY : response.getStatusCode());
         }
         Object body = response.getBody();
         if (body instanceof ApiResult<?> api) {
@@ -221,7 +225,7 @@ public class McpPlatformPromptGovernanceService {
             }
             return json.valueToTree(api.getData());
         }
-        return json.valueToTree(body);
+        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
     }
 
     private static ResponseStatusException changed() {

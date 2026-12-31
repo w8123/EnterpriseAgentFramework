@@ -13,32 +13,19 @@ import {
   normalizeListPayload,
   pathKeyForType,
   providerDisplayName,
-  readModelApiPayload,
   shouldShowDeepSeekThinking,
   splitFriendlyOptions,
 } from '../modelCenterUi'
 
-const props = withDefaults(
-  defineProps<{
-    draft: ModelInstanceDraft
-    apiKey: string
-    mode: 'create' | 'update'
-    lockModelType?: boolean
-    lockProvider?: boolean
-    showEnableToggle?: boolean
-    credentialRequired?: boolean
-    /** 编辑已保存实例时传入，获取模型列表可复用已保存的密钥 */
-    instanceId?: string
-    /** 实例引用的厂商账号名称；有值时地址与 Key 由账号管理，表单只显示不编辑 */
-    accountName?: string
-  }>(),
-  {
-    lockModelType: false,
-    lockProvider: false,
-    showEnableToggle: true,
-    credentialRequired: true,
-  },
-)
+const props = defineProps<{
+  draft: ModelInstanceDraft
+  apiKey: string
+  canReplace: boolean
+  /** 编辑已保存实例时传入，获取模型列表可复用已保存的密钥 */
+  instanceId?: string
+  /** 实例引用的厂商账号名称；有值时地址与 Key 由账号管理，表单只显示不编辑 */
+  accountName?: string
+}>()
 
 const emit = defineEmits<{
   'update:draft': [value: ModelInstanceDraft]
@@ -68,8 +55,7 @@ async function loadFallbackCandidates() {
   loadingFallbacks.value = true
   try {
     const res = await getModelInstances({ modelType: props.draft.modelType })
-    const payload = (res as unknown as { data?: unknown })?.data ?? res
-    fallbackCandidates.value = normalizeListPayload<ModelInstance>(payload)
+    fallbackCandidates.value = normalizeListPayload<ModelInstance>(res.data)
   } catch {
     // Keep manual ID entry working even if catalog cannot be prefetched
   } finally {
@@ -99,14 +85,13 @@ const showThinking = computed(() =>
 )
 
 const apiKeyPlaceholder = computed(() => {
-  if (props.mode === 'update' && props.draft.apiKeyConfigured) {
+  if (props.draft.apiKeyConfigured) {
     return '已配置，留空保持不变'
   }
-  return props.credentialRequired ? '请输入 API Key' : '可选'
+  return '请输入 API Key'
 })
 
 const authorityChangedHint = computed(() => {
-  if (props.mode !== 'update') return ''
   if (!hasBaseUrlAuthorityChanged(props.draft.originalBaseUrl, props.draft.connection.baseUrl)) {
     return ''
   }
@@ -132,11 +117,12 @@ function discoveredDate(model: UpstreamModel): string {
 }
 
 async function discoverModels() {
+  if (!props.canReplace) return
   if (!props.draft.connection.baseUrl?.trim()) {
     ElMessage.warning('请先填写 Base URL')
     return
   }
-  if (!props.accountName && props.credentialRequired && !props.apiKey.trim()
+  if (!props.accountName && !props.apiKey.trim()
     && !(props.instanceId && props.draft.apiKeyConfigured)) {
     ElMessage.warning('请先填写 API Key')
     return
@@ -145,7 +131,7 @@ async function discoverModels() {
   try {
     const payload = buildDraftTestRequest(props.draft, props.apiKey, { instanceId: props.instanceId })
     const { data } = await discoverUpstreamModels(payload)
-    const result = readModelApiPayload<{ success: boolean; message: string; models: UpstreamModel[] }>(data)
+    const result = data
     discoveryFailed.value = !result.success
     discoveredModels.value = result.success ? result.models || [] : []
     showAllDiscovered.value = false
@@ -200,7 +186,6 @@ function patchConnection(partial: Record<string, string | undefined>) {
     connection,
   }
   if (
-    props.mode === 'update' &&
     hasBaseUrlAuthorityChanged(props.draft.originalBaseUrl, connection.baseUrl)
   ) {
     next.apiKeyConfigured = false
@@ -208,26 +193,6 @@ function patchConnection(partial: Record<string, string | undefined>) {
   }
   emit('update:draft', next)
   emit('runtimeChanged')
-}
-
-function onModelTypeChange(value: ModelInstanceDraft['modelType']) {
-  if (props.lockModelType) return
-  const connection = {
-    ...props.draft.connection,
-    chatPath: undefined,
-    embeddingPath: undefined,
-    rerankPath: undefined,
-    mediaPath: undefined,
-    [pathKeyForType(value)]: defaultPathForType(value),
-  }
-  const nextOptions = value === 'LLM' ? { ...props.draft.defaultOptions } : {}
-  delete nextOptions.fallbackInstanceIds
-  patchDraft({
-    modelType: value,
-    connection,
-    defaultOptions: nextOptions,
-  })
-  void loadFallbackCandidates()
 }
 
 function commitFriendlyOptions() {
@@ -255,7 +220,8 @@ const policy = computed(() => {
   } catch { return null }
 })
 const switches = [
-  ['vision', '图片理解'], ['tools', '工具调用'], ['schema', '结构化输出'],
+  ['vision', '图片理解'], ['tools', '工具调用'], ['parallel', '并行工具'],
+  ['json', '结构化输出'], ['schema', '严格 JSON Schema'],
   ['stream', '流式输出'], ['reasoning', '深度思考'],
 ] as const
 const priceUnit = computed(() => ({ OCR: '页', TTS: '字符', ASR: '次', RERANKER: '文档', EMBEDDING: '次', LLM: 'Token' })[props.draft.modelType])
@@ -317,46 +283,29 @@ defineExpose({
         </el-form-item>
 
         <el-form-item label="供应商" required>
-          <el-input
-            :model-value="draft.provider"
-            :disabled="lockProvider"
-            placeholder="例如 openai / deepseek / custom"
-            @update:model-value="patchDraft({ provider: $event })"
-          />
+          <el-input :model-value="draft.provider" disabled />
         </el-form-item>
 
         <el-form-item label="模型类型" required>
-          <el-select
-            :model-value="draft.modelType"
-            :disabled="lockModelType"
-            style="width: 100%"
-            @update:model-value="onModelTypeChange"
-          >
-            <el-option label="大语言模型" value="LLM" />
-            <el-option label="向量模型" value="EMBEDDING" />
-            <el-option label="重排模型" value="RERANKER" />
-            <el-option label="文字识别 OCR" value="OCR" />
-            <el-option label="语音合成 TTS" value="TTS" />
-            <el-option label="语音识别 ASR" value="ASR" />
-          </el-select>
-          <div v-if="lockModelType" class="field-hint">模型类型创建后不可改变（{{ modelTypeLabel(draft.modelType) }}）</div>
+          <el-input :model-value="modelTypeLabel(draft.modelType)" disabled />
         </el-form-item>
 
         <el-form-item label="上游模型名称" required>
           <el-input
             :model-value="draft.modelName"
+            :disabled="!canReplace"
             placeholder="供应商侧的 modelName 或部署名"
             @update:model-value="patchDraft({ modelName: $event })"
           >
-            <template #append>
+            <template v-if="canReplace" #append>
               <el-button :loading="discovering" @click="discoverModels">获取最新模型</el-button>
             </template>
           </el-input>
-          <div v-if="!discoveryMessage" class="field-hint">
+          <div v-if="canReplace && !discoveryMessage" class="field-hint">
             填好 Base URL 和 API Key 后，可从供应商实时获取你的账号当前可用的模型
           </div>
           <div v-else class="field-hint" :class="{ 'is-warning': discoveryFailed }">{{ discoveryMessage }}</div>
-          <div v-if="discoveredModels.length" class="model-instance-form__discovery">
+          <div v-if="canReplace && discoveredModels.length" class="model-instance-form__discovery">
             <el-select
               :model-value="draft.modelName"
               filterable
@@ -390,7 +339,7 @@ defineExpose({
       </header>
       <div class="model-instance-form__grid">
         <div v-if="accountName" class="span-2 model-instance-form__account">
-          地址和 API Key 来自厂商账号「{{ accountName }}」（{{ draft.connection.baseUrl }}）。换 Key 请在「接入模型」里选择该厂商后修改账号，所有引用它的模型会一起生效。
+          地址和 API Key 来自厂商账号「{{ accountName }}」（{{ draft.connection.baseUrl }}）。换 Key 请前往「厂商账号」页面修改该账号，所有引用它的模型会一起生效。
         </div>
 
         <el-form-item v-if="!accountName" label="Base URL" required class="span-2">
@@ -410,7 +359,7 @@ defineExpose({
           />
         </el-form-item>
 
-        <el-form-item v-if="!accountName" label="API Key" :required="mode === 'create' ? credentialRequired : Boolean(authorityChangedHint)">
+        <el-form-item v-if="!accountName" label="API Key" :required="Boolean(authorityChangedHint)">
           <el-input
             :model-value="apiKey"
             type="password"
@@ -419,7 +368,7 @@ defineExpose({
             autocomplete="new-password"
             @update:model-value="emit('update:apiKey', $event); emit('runtimeChanged')"
           />
-          <div v-if="mode === 'update' && draft.apiKeyConfigured && !authorityChangedHint" class="field-hint">
+          <div v-if="draft.apiKeyConfigured && !authorityChangedHint" class="field-hint">
             当前已配置密钥；留空则保持不变
           </div>
         </el-form-item>
@@ -446,24 +395,10 @@ defineExpose({
       <header class="model-instance-form__section-header">
         <span>3</span>
         <div>
-          <h4>启用与备注</h4>
-          <p>决定接入后的初始状态，并补充便于团队识别的说明。</p>
+          <h4>备注</h4>
         </div>
       </header>
       <div class="model-instance-form__grid">
-        <el-form-item v-if="showEnableToggle && mode === 'create'" label="启用状态" class="span-2">
-          <div class="model-instance-form__status-control">
-            <el-switch
-              :model-value="draft.status === 'ACTIVE'"
-              @update:model-value="patchDraft({ status: $event ? 'ACTIVE' : 'DISABLED' })"
-            />
-            <div>
-              <strong>{{ draft.status === 'ACTIVE' ? '创建后立即启用' : '创建后暂不启用' }}</strong>
-              <span>{{ draft.status === 'ACTIVE' ? '保存成功后即可被平台调用' : '稍后可在模型详情中手动启用' }}</span>
-            </div>
-          </div>
-        </el-form-item>
-
         <el-form-item label="备注" class="span-2">
           <el-input
             :model-value="draft.remark"
@@ -706,32 +641,6 @@ defineExpose({
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.45;
-}
-
-.model-instance-form__status-control {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-glass);
-  border-radius: 10px;
-  background: var(--surface-solid-control);
-}
-
-.model-instance-form__status-control > div {
-  display: grid;
-  gap: 2px;
-}
-
-.model-instance-form__status-control strong {
-  color: var(--text-primary);
-  font-size: 13px;
-}
-
-.model-instance-form__status-control span {
-  color: var(--text-muted);
-  font-size: 12px;
 }
 
 .field-hint {

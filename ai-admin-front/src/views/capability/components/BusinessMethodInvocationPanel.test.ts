@@ -35,7 +35,7 @@ function grants(includeInvoke = true) {
 function context(sideEffect = 'READ') {
   return {
     contractVersion: 1, name: 'orders.lookup', assetType: 'BUSINESS_METHOD', projectId: 8, projectCode: 'orders',
-    qualifiedName: 'orders.lookup', currentContractHash: hash, executionRevision: 'd'.repeat(64), acceptedContractHash: hash, sourceContractHash: hash,
+    qualifiedName: 'orders:lookup', currentContractHash: hash, executionRevision: 'd'.repeat(64), acceptedContractHash: hash, sourceContractHash: hash,
     sourceAvailability: 'READY', enabled: true, credentialAvailable: true, businessIdentityRequired: false,
     executable: true, parameters: [{ name: 'id', type: 'string', description: '订单标识', required: true }],
     sideEffect, targetDescription: '订单项目实例', timeoutMs: 12000,
@@ -44,7 +44,7 @@ function context(sideEffect = 'READ') {
 function outcome(overrides: Record<string, unknown> = {}) {
   return {
     contractVersion: 1, invocationId, runId: 7, traceId: 'trace-7', projectId: 8, projectCode: 'orders',
-    qualifiedName: 'orders.lookup', identityMode: 'PROJECT_CREDENTIAL_NO_BUSINESS_IDENTITY',
+    qualifiedName: 'orders:lookup', identityMode: 'PROJECT_CREDENTIAL_NO_BUSINESS_IDENTITY',
     status: 'SUCCEEDED', dispatchStage: 'CONFIRMED', terminal: true, result: { accepted: true }, ...overrides,
   }
 }
@@ -53,7 +53,7 @@ describe('BusinessMethodInvocationPanel', () => {
   let wrapper: ReturnType<typeof mount>
   function start(props: Record<string, unknown> = {}) {
     wrapper = mount(BusinessMethodInvocationPanel, {
-      props: { methodName: 'orders.lookup', projectCode: 'orders', contextKey: 'account-a|project:8', active: true, ...props },
+      props: { projectId: 8, qualifiedName: 'orders:lookup', methodName: 'orders.lookup', projectCode: 'orders', contextKey: 'account-a|project:8', active: true, ...props },
       attachTo: document.body,
       global: { plugins: [ElementPlus] },
     })
@@ -281,7 +281,7 @@ describe('BusinessMethodInvocationPanel', () => {
 
     expect(document.body.textContent).not.toContain('确认写入试调用')
     expect((valueInput().element as HTMLInputElement).value).toBe('not-a-number')
-    expect(document.body.textContent).toContain('请输入有限整数')
+    expect(document.body.textContent).toContain('请输入安全范围内的整数')
     expect(invokeBusinessMethod).not.toHaveBeenCalled()
   })
 
@@ -394,9 +394,13 @@ describe('BusinessMethodInvocationPanel', () => {
     await flushPromises()
     expect(document.body.textContent).toContain('确认写入试调用')
 
+    await valueInput().setValue('9007199254740993')
+    await flushPromises()
+    expect(document.body.textContent).toContain('请输入安全范围内的整数')
+    expect(invokeBusinessMethod).not.toHaveBeenCalled()
     await valueInput().setValue('not-a-number')
     await flushPromises()
-    expect(document.body.textContent).toContain('请输入有限整数')
+    expect(document.body.textContent).toContain('请输入安全范围内的整数')
     expect(document.body.textContent).not.toContain('确认写入试调用')
 
     await wrapper.findAll('input[type="radio"]')[1].setValue()

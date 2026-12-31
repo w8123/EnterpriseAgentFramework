@@ -21,6 +21,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.RequestEntity;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.ResourceAccessException;
@@ -66,6 +67,17 @@ public class CapabilityCompatibilityProxyController {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final RestTemplate restTemplate;
     private final String capabilityServiceUrl;
+    private Runnable projectMutationHook;
+    private ProjectRemovalGuard removalGuard;
+
+    @Autowired
+    void setRemovalGuard(ProjectRemovalGuard guard) {
+        this.removalGuard = guard;
+    }
+
+    public void setProjectMutationHook(Runnable projectMutationHook) {
+        this.projectMutationHook = projectMutationHook;
+    }
 
     @Autowired
     public CapabilityCompatibilityProxyController(RestTemplateBuilder restTemplateBuilder,
@@ -79,25 +91,16 @@ public class CapabilityCompatibilityProxyController {
         this.capabilityServiceUrl = normalizeBaseUrl(capabilityServiceUrl);
     }
 
-    @RequestMapping(path = "/api/registry/{*path}")
+    @PostMapping({
+            "/api/registry/projects/{projectCode}/instances/status",
+            "/api/registry/projects/{projectCode}/instances/purge-offline"
+    })
     public ResponseEntity<byte[]> proxyRegistry(RequestEntity<byte[]> requestEntity, HttpServletRequest request) {
-        if (isRetiredRegistryManagementPath(request.getRequestURI())) {
-            return retiredRegistryManagementRoute();
-        }
-        // SDK registry calls have explicit, signed handlers. The generic bridge
-        // only carries console instance operations guarded by the platform session.
-        if (!isConsoleInstancePath(request.getRequestURI())) {
-            return unknownRegistryRoute();
+        // The in-process console adapter also calls this method directly, outside MVC routing.
+        if (!HttpMethod.POST.equals(requestEntity.getMethod()) || !isConsoleInstancePath(request.getRequestURI())) {
+            return ResponseEntity.notFound().build();
         }
         return proxyRequest(requestEntity, request);
-    }
-
-    @RequestMapping(path = {
-            "/api/capabilities",
-            "/api/capabilities/{*path}"
-    })
-    public ResponseEntity<byte[]> retiredCapabilities() {
-        return retiredCapabilityKernelRoute();
     }
 
     /**
@@ -121,6 +124,12 @@ public class CapabilityCompatibilityProxyController {
             if (!hasProjectPermission(session, projectId, read ? PlatformPermissions.PLATFORM_READ : PlatformPermissions.PLATFORM_WRITE)) {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
             }
+            if (PROJECT_DETAIL_PATH.matcher(path).matches() && HttpMethod.DELETE.equals(requestEntity.getMethod())) {
+                return removal(session, projectId, true);
+            }
+            if (read && path.endsWith("/operation-blockers") && "DELETE".equals(request.getParameter("operation"))) {
+                return removal(session, projectId, false);
+            }
         } else if ("/api/scan-projects".equals(path) && !read
                 && (session == null || !session.hasGlobalPermission(PlatformPermissions.PLATFORM_WRITE))) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
@@ -128,6 +137,9 @@ public class CapabilityCompatibilityProxyController {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
         ResponseEntity<byte[]> response = proxyRequest(requestEntity, request);
+        if (!read && response.getStatusCode().is2xxSuccessful() && projectMutationHook != null) {
+            projectMutationHook.run();
+        }
         if (!HttpMethod.GET.equals(requestEntity.getMethod()) || !response.getStatusCode().is2xxSuccessful()) {
             return response;
         }
@@ -155,6 +167,64 @@ public class CapabilityCompatibilityProxyController {
         } catch (IOException | IllegalArgumentException | NullPointerException invalid) {
             return false;
         }
+    }
+
+    ResponseEntity<byte[]> removal(PlatformAuthenticatedSession actor, long id, boolean execute) {
+        if (actor == null || actor.user() == null || actor.user().getId() == null || actor.user().getId() < 1)
+            return ResponseEntity.status(403).build();
+        if (removalGuard == null) return unavailable();
+        try {
+            String path = "/api/scan-projects/" + id;
+            var project = consoleGet(path, Map.of());
+            if (project.getStatusCode().value() == 404) return ResponseEntity.notFound().build();
+            if (!project.getStatusCode().is2xxSuccessful()) return unavailable();
+            JsonNode row = objectMapper.readTree(project.getBody());
+            String code = row.path("projectCode").textValue();
+            if (!row.path("id").isIntegralNumber() || !row.path("id").canConvertToLong()
+                    || row.path("id").longValue() != id || !StringUtils.hasText(code) || !code.equals(code.trim())
+                    || !actor.hasResourcePermission(execute ? PlatformPermissions.PLATFORM_WRITE : PlatformPermissions.PLATFORM_READ,
+                            "PROJECT", null, code)) return ResponseEntity.status(403).build();
+            var target = new ProjectRemovalGuard.Target(id, code);
+            var evidence = consoleGet(path + "/operation-blockers", Map.of("operation", "DELETE"));
+            if (!evidence.getStatusCode().is2xxSuccessful()) return unavailable();
+            var counts = removalGuard.inspect(target, actor.user().getId());
+            ResponseEntity<byte[]> preview = removalReport(evidence.getBody(), counts, execute);
+            if (!execute || !preview.getStatusCode().is2xxSuccessful()) return preview;
+            byte[] body = objectMapper.writeValueAsBytes(target);
+            var url = UriComponentsBuilder.fromUriString(capabilityServiceUrl).path(ProjectRemovalGuard.REMOVE).build().toUri();
+            try {
+                var result = restTemplate.exchange(url, HttpMethod.POST,
+                        new HttpEntity<>(body, removalGuard.headers(body, actor.user().getId())), byte[].class);
+                if (result.getStatusCode().value() != 204) return unavailable();
+                if (projectMutationHook != null) projectMutationHook.run();
+                return ResponseEntity.noContent().build();
+            } catch (RestClientResponseException e) {
+                if (e.getStatusCode().value() == 409)
+                    return removalReport(e.getResponseBodyAsByteArray(), counts, true);
+                return ResponseEntity.status(e.getStatusCode()).build();
+            }
+        } catch (IOException | RuntimeException e) {
+            return unavailable();
+        }
+    }
+
+    private ResponseEntity<byte[]> removalReport(byte[] payload, Map<String,Long> counts, boolean execute) throws IOException {
+        var evidence = objectMapper.readTree(payload);
+        if (!evidence.path("blocked").isBoolean() || !evidence.path("agents").isArray()
+                || !evidence.path("tools").isArray() || !evidence.path("assets").isArray()) return unavailable();
+        var report = objectMapper.createObjectNode();
+        report.set("tools", evidence.get("tools"));
+        report.set("assets", evidence.get("assets"));
+        // Legacy name-based references may belong to other teams. Never return their names or IDs.
+        report.putArray("agents");
+        var totals = new java.util.TreeMap<>(counts);
+        if (!evidence.path("agents").isEmpty()) totals.put("TOOL_REFERENCE", (long)evidence.path("agents").size());
+        report.set("counts", objectMapper.valueToTree(totals));
+        boolean blocked = evidence.path("blocked").booleanValue() || !totals.isEmpty()
+                || !evidence.path("tools").isEmpty() || !evidence.path("assets").isEmpty();
+        report.put("blocked", blocked);
+        return ResponseEntity.status(execute && blocked ? 409 : 200).contentType(MediaType.APPLICATION_JSON)
+                .cacheControl(org.springframework.http.CacheControl.noStore()).body(objectMapper.writeValueAsBytes(report));
     }
 
     private ResponseEntity<byte[]> filterProjects(ResponseEntity<byte[]> response, PlatformAuthenticatedSession actor) {
@@ -333,44 +403,8 @@ public class CapabilityCompatibilityProxyController {
                 .body(body.getBytes(StandardCharsets.UTF_8));
     }
 
-    private boolean isRetiredRegistryManagementPath(String path) {
-        if (!StringUtils.hasText(path)) {
-            return false;
-        }
-        return path.matches("^/api/registry/projects/[^/]+/capabilities/(diff|apply)$")
-                || path.matches("^/api/registry/projects/[^/]+/capability-snapshots$")
-                || path.matches("^/api/registry/projects/[^/]+/capability-snapshots/[0-9]+/diff-items$")
-                || path.matches("^/api/registry/projects/[^/]+/capability-diff-items/[0-9]+/(review|rollback)$")
-                || path.matches("^/api/registry/capability-snapshots/[0-9]+/diff-items$")
-                || path.matches("^/api/registry/capability-diff-items/[0-9]+/(review|rollback)$");
-    }
-
     private boolean isConsoleInstancePath(String path) {
         return StringUtils.hasText(path)
                 && path.matches("^/api/registry/projects/[^/]+/instances/(status|purge-offline)$");
-    }
-
-    private ResponseEntity<byte[]> unknownRegistryRoute() {
-        String body = "{\"code\":\"REGISTRY_ROUTE_NOT_FOUND\","
-                + "\"message\":\"Unknown registry route\"}";
-        return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(body.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private ResponseEntity<byte[]> retiredCapabilityKernelRoute() {
-        String body = "{\"code\":\"CAPABILITY_KERNEL_ROUTE_RETIRED\","
-                + "\"message\":\"The public /api/capabilities product entry has been retired\"}";
-        return ResponseEntity.status(HttpStatus.GONE)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(body.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private ResponseEntity<byte[]> retiredRegistryManagementRoute() {
-        String body = "{\"code\":\"CAPABILITY_REVIEW_ROUTE_RETIRED\","
-                + "\"message\":\"Use the platform-authenticated /api/capability-review routes\"}";
-        return ResponseEntity.status(HttpStatus.GONE)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(body.getBytes(StandardCharsets.UTF_8));
     }
 }

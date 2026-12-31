@@ -36,10 +36,13 @@ class RuntimeModelUsageRecorderTest {
     @Test
     void outsideARunKeepsNoTraceAndSkipsEmptyUsage() {
         recorder.record(null, null, "mi-1", 5, null);
+        recorder.record(null, " ", "mi-1", 5, null);
+        org.mockito.Mockito.verifyNoInteractions(mapper);
+        recorder.record(null, RuntimeModelUsageRecorder.SOURCE_PROJECT_EVAL, "mi-1", 5, null);
         ArgumentCaptor<RuntimeModelUsageEntity> row = ArgumentCaptor.forClass(RuntimeModelUsageEntity.class);
         verify(mapper).insert(row.capture());
         assertNull(row.getValue().getTraceId());
-        assertEquals("AGENT", row.getValue().getUsageSource());
+        assertEquals("PROJECT_EVAL", row.getValue().getUsageSource());
 
         recorder.record("t", "AGENT", "mi-1", 0, 0);
         recorder.record("t", "AGENT", " ", 3, 3);

@@ -15,6 +15,7 @@ import com.enterprise.ai.runtime.workflow.WorkflowSemanticValues;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowReleaseValidationResult;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowReleaseValidationService;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionEntity;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDraftChanges;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionService;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.BindingInput;
@@ -221,7 +222,10 @@ public class RuntimeWorkflowAiCodingService {
         RuntimeWorkflowDefinitionEntity workflow = requireWorkflow(workflowId);
         PatchRequest actual = request == null ? PatchRequest.empty() : request;
         boolean dryRun = actual.dryRun() == null || actual.dryRun();
-        if (!dryRun) RuntimeWorkflowEditingPolicy.requireUserEditable(workflow);
+        if (!dryRun) {
+            RuntimeWorkflowEditingPolicy.requireUserEditable(workflow);
+            requireText(actual.baseRevision(), "baseRevision is required to save a Workflow patch");
+        }
         workflowService.assertRevision(workflow, actual.baseRevision());
         GraphSpec currentGraph = readGraph(workflow.getGraphSpecJson());
         Map<String, Object> canvas = readMap(workflow.getCanvasJson());
@@ -265,14 +269,7 @@ public class RuntimeWorkflowAiCodingService {
     private RunView executeWorkflow(RuntimeWorkflowDefinitionEntity workflow,
                                     RunRequest actual,
                                     RuntimeContextNormalization contextNormalization) {
-        return executeWorkflow(workflow, actual, contextNormalization, null);
-    }
-
-    private RunView executeWorkflow(RuntimeWorkflowDefinitionEntity workflow,
-                                    RunRequest actual,
-                                    RuntimeContextNormalization contextNormalization,
-                                    com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity identity) {
-        return executeWorkflow(workflow, actual, contextNormalization, identity, null);
+        return executeWorkflow(workflow, actual, contextNormalization, null, null);
     }
 
     private RunView executeWorkflow(RuntimeWorkflowDefinitionEntity workflow,
@@ -326,16 +323,18 @@ public class RuntimeWorkflowAiCodingService {
     public VersionsView versions(String workflowId) {
         RuntimeWorkflowDefinitionEntity workflow = requireWorkflow(workflowId);
         RuntimeWorkflowReleaseValidationResult validation = validationService.validate(workflow);
-        List<VersionView> versions = versionService.listVersions(workflowId).stream()
+        var published = versionService.listVersions(workflowId);
+        var active = published.stream().filter(row -> "ACTIVE".equalsIgnoreCase(row.getStatus())).findFirst().orElse(null);
+        List<VersionView> versions = published.stream()
                 .map(this::versionView)
                 .toList();
         return new VersionsView(
                 workflowId,
                 workflow.getStatus(),
-                versions.stream().filter(version -> "ACTIVE".equalsIgnoreCase(version.status())).findFirst().orElse(null),
+                active == null ? null : versionView(active),
                 versions,
                 validationView(workflowId, "CURRENT", validation),
-                true,
+                RuntimeWorkflowDraftChanges.hasChanges(objectMapper, workflow, active),
                 List.of());
     }
 
@@ -344,12 +343,10 @@ public class RuntimeWorkflowAiCodingService {
         String version = StringUtils.hasText(actual.version())
                 ? actual.version().trim()
                 : "v" + VERSION_TIME.format(LocalDateTime.now());
-        int rolloutPercent = actual.rolloutPercent() == null ? 100 : actual.rolloutPercent();
         String publishedBy = "system:workflow-ai-coding";
         RuntimeWorkflowVersionEntity published = versionService.publish(
                 workflowId,
                 version,
-                rolloutPercent,
                 actual.note(),
                 publishedBy,
                 actual.baseRevision());
@@ -359,16 +356,16 @@ public class RuntimeWorkflowAiCodingService {
     public RunListView runs(String workflowId, Integer limit, Integer days) {
         int safeLimit = limit == null ? 20 : Math.max(1, Math.min(limit, 100));
         int safeDays = days == null ? 7 : Math.max(1, Math.min(days, 30));
-        List<RuntimeRunOpsViews.RuntimeRunOpsSummaryView> runs = runOpsQueryService.recent(
-                        null, null, "WORKFLOW", null, null, null, safeLimit, safeDays).stream()
-                .filter(run -> workflowId.equals(run.workflowId()))
-                .toList();
-        return new RunListView(workflowId, runs, List.of());
+        var workflow = requireWorkflow(workflowId);
+        var runs = runOpsQueryService.recentWorkflow(workflow.getId(), workflow.getProjectId(), workflow.getProjectCode(),
+                safeLimit, safeDays);
+        return new RunListView(workflow.getId(), runs, List.of());
     }
 
     public RunDetailView runDetail(String workflowId, String traceId) {
-        RuntimeRunOpsViews.RuntimeRunOpsDetailView detail = runOpsQueryService.detail(traceId);
-        return new RunDetailView(workflowId, traceId, detail, List.of());
+        var workflow = requireWorkflow(workflowId);
+        var detail = runOpsQueryService.workflowDetail(workflow.getId(), workflow.getProjectId(), workflow.getProjectCode(), traceId);
+        return new RunDetailView(workflow.getId(), detail.summary().traceId(), detail, List.of());
     }
 
     public PageAssistantCatalogView pageAssistantCatalog(String workflowId) {
@@ -570,7 +567,7 @@ public class RuntimeWorkflowAiCodingService {
                                     || !"ACTIVE".equals(item.get("status")) || !item.containsKey("projectCode")
                                     || item.get("projectCode") != null && !workflow.getProjectCode().equals(item.get("projectCode"))) continue;
                             Map<String,Object> visible = new LinkedHashMap<>();
-                            for (String key : List.of("id","displayName","modelType","status","capabilities"))
+                            for (String key : List.of("id","name","modelType","status","capabilities"))
                                 if (item.get(key) != null) visible.put(key,item.get(key));
                             result.add(visible);
                         }
@@ -845,9 +842,8 @@ public class RuntimeWorkflowAiCodingService {
                     }
                     Map<String, Object> patch = operation.patch();
                     if (operation.op() == GraphPatchOperation.Op.UPDATE_NODE
-                            && (patch == null || patch.isEmpty())
-                            && operation.node() != null) {
-                        patch = objectMapper.convertValue(operation.node(), MAP_TYPE);
+                            && (patch == null || patch.isEmpty() || operation.node() != null)) {
+                        throw new IllegalArgumentException("UPDATE_NODE requires patch without node");
                     }
                     return new MutationOperation(
                             MutationOperation.Op.valueOf(operation.op().name()),
@@ -912,7 +908,6 @@ public class RuntimeWorkflowAiCodingService {
                 entity.getId(),
                 entity.getVersion(),
                 entity.getStatus(),
-                entity.getRolloutPercent(),
                 entity.getPublishedBy(),
                 entity.getPublishedAt(),
                 entity.getNote());
@@ -924,7 +919,6 @@ public class RuntimeWorkflowAiCodingService {
                 entity.getId(),
                 entity.getVersion(),
                 entity.getStatus(),
-                entity.getRolloutPercent(),
                 entity.getPublishedBy(),
                 entity.getPublishedAt());
     }
@@ -1019,22 +1013,6 @@ public class RuntimeWorkflowAiCodingService {
                                 Map<String, Object> extra,
                                 List<BindingInput> resourceBindings,
                                 String reason) {
-        public CreateRequest(String name,
-                             String keySlug,
-                             Long projectId,
-                             String projectCode,
-                             String description,
-                             String workflowKind,
-                             String executionEngine,
-                             String defaultModelInstanceId,
-                             GraphSpec graphSpec,
-                             Map<String, Object> canvas,
-                             Map<String, Object> extra,
-                             String reason) {
-            this(name, keySlug, projectId, projectCode, description, workflowKind,
-                    executionEngine, defaultModelInstanceId, graphSpec, canvas, extra,
-                    List.of(), reason);
-        }
     }
 
     public record ContextView(WorkflowSnapshot workflow,
@@ -1107,16 +1085,6 @@ public class RuntimeWorkflowAiCodingService {
                                       String entryNodeId,
                                       List<String> exitNodeIds,
                                       List<Map<String, Object>> conversationVariables) {
-        public GraphPatchOperation(Op op,
-                                   GraphSpec.Node node,
-                                   String nodeId,
-                                   Map<String, Object> patch,
-                                   GraphSpec.Edge edge,
-                                   String edgeId,
-                                   String entryNodeId,
-                                   List<String> exitNodeIds) {
-            this(op, node, nodeId, patch, edge, edgeId, entryNodeId, exitNodeIds, null);
-        }
 
         public enum Op {
             ADD_NODE,
@@ -1183,7 +1151,6 @@ public class RuntimeWorkflowAiCodingService {
     public record VersionView(Long versionId,
                               String version,
                               String status,
-                              Integer rolloutPercent,
                               String publishedBy,
                               LocalDateTime publishedAt,
                               String note) {
@@ -1191,18 +1158,15 @@ public class RuntimeWorkflowAiCodingService {
 
     public record PublishRequest(String baseRevision,
                                  String version,
-                                 Integer rolloutPercent,
                                  String note,
                                  String publishedBy) {
-        public PublishRequest(String version,
-                              Integer rolloutPercent,
-                              String note,
-                              String publishedBy) {
-            this(null, version, rolloutPercent, note, publishedBy);
+        @com.fasterxml.jackson.annotation.JsonAnySetter
+        public void rejectUnknownField(String field, Object value) {
+            throw new IllegalArgumentException("Unsupported workflow publication field: " + field);
         }
 
         private static PublishRequest empty() {
-            return new PublishRequest(null, null, 100, null, "workflow-ai-coding");
+            return new PublishRequest(null, null, null, "workflow-ai-coding");
         }
     }
 
@@ -1210,7 +1174,6 @@ public class RuntimeWorkflowAiCodingService {
                               Long versionId,
                               String version,
                               String status,
-                              Integer rolloutPercent,
                               String publishedBy,
                               LocalDateTime publishedAt) {
     }

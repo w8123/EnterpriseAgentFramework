@@ -39,7 +39,7 @@ public class RuntimeA2aDelegationService {
         RuntimeAgentRemoteBindingView binding = bindings.requireActiveBinding(
                 normalizedAgentId, agentConfigVersionId, bindingId);
         DelegationRequest body = request == null ? new DelegationRequest(
-                null, null, null, null, null, null, null, null, null) : request;
+                null, null, null, null, null, null, null, null, null, null) : request;
         String protocolSkillId = identifier(body.protocolSkillId(), "protocolSkillId");
         List<String> allowedSkills = strings(binding.getAllowedSkillIdsJson(), "allowedSkillIdsJson");
         if (!(allowedSkills.contains("*") || allowedSkills.contains(protocolSkillId))) {
@@ -152,19 +152,5 @@ public class RuntimeA2aDelegationService {
                     ? List.of() : List.copyOf(acceptedOutputModes);
         }
 
-        /** Compatibility constructor for tests and direct callers without trace id. */
-        public DelegationRequest(
-                String runtimeSessionId,
-                String contextId,
-                String taskId,
-                String messageId,
-                String text,
-                String protocolSkillId,
-                String contentClassification,
-                List<String> acceptedOutputModes,
-                Integer historyLength) {
-            this(runtimeSessionId, contextId, taskId, messageId, text, protocolSkillId,
-                    contentClassification, acceptedOutputModes, historyLength, null);
-        }
     }
 }

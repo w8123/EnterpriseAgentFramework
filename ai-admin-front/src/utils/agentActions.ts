@@ -1,5 +1,3 @@
-import type { Agent } from '@/types/agent'
-
 export type AgentListActionId = 'edit' | 'debug' | 'eval' | 'runops' | 'delete'
 export type AgentActionButtonType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
 
@@ -19,8 +17,6 @@ const ACTIONS: { [Id in AgentListActionId]: AgentListAction<Id> } = {
 
 const ACTION_IDS: AgentListActionId[] = ['edit', 'debug', 'eval', 'runops', 'delete']
 
-export function agentListActions(
-  _agent?: Pick<Agent, 'id'>,
-): AgentListAction[] {
+export function agentListActions(): AgentListAction[] {
   return ACTION_IDS.map((id) => ACTIONS[id])
 }

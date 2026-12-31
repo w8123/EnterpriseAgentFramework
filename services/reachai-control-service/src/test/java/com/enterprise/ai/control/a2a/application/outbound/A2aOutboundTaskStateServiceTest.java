@@ -87,8 +87,8 @@ class A2aOutboundTaskStateServiceTest {
         var prepared = prepared("tasks:get", task(NOW.plusMinutes(5)), execution("worker-1", 2));
         arrangeLocked(prepared);
         A2aOutboundProtocolCodec.DecodedResponse decoded = new A2aOutboundProtocolCodec.DecodedResponse(
-                "{}", "remote-task-1", "remote-context-1",
-                A2aTaskState.TASK_STATE_COMPLETED, NOW, "Remote Task completed",
+                "remote-task-1", "remote-context-1",
+                A2aTaskState.TASK_STATE_COMPLETED, "Remote Task completed",
                 List.of(), List.of());
 
         var result = service.completeTaskOperation(
@@ -211,7 +211,7 @@ class A2aOutboundTaskStateServiceTest {
         A2aTaskRepository.TaskRecord task = task(NOW.plusMinutes(5));
         A2aTaskRepository.MessageRecord duplicate = new A2aTaskRepository.MessageRecord(
                 701L, "message-1", A2aDirection.OUTBOUND, 21L, "tenant-a",
-                201L, 101L, "ROLE_USER", "cipher", null, "key", "nonce",
+                201L, 101L, "ROLE_USER", "cipher", "key", "nonce",
                 "message-sha", "idem-sha", 100L, "INTERNAL", "1 text Part", "{}",
                 NOW.plusDays(7), null, NOW.minusMinutes(1));
         A2aOutboundProtocolCodec.EncodedRequest encoded =
@@ -308,7 +308,6 @@ class A2aOutboundTaskStateServiceTest {
 
     private A2aRemoteProtocolTransport.Response transportResponse() {
         return new A2aRemoteProtocolTransport.Response(
-                "{}".getBytes(StandardCharsets.UTF_8), "application/a2a+json",
-                200, "f".repeat(64), 12L);
+                "{}".getBytes(StandardCharsets.UTF_8), 200, 12L);
     }
 }

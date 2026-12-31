@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // WorkflowRunOptions configures project-signed Workflow execution, breakpoints, callbacks, and idempotency.
@@ -70,41 +69,12 @@ type WorkflowFeedbackSubmission struct {
 }
 
 // WorkflowClient invokes HMAC-signed published Workflow executions, step checkpoints, time-travel, and feedback APIs.
-type WorkflowClient struct {
-	registryURL string
-	projectCode string
-	appKey      string
-	appSecret   string
-	http        *http.Client
-}
+type WorkflowClient projectClient
 
 // NewWorkflowClient constructs a project-signed Workflow execution client.
 func NewWorkflowClient(registryURL, projectCode, appKey, appSecret string, httpClient *http.Client) (*WorkflowClient, error) {
-	if !projectName.MatchString(projectCode) {
-		return nil, errors.New("invalid project code")
-	}
-	u, err := url.Parse(registryURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return nil, errors.New("invalid registry URL")
-	}
-	if strings.TrimSpace(appKey) == "" || strings.TrimSpace(appSecret) == "" {
-		return nil, errors.New("appKey and appSecret are required")
-	}
-	hc := &http.Client{Timeout: 120 * time.Second}
-	if httpClient != nil {
-		*hc = *httpClient
-		if hc.Timeout == 0 {
-			hc.Timeout = 120 * time.Second
-		}
-	}
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &WorkflowClient{
-		registryURL: strings.TrimRight(registryURL, "/"),
-		projectCode: projectCode,
-		appKey:      strings.TrimSpace(appKey),
-		appSecret:   strings.TrimSpace(appSecret),
-		http:        hc,
-	}, nil
+	client, err := newProjectClient(registryURL, projectCode, appKey, appSecret, httpClient)
+	return (*WorkflowClient)(client), err
 }
 
 // Workflows returns a project-signed Workflow client using this Client's loaded credentials.
@@ -129,11 +99,6 @@ func (w *WorkflowClient) requestObject(ctx context.Context, method, suffix strin
 		return nil, errors.New("expected JSON object response")
 	}
 	return obj, nil
-}
-
-func (w *WorkflowClient) requestAny(ctx context.Context, method, suffix string, payload any) (any, error) {
-	path := "/api/project-workflows/" + url.PathEscape(w.projectCode) + suffix
-	return signedProjectRequest(ctx, w.http, w.registryURL, w.projectCode, w.appKey, w.appSecret, method, path, payload)
 }
 
 func buildWorkflowRunPayload(workflowCode string, inputs map[string]any, opts *WorkflowRunOptions) (map[string]any, error) {
@@ -244,16 +209,11 @@ func (w *WorkflowClient) ListCheckpoints(ctx context.Context, executionID string
 	if err != nil {
 		return nil, err
 	}
-	data, err := w.requestAny(ctx, http.MethodGet, "/executions/"+id+"/checkpoints", nil)
+	data, err := w.requestObject(ctx, http.MethodGet, "/executions/"+id+"/checkpoints", nil)
 	if err != nil {
 		return nil, err
 	}
-	if obj, ok := data.(map[string]any); ok {
-		if items, exists := obj["items"]; exists {
-			return asObjectSlice(items)
-		}
-	}
-	return asObjectSlice(data)
+	return asObjectSlice(data["items"])
 }
 
 func (w *WorkflowClient) GetCheckpoint(ctx context.Context, executionID, checkpointID string) (map[string]any, error) {
@@ -403,16 +363,11 @@ func (w *WorkflowClient) ListFeedback(ctx context.Context, executionID string) (
 	if err != nil {
 		return nil, err
 	}
-	data, err := w.requestAny(ctx, http.MethodGet, "/executions/"+id+"/feedback", nil)
+	data, err := w.requestObject(ctx, http.MethodGet, "/executions/"+id+"/feedback", nil)
 	if err != nil {
 		return nil, err
 	}
-	if obj, ok := data.(map[string]any); ok {
-		if items, exists := obj["items"]; exists {
-			return asObjectSlice(items)
-		}
-	}
-	return asObjectSlice(data)
+	return asObjectSlice(data["items"])
 }
 
 func (w *WorkflowClient) AppendClientSpans(ctx context.Context, executionID string, spans []map[string]any) (map[string]any, error) {

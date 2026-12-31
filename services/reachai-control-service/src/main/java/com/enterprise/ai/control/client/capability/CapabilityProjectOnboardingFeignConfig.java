@@ -30,10 +30,6 @@ public class CapabilityProjectOnboardingFeignConfig {
         return template -> signCapabilityInternalRequest(template, signer);
     }
 
-    static void signProjectByIdRead(RequestTemplate template, InternalServiceAuthSigner signer) {
-        signCapabilityInternalRequest(template, signer);
-    }
-
     static void signCapabilityInternalRequest(RequestTemplate template, InternalServiceAuthSigner signer) {
         if (template == null || signer == null || !signer.secretConfigured()) {
             return;

@@ -28,7 +28,7 @@ class TraceWorkflowCandidateControllerTest {
                 .getDeclaredMethod("eligibility", jakarta.servlet.http.HttpServletRequest.class, String.class);
         Method create = TraceWorkflowCandidateController.class
                 .getDeclaredMethod("createTask", jakarta.servlet.http.HttpServletRequest.class, String.class,
-                        CreateCandidateTaskRequest.class);
+                        TraceWorkflowCandidateController.CreateTaskBody.class);
 
         assertArrayEquals(
                 new String[]{"/api/runops/traces/{traceId}/workflow-candidate"},
@@ -58,12 +58,12 @@ class TraceWorkflowCandidateControllerTest {
         var reader = request(new com.enterprise.ai.control.identity.PlatformPermissionGrant("runops:read", "PROJECT", "orders"));
         assertEquals(eligibility, controller.eligibility(reader, "trace-1").getBody());
         var denied = org.junit.jupiter.api.Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class,
-                () -> controller.createTask(reader, "trace-1", new CreateCandidateTaskRequest("CODEX", "alice")));
+                () -> controller.createTask(reader, "trace-1", new TraceWorkflowCandidateController.CreateTaskBody("CODEX")));
         assertEquals(403, denied.getStatusCode().value());
 
         var writer = request(new com.enterprise.ai.control.identity.PlatformPermissionGrant("runops:read", "PROJECT", "orders"),
                 new com.enterprise.ai.control.identity.PlatformPermissionGrant("workflow:write", "PROJECT", "orders"));
-        assertEquals(view, controller.createTask(writer, "trace-1", new CreateCandidateTaskRequest("CODEX", "alice")).getBody());
+        assertEquals(view, controller.createTask(writer, "trace-1", new TraceWorkflowCandidateController.CreateTaskBody("CODEX")).getBody());
         verify(service).createOrReuse("trace-1", new CreateCandidateTaskRequest("CODEX", "operator"));
 
         var otherProject = request(new com.enterprise.ai.control.identity.PlatformPermissionGrant("runops:read", "PROJECT", "billing"));

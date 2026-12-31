@@ -57,16 +57,15 @@ public sealed class ReachAiRegistryClient
                 ["visibility"] = "PRIVATE",
                 ["baseUrl"] = options.BaseUrl,
                 ["contextPath"] = options.ContextPath,
-                ["appKey"] = credentials?.AppKey,
             };
             if (origins.Length > 0) body["allowedOrigins"] = origins;
             JsonElement response;
             if (enrollment) enrollmentUncertain = true;
             response = await PostAsync("/api/registry/projects/register", body, enrollment, false, ct);
+            if (!response.TryGetProperty("projectCode", out var project) || project.GetString() != options.ProjectCode)
+                throw new InvalidOperationException("Registration project mismatch");
             if (enrollment)
             {
-                if (response.TryGetProperty("data", out var wrapped) && wrapped.ValueKind == JsonValueKind.Object) response = wrapped;
-                if (response.GetProperty("projectCode").GetString() != options.ProjectCode) throw new InvalidOperationException("Enrollment project mismatch");
                 var key = response.GetProperty("appKey").GetString(); var secret = response.GetProperty("appSecret").GetString();
                 if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(secret)) throw new InvalidOperationException("Enrollment returned no credential");
                 pending = new(key, secret);
@@ -79,11 +78,10 @@ public sealed class ReachAiRegistryClient
     public async Task<JsonElement> HeartbeatAsync(CancellationToken ct = default)
     {
         var response = await PostAsync(ProjectPath("instances/heartbeat"), new {
-            instanceId = InstanceId, baseUrl = options.BaseUrl, host = Environment.MachineName, sdkVersion = "1.1.0",
+            instanceId = InstanceId, baseUrl = options.BaseUrl, host = Environment.MachineName, sdkVersion = "2.0.1",
             metadata = new { runtimePlacement = "CAPABILITY_HOST", runtimeTypes = new[] { "ASPNETCORE_CAPABILITY_HOST" }, supportsTools = true, sdkLanguage = "csharp" }
         }, false, false, ct);
-        var payload = Payload(response);
-        if (!payload.TryGetProperty("instance", out var instance) || instance.ValueKind != JsonValueKind.Object
+        if (!response.TryGetProperty("instance", out var instance) || instance.ValueKind != JsonValueKind.Object
             || !instance.TryGetProperty("instanceId", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() != InstanceId)
             throw new InvalidOperationException("Heartbeat response is incomplete");
         return response;
@@ -94,17 +92,15 @@ public sealed class ReachAiRegistryClient
         if (!catalog.HasConfiguredSources) throw new InvalidOperationException("No capability types registered; refusing unobserved inventory");
         var capabilities = catalog.Registrations();
         var response = await PostAsync(ProjectPath("capabilities/sync"), new {
-            syncId = Guid.NewGuid().ToString(), source, apply = false, capabilities
+            syncId = Guid.NewGuid().ToString(), source, capabilities
         }, false, false, ct);
         // Capability may reuse an identical snapshot and return its original syncId; verify project and count instead.
-        var payload = Payload(response);
-        if (!payload.TryGetProperty("syncId", out var syncId) || syncId.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(syncId.GetString()) || syncId.GetString()!.Length > 64
-            || !payload.TryGetProperty("projectCode", out var project) || project.ValueKind != JsonValueKind.String || project.GetString() != options.ProjectCode
-            || !payload.TryGetProperty("received", out var received) || received.ValueKind != JsonValueKind.Number || !received.TryGetInt32(out var count) || count != capabilities.Length)
+        if (!response.TryGetProperty("syncId", out var syncId) || syncId.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(syncId.GetString()) || syncId.GetString()!.Length > 64
+            || !response.TryGetProperty("projectCode", out var project) || project.ValueKind != JsonValueKind.String || project.GetString() != options.ProjectCode
+            || !response.TryGetProperty("received", out var received) || received.ValueKind != JsonValueKind.Number || !received.TryGetInt32(out var count) || count != capabilities.Length)
             throw new InvalidOperationException("Capability sync response is incomplete");
         return response;
     }
-    private static JsonElement Payload(JsonElement response) => response.ValueKind == JsonValueKind.Object && response.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object ? data : response;
     private string ProjectPath(string suffix) => "/api/registry/projects/" + Uri.EscapeDataString(options.ProjectCode) + "/" + suffix;
 
     internal async Task<JsonElement> PostAsync(string path, object body, bool enrollment, bool bodySigned, CancellationToken ct, bool projectOnly = false)
@@ -131,7 +127,7 @@ public sealed class ReachAiRegistryClient
         using var document = JsonDocument.Parse(buffer.Length == 0 ? "{}"u8.ToArray() : buffer.ToArray());
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("Invalid ReachAI response");
-        if (root.TryGetProperty("code", out var code) && code.ToString() != "200") throw new InvalidOperationException("ReachAI application request failed");
+        if (root.TryGetProperty("code", out _) && !SignedProjectHttp.IsSuccess(root)) throw new InvalidOperationException("ReachAI application request failed");
         return root.Clone();
     }
     private const long MaxClockSkewMillis = 300_000L;

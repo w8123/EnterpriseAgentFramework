@@ -66,10 +66,7 @@ public class AiCodingTaskQuestionService {
                 json.writeJson(options),
                 "options",
                 AiCodingTaskValues.TEXT_MAX_UTF8_BYTES);
-        String askedBy = AiCodingTaskValues.normalizeClientProvider(
-                task.getExecutorProvider(),
-                command.askedBy(),
-                "question.askedBy");
+        String askedBy = task.getExecutorProvider();
         AiCodingTaskQuestionEntity existing = questionMapper.selectById(questionId);
         if (existing != null) {
             if (!existing.getTaskId().equals(taskId)) {

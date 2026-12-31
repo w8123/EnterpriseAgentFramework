@@ -18,8 +18,7 @@ public final class BusinessMethodWorkflowApiBrowserLauncher {
         Path ready = readyPath.toAbsolutePath().normalize();
         Path published = publishedPath.toAbsolutePath().normalize();
         Path shutdown = shutdownPath.toAbsolutePath().normalize();
-        Files.createDirectories(ready.getParent());
-        Files.deleteIfExists(ready);
+        long deadline = BusinessMethodWorkflowBrowserLauncher.prepareGate(ready, published, shutdown);
         ObjectMapper json = new ObjectMapper().findAndRegisterModules();
         BusinessMethodWorkflowMcpE2eIntegrationTest.Fixture fixture =
                 new BusinessMethodWorkflowMcpE2eIntegrationTest.Fixture(json);
@@ -34,10 +33,11 @@ public final class BusinessMethodWorkflowApiBrowserLauncher {
             manifest.put("projectCode", surface.projectCode());
             manifest.put("apiId", surface.apiId());
             manifest.put("authStatePath", surface.authStatePath());
-            write(ready, json, manifest);
+            Files.writeString(ready, json.writeValueAsString(manifest), StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             System.out.println("BMAPI_API_BROWSER_READY");
-            while (!Files.exists(published) && !Files.exists(shutdown)) Thread.sleep(200L);
-            if (Files.exists(published)) {
+            BusinessMethodWorkflowBrowserLauncher.await(deadline, published, shutdown);
+            if (!Files.exists(shutdown)) {
                 var outcome = fixture.completeApiBrowserPublish(surface);
                 manifest.remove("authStatePath");
                 manifest.put("status", "BROWSER_PUBLISHED_AND_EXECUTED");
@@ -46,19 +46,13 @@ public final class BusinessMethodWorkflowApiBrowserLauncher {
                 manifest.put("runId", outcome.runId());
                 manifest.put("traceId", outcome.traceId());
                 manifest.put("controllerMethodCalls", outcome.controllerMethodCalls());
-                write(ready, json, manifest);
+                Files.writeString(ready, json.writeValueAsString(manifest), StandardCharsets.UTF_8,
+                        StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
                 System.out.println("BMAPI_API_BROWSER_OUTCOME");
-                while (!Files.exists(shutdown)) Thread.sleep(200L);
+                BusinessMethodWorkflowBrowserLauncher.await(deadline, shutdown);
             }
         } finally {
-            Files.deleteIfExists(published);
-            Files.deleteIfExists(shutdown);
             fixture.close();
         }
-    }
-
-    private static void write(Path path, ObjectMapper json, Map<String, Object> manifest) throws Exception {
-        Files.writeString(path, json.writeValueAsString(manifest), StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
     }
 }

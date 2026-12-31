@@ -18,7 +18,7 @@ final class McpPlatformPermissionPolicy {
             "reachai_http_api_invoke_read_only", "reachai_http_api_request_write", "reachai_http_api_execute_approved",
             "reachai_http_api_invocation_get");
     static final Set<String> GLOBAL_KNOWLEDGE_TOOLS = Set.of("reachai_business_indexes_list",
-            "reachai_business_index_get", "reachai_business_index_stats", "reachai_business_index_search");
+            "reachai_business_index_get", "reachai_business_index_stats", "reachai_business_index_failures", "reachai_business_index_search");
     static final Set<String> WORKFLOW_TRIAL_TOOLS = Set.of("reachai_workflow_trial_read_only", "reachai_workflow_trial_status");
     static final Set<String> READ_ONLY_TRIAL_TOOLS = Set.of("reachai_workflow_trial_read_only",
             "reachai_business_method_invoke_read_only", "reachai_http_api_invoke_read_only",
@@ -45,6 +45,11 @@ final class McpPlatformPermissionPolicy {
 
     static boolean allowed(ConnectionIdentity identity, Tool tool) {
         if (identity == null || identity.session() == null || identity.session().user() == null) return false;
+        if (tool.name().startsWith("reachai_project_business_") || "reachai_page_workbench_page_create".equals(tool.name())
+                || "reachai_onboarding_modules_select".equals(tool.name()) || "reachai_onboarding_checkpoint_report".equals(tool.name())) {
+            // Every mutation returns project data. The adapter also checks both grants on the requested project.
+            return hasPermission(identity, PlatformPermissions.PLATFORM_READ) && hasPermission(identity, tool.permission());
+        }
         if (tool.name().startsWith("reachai_ai_coding_")) {
             return PlatformPermissions.PLATFORM_READ.equals(tool.permission())
                     ? hasPermission(identity, PlatformPermissions.PLATFORM_READ) || hasPermission(identity, PlatformPermissions.WORKFLOW_READ)
@@ -66,6 +71,10 @@ final class McpPlatformPermissionPolicy {
                     || hasPermission(identity, PlatformPermissions.WORKFLOW_WRITE)
                     || hasPermission(identity, PlatformPermissions.AGENT_WRITE);
             return canRead && canWrite;
+        }
+        if ("reachai_flow_evolution_sop_preview".equals(tool.name()) || "reachai_flow_evolution_sop_effects".equals(tool.name())) {
+            // ControlSopEvolutionController rechecks both grants against the same selected project.
+            return hasPermission(identity, PlatformPermissions.AGENT_READ) && hasPermission(identity, PlatformPermissions.WORKFLOW_READ);
         }
         if (tool.name().startsWith("reachai_workflow_execution_")) {
             return hasPermission(identity, PlatformPermissions.RUNOPS_READ)
@@ -127,6 +136,10 @@ final class McpPlatformPermissionPolicy {
                     && hasPermission(identity, PlatformPermissions.AGENT_WRITE)
                     && hasPermission(identity, PlatformPermissions.AGENT_PUBLISH);
         }
+        if (Set.of("reachai_mcp_usage_cost", "reachai_mcp_usage_routes").contains(tool.name())) {
+            return hasPermission(identity, PlatformPermissions.MCP_HUB_READ)
+                    && hasPermission(identity, PlatformPermissions.RUNOPS_READ);
+        }
         if (Set.of("reachai_mcp_usage_activity_request_generate", "reachai_mcp_usage_activity_execute_approved_generate").contains(tool.name())) {
             return hasPermission(identity, PlatformPermissions.MCP_HUB_READ)
                     && (hasPermission(identity, PlatformPermissions.MCP_WRITE_APPROVAL_MANAGE)
@@ -144,12 +157,6 @@ final class McpPlatformPermissionPolicy {
         if (Set.of("reachai_workflow_external_api_key_request_revoke", "reachai_workflow_external_api_key_execute_approved_revoke").contains(tool.name())) {
             return hasPermission(identity, PlatformPermissions.WORKFLOW_READ)
                     && hasPermission(identity, PlatformPermissions.WORKFLOW_PUBLISH);
-        }
-        if ("reachai_agent_learned_flow_draft_create".equals(tool.name())) {
-            return hasPermission(identity, PlatformPermissions.AGENT_READ)
-                    && hasPermission(identity, PlatformPermissions.AGENT_WRITE)
-                    && hasPermission(identity, PlatformPermissions.WORKFLOW_READ)
-                    && hasPermission(identity, PlatformPermissions.WORKFLOW_WRITE);
         }
         if (PAGE_ASSISTANT_SYNC_TOOLS.contains(tool.name())) {
             return hasPermission(identity, PlatformPermissions.WORKFLOW_READ) && hasPermission(identity, PlatformPermissions.WORKFLOW_WRITE);
@@ -198,12 +205,8 @@ final class McpPlatformPermissionPolicy {
                     && (!Set.of("reachai_embed_request_change", "reachai_embed_execute_approved_change").contains(tool.name())
                         || identity.session().hasGlobalPermission(PlatformPermissions.EMBED_MANAGE));
         }
-        if ("reachai_runtime_user_mappings".equals(tool.name())) {
-            return identity.session().hasGlobalPermission(PlatformPermissions.RUNTIME_USER_MAPPING_MANAGE);
-        }
         if (Set.of("reachai_identity_mapping_request_change", "reachai_identity_mapping_execute_approved_change").contains(tool.name())) {
-            return identity.session().hasGlobalPermission(PlatformPermissions.RUNTIME_USER_MAPPING_MANAGE)
-                    || identity.session().hasGlobalPermission(PlatformPermissions.BUSINESS_USER_READ)
+            return identity.session().hasGlobalPermission(PlatformPermissions.BUSINESS_USER_READ)
                     && identity.session().hasGlobalPermission(PlatformPermissions.BUSINESS_USER_MANAGE);
         }
         if (Set.of("reachai_business_users", "reachai_business_user_identities").contains(tool.name())) {
@@ -226,7 +229,7 @@ final class McpPlatformPermissionPolicy {
                     && (hasPermission(identity, PlatformPermissions.MCP_PUBLICATION_MANAGE) || hasPermission(identity, PlatformPermissions.MCP_CREDENTIAL_MANAGE));
         }
         if (Set.of("reachai_mcp_publication_create", "reachai_mcp_publication_rename", "reachai_mcp_publication_add_item",
-                "reachai_mcp_publication_remove_item").contains(tool.name())) {
+                "reachai_mcp_publication_add_items_batch", "reachai_mcp_publication_remove_item").contains(tool.name())) {
             return hasPermission(identity, PlatformPermissions.MCP_HUB_READ) && hasPermission(identity, PlatformPermissions.MCP_PUBLICATION_MANAGE);
         }
         if (tool.name().matches("reachai_business_system_(request|execute_approved)_.*")) {
@@ -253,7 +256,7 @@ final class McpPlatformPermissionPolicy {
         if ("reachai_a2a_task_payload".equals(tool.name())) {
             return hasPermission(identity, PlatformPermissions.A2A_HUB_READ) && hasPermission(identity, PlatformPermissions.A2A_HUB_PAYLOAD_READ);
         }
-        if (Set.of("reachai_business_index_create", "reachai_business_index_rebuild", "reachai_business_index_request_change",
+        if (Set.of("reachai_business_index_create", "reachai_business_index_rebuild", "reachai_business_index_retry", "reachai_business_index_request_change",
                 "reachai_business_index_execute_approved_change").contains(tool.name())) {
             return identity.session().hasGlobalPermission(PlatformPermissions.KNOWLEDGE_READ)
                     && identity.session().hasGlobalPermission(PlatformPermissions.KNOWLEDGE_WRITE);

@@ -1,11 +1,11 @@
 package com.enterprise.ai.control.mcp.application.platform;
 
-import com.enterprise.ai.common.dto.ApiResult;
 import com.enterprise.ai.control.identity.PlatformAiApprovalService;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformExtendedModelSkillPort;
+import com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -68,6 +68,8 @@ public class McpPlatformExtendedModelSkillService {
             "name", "modelName", "projectCode", "connection", "defaultOptions", "paramsSchema", "status", "remark");
 
     private final McpPlatformExtendedModelSkillPort port;
+    private final McpPlatformModelChangeService modelChanges;
+    private final McpPlatformModelWritePort models;
     private final PlatformAiApprovalService approvals;
     private final ObjectMapper json;
 
@@ -224,7 +226,7 @@ public class McpPlatformExtendedModelSkillService {
             return modelRefusal(denied);
         }
         return finishDispatch(actor, approvalId, false, true,
-                () -> port.updateModelPrice(modelId, afterPrice),
+                () -> models.updateModelPrice(modelId, afterPrice),
                 res -> confirmedModelPrice(res, modelId, String.valueOf(afterPrice.get("currency"))),
                 Map.of("modelId", modelId),
                 "模型单价更新结果未确认，请先用 reachai_model_price_get 查询当前单价，不要新建申请直接重试。");
@@ -254,7 +256,7 @@ public class McpPlatformExtendedModelSkillService {
             return modelRefusal(denied);
         }
         return finishDispatch(actor, approvalId, false, true,
-                () -> port.createConnectionModel(sourceModelId, command),
+                () -> models.createConnectionModel(sourceModelId, command),
                 res -> confirmedCreatedModel(res, String.valueOf(command.get("name"))),
                 Map.of("sourceModelId", sourceModelId),
                 "复用已保存连接新建模型结果未确认，请先用 reachai_models_list 查询模型列表，不要新建申请直接重试。");
@@ -265,14 +267,14 @@ public class McpPlatformExtendedModelSkillService {
         String normalizedType;
         String normalizedModelName;
         try {
-            JsonNode source = manageable(requireSession(actor), sourceModelId);
+            JsonNode source = modelChanges.manageable(requireSession(actor), sourceModelId);
             if ("ARCHIVED".equals(source.path("status").asText())) return ResponseEntity.badRequest().build();
             normalizedType = validateModelType(modelType);
             normalizedModelName = requiredTrimmed(modelName, 256);
         } catch (RuntimeException refused) {
             return modelRefusal(refused);
         }
-        ResponseEntity<?> response = port.testConnectionModel(sourceModelId,
+        ResponseEntity<?> response = models.testConnectionModel(sourceModelId,
                 Map.of("modelType", normalizedType, "modelName", normalizedModelName));
         if (response == null || response.getStatusCode().is5xxServerError()) {
             return ResponseEntity.accepted().body(Map.of("status", "UNKNOWN", "modelId", sourceModelId,
@@ -314,7 +316,7 @@ public class McpPlatformExtendedModelSkillService {
             return modelRefusal(denied);
         }
         return finishDispatch(actor, approvalId, false, true,
-                () -> port.createModelFromTemplate(templateId, resolvedBody),
+                () -> models.createModelFromTemplate(templateId, resolvedBody),
                 res -> confirmedCreatedModel(res, String.valueOf(after.get("name"))),
                 Map.of("templateId", templateId),
                 "从模板创建模型实例结果未确认，请先用 reachai_models_list 查询模型列表，不要新建申请直接重试。");
@@ -380,7 +382,7 @@ public class McpPlatformExtendedModelSkillService {
             explicitDescription = rawDescription.trim();
             if (explicitDescription.length() > 1024) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
-        JsonNode detail = unwrapSuccessBody(port.getSkillDetail(requireSession(actor), skillId));
+        JsonNode detail = successBody(port.getSkillDetail(requireSession(actor), skillId));
         JsonNode skill = detail.path("skill");
         if (!skill.path("id").canConvertToLong() || skill.path("id").asLong() != skillId) throw skillChanged();
         if (!detail.path("actions").path("canEdit").asBoolean(false)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
@@ -422,24 +424,23 @@ public class McpPlatformExtendedModelSkillService {
         boolean publishImmediately = Boolean.TRUE.equals(rawPublishImmediately);
         requireSkillAuthorScope(session, visibility, projectCode, publishImmediately);
 
-        JsonNode visibleSkills = unwrapSuccessBody(port.listSkills(session, name));
+        JsonNode visibleSkills = successBody(port.listSkills(session, name));
         Map<String, Object> existingSkill = null;
-        if (visibleSkills != null && visibleSkills.isArray()) {
-            for (JsonNode item : visibleSkills) {
-                if (name.equals(item.path("name").asText())
-                        && publisher.equals(item.path("publisher").asText())
-                        && visibility.equalsIgnoreCase(item.path("visibility").asText())
-                        && Objects.equals(projectCode, textOrNull(item.get("projectCode")))) {
-                    if (version.equals(item.path("latestVersion").asText())
-                            || version.equals(item.path("defaultVersion").asText())) {
-                        throw skillChanged();
-                    }
-                    existingSkill = new LinkedHashMap<>();
-                    for (String k : List.of("id", "versionCount", "latestVersionId", "defaultVersionId", "updatedAt")) {
-                        existingSkill.put(k, json.convertValue(item.get(k), Object.class));
-                    }
-                    break;
+        if (!visibleSkills.isArray()) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+        for (JsonNode item : visibleSkills) {
+            if (name.equals(item.path("name").asText())
+                    && publisher.equals(item.path("publisher").asText())
+                    && visibility.equalsIgnoreCase(item.path("visibility").asText())
+                    && Objects.equals(projectCode, textOrNull(item.get("projectCode")))) {
+                if (version.equals(item.path("latestVersion").asText())
+                        || version.equals(item.path("defaultVersion").asText())) {
+                    throw skillChanged();
                 }
+                existingSkill = new LinkedHashMap<>();
+                for (String k : List.of("id", "versionCount", "latestVersionId", "defaultVersionId", "updatedAt")) {
+                    existingSkill.put(k, json.convertValue(item.get(k), Object.class));
+                }
+                break;
             }
         }
 
@@ -477,7 +478,7 @@ public class McpPlatformExtendedModelSkillService {
         boolean publishImmediately = Boolean.TRUE.equals(rawPublishImmediately);
 
         PlatformAuthenticatedSession session = requireSession(actor);
-        JsonNode detail = unwrapSuccessBody(port.getSkillDetail(session, skillId));
+        JsonNode detail = successBody(port.getSkillDetail(session, skillId));
         JsonNode skill = detail.path("skill");
         if (!skill.path("id").canConvertToLong() || skill.path("id").asLong() != skillId) throw skillChanged();
         JsonNode actions = detail.path("actions");
@@ -528,11 +529,11 @@ public class McpPlatformExtendedModelSkillService {
 
     private Map<String, Object> snapshotModelPriceUpdate(ConnectionIdentity actor, String modelId,
                                                          Map<String, Object> priceFields) {
-        JsonNode stored = manageable(requireSession(actor), modelId);
+        JsonNode stored = modelChanges.manageable(requireSession(actor), modelId);
         if (priceFields == null || priceFields.isEmpty() || !PRICE_INPUT_FIELDS.containsAll(priceFields.keySet())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
-        JsonNode currentPrice = unwrapSuccessBody(port.getModelPrice(modelId));
+        JsonNode currentPrice = successBody(models.price(modelId));
         if (currentPrice == null || !modelId.equals(currentPrice.path("modelInstanceId").asText())) throw modelChanged();
 
         BigDecimal beforeInput = parseDecimalOrNull(currentPrice.get("inputPricePerMillion"));
@@ -574,7 +575,7 @@ public class McpPlatformExtendedModelSkillService {
 
     private Map<String, Object> snapshotModelConnectionCreate(ConnectionIdentity actor, String sourceModelId,
                                                               String rawName, String rawModelType, String rawModelName) {
-        JsonNode stored = manageable(requireSession(actor), sourceModelId);
+        JsonNode stored = modelChanges.manageable(requireSession(actor), sourceModelId);
         if ("ARCHIVED".equals(stored.path("status").asText())
                 || (stored.hasNonNull("providerAccountId") && !stored.path("providerAccountId").asText().isBlank())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -611,7 +612,7 @@ public class McpPlatformExtendedModelSkillService {
                 if (!validId(projectCode)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             }
         }
-        requireModelManage(requireSession(actor), projectCode);
+        McpPlatformModelChangeService.requireManage(requireSession(actor), projectCode);
 
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("name", name);
@@ -652,7 +653,7 @@ public class McpPlatformExtendedModelSkillService {
             }
         }
 
-        JsonNode tpl = unwrapSuccessBody(port.getModelTemplate(templateId));
+        JsonNode tpl = successBody(models.template(templateId));
         if (tpl == null || !templateId.equals(tpl.path("id").asText())) throw modelChanged();
         if (tpl.has("enabled") && !tpl.path("enabled").asBoolean(true)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
 
@@ -685,28 +686,6 @@ public class McpPlatformExtendedModelSkillService {
                 throw modelChanged();
             }
         }
-    }
-
-    private JsonNode manageable(PlatformAuthenticatedSession session, String modelId) {
-        if (!validId(modelId)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        ResponseEntity<?> response = port.getModelInstance(session, modelId);
-        if (response == null || !response.getStatusCode().is2xxSuccessful()) {
-            throw new ResponseStatusException(response == null ? HttpStatus.SERVICE_UNAVAILABLE : response.getStatusCode());
-        }
-        JsonNode body = json.valueToTree(response.getBody());
-        JsonNode model = body != null && body.has("data") ? body.get("data") : body;
-        if (model == null || !modelId.equals(model.path("id").asText())) throw modelChanged();
-        String projectCode = model.path("projectCode").isTextual() && !model.path("projectCode").asText().isBlank()
-                ? model.path("projectCode").asText().trim() : null;
-        requireModelManage(session, projectCode);
-        return model;
-    }
-
-    private static void requireModelManage(PlatformAuthenticatedSession session, String projectCode) {
-        boolean allowed = projectCode == null
-                ? session.hasGlobalPermission(PlatformPermissions.MODEL_MANAGE)
-                : session.hasResourcePermission(PlatformPermissions.MODEL_MANAGE, "PROJECT", null, projectCode);
-        if (!allowed) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     private static void requireSkillAuthorScope(PlatformAuthenticatedSession session, String visibility,
@@ -834,16 +813,10 @@ public class McpPlatformExtendedModelSkillService {
         return normalized;
     }
 
-    private JsonNode unwrapSuccessBody(ResponseEntity<?> response) {
+    private JsonNode successBody(ResponseEntity<?> response) {
         if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
-            throw new ResponseStatusException(response == null ? HttpStatus.SERVICE_UNAVAILABLE : response.getStatusCode());
-        }
-        if (response.getBody() instanceof ApiResult<?> api) {
-            if (api.getCode() != 200) {
-                throw new ResponseStatusException(api.getCode() >= 400 && api.getCode() < 500
-                        ? HttpStatus.valueOf(api.getCode()) : HttpStatus.SERVICE_UNAVAILABLE);
-            }
-            return json.valueToTree(api.getData());
+            throw new ResponseStatusException(response == null ? HttpStatus.SERVICE_UNAVAILABLE
+                    : response.getStatusCode().is2xxSuccessful() ? HttpStatus.BAD_GATEWAY : response.getStatusCode());
         }
         return json.valueToTree(response.getBody());
     }

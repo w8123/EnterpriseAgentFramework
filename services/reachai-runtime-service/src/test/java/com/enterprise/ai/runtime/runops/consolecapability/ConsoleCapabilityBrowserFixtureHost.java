@@ -51,7 +51,6 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -69,7 +68,8 @@ import static org.mockito.Mockito.when;
  */
 public final class ConsoleCapabilityBrowserFixtureHost {
 
-    private static final String METHOD = "orders.lookup";
+    private static final String METHOD = "orders:lookup";
+    private static final String INVOCATION_NAME = "orders_lookup";
     private static final String PROJECT = "orders";
     private static final String HASH = "a".repeat(64);
     private static final String SDK_SECRET = "bmapi-browser-fixture-secret";
@@ -165,7 +165,7 @@ public final class ConsoleCapabilityBrowserFixtureHost {
                             new PlatformPermissionGrant(PlatformPermissions.RUNOPS_READ, "PROJECT", PROJECT)));
             when(authorization.requirePermission(any(), anyString())).thenReturn(session);
             when(authorization.requireResourcePermission(any(), anyString(), anyString(), any(), anyString())).thenReturn(session);
-            when(acl.decide(any(), anyLong(), anyString(), eq("TOOL"), anyString()))
+            when(acl.decide(any(), eq(7L), eq(PROJECT), eq("TOOL"), eq(METHOD)))
                     .thenReturn(ControlToolAclDecisionService.DECISION_ALLOW);
             when(capability.getBusinessMethodInvocationContext(eq(METHOD), eq("42")))
                     .thenAnswer(call -> ResponseEntity.ok(invocationContext()));
@@ -273,18 +273,18 @@ public final class ConsoleCapabilityBrowserFixtureHost {
                                     Map.of("permissionCode", "runops:read", "scopeType", "PROJECT", "scopeValue", PROJECT))));
         }
 
-        /** Minimal project-catalog record required only to select this isolated fixture scope in the real UI. */
+        /** This project exposes one SDK business method and no HTTP API assets. */
         private Map<String, Object> scanProject() {
             return map(
                     "id", 7, "name", "订单项目", "projectCode", PROJECT,
                     "projectKind", "REGISTERED", "environment", "fixture", "owner", "browser-fixture",
                     "visibility", "PROJECT", "baseUrl", "http://127.0.0.1", "contextPath", "",
-                    "specFile", null, "openapiDocumentUploaded", false, "toolCount", 1, "status", "scanned");
+                    "specFile", null, "openapiDocumentUploaded", false, "apiCount", 0, "status", "scanned");
         }
 
         private Map<String, Object> toolInfo() {
             return map(
-                    "assetType", "BUSINESS_METHOD", "name", METHOD, "title", "查询订单",
+                    "assetType", "BUSINESS_METHOD", "name", INVOCATION_NAME, "title", "查询订单",
                     "description", "隔离浏览器验收用的订单查询业务方法。", "parameters", parameters(),
                     "source", "sdk", "sourceLocation", "@ReachCapability", "projectId", 7,
                     "projectCode", PROJECT, "qualifiedName", METHOD, "sourceQualifiedName", METHOD,
@@ -294,13 +294,13 @@ public final class ConsoleCapabilityBrowserFixtureHost {
 
         private Map<String, Object> invocationContext() {
             return map(
-                    "contractVersion", 1, "name", METHOD, "qualifiedName", METHOD, "sourceQualifiedName", METHOD,
+                    "contractVersion", 1, "name", INVOCATION_NAME, "qualifiedName", METHOD, "sourceQualifiedName", METHOD,
                     "assetType", "BUSINESS_METHOD", "projectId", 7, "projectCode", PROJECT,
                     "currentContractHash", HASH, "acceptedContractHash", HASH, "sourceContractHash", HASH,
                     "sourceAvailability", "READY", "enabled", true, "sideEffect", syntheticResponseHandler.mode.sideEffect(),
                     "parameters", parameters(),
                     "requestBodyType", "json", "responseType", "json", "targetDescription", "订单项目隔离合成业务响应夹具",
-                    "targetInstanceStatus", "READY", "credentialAvailable", true, "businessIdentityRequired", false,
+                    "targetInstanceStatus", "UNKNOWN", "credentialAvailable", true, "businessIdentityRequired", false,
                     "executable", true, "timeoutMs", 3_000L, "executionRevision", "d".repeat(64));
         }
 
@@ -446,13 +446,14 @@ public final class ConsoleCapabilityBrowserFixtureHost {
         }
 
         @Override public Map<String, Object> getToolDefinition(String qualifiedName) { throw unsupported(); }
-        @Override public CapabilityInvocationResponse invokeTool(String qualifiedName, Map<String, String> headers, byte[] body) { throw unsupported(); }
         @Override public Map<String, Object> getProject(String projectCode) { throw unsupported(); }
         @Override public Map<String, Object> getProjectById(Long projectId, Map<String, String> internalAuthHeaders) { throw unsupported(); }
         @Override public List<Map<String, Object>> listProjectTools(Long projectId) { throw unsupported(); }
         @Override public Map<String, Object> projectReadinessFacts(Long projectId) { throw unsupported(); }
         @Override public com.enterprise.ai.common.capability.HttpApiConsoleContracts.ExecutionContext httpApiExecutionContext(
                 Long apiId, Map<String, String> headers, byte[] body) { throw unsupported(); }
+        @Override public com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpExecutionContext httpApiMcpExecutionContext(
+                Map<String, String> headers, byte[] body) { throw unsupported(); }
         @Override public com.enterprise.ai.common.capability.ConsoleCapabilityInvocationContracts.InvocationContext businessMethodExecutionContext(
                 String qualifiedName, Map<String, String> headers, byte[] body) { throw unsupported(); }
 
@@ -463,7 +464,8 @@ public final class ConsoleCapabilityBrowserFixtureHost {
 
     private static final class SyntheticBusinessResponseHandler implements com.sun.net.httpserver.HttpHandler {
         private final CapabilityInternalAuthVerifier verifier = new CapabilityInternalAuthVerifier(
-                new CapabilityInternalAuthProperties(SDK_SECRET, 300, 600, 1000, 1_048_576),
+                new CapabilityInternalAuthProperties(SDK_SECRET, "", 300, 600, 1000, 1_048_576,
+                            new org.springframework.mock.env.MockEnvironment()),
                 (caller, nonce, now, ttl, max) -> true, JSON);
         private final AtomicInteger requests = new AtomicInteger();
         private final AtomicInteger verifiedRequests = new AtomicInteger();

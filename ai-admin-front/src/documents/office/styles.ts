@@ -541,11 +541,6 @@ export function applyParagraphStyleToElement(
       const pStyle = createW(doc, 'pStyle')
       setWAttr(pStyle, 'val', targetStyleId)
       pPr.insertBefore(pStyle, pPr.firstChild)
-    } else if (block.kind === 'heading') {
-      const outline = createW(doc, 'outlineLvl')
-      setWAttr(outline, 'val', '0')
-      const rPrChild = findChildW(pPr, 'rPr')
-      pPr.insertBefore(outline, rPrChild ?? null)
     }
   }
 

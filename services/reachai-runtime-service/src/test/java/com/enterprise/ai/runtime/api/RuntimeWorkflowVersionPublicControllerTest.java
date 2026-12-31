@@ -50,11 +50,11 @@ class RuntimeWorkflowVersionPublicControllerTest {
         RuntimeWorkflowVersionPublicController controller = new RuntimeWorkflowVersionPublicController(service);
         RuntimeWorkflowVersionView version = version();
         RuntimeWorkflowVersionPublishRequest publishRequest = new RuntimeWorkflowVersionPublishRequest(
-                "v1.0.0", 100, "first", "2026-07-14T10:30:00");
+                "v1.0.0", "first", "2026-07-14T10:30:00");
         RuntimeWorkflowVersionRollbackRequest rollbackRequest = new RuntimeWorkflowVersionRollbackRequest("2026-07-14T10:30:00");
         RuntimeWorkflowReleaseValidationResult validation = RuntimeWorkflowReleaseValidationResult.builder().build();
         when(service.listVersions("wf-1")).thenReturn(List.of(version));
-        when(service.publish("wf-1", "v1.0.0", 100, "first", "platform:42", "2026-07-14T10:30:00"))
+        when(service.publish("wf-1", "v1.0.0", "first", "platform:42", "2026-07-14T10:30:00"))
                 .thenReturn(version);
         when(service.validateRelease("wf-1")).thenReturn(validation);
         when(service.rollback("wf-1", 1L, "platform:42", "2026-07-14T10:30:00")).thenReturn(version);
@@ -64,7 +64,7 @@ class RuntimeWorkflowVersionPublicControllerTest {
         assertEquals(validation, controller.validate("wf-1").getBody());
         assertEquals(version, controller.rollback("wf-1", 1L, rollbackRequest, attested()).getBody());
         verify(service).listVersions("wf-1");
-        verify(service).publish("wf-1", "v1.0.0", 100, "first", "platform:42", "2026-07-14T10:30:00");
+        verify(service).publish("wf-1", "v1.0.0", "first", "platform:42", "2026-07-14T10:30:00");
         verify(service).validateRelease("wf-1");
         verify(service).rollback("wf-1", 1L, "platform:42", "2026-07-14T10:30:00");
     }
@@ -73,25 +73,25 @@ class RuntimeWorkflowVersionPublicControllerTest {
     void mapsValidationErrorsAndPropagatesRevisionConflicts() {
         RuntimeWorkflowManagementService service = mock(RuntimeWorkflowManagementService.class);
         RuntimeWorkflowVersionPublicController controller = new RuntimeWorkflowVersionPublicController(service);
-        when(service.publish("wf-1", "bad", 100, null, "platform:42", null))
+        when(service.publish("wf-1", "bad", null, "platform:42", null))
                 .thenThrow(new IllegalArgumentException("workflow release validation failed"));
         assertEquals(HttpStatus.BAD_REQUEST, controller.publishExplicit(
-                "wf-1", new RuntimeWorkflowVersionPublishRequest("bad", 100, null, null), attested()).getStatusCode());
+                "wf-1", new RuntimeWorkflowVersionPublishRequest("bad", null, null), attested()).getStatusCode());
 
         RuntimeWorkflowRevisionConflictException conflict = new RuntimeWorkflowRevisionConflictException(
                 "wf-1", "2026-07-14T10:30:00", "2026-07-14T10:31:00");
-        when(service.publish("wf-1", "v1.0.0", 100, null, "platform:42", "2026-07-14T10:30:00"))
+        when(service.publish("wf-1", "v1.0.0", null, "platform:42", "2026-07-14T10:30:00"))
                 .thenThrow(conflict);
         assertEquals(conflict, assertThrows(RuntimeWorkflowRevisionConflictException.class,
                 () -> controller.publishExplicit("wf-1", new RuntimeWorkflowVersionPublishRequest(
-                        "v1.0.0", 100, null, "2026-07-14T10:30:00"), attested())));
+                        "v1.0.0", null, "2026-07-14T10:30:00"), attested())));
     }
 
     private MockHttpServletRequest attested() {
         var request = new MockHttpServletRequest();
         request.setAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR, new VerifiedInternalServiceAuth(
                 InternalServiceAuthHeaders.CALLER_CONTROL,
-                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "42"));
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "default", "42"));
         return request;
     }
 
@@ -101,7 +101,7 @@ class RuntimeWorkflowVersionPublicControllerTest {
         var controller = new RuntimeWorkflowVersionPublicController(service);
         assertThrows(org.springframework.web.server.ResponseStatusException.class,
                 () -> controller.publishExplicit("wf-1",
-                        new RuntimeWorkflowVersionPublishRequest("v1", 100, null, "revision"),
+                        new RuntimeWorkflowVersionPublishRequest("v1", null, "revision"),
                         new MockHttpServletRequest()));
         assertThrows(org.springframework.web.server.ResponseStatusException.class,
                 () -> controller.rollback("wf-1", 1L,

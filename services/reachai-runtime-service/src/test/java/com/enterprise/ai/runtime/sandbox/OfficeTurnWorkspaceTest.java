@@ -222,7 +222,7 @@ class OfficeTurnWorkspaceTest {
             workspace.input("xlsx");
         }).isInstanceOf(IllegalArgumentException.class);
 
-        OfficeWorkspaceStore disabledStore = new OfficeWorkspaceStore(new ObjectMapper(), "");
+        OfficeWorkspaceStore disabledStore = new OfficeWorkspaceStore(new ObjectMapper(), "", "local", java.util.Optional.empty());
         assertThatThrownBy(() -> {
             OfficeTurnWorkspace workspace = new OfficeTurnWorkspace(disabledStore, scope, List.of("id-1"));
             workspace.input("xlsx");
@@ -260,7 +260,7 @@ class OfficeTurnWorkspaceTest {
     }
 
     private OfficeWorkspaceStore newStore(String childDirectory) {
-        return new OfficeWorkspaceStore(new ObjectMapper(), tempDir.resolve(childDirectory).toString());
+        return new OfficeWorkspaceStore(new ObjectMapper(), tempDir.resolve(childDirectory).toString(), "local", java.util.Optional.empty());
     }
 
     private static OfficeWorkspaceStore.Scope defaultScope() {

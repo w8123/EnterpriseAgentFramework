@@ -12,7 +12,112 @@ const {
   bodySignature,
 } = require('../dist/index.js');
 
+test('workflow registration matches the shared Studio and Runtime contract', () => {
+  const expected = require('../../../scripts/fixtures/workflow-contract.json');
+  const definition = ReachGraph.workflow('policy').revision(3)
+    .retrieve('kb', 'faq', 'params.query')
+    .llm('llm', 'question', { systemPrompt: 'one', modelParams: { temperature: 0.2, topP: 0.8, maxTokens: 128 } })
+    .humanApproval('review', 'Review', 'Accept?', { timeoutSeconds: 125, onTimeout: 'route_timeout' })
+    .tool('lookup', 'demo:lookup', { id: 42, active: false, info: { flag: true }, values: [1, 2] })
+    .answer('stop', 'stop')
+    .edge('kb', 'llm', 'route:evidence').edge('kb', 'stop', 'route:no_evidence')
+    .edge('llm', 'review', 'always')
+    .edge('review', 'lookup', 'route:approved').edge('review', 'stop', 'route:rejected')
+    .edge('review', 'stop', 'route:timeout').exits('lookup', 'stop').toDefinition();
+  assert.deepEqual(definition, expected);
+});
+
+test('graph registration and evidence branches are explicit', async () => {
+  const builder = ReachGraph.workflow('faq').revision(3).retrieve('kb', 'faq', 'params.query');
+  const runner = new LocalGraphRunner({ knowledgeBridge: (kb, query) => query === 'known' ? ['hit'] : [] });
+  assert.equal((await runner.run(builder, { query: 'known' })).code, 'LOCAL_GRAPH_INVALID');
+  const graph = builder.answer('yes', 'found').answer('no', 'missing')
+    .edge('kb', 'yes', 'route:evidence').edge('kb', 'no', 'route:no_evidence').exits('yes', 'no');
+  assert.equal(graph.toDefinition().sourceRevision, 3);
+  assert.throws(() => graph.revision(0));
+  assert.equal((await runner.run(graph, { query: 'known' })).answer, 'found');
+  assert.equal((await runner.run(graph, { query: 'unknown' })).answer, 'missing');
+  const llm = ReachGraph.workflow('chat').llm('text', 'old', { messages: [{role: 'user', content: 'new'}] });
+  assert.equal(llm.toDefinition().sourceRevision, 1);
+  const cfg = llm.toJSON().nodes[0].config;
+  assert.deepEqual(cfg.messages, [{role: 'user', content: 'new'}]);
+  assert.equal('userPrompt' in cfg || 'systemPrompt' in cfg, false);
+});
+
+test('LocalGraphRunner rejects retired config before execution and keeps market HTTP on platform', async () => {
+  let calls = 0;
+  const runner = new LocalGraphRunner({ mockHttp: () => ++calls });
+  const first = { id: 'first', type: 'HTTP_REQUEST', config: { url: 'https://example.invalid' } };
+  const last = { id: 'last', type: 'ANSWER', config: { template: 'current', answerConfig: { template: 'old' } } };
+  const invalid = await runner.run({ entryNodeId: 'first', nodes: [first, last] });
+  assert.equal(invalid.code, 'LOCAL_GRAPH_INVALID');
+  assert.deepEqual(invalid.visitedNodeIds, []);
+  assert.match(invalid.errorMessage, /answerConfig/);
+
+  first.config = { httpConfig: { url: 'https://example.invalid' } };
+  assert.equal((await runner.run({ entryNodeId: 'first', nodes: [first] })).code, 'LOCAL_GRAPH_INVALID');
+  const marketBinding = { connectionId: 1, connectionRevision: 2, operationId: 3, sourceRevision: 'a'.repeat(64) };
+  first.config = { httpConfig: { marketBinding } };
+  assert.equal((await runner.run({ entryNodeId: 'first', nodes: [first] })).code, 'LOCAL_GRAPH_PLATFORM_GOVERNANCE_REQUIRED');
+  assert.equal(calls, 0);
+});
+
+test('LocalGraphRunner rejects unsupported node fields on run, resume and replay', async () => {
+  const runner = new LocalGraphRunner();
+  const graph = { entryNodeId: 'one', nodes: [{ id: 'one', type: 'ANSWER', config: { template: 'current' } }] };
+  const paused = await runner.run(graph, {}, { interruptBefore: ['one'] });
+  const spec = paused.checkpoint.spec;
+  for (const [type, fields] of Object.entries({
+    LOOP: ['itemExpression', 'loopKey', 'errorMode'],
+    KNOWLEDGE_RETRIEVAL: ['knowledgeBaseId', 'knowledgeBaseGroupId', 'knowledgeBaseCodes', 'knowledgeBaseCode', 'minScore'],
+    CODE: ['language'], DOCUMENT_EXTRACT: ['source'], IF_ELSE: ['conditions', 'groups', 'cases'],
+    TEMPLATE: ['content'], VARIABLE_AGGREGATOR: ['mode'], INTENT_CLASSIFIER: ['categories', 'input'],
+    PARAMETER_EXTRACT: ['parameters', 'mode', 'input', 'extractMode'],
+    MCP_CALL: ['arguments', 'args'], SUB_WORKFLOW: ['workflowCode', 'inputMapping'],
+    INTERACTION: ['type', 'mode', 'renderer', 'actionKey'],
+    TOOL: ['qualifiedName', 'ref', 'toolName', 'arguments'],
+    PAGE_ACTION: ['route', 'confirmRequired', 'confirm', 'inputMapping', 'args'],
+    KNOWLEDGE_WRITE: ['mode', 'tags'],
+    HUMAN_APPROVAL: ['assigneeMode', 'approvers', 'approverUserIds', 'approverRoleCodes', 'timeoutAction'],
+  })) {
+    for (const field of fields) {
+      const current = {
+        TEMPLATE: { template: 'current' }, VARIABLE_AGGREGATOR: { aggregateMode: 'object' },
+        IF_ELSE: { conditionGroups: [] }, INTENT_CLASSIFIER: { classes: [], inputExpression: 'params.question' },
+        PARAMETER_EXTRACT: { extractMode: 'expression', fields: [], inputExpression: 'input' },
+        KNOWLEDGE_RETRIEVAL: { knowledgeBaseCodes: ['faq'], similarityThreshold: 0.4 },
+        KNOWLEDGE_WRITE: { knowledgeBaseCode: 'faq', contentExpression: 'input' },
+        HUMAN_APPROVAL: { approverUsers: ['alice'], approverRoles: ['OWNER'] },
+      };
+      spec.nodes[0] = { id: 'one', type, config: { ...current[type], [field]: 'old' } };
+      for (const result of [await runner.run(spec), await runner.resume(paused),
+        await runner.forkAndReplay(spec, paused.stepCheckpoints[0])]) {
+        assert.equal(result.code, 'LOCAL_GRAPH_INVALID', field);
+        assert.ok(result.errorMessage.includes('config.' + field));
+        assert.deepEqual(result.visitedNodeIds, []);
+      }
+    }
+  }
+});
+
+test('TOOL only uses its declared ref and a single argument source', async () => {
+  const calls = [];
+  const runner = new LocalGraphRunner({ readOnlyTools: { query: args => calls.push(args) } });
+  const ref = { qualifiedName: 'erp:query', name: 'query' };
+  const config = { inputMapping: { n: 'params.n' }, args: { extra: true } };
+  const graph = { entryNodeId: 'one', nodes: [{ id: 'one', type: 'TOOL', ref, config }] };
+  assert.equal((await runner.run(graph)).success, false);
+  assert.deepEqual(calls, []);
+  delete ref.qualifiedName;
+  assert.equal((await runner.run(graph, { n: 0 })).success, true);
+  config.inputMapping = {};
+  assert.equal((await runner.run(graph)).success, true);
+  assert.deepEqual(calls, [{ n: 0 }, { extra: true }]);
+});
+
 test('ReachAiClient supports signed project resources (chat, tools, structured schema, stream, embed, rerank, knowledge) and definition sync', async () => {
+  const receivedAgents = [];
+  let invalidReceipt;
   const mockFetch = async (url, init) => {
     const parsed = new URL(url);
     const method = (init.method || 'GET').toUpperCase();
@@ -137,7 +242,12 @@ test('ReachAiClient supports signed project resources (chat, tools, structured s
       parsed.pathname === '/api/registry/projects/erp/agent-graphs/sync' ||
       parsed.pathname === '/api/registry/projects/erp/agents/sync'
     ) {
-      return new Response(JSON.stringify({ code: 200, data: { received: 1, status: 'OK' } }), { status: 200 });
+      assert.equal('apply' in payload, Boolean(payload.graphs));
+      if (invalidReceipt) return Response.json(invalidReceipt);
+      if (payload.graphs) return Response.json({ received: 1, items: [{ graphCode: 'refund-flow' }] });
+      receivedAgents.push(...payload.agents);
+      return Response.json({ items: payload.agents.map(({ code, revision }) =>
+        ({ code, revision, status: revision === 1 ? 'CREATED' : 'UPDATED' })) });
     }
 
     throw new Error(`Unexpected pathname: ${parsed.pathname}`);
@@ -157,7 +267,7 @@ test('ReachAiClient supports signed project resources (chat, tools, structured s
 
   const chatRes = await client.chat(
     'assistant',
-    [ChatMessages.system('你是助手'), ChatMessages.userWithImages('查 ORD-N8', ['https://img.internal/node.png'])],
+    [ChatMessages.system('你是助手'), ChatMessages.user('查 ORD-N8', ['https://img.internal/node.png'])],
     {
       temperature: 0.2,
       tools: [
@@ -224,7 +334,41 @@ test('ReachAiClient supports signed project resources (chat, tools, structured s
     .build();
   assert.deepEqual(agent.toJSON().workflows, ['refund-flow']);
   assert.equal((await client.syncWorkflows([wf])).received, 1);
-  assert.equal((await client.syncAgents([agent])).received, 1);
+  for (const [type, config] of [
+    ['KNOWLEDGE_WRITE', { mode: 'draft' }], ['KNOWLEDGE_WRITE', { tags: [] }],
+    ['HUMAN_APPROVAL', { approverUsers: ['alice'], approvers: [] }],
+  ]) {
+    const definition = wf.toDefinition();
+    definition.graphSpec.nodes[0] = { id: 'one', type, config };
+    await assert.rejects(client.syncWorkflows([definition]), /invalid config/);
+  }
+  await assert.rejects(client.syncAgents([agent], false), /does not support preview/);
+  assert.equal((await client.syncAgents([agent])).items[0].status, 'CREATED');
+  const dependencies = {
+    businessDiscovery: {
+      sourceVersion: 2, ownerEnabled: false,
+      systems: [{ projectId: 8, projectCode: 'orders', scope: { projectCode: 'orders', mode: 'ALL', follow: 'READ' } }],
+      writeRequests: [{ projectId: 8, projectCode: 'orders', sourceKind: 'CAPABILITY', sourceRef: 'orders.refund' }],
+    },
+    marketTools: [{ connectionId: 11, connectionRevision: 2, operationId: 13, sourceRevision: 'a'.repeat(64) }],
+  };
+  const nextRevision = { ...agent.toJSON(), revision: 2, skills: {}, ...dependencies };
+  assert.equal((await client.syncAgents([nextRevision])).items[0].revision, 2);
+  const builder = ReachAgent.define('refund-agent').name('售后智能体').instructions('处理售后退款')
+    .model('assistant').workflow(wf).revision(2).businessDiscovery(dependencies.businessDiscovery)
+    .marketTools(dependencies.marketTools);
+  const built = builder.build();
+  assert.deepEqual(built.toJSON(), nextRevision);
+  await client.syncAgents([built]);
+  assert.deepEqual(receivedAgents, [agent.toJSON(), nextRevision, nextRevision]);
+  assert.throws(() => builder.marketTools([...dependencies.marketTools, ...dependencies.marketTools]).build(), /Duplicate/);
+  invalidReceipt = { code: 200, data: { received: 1, items: [] } };
+  await assert.rejects(client.syncWorkflows([wf]), /sync response/);
+  await assert.rejects(client.syncAgents([agent]), /sync response/);
+  invalidReceipt = { items: [{ code: agent.code, revision: 1, status: 'UPDATED' }] };
+  await assert.rejects(client.syncAgents([built]), /Agent receipt/);
+  invalidReceipt = { items: [{ code: agent.code, revision: 3, status: 'SUPERSEDED' }] };
+  assert.equal((await client.syncAgents([built])).items[0].revision, 3);
 });
 
 test('LocalGraphRunner enforces fail-closed defaults and supports REVIEW_EDIT pause/resume, JS CODE, agentTools, and mocks', async () => {
@@ -326,7 +470,7 @@ test('LocalGraphRunner enforces fail-closed defaults and supports REVIEW_EDIT pa
     },
     mockHttp: (_m, _u, _h, q) => ({ rate: q.ccy === 'USD' ? 7.2 : 1.0 }),
     mockMcp: (_s, _t, a) => ({ ok: true, sku: a.sku }),
-    subWorkflows: { 'tax-child': child },
+    subWorkflows: { 'tax-child': { ...child.toJSON(), versionId: 1 } },
   });
 
   const res = await fullRunner.run(parent, { orderId: 'ORD-950', ccy: 'USD', sku: 'SKU-2', amount: 200 });
@@ -337,4 +481,61 @@ test('LocalGraphRunner enforces fail-closed defaults and supports REVIEW_EDIT pa
   assert.ok(phases.includes('tool_call.started'));
   assert.ok(phases.includes('tool_call.completed'));
   assert.ok(phases.includes('schema_repair.retry'));
+});
+
+test('required evidence is decided per knowledge base', async () => {
+  for (const sample of require('../../../scripts/fixtures/workflow-evidence.json')) {
+    const results = new Map(sample.results.map((value, i) => ['kb' + i, value]));
+    const runner = new LocalGraphRunner({ knowledgeBridge: (kb, query, topK, threshold) => {
+      assert.equal(threshold, 0.75);
+      return results.get(kb);
+    } });
+    const graph = ReachGraph.workflow('faq').retrieve('kb', [...results.keys()], 'params.query', { similarityThreshold: 0.75 })
+      .answer('yes', 'HIT').answer('no', 'MISS')
+      .edge('kb', 'yes', 'route:evidence').edge('kb', 'no', 'route:no_evidence').exits('yes', 'no');
+    const result = await runner.run(graph, { query: 'test' });
+    assert.equal(result.success, true, sample.name);
+    assert.equal(result.answer, sample.expected, sample.name);
+  }
+});
+
+test('invalid resources and scoped tools fail before a local handler can run', async () => {
+  const calls = [];
+  const runner = new LocalGraphRunner({
+    knowledgeBridge: (...args) => calls.push(args), codeRunner: (...args) => calls.push(args),
+    readOnlyTools: { lookup: (...args) => calls.push(args) },
+    toolAwareLlmBridge: () => LocalLlmTurns.callTools([{ id: '1', name: 'erp_lookup', arguments: {} }]),
+    subWorkflows: { child: { versionId: 2, ...ReachGraph.workflow('child').answer('done', 'ok').toJSON() } },
+  });
+  const run = (type, config) => runner.run({ entryNodeId: 'one', nodes: [{ id: 'one', type, config }] });
+  for (const language of ['js', 'python3', 'py']) assert.equal((await run('CODE', { language })).code, 'LOCAL_GRAPH_INVALID');
+  for (const cfg of [undefined, {}, { instruction: 'extract', modelInstanceId: 'model' }, { extractMode: 'auto' }]) {
+    assert.equal((await run('PARAMETER_EXTRACT', cfg)).code, 'LOCAL_GRAPH_INVALID');
+  }
+  for (const cfg of [undefined, { evidencePolicy: 'OPTIONAL' }, { knowledgeBaseCodes: 'faq' },
+    { knowledgeBaseCodes: ['faq'], similarityThreshold: 1.1 }, { knowledgeBaseCodes: ['faq'], minScore: 0 }]) {
+    assert.equal((await run('KNOWLEDGE_RETRIEVAL', cfg)).code, 'LOCAL_GRAPH_INVALID');
+  }
+  assert.equal((await run('SUB_WORKFLOW', { workflowId: 'child', versionId: 1 })).success, false);
+  assert.equal((await run('LLM', { agentTools: ['erp:lookup'] })).success, false);
+  assert.deepEqual(calls, []);
+});
+
+test('FOREACH preserves safe failure positions and propagates governance refusal', async () => {
+  const runner = new LocalGraphRunner({ readOnlyTools: { next: ({ n }) => {
+    if (n < 0) throw new Error('private data');
+    return n;
+  } } });
+  const run = (errorMode, type = 'TOOL') => runner.run({ entryNodeId: 'loop', nodes: [
+    { id: 'loop', type: 'LOOP', config: { collection: 'params.items', bodyEntry: 'step', errorMode } },
+    { id: 'step', type, ref: { name: 'next' }, config: { inputMapping: { n: 'var.item' } } },
+  ] }, { items: [-1, 1, -2, 2] });
+  assert.equal((await run('CONTINUE')).code, 'LOCAL_GRAPH_INVALID');
+  assert.equal((await run('TERMINATE')).success, false);
+  assert.deepEqual((await run('SKIP')).nodeOutputs.loop, [1, 2]);
+  const kept = (await run('KEEP')).nodeOutputs.loop;
+  assert.deepEqual(kept.map((item) => item.index ?? item), [0, 1, 2, 2]);
+  assert.equal(kept[0].error, 'LOCAL_GRAPH_NODE_FAILED');
+  assert.equal(JSON.stringify(kept).includes('private data'), false);
+  assert.equal((await run('KEEP', 'HUMAN_APPROVAL')).code, 'LOCAL_GRAPH_PLATFORM_GOVERNANCE_REQUIRED');
 });

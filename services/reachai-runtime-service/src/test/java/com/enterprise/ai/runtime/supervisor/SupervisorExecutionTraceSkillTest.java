@@ -56,7 +56,8 @@ class SupervisorExecutionTraceSkillTest {
         RuntimeAgentSkillBindingSnapshot binding = binding();
         SupervisorExecutionTraceService.TraceHandle trace =
                 new SupervisorExecutionTraceService.TraceHandle(
-                        "trace-1", "root-span", 7L, LocalDateTime.now());
+                        "trace-1", "root-span", 7L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("project", null, "project", "AGENTSCOPE"));
 
         service.skillBindings(trace, List.of(binding));
 
@@ -93,7 +94,7 @@ class SupervisorExecutionTraceSkillTest {
                 "PROJECT", null, true, 41L, 41L, 2, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
         service.skillActivation(trace, agent, config, Map.of("message", "hello"), List.of(binding),
                 List.of(new SkippedSkill(12L, 22L, "reachai/optional-skill", "2.0.0",
-                        "STATUS_REVOKED")));
+                        "STATUS_REVOKED")), true, "OPENSANDBOX");
 
         ArgumentCaptor<RuntimeTraceSpanEntity> inserted =
                 ArgumentCaptor.forClass(RuntimeTraceSpanEntity.class);
@@ -101,7 +102,8 @@ class SupervisorExecutionTraceSkillTest {
         assertEquals("SKILL_CONTEXT", inserted.getValue().getSpanType());
         assertEquals("SUCCESS", inserted.getValue().getStatus());
         assertTrue(inserted.getValue().getMetadataJson().contains("AGENTSCOPE_REPOSITORY_BOUND"));
-        assertTrue(inserted.getValue().getMetadataJson().contains("\"scriptExecutionEnabled\":false"));
+        assertTrue(inserted.getValue().getMetadataJson().contains("\"scriptExecutionEnabled\":true"));
+        assertTrue(inserted.getValue().getMetadataJson().contains("\"sandboxBackend\":\"OPENSANDBOX\""));
         assertTrue(inserted.getValue().getMetadataJson().contains("STATUS_REVOKED"));
         assertTrue(inserted.getValue().getOutputSummary().contains("\"skippedSkillCount\":1"));
     }
@@ -118,7 +120,8 @@ class SupervisorExecutionTraceSkillTest {
                 new com.enterprise.ai.runtime.trace.RuntimeTraceRootService(spanMapper, objectMapper),
                 new com.enterprise.ai.runtime.trace.RuntimeTraceSpanTerminationService(spanMapper));
         SupervisorExecutionTraceService.TraceHandle trace =
-                new SupervisorExecutionTraceService.TraceHandle("trace-1", "root-span", 7L, LocalDateTime.now());
+                new SupervisorExecutionTraceService.TraceHandle("trace-1", "root-span", 7L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("project", null, "project", "AGENTSCOPE"));
         RuntimeAgentConfigSnapshot config = RuntimeAgentConfigSnapshot.builder()
                 .id(41L).agentId("agent-1").versionNo(2).build();
         RuntimeAgentView agent = new RuntimeAgentView(

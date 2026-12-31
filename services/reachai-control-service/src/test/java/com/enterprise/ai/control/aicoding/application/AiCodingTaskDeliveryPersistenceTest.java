@@ -281,7 +281,7 @@ class AiCodingTaskDeliveryPersistenceTest {
 
     private ArtifactEnvelope envelope(String eventId, String key, String content) throws Exception {
         return new ArtifactEnvelope(AiCodingTaskValues.ARTIFACT_SCHEMA, eventId, key,
-                new ArtifactContractRef("delivery.test", "v1"), json.readTree(content), null);
+                new ArtifactContractRef("delivery.test", "v1"), json.readTree(content));
     }
 
     @Configuration(proxyBeanMethods = false)

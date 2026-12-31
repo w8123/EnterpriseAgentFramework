@@ -94,6 +94,22 @@ class McpPlatformPromptGovernanceServiceTest {
         assertTrue(McpPlatformGatewayTools.modulesOf("reachai_project_store_search").contains("project_onboarding"));
     }
 
+    @Test
+    void onlyAnEmptySuccessfulListCanEstablishANewPrompt() {
+        for (Object invalid : List.of(List.of(), ApiResult.ok(Map.of()), ApiResult.ok(List.of(Map.of("promptKey", "refund_reply"))),
+                ApiResult.ok(List.of(Map.of("promptKey", "refund_reply", "labels", Map.of(), "latestVersion", 1.5))))) {
+            doReturn(ResponseEntity.ok(invalid)).when(prompts).call(actor.session(), McpPlatformPromptRegistryPort.Operation.LIST,
+                    "crm-service", null, Map.of());
+            assertEquals(502, service.requestPromptChange(actor, "PUBLISH_VERSION", "crm-service", "refund_reply",
+                    null, null, Map.of("name", "退款"), "inv").getStatusCode().value());
+        }
+        org.mockito.Mockito.verifyNoInteractions(approvals);
+        doReturn(ResponseEntity.ok(ApiResult.ok(List.of()))).when(prompts)
+                .call(actor.session(), McpPlatformPromptRegistryPort.Operation.LIST, "crm-service", null, Map.of());
+        assertEquals(200, service.requestPromptChange(actor, "PUBLISH_VERSION", "crm-service", "refund_reply",
+                null, null, Map.of("name", "退款"), "inv").getStatusCode().value());
+    }
+
     private void stubPromptList(int latestVersion, Map<String, Integer> labels) {
         doReturn(ResponseEntity.ok(ApiResult.ok(List.of(Map.of(
                 "projectCode", "crm-service",

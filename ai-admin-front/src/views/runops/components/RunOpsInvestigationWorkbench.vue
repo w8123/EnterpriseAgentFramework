@@ -133,6 +133,8 @@
           <el-empty v-if="!supervisorEvents.length" description="该运行尚无结构化调度决策事件" />
         </section>
 
+        <RunMetricDiagnostics v-if="activeTab === 'metrics'" :spans="detail.spans"
+          @select="activeTab = 'execution'; selectSpan($event)" />
         <section v-show="activeTab === 'spans'" class="data-view span-view">
           <div class="view-heading">
             <div>
@@ -242,8 +244,8 @@
         <section v-show="activeTab === 'metadata'" class="data-view metadata-view">
           <div class="view-heading">
             <div>
-              <h2>发布配置与运行元数据</h2>
-              <p>四类审计快照完整保留，按需展开，不再占据首屏。</p>
+              <h2>运行快照与元数据</h2>
+              <p>按本次运行记录的快照核对配置版本和执行信息。</p>
             </div>
           </div>
           <div class="snapshot-accordion">
@@ -252,12 +254,9 @@
               <pre>{{ pretty(summary.metadata) }}</pre>
             </details>
             <details>
-              <summary>已发布运行时配置 <small>snapshot.runtimeConfig</small></summary>
-              <pre>{{ pretty(detail.snapshot?.runtimeConfig) }}</pre>
-            </details>
-            <details>
-              <summary>已发布 GraphSpec <small>snapshot.graphSpec</small></summary>
-              <pre>{{ pretty(detail.snapshot?.graphSpec) }}</pre>
+              <summary>运行快照 <small>RunSnapshot.snapshot</small></summary>
+              <pre v-if="runSnapshot">{{ pretty(runSnapshot) }}</pre>
+              <pre v-else>未记录可用的运行快照</pre>
             </details>
             <details>
               <summary>配置版本身份 <small>versionIdentity</small></summary>
@@ -399,10 +398,12 @@
 </template>
 
 <script setup lang="ts">
+import { executionPathLabel, runExecutionPath } from '../runExecutionPath'
 import { computed, ref, watch } from 'vue'
 import { LiquidGlassTabs } from '@/components/common/liquid-glass'
 import { formatRuntimeTypeLabel } from '@/utils/registryLabels'
 import DiffTable from './RunOpsDiffTable.vue'
+import RunMetricDiagnostics from './RunMetricDiagnostics.vue'
 import { toolCallStatusLabel, toolCallStatusTone } from '../toolCallOutcome'
 import { HTTP_API_WRITE_UNCONFIRMED_GUIDANCE, isHttpApiWriteResultUnconfirmed } from '../httpApiWriteOutcome'
 import { consoleHttpApiAuditLabel, consoleHttpApiTransportMessage, isConsoleHttpApiRoot } from '../consoleHttpApiDiagnostics'
@@ -416,7 +417,7 @@ import type {
   RunToolCall,
 } from '@/types/runops'
 
-type WorkbenchTab = 'execution' | 'supervisor' | 'spans' | 'tools' | 'guards' | 'metadata' | 'compare'
+type WorkbenchTab = 'execution' | 'supervisor' | 'spans' | 'metrics' | 'tools' | 'guards' | 'metadata' | 'compare'
 type WorkbenchGroupName = 'investigation' | 'operations' | 'evidence' | 'compare'
 type InspectorTab = 'diagnosis' | 'payload' | 'evidence'
 type StatusTone = 'success' | 'danger' | 'warning' | 'primary' | 'info'
@@ -455,6 +456,8 @@ const workspaceGroups = computed<WorkspaceGroup[]>(() => [
         ? [{ name: 'supervisor' as const, label: '调度决策' }]
         : []),
       { name: 'spans', label: '链路明细' },
+      ...(props.summary.runType === 'AGENT' || props.detail.spans.some(span => span.spanType === 'PROJECT_CAPABILITY')
+        ? [{ name: 'metrics' as const, label: '检索与取数' }] : []),
     ],
   },
   {
@@ -467,7 +470,7 @@ const workspaceGroups = computed<WorkspaceGroup[]>(() => [
   },
   {
     name: 'evidence',
-    label: '发布证据',
+    label: '运行证据',
     tabs: [{ name: 'metadata', label: '元数据' }],
   },
   ...(props.comparison
@@ -480,22 +483,7 @@ const activeGroupName = computed<WorkbenchGroupName>(() =>
     || 'investigation',
 )
 
-const executionItems = computed<RunExecutionPathItem[]>(() => {
-  if (props.detail.executionPath?.length) return props.detail.executionPath
-  return props.detail.spans.map((span) => ({
-    spanId: span.spanId || String(span.id),
-    parentSpanId: span.parentSpanId,
-    depth: semanticDepth(span),
-    spanType: span.spanType,
-    label: spanDisplayName(span),
-    status: span.status,
-    nodeId: span.nodeId,
-    toolName: span.toolName,
-    runtimeType: span.runtimeType,
-    startedAt: span.startedAt,
-    endedAt: span.endedAt,
-  }))
-})
+const executionItems = computed(() => runExecutionPath(props.detail, semanticDepth, spanDisplayName))
 
 const executionRows = computed<ExecutionRow[]>(() => executionItems.value.map((item, index) => {
   const span = spanForItem(item)
@@ -532,6 +520,10 @@ const supervisorMetrics = computed(() => [
   { label: '重规划', value: props.summary.replanCount ?? 0, hint: '有限重规划次数' },
   { label: '工作流调用', value: props.summary.workflowCallCount ?? 0, hint: '工作流工具' },
 ])
+const runSnapshot = computed(() => {
+  const snapshot = props.detail.snapshot?.snapshot
+  return snapshot && Object.keys(snapshot).length ? snapshot : undefined
+})
 const versionIdentity = computed(() => ({
   runType: props.summary.runType,
   agentId: props.summary.agentId,
@@ -588,7 +580,7 @@ const selectedDiagnostic = computed(() => {
   return {
     title: tone === 'success' ? '节点已成功完成' : '阶段状态待核对',
     code: executionStatusLabel(row.item.status),
-    description: compactMessage(span?.outputSummary, '本阶段没有记录错误，可继续核对输入输出与发布证据。'),
+    description: compactMessage(span?.outputSummary, '本阶段没有记录错误，可继续核对输入输出与运行证据。'),
   }
 })
 
@@ -602,7 +594,7 @@ const selectedSteps = computed(() => {
   if (selectedTone.value === 'danger' && props.detail.repairHints.length) return props.detail.repairHints
   if (selectedTone.value === 'warning') return ['完成当前审批或用户交互。', '恢复后刷新运行详情，确认后续执行链。']
   if (selectedTone.value === 'primary') return ['等待当前阶段返回。', '超过阈值后再检查目标服务与连接状态。']
-  return ['核对输出是否符合用户意图。', '需要审计时继续查看节点证据与发布快照。']
+  return ['核对输出是否符合用户意图。', '需要审计时继续查看节点证据与运行快照。']
 })
 
 const selectedEvidence = computed(() => {
@@ -676,7 +668,7 @@ function primaryIssueRow(rows: ExecutionRow[]) {
 }
 
 function selectSpan(span: RunSpan) {
-  const row = executionRows.value.find((candidate) => candidate.span?.id === span.id || candidate.span?.spanId === span.spanId)
+  const row = executionRows.value.find((candidate) => candidate.span?.id === span.id || (span.spanId && candidate.span?.spanId === span.spanId))
   if (row) selectExecutionRow(row.key)
 }
 
@@ -691,23 +683,11 @@ function selectToolCall(tool: RunToolCall) {
 }
 
 function spanForItem(item: RunExecutionPathItem) {
-  return props.detail.spans.find((span) =>
-    (item.spanId && (span.spanId === item.spanId || String(span.id) === item.spanId))
-    || (item.nodeId && span.nodeId === item.nodeId && (!item.startedAt || span.startedAt === item.startedAt))
-    || (item.toolName && span.toolName === item.toolName && (!item.startedAt || span.startedAt === item.startedAt)),
-  )
-}
-
-function executionPathLabel(item: RunExecutionPathItem) {
-  const labels: Record<string, string> = {
-    Supervisor: '智能体调度',
-    Plan: '首次规划',
-    Replan: '有限重规划',
-    'Workflow Tool': '工作流工具',
-    'Workflow Node': '工作流节点',
-  }
-  const label = item.label || item.nodeId || item.toolName || item.spanId
-  return label ? labels[label] || label : '-'
+  if (item.spanId) return props.detail.spans.find(span => (span.spanId || String(span.id)) === item.spanId)
+  const matches = props.detail.spans.filter(span =>
+    (!item.startedAt || span.startedAt === item.startedAt)
+    && (item.nodeId ? span.nodeId === item.nodeId : item.toolName && span.toolName === item.toolName))
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 function executionSubtitle(row: ExecutionRow) {
@@ -748,7 +728,7 @@ function rowDuration(row: ExecutionRow) {
 function semanticDepth(span: RunSpan) {
   if (span.spanType === 'SUPERVISOR') return 0
   if (span.spanType === 'PLAN' || span.spanType === 'REPLAN') return 1
-  if (span.spanType === 'WORKFLOW_TOOL') return 2
+  if (span.spanType === 'WORKFLOW_TOOL' || span.spanType === 'SOP_REVIEW') return 2
   return props.summary.runType === 'AGENT' ? 3 : 0
 }
 
@@ -759,6 +739,7 @@ function phaseLabel(spanType?: string) {
     PLAN: '规划',
     REPLAN: '重规划',
     WORKFLOW_TOOL: '工作流工具',
+    SOP_REVIEW: '流程复核',
     APPROVAL: '审批',
     INTERACTION: '交互',
   }

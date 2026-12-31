@@ -18,6 +18,14 @@ import static com.enterprise.ai.control.mcp.application.platform.McpPlatformTool
  */
 final class McpPlatformExtendedWorkflowOpsTools {
 
+    private static final Map<String, Object> SOP_SELECTION = Map.of(
+            "projectCode", text("项目编码"), "agentId", text("建议关联的智能体标识"),
+            "workflowId", text("工作流标识"), "workflowVersionId", integer("建议的基线工作流版本 ID"),
+            "toolName", text("建议对应的工具名"), "nodeId", text("调整节点标识"),
+            "action", text("建议中的调整动作"), "days", Map.of("type", "integer", "enum", List.of(7, 30, 90)));
+    private static final List<String> SOP_FIELDS = List.of("projectCode", "agentId", "workflowId", "workflowVersionId",
+            "toolName", "nodeId", "action", "days");
+
     static final List<Tool> TOOLS = List.of(
             new Tool("reachai_page_copilot_request_provision",
                     "申请本人审核一次项目页面副驾驶（Page Copilot Supervisor Agent）开通：核对项目的平台与 Agent 写及发布权限，冻结项目当前状态、页面副驾驶就绪摘要及指定模型参数，本人批准后执行一次。",
@@ -92,20 +100,19 @@ final class McpPlatformExtendedWorkflowOpsTools {
                     Map.of("approvalId", text("已批准的对外 API Key 吊销审批单标识")),
                     List.of("approvalId"),
                     false),
-            new Tool("reachai_agent_learned_flow_draft_create",
-                    "根据 Agent 的高频或待沉淀运行来源生成直达流程 Studio 草稿（仅产出草稿 Workflow，不静默启用线上直达）；按 Agent 所属项目核对 Agent 与 Workflow 写权限。结果未知时先查 Workflow 草稿列表，不要重复提交。",
-                    PlatformPermissions.AGENT_WRITE,
-                    Map.of("agentId", text("Agent 标识"),
-                            "sourceRef", text("直达流程候选或热点来源标识（sourceRef）")),
-                    List.of("agentId", "sourceRef"),
-                    false),
             new Tool("reachai_flow_evolution_overview",
-                    "按当前账号已授权的项目范围读取流程进化热力总览（活跃直达流、待沉淀推理热点、高频错误热点与项目分布，只读）。",
+                    "按当前账号已授权的项目读取流程改进总览，包括已有流程建议、新流程候选、运行异常和上线观察。",
                     PlatformPermissions.AGENT_READ,
                     Map.of("projectCode", text("可选，限定单个项目编码"),
                             "days", integer("可选，统计天数 1–90"),
                             "refresh", Map.of("type", "boolean", "description", "可选，是否刷新统计缓存")),
                     List.of()),
+            new Tool("reachai_flow_evolution_experience_list", "查询指定项目的流程执行经验及审核状态，不生成或审核经验。",
+                    PlatformPermissions.AGENT_READ, Map.of("projectCode", text("项目编码")), List.of("projectCode")),
+            new Tool("reachai_flow_evolution_sop_preview", "预览流程改进建议的节点改动、历史样本对照和阻止原因。需同项目工作流读权限，不保存草稿。",
+                    PlatformPermissions.AGENT_READ, SOP_SELECTION, SOP_FIELDS),
+            new Tool("reachai_flow_evolution_sop_effects", "对比建议的基线工作流版本和当前线上版本的执行效果及样本充分性。需同项目工作流读权限。",
+                    PlatformPermissions.AGENT_READ, SOP_SELECTION, SOP_FIELDS),
             new Tool("reachai_eval_evaluator_suite_create",
                     "创建 EvalOps v2 不可变裁判套件新版本（支持 RUNTIME_SUCCESS、DETERMINISTIC_ASSERTIONS、LATENCY_BUDGET 与 LLM_JUDGE 组合，要求全局评测权限）。结果未知时先用 reachai_eval_evaluator_suites 查看套件列表，不重发。",
                     PlatformPermissions.AGENT_EVALUATE,
@@ -143,11 +150,11 @@ final class McpPlatformExtendedWorkflowOpsTools {
                     identity,
                     requiredText(arguments, "approvalId"));
             case "reachai_mcp_usage_activity_request_generate" -> {
-                Long days = optionalLong(arguments, "days");
+                Integer days = arguments.get("days") == null ? null : boundedInt(arguments, "days", 30, 90);
                 yield service.requestActivityInsightGenerate(
                         identity,
                         requiredText(arguments, "projectCode"),
-                        days == null ? null : days.intValue(),
+                        days,
                         optionalText(arguments, "modelInstanceId"),
                         invocationId(arguments));
             }
@@ -180,17 +187,25 @@ final class McpPlatformExtendedWorkflowOpsTools {
             case "reachai_workflow_external_api_key_execute_approved_revoke" -> service.executeApprovedWorkflowExternalApiKeyRevoke(
                     identity,
                     requiredText(arguments, "approvalId"));
-            case "reachai_agent_learned_flow_draft_create" -> service.createAgentLearnedFlowDraft(
-                    identity,
-                    requiredText(arguments, "agentId"),
-                    requiredText(arguments, "sourceRef"));
             case "reachai_flow_evolution_overview" -> {
-                Long days = optionalLong(arguments, "days");
+                Integer days = arguments.get("days") == null ? null : boundedInt(arguments, "days", 30, 90);
                 yield service.flowEvolutionOverview(
                         identity,
                         optionalText(arguments, "projectCode"),
-                        days == null ? null : days.intValue(),
+                        days,
                         optionalBoolean(arguments, "refresh"));
+            }
+            case "reachai_flow_evolution_experience_list" -> service.flowEvolutionExperienceList(identity, projectCode(arguments));
+            case "reachai_flow_evolution_sop_preview", "reachai_flow_evolution_sop_effects" -> {
+                long days = requiredLong(arguments, "days");
+                if (days != 7 && days != 30 && days != 90) {
+                    throw new McpDomainException("MCP_PARAMS_INVALID", "days must be 7, 30 or 90");
+                }
+                yield service.flowEvolutionSop(identity, projectCode(arguments), name.equals("reachai_flow_evolution_sop_effects"),
+                        Map.of("agentId", requiredText(arguments, "agentId"), "workflowId", requiredText(arguments, "workflowId"),
+                                "workflowVersionId", requiredLong(arguments, "workflowVersionId"),
+                                "toolName", requiredText(arguments, "toolName"), "nodeId", requiredText(arguments, "nodeId"),
+                                "action", requiredText(arguments, "action"), "days", (int) days));
             }
             case "reachai_eval_evaluator_suite_create" -> service.createEvalEvaluatorSuite(
                     identity,

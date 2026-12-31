@@ -4,6 +4,7 @@ import type {
   SandboxComponent,
   SandboxComponentKind,
   SandboxEnvironment,
+  SandboxHourlyMetric,
   SandboxOverview,
   SandboxPolicy,
   SandboxTask,
@@ -168,6 +169,28 @@ export interface SandboxServiceHealth {
 export function isEphemeralProbeCacheCheck(check: SandboxCheckItem, backend?: string): boolean {
   if (backend !== 'opensandbox' || check.ok) return false
   return check.name.startsWith('环境组件依赖：') && /请先检测/.test(check.message || '')
+}
+
+export function isDisabledBackendCheck(check: SandboxCheckItem, backend?: string): boolean {
+  return backend === 'disabled' && !check.ok && check.name === 'Skill 沙箱后端'
+}
+
+export function summarizeChecks(checks: readonly SandboxCheckItem[], backend?: string) {
+  let realFailed = 0
+  let cachePending = 0
+  for (const check of checks) {
+    if (isEphemeralProbeCacheCheck(check, backend)) cachePending++
+    else if (!check.ok && !isDisabledBackendCheck(check, backend)) realFailed++
+  }
+  return { realFailed, cachePending }
+}
+
+export function countEnvTasks(tasks: readonly SandboxTask[], envId: string, includeQueued = false): number {
+  return tasks.filter(task => task.envId === envId && (task.state === 'RUNNING' || (includeQueued && task.state === 'QUEUED'))).length
+}
+
+export function environmentName(environments: readonly SandboxEnvironment[], envId: string): string {
+  return environments.find(env => env.id === envId)?.name || envId || '未知环境'
 }
 
 export function evaluateSandboxServiceHealth(
@@ -536,13 +559,32 @@ export interface SandboxTrendSummary {
   areaPath: string
 }
 
+function trendPaths(buckets: readonly SandboxTrendBucket[]) {
+  const maxCount = Math.max(1, ...buckets.map((b) => b.count))
+  const stepX = 400 / Math.max(1, buckets.length - 1)
+  let lastY = 0
+  const curvePath = buckets
+    .map((bucket, idx) => {
+      const y = Number((78 - (70 * bucket.count) / maxCount).toFixed(2))
+      const x = Number((idx * stepX).toFixed(2))
+      const midX = Number(((idx - 0.5) * stepX).toFixed(2))
+      const segment = idx > 0 ? ` C${midX} ${lastY} ${midX} ${y} ${x} ${y}` : `M0 ${y}`
+      lastY = y
+      return segment
+    })
+    .join('')
+  return { curvePath, areaPath: `${curvePath} L400 80 H0 Z` }
+}
+
 /**
- * 仅针对最近有记录的任务（overview.tasks）做真实聚合，绝不填充模拟曲线或假统计值。
+ * 优先聚合服务端持久化的按小时真实统计桶（hourlyMetrics，不受 50 条最近任务上限限制），
+ * 未提供时回退对最近任务列表（overview.tasks）做真实聚合，绝不填充模拟曲线或假统计值。
  */
 export function computeTaskTrend(
   tasks: readonly SandboxTask[] | null | undefined,
   period: SandboxTrendPeriod,
   nowMs = Date.now(),
+  hourlyMetrics?: readonly SandboxHourlyMetric[] | null,
 ): SandboxTrendSummary {
   const pad = (n: number) => String(n).padStart(2, '0')
   const validTasks = (tasks ?? []).filter(
@@ -578,6 +620,75 @@ export function computeTaskTrend(
     }
   }
 
+  const axisIndices = period === '24h' ? [0, 6, 12, 18, 23] : [0, 1, 2, 3, 4, 5, 6]
+
+  const validHourly = Array.isArray(hourlyMetrics)
+    ? hourlyMetrics.filter(
+        (m) =>
+          m
+          && typeof m.hourEpochMs === 'number'
+          && Number.isFinite(m.hourEpochMs)
+          && m.hourEpochMs > 0
+          && typeof m.total === 'number'
+          && m.total >= 0,
+      )
+    : []
+
+  if (validHourly.length > 0) {
+    let totalCount = 0
+    let settledCount = 0
+    let successCount = 0
+    let totalDurationMs = 0
+
+    for (const metric of validHourly) {
+      if (metric.hourEpochMs >= windowStart && metric.hourEpochMs < windowEnd) {
+        const idx = Math.min(
+          buckets.length - 1,
+          Math.max(0, Math.floor((metric.hourEpochMs - windowStart) / bucketSizeMs)),
+        )
+        const count = Math.max(0, Math.floor(metric.total))
+        buckets[idx].count += count
+        totalCount += count
+        settledCount += Math.max(0, Math.floor(metric.settled ?? 0))
+        successCount += Math.max(0, Math.floor(metric.success ?? 0))
+        totalDurationMs += Math.max(0, Number(metric.totalDurationMs ?? 0))
+      }
+    }
+
+    if (totalCount === 0) {
+      return {
+        hasRecordedTasks: validHourly.some((m) => m.total > 0) || validTasks.length > 0,
+        periodTaskCount: 0,
+        totalText: '0',
+        successRateText: '待验证',
+        avgDurationText: '待验证',
+        buckets,
+        axisIndices,
+        curvePath: '',
+        areaPath: '',
+      }
+    }
+
+    let successRateText = '待验证'
+    let avgDurationText = '待验证'
+    if (settledCount > 0) {
+      const boundedSuccess = Math.min(settledCount, successCount)
+      successRateText = `${((boundedSuccess / settledCount) * 100).toFixed(1)}%`
+      avgDurationText = formatDurationMs(totalDurationMs / settledCount)
+    }
+
+    return {
+      hasRecordedTasks: true,
+      periodTaskCount: totalCount,
+      totalText: totalCount.toLocaleString('en-US'),
+      successRateText,
+      avgDurationText,
+      buckets,
+      axisIndices,
+      ...trendPaths(buckets),
+    }
+  }
+
   const periodTasks: SandboxTask[] = []
   for (const task of validTasks) {
     if (task.startedAt >= windowStart && task.startedAt < windowEnd) {
@@ -589,8 +700,6 @@ export function computeTaskTrend(
       periodTasks.push(task)
     }
   }
-
-  const axisIndices = period === '24h' ? [0, 6, 12, 18, 23] : [0, 1, 2, 3, 4, 5, 6]
 
   if (periodTasks.length === 0) {
     return {
@@ -626,20 +735,6 @@ export function computeTaskTrend(
     }
   }
 
-  const maxCount = Math.max(1, ...buckets.map((b) => b.count))
-  const stepX = 400 / Math.max(1, buckets.length - 1)
-  let lastY = 0
-  const curvePath = buckets
-    .map((bucket, idx) => {
-      const y = Number((78 - (70 * bucket.count) / maxCount).toFixed(2))
-      const x = Number((idx * stepX).toFixed(2))
-      const midX = Number(((idx - 0.5) * stepX).toFixed(2))
-      const segment = idx > 0 ? ` C${midX} ${lastY} ${midX} ${y} ${x} ${y}` : `M0 ${y}`
-      lastY = y
-      return segment
-    })
-    .join('')
-
   return {
     hasRecordedTasks: true,
     periodTaskCount: periodTasks.length,
@@ -648,8 +743,7 @@ export function computeTaskTrend(
     avgDurationText,
     buckets,
     axisIndices,
-    curvePath,
-    areaPath: `${curvePath} L400 80 H0 Z`,
+    ...trendPaths(buckets),
   }
 }
 
@@ -940,7 +1034,7 @@ export function computeEnvironmentDiff(
   const origReq = dedupeLowerIds(original.required)
   const nextReq = dedupeLowerIds(draft.required)
   const added = nextReq.filter((id) => !origReq.includes(id))
-  const removed = origReq.filter((id) => !origReq.includes(id))
+  const removed = origReq.filter((id) => !nextReq.includes(id))
   if (added.length > 0) {
     diffs.push(`新增依赖要求 · ${added.join('、')}`)
   }

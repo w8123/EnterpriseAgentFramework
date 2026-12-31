@@ -2,14 +2,10 @@ package com.enterprise.ai.control.runtime;
 
 import com.enterprise.ai.control.client.runtime.RuntimeAgentExecutionInternalClient;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
-import com.enterprise.ai.control.memory.PersonalMemoryRecallService;
 import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal;
-import com.enterprise.ai.control.memory.PersonalMemoryConversationService;
-import com.enterprise.ai.control.memory.PersonalMemoryConversationService.ObservationCommand;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -26,7 +22,6 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import static com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders.IDENTITY_SOURCE_A2A_REMOTE_AGENT;
 
 /**
  * Serializes the trusted execute envelope once, signs those exact bytes, and transmits them.
@@ -39,53 +34,21 @@ public class RuntimeTrustedAgentExecutionGateway {
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
-    private static final String WRITE_EXPLICIT = "EXPLICIT";
-    /** Older Agent versions; there are no candidates any more, so it behaves like EXPLICIT. */
-    private static final long READ_POLICY_TTL_MS = 5 * 60 * 1000L;
-
     private final InternalServiceAuthSigner signer;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final String runtimeServiceUrl;
     private final RuntimeAgentStreamProxy streamProxy;
-    private final PersonalMemoryRecallService personalMemoryRecallService;
-    private final PersonalMemoryConversationService personalMemoryConversationService;
-    /**
-     * Last memory read flag each Agent's Runtime response reported. Only used to skip a recall the
-     * Runtime would discard; Runtime enforces the executed configuration either way.
-     */
-    private final Map<String, ReadPolicy> agentReadPolicies = new java.util.concurrent.ConcurrentHashMap<>();
-
+    @Value("${eaf.a2ui.enabled:true}")
+    private boolean a2uiEnabled = true;
     public RuntimeTrustedAgentExecutionGateway(
             InternalServiceAuthSigner signer,
             ObjectMapper objectMapper,
             RuntimeAgentStreamProxy streamProxy,
             @Value("${services.runtime-service.url:http://localhost:18604}") String runtimeServiceUrl) {
-        this(signer, objectMapper, streamProxy, runtimeServiceUrl, null, null);
-    }
-
-    public RuntimeTrustedAgentExecutionGateway(
-            InternalServiceAuthSigner signer,
-            ObjectMapper objectMapper,
-            RuntimeAgentStreamProxy streamProxy,
-            @Value("${services.runtime-service.url:http://localhost:18604}") String runtimeServiceUrl,
-            PersonalMemoryRecallService personalMemoryRecallService) {
-        this(signer, objectMapper, streamProxy, runtimeServiceUrl, personalMemoryRecallService, null);
-    }
-
-    @Autowired
-    public RuntimeTrustedAgentExecutionGateway(
-            InternalServiceAuthSigner signer,
-            ObjectMapper objectMapper,
-            RuntimeAgentStreamProxy streamProxy,
-            @Value("${services.runtime-service.url:http://localhost:18604}") String runtimeServiceUrl,
-            PersonalMemoryRecallService personalMemoryRecallService,
-            PersonalMemoryConversationService personalMemoryConversationService) {
         this.signer = signer;
         this.objectMapper = objectMapper;
         this.streamProxy = streamProxy;
-        this.personalMemoryRecallService = personalMemoryRecallService;
-        this.personalMemoryConversationService = personalMemoryConversationService;
         this.runtimeServiceUrl = normalizeBaseUrl(runtimeServiceUrl);
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
     }
@@ -93,7 +56,7 @@ public class RuntimeTrustedAgentExecutionGateway {
     public ResponseEntity<Map<String, Object>> executeTrusted(Map<String, Object> body,
                                                               String identitySource,
                                                               String identityUserId) {
-        return executeTrusted(body, identitySource, trustedTenant(identitySource, body), identityUserId);
+        return executeTrusted(body, identitySource, defaultTenant(identitySource), identityUserId);
     }
 
     public ResponseEntity<Map<String, Object>> executeTrusted(Map<String, Object> body,
@@ -112,10 +75,40 @@ public class RuntimeTrustedAgentExecutionGateway {
                 identitySource, identityTenantId, identityUserId, memoryOwner);
     }
 
+    private static final String TARGET_PATH = "/internal/runtime/agents/execution-target";
+
+    public ResponseEntity<Map<String,Object>> chatOptions(Map<String,Object> body, String source,
+            String tenantId, String userId, PersonalMemoryPrincipal owner) {
+        return postTrusted(RuntimeAgentExecutionInternalClient.CHAT_OPTIONS_PATH, body, source, tenantId, userId, owner);
+    }
+
+    ResponseEntity<Map<String,Object>> executionTarget(String lookup) {
+        return postTrusted(TARGET_PATH, Map.of("lookup",lookup), "AGENT", "default", "", null);
+    }
+
     /** A separate signed route, without Agent lookup or personal memory recall/observation. */
     public ResponseEntity<Map<String, Object>> executeDocument(Map<String, Object> body, String userId) {
         return postTrusted(RuntimeAgentExecutionInternalClient.DOCUMENT_PATH, body,
                 "AGENT", "default", userId, null);
+    }
+
+    /** A read-only lookup. Never read a past assistant payload or observe it as a new turn. */
+    public record ActiveInput(boolean expired, Map<String, Object> payload) {
+        public static final ActiveInput UNAVAILABLE = new ActiveInput(false, Map.of());
+    }
+
+    public ActiveInput activeEmbedInput(Map<String, Object> body, String tenantId,
+                                        String userId, PersonalMemoryPrincipal owner) {
+        if (body == null || body.get(A2uiNegotiation.KEY) != A2uiNegotiation.V1
+                || !A2uiNegotiation.isInputId(body.get("interactionId"))) return ActiveInput.UNAVAILABLE;
+        var response = postTrusted(RuntimeAgentExecutionInternalClient.ACTIVE_INPUT_PATH, body,
+                "EMBED_SESSION", tenantId, userId, owner);
+        if (response.getBody() == null) return ActiveInput.UNAVAILABLE;
+        if (response.getStatusCode().value() == 410 && "AGENT_INPUT_EXPIRED".equals(response.getBody().get("code"))) {
+            return new ActiveInput(true, Map.of());
+        }
+        return response.getStatusCode().is2xxSuccessful()
+                ? new ActiveInput(false, response.getBody()) : ActiveInput.UNAVAILABLE;
     }
 
     private ResponseEntity<Map<String, Object>> postTrusted(String path, Map<String, Object> body,
@@ -123,10 +116,13 @@ public class RuntimeTrustedAgentExecutionGateway {
             PersonalMemoryPrincipal memoryOwner) {
         try {
             boolean document = RuntimeAgentExecutionInternalClient.DOCUMENT_PATH.equals(path);
-            byte[] payload = document
+            boolean target = TARGET_PATH.equals(path);
+            boolean lookup = target || RuntimeAgentExecutionInternalClient.ACTIVE_INPUT_PATH.equals(path)
+                    || RuntimeAgentExecutionInternalClient.CHAT_OPTIONS_PATH.equals(path);
+            byte[] payload = target ? objectMapper.writeValueAsBytes(body) : document
                     ? objectMapper.writeValueAsBytes(Map.of("body", body, "identity", Map.of(
                             "source", identitySource, "tenantId", identityTenantId, "userId", identityUserId)))
-                    : serializeEnvelope(body, identitySource, identityTenantId, identityUserId, memoryOwner);
+                    : serializeEnvelope(body, identitySource, identityTenantId, identityUserId, memoryOwner, lookup);
             Map<String, String> headers = signer.sign(
                     "POST",
                     path,
@@ -136,7 +132,7 @@ public class RuntimeTrustedAgentExecutionGateway {
                     payload);
             HttpRequest.Builder builder = HttpRequest.newBuilder()
                     .uri(URI.create(runtimeServiceUrl + path))
-                    .timeout(Duration.ofMinutes(document ? 4 : 3))
+                    .timeout(lookup ? Duration.ofSeconds(5) : Duration.ofMinutes(document ? 4 : 3))
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json");
             headers.forEach(builder::header);
@@ -148,9 +144,6 @@ public class RuntimeTrustedAgentExecutionGateway {
                 responseBytes = readBounded(responseStream);
             }
             Map<String, Object> responseBody = parseMap(responseBytes);
-            if (!document && response.statusCode() >= 200 && response.statusCode() < 300) {
-                observeCompletedTurn(body, responseBody, identitySource, identityTenantId, identityUserId, memoryOwner);
-            }
             return ResponseEntity.status(response.statusCode()).body(responseBody);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
@@ -169,7 +162,7 @@ public class RuntimeTrustedAgentExecutionGateway {
                               String identityUserId,
                               OutputStream outputStream,
                               SseStreamRelay.FrameHandler handler) throws IOException {
-        streamTrusted(body, identitySource, trustedTenant(identitySource, body), identityUserId, outputStream, handler);
+        streamTrusted(body, identitySource, defaultTenant(identitySource), identityUserId, outputStream, handler);
     }
 
     public void streamTrusted(Map<String, Object> body,
@@ -196,17 +189,7 @@ public class RuntimeTrustedAgentExecutionGateway {
                 identityTenantId,
                 identityUserId,
                 payload);
-        java.util.concurrent.atomic.AtomicBoolean observed = new java.util.concurrent.atomic.AtomicBoolean();
-        SseStreamRelay.FrameHandler observingHandler = (eventName, data, downstream) -> {
-            // Observe before forwarding completion. An explicit "remember" failure therefore
-            // terminates the stream instead of sending a false successful completion event.
-            if ("execution.completed".equals(eventName) && observed.compareAndSet(false, true)) {
-                Map<String, Object> responseBody = parseMapQuietly(data);
-                observeCompletedTurn(body, responseBody, identitySource, identityTenantId, identityUserId, memoryOwner);
-            }
-            handler.handle(eventName, data, downstream);
-        };
-        streamProxy.streamTrustedAgentExecute(payload, headers, outputStream, observingHandler);
+        streamProxy.streamTrustedAgentExecute(payload, headers, outputStream, handler);
     }
 
     /**
@@ -268,16 +251,28 @@ public class RuntimeTrustedAgentExecutionGateway {
     byte[] serializeEnvelope(Map<String, Object> body,
                              String identitySource,
                              String identityTenantId,
-                             String identityUserId) throws IOException {
-        return serializeEnvelope(body, identitySource, identityTenantId, identityUserId, null);
-    }
-
-    byte[] serializeEnvelope(Map<String, Object> body,
-                             String identitySource,
-                             String identityTenantId,
                              String identityUserId,
                              PersonalMemoryPrincipal memoryOwner) throws IOException {
+        return serializeEnvelope(body, identitySource, identityTenantId, identityUserId, memoryOwner, false);
+    }
+
+    private byte[] serializeEnvelope(Map<String, Object> body, String identitySource, String identityTenantId,
+                                     String identityUserId, PersonalMemoryPrincipal memoryOwner,
+                                     boolean activeInputLookup) throws IOException {
         Map<String, Object> envelope = new LinkedHashMap<>();
+        if (body != null && (body.containsKey(A2uiNegotiation.KEY) || body.containsKey(A2uiNegotiation.CAPABILITIES))) {
+            body = new LinkedHashMap<>(body);
+            Object catalogs = body.remove(A2uiNegotiation.CAPABILITIES);
+            if (body.remove(A2uiNegotiation.KEY) == A2uiNegotiation.V1
+                    && ("AGENT".equals(identitySource) || "EMBED_SESSION".equals(identitySource))
+                    && (a2uiEnabled || A2uiNegotiation.continuesInput(body, activeInputLookup))) {
+                envelope.put(A2uiNegotiation.KEY, A2uiNegotiation.VERSION);
+                if (catalogs instanceof A2uiNegotiation.PresentationOnly safe) {
+                    if (!safe.components().isEmpty()) envelope.put("resultComponents", safe.components());
+                    if (safe.typedInput()) envelope.put("typedInput", true);
+                }
+            }
+        }
         // Signed separately from the execution input. Never offer page data to memory recall or workflows.
         if (body != null && body.containsKey(EmbedPageObservation.KEY)) {
             body = new LinkedHashMap<>(body);
@@ -286,6 +281,12 @@ public class RuntimeTrustedAgentExecutionGateway {
                 var facts = page.snapshot();
                 if (!facts.isEmpty()) envelope.put("embedPage", facts);
             }
+        }
+        // Long-term context is fetched after Runtime has resolved the actual execution target.
+        if (body != null && (body.containsKey("personalMemory") || body.containsKey("inputDefaults"))) {
+            body = new LinkedHashMap<>(body);
+            body.remove("personalMemory");
+            body.remove("inputDefaults");
         }
         envelope.put("body", body == null ? Map.of() : body);
         Map<String, Object> identity = new LinkedHashMap<>();
@@ -302,16 +303,6 @@ public class RuntimeTrustedAgentExecutionGateway {
             if (roles instanceof java.util.List<?> list) identity.put("roles", list);
         }
         envelope.put("identity", identity);
-        if (personalMemoryRecallService != null
-                && !IDENTITY_SOURCE_A2A_REMOTE_AGENT.equalsIgnoreCase(identitySource)
-                && !knownNotToReadPersonalMemory(body)) {
-            Map<String, Object> personalMemory = "EMBED_SESSION".equalsIgnoreCase(identitySource)
-                    ? personalMemoryRecallService.recall(validEmbedOwner(memoryOwner, identityTenantId, identityUserId), body)
-                    : personalMemoryRecallService.recall(identitySource, identityTenantId, identityUserId, body);
-            if (personalMemory != null && !personalMemory.isEmpty()) {
-                envelope.put("personalMemory", personalMemory);
-            }
-        }
         return objectMapper.writeValueAsBytes(envelope);
     }
 
@@ -334,66 +325,6 @@ public class RuntimeTrustedAgentExecutionGateway {
         return bytes;
     }
 
-    private Map<String, Object> parseMapQuietly(String value) {
-        if (!StringUtils.hasText(value)) {
-            return Map.of();
-        }
-        try {
-            Map<String, Object> parsed = objectMapper.readValue(value, MAP_TYPE);
-            return parsed == null ? Map.of() : parsed;
-        } catch (Exception ignored) {
-            return Map.of();
-        }
-    }
-
-    private void observeCompletedTurn(Map<String, Object> body,
-                                      Map<String, Object> responseBody,
-                                      String identitySource,
-                                      String identityTenantId,
-                                      String identityUserId) {
-        observeCompletedTurn(body, responseBody, identitySource, identityTenantId, identityUserId, null);
-    }
-
-    private void observeCompletedTurn(Map<String, Object> body,
-                                      Map<String, Object> responseBody,
-                                      String identitySource,
-                                      String identityTenantId,
-                                      String identityUserId,
-                                      PersonalMemoryPrincipal memoryOwner) {
-        Map<String, Object> memoryPolicy = mapValue(
-                mapValue(responseBody == null ? null : responseBody.get("metadata")).get("memoryPolicy"));
-        rememberReadPolicy(body, responseBody, memoryPolicy);
-        // The executed Agent configuration decides; a response without a policy writes nothing.
-        String writeMode = stringValue(memoryPolicy, "personalMemoryWrite");
-        if (!WRITE_EXPLICIT.equals(writeMode)) {
-            return;
-        }
-        if (IDENTITY_SOURCE_A2A_REMOTE_AGENT.equalsIgnoreCase(identitySource)
-                || personalMemoryConversationService == null || body == null
-                || !Boolean.TRUE.equals(booleanValue(responseBody == null ? null : responseBody.get("success")))) {
-            return;
-        }
-        String userMessage = firstText(body, "message", "userInput", "input");
-        if (!StringUtils.hasText(userMessage)) {
-            return;
-        }
-        Map<String, Object> metadata = mapValue(responseBody == null ? null : responseBody.get("metadata"));
-        ObservationCommand observation = new ObservationCommand(
-                        userMessage,
-                        stringValue(responseBody, "answer"),
-                        firstText(body, "sessionId", "conversationId"),
-                        firstText(responseBody, "traceId", stringValue(metadata, "traceId"),
-                                stringValue(body, "traceId")),
-                        stringValue(body, "agentId"));
-        if ("EMBED_SESSION".equalsIgnoreCase(identitySource) && memoryOwner != null) {
-            personalMemoryConversationService.rememberExplicitIfPresent(
-                    validEmbedOwner(memoryOwner, identityTenantId, identityUserId), observation);
-        } else {
-            personalMemoryConversationService.rememberExplicitIfPresent(
-                    identitySource, identityTenantId, identityUserId, observation);
-        }
-    }
-
     private static PersonalMemoryPrincipal validEmbedOwner(PersonalMemoryPrincipal owner, String tenantId, String userId) {
         if (owner == null) return null;
         String tenant = StringUtils.hasText(tenantId) ? tenantId.trim().toLowerCase(java.util.Locale.ROOT) : "default";
@@ -404,77 +335,6 @@ public class RuntimeTrustedAgentExecutionGateway {
         return owner;
     }
 
-    private boolean knownNotToReadPersonalMemory(Map<String, Object> body) {
-        String agent = firstText(body, "agentId", "keySlug");
-        if (!StringUtils.hasText(agent)) {
-            return false;
-        }
-        ReadPolicy policy = agentReadPolicies.get(agent);
-        if (policy == null || System.currentTimeMillis() - policy.observedAtMs() > READ_POLICY_TTL_MS) {
-            return false;
-        }
-        return !policy.read();
-    }
-
-    private void rememberReadPolicy(Map<String, Object> body,
-                                    Map<String, Object> responseBody,
-                                    Map<String, Object> memoryPolicy) {
-        Boolean read = booleanValue(memoryPolicy.get("personalMemoryRead"));
-        if (read == null) {
-            return;
-        }
-        Map<String, Object> metadata = mapValue(responseBody == null ? null : responseBody.get("metadata"));
-        ReadPolicy policy = new ReadPolicy(read, System.currentTimeMillis());
-        for (String key : new String[] {
-                stringValue(metadata, "agentId"), stringValue(metadata, "agentKey"),
-                stringValue(body, "agentId"), stringValue(body, "keySlug")}) {
-            if (StringUtils.hasText(key) && agentReadPolicies.size() < 10_000) {
-                agentReadPolicies.put(key, policy);
-            }
-        }
-    }
-
-    private record ReadPolicy(boolean read, long observedAtMs) {
-    }
-
-    private static Map<String, Object> mapValue(Object value) {
-        if (!(value instanceof Map<?, ?> map)) {
-            return Map.of();
-        }
-        Map<String, Object> result = new LinkedHashMap<>();
-        map.forEach((key, item) -> result.put(String.valueOf(key), item));
-        return result;
-    }
-
-    private static String firstText(Map<String, Object> body, String... keys) {
-        for (String key : keys) {
-            String value = stringValue(body, key);
-            if (StringUtils.hasText(value)) return value;
-        }
-        return null;
-    }
-
-    private static String firstText(Map<String, Object> primary, String primaryKey,
-                                    String fallback, String finalFallback) {
-        String value = stringValue(primary, primaryKey);
-        if (StringUtils.hasText(value)) return value;
-        if (StringUtils.hasText(fallback)) return fallback;
-        return finalFallback;
-    }
-
-    private static String stringValue(Map<String, Object> body, String key) {
-        Object value = body == null ? null : body.get(key);
-        return value instanceof String text && StringUtils.hasText(text) ? text.trim() : null;
-    }
-
-    private static Boolean booleanValue(Object value) {
-        if (value == null) return null;
-        if (value instanceof Boolean bool) return bool;
-        if ("true".equalsIgnoreCase(String.valueOf(value))) return true;
-        if ("false".equalsIgnoreCase(String.valueOf(value))) return false;
-        return null;
-    }
-
     private static String normalizeBaseUrl(String value) {
         String normalized = value == null ? "" : value.trim();
         while (normalized.endsWith("/")) {
@@ -483,12 +343,10 @@ public class RuntimeTrustedAgentExecutionGateway {
         return normalized;
     }
 
-    private static String trustedTenant(String identitySource, Map<String, Object> body) {
-        if (!"EMBED_SESSION".equalsIgnoreCase(identitySource) || body == null) {
-            return "default";
+    private static String defaultTenant(String identitySource) {
+        if ("EMBED_SESSION".equalsIgnoreCase(identitySource)) {
+            throw new IllegalArgumentException("embed business identity is required");
         }
-        Object value = body.get("tenantId");
-        String tenantId = value == null ? "" : String.valueOf(value).trim();
-        return tenantId.isEmpty() ? "default" : tenantId;
+        return "default";
     }
 }

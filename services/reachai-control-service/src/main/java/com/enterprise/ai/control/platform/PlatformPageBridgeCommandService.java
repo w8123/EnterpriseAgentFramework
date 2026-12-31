@@ -2,10 +2,12 @@ package com.enterprise.ai.control.platform;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.enterprise.ai.common.agent.HumanInteractionDefaults;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView;
+import com.enterprise.ai.control.pageworkbench.domain.PageWorkbenchValues.PageActionResultStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -139,9 +141,7 @@ public class PlatformPageBridgeCommandService {
         boolean confirmRequired = hasEffectPin || request.confirmRequired() || catalogAction.confirmRequired() || riskRequiresConfirmation;
         List<PageBridgePhase> phases = new ArrayList<>();
         String traceId = request.supervisorTraceId();
-        // Keep the existing opaque per-execution bridge group, while allowing
-        // the Embed SDK to correlate an acknowledged action with its own turn.
-        // Other entry types / legacy peers retain the historical parent format.
+        // Embed turns supply a trace ID. Employee CoPilot calls still need a unique execution group.
         String parentRequestId = traceId != null && traceId.matches("[0-9a-f]{32}")
                 ? "bridge-t1-" + traceId + "-" + UUID.randomUUID().toString().replace("-", "")
                 : "bridge-" + UUID.randomUUID();
@@ -244,7 +244,7 @@ public class PlatformPageBridgeCommandService {
                 request.executionTimeoutMs());
         phases.add(phase("PAGE_ACTION", completedAction));
         if (!"SUCCESS".equals(completedAction.getStatus())) {
-            if (isBusinessTerminalActionStatus(completedAction.getStatus())) {
+            if (PageActionResultStatus.isBusinessTerminal(completedAction.getStatus())) {
                 return new PageBridgeExecutionResponse(
                         true,
                         PAGE_BRIDGE_BUSINESS_TERMINAL,
@@ -252,7 +252,8 @@ public class PlatformPageBridgeCommandService {
                         resultData(completedAction),
                         List.copyOf(phases));
             }
-            if (("TIMEOUT".equals(completedAction.getStatus()) && !timedOutBeforeClaim(completedAction))
+            if (!PageActionResultStatus.isKnown(completedAction.getStatus())
+                    || ("TIMEOUT".equals(completedAction.getStatus()) && !timedOutBeforeClaim(completedAction))
                     || "FAILED".equals(completedAction.getStatus())) {
                 return failure("PAGE_BRIDGE_RESULT_UNCONFIRMED",
                         "页面操作结果未确认，请核对业务记录后再决定是否重试。", phases);
@@ -270,6 +271,13 @@ public class PlatformPageBridgeCommandService {
         } catch (Exception invalid) {
             return false;
         }
+    }
+
+    // Claim, rebind and resume share one deadline measured from the original persisted navigation.
+    static boolean documentNavigationExpired(LocalDateTime requestedAt) {
+        LocalDateTime now = LocalDateTime.now();
+        return requestedAt == null || requestedAt.isAfter(now)
+                || !requestedAt.isAfter(now.minus(HumanInteractionDefaults.RESPONSE_WINDOW));
     }
 
     private boolean verifiedDocumentNavigation(PlatformEmbedSessionEntity session, PageBridgeExecutionRequest request,
@@ -291,8 +299,7 @@ public class PlatformPageBridgeCommandService {
                 || !Objects.equals(event.getEffectApprovalId(), request.effectApprovalId())
                 || !Objects.equals(event.getEffectApprovalRevision(), request.effectApprovalRevision())
                 || !Objects.equals(event.getTargetPageKey(), request.targetPageKey())
-                || event.getRequestedAt() == null || event.getRequestedAt().isAfter(LocalDateTime.now())
-                || event.getRequestedAt().plusSeconds(120).isBefore(LocalDateTime.now())) {
+                || documentNavigationExpired(event.getRequestedAt())) {
             return false;
         }
         try {
@@ -521,16 +528,6 @@ public class PlatformPageBridgeCommandService {
         } catch (Exception ex) {
             return Map.of("raw", event.getResultJson());
         }
-    }
-
-    private boolean isBusinessTerminalActionStatus(String status) {
-        if (!StringUtils.hasText(status)) {
-            return false;
-        }
-        return switch (status.trim().toUpperCase()) {
-            case "NO_DATA", "PRECONDITION_FAILED", "USER_CANCELLED", "CANCELLED" -> true;
-            default -> false;
-        };
     }
 
     private void validate(PageBridgeExecutionRequest request) {

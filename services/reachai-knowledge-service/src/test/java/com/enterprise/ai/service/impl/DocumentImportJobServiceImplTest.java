@@ -160,6 +160,48 @@ class DocumentImportJobServiceImplTest {
                 file, "kb_validation", "unknown", 500, 50, false, scoped));
     }
 
+    @Test
+    void personalWorkRechecksExactCreatorAndLiveResourceBeforeReturningOnlyStatus() {
+        KnowledgeBase kb = new KnowledgeBase();
+        kb.setId(7L);
+        kb.setCode("kb_test");
+        kb.setVectorCollectionName("collection_a");
+        kb.setWorkspaceId("default");
+        kb.setScope("WORKSPACE");
+        var bases = mock(KnowledgeBaseRepository.class);
+        when(bases.selectBatchIds(List.of(7L))).thenReturn(List.of(kb));
+        var jobs = mock(DocumentImportJobRepository.class);
+        var job = new DocumentImportJob();
+        job.setJobId("dij_test");
+        job.setKnowledgeBaseId(7L);
+        job.setKnowledgeBaseCode("kb_test");
+        job.setWorkspaceId("default");
+        job.setResourceScope("WORKSPACE");
+        job.setTenantId("default");
+        job.setCreatedByActorId("42");
+        job.setStatus("PARSED");
+        job.setFileName("confidential.txt");
+        job.setVectorCollectionName("collection_a");
+        job.setCreateTime(java.time.LocalDateTime.now());
+        when(jobs.selectList(any())).thenReturn(List.of(job));
+        var service = new DocumentImportJobServiceImpl(jobs, bases, mock(FileInfoRepository.class),
+                mock(DocumentArtifactStore.class), mock(com.enterprise.ai.pipeline.document.DocumentParseRouter.class),
+                new ObjectMapper(), new DocumentImportJobProperties(), mock(DocumentImportJobWorker.class),
+                new TextCleanStep(), new ChunkStep(new ChunkStrategyFactory(List.of(new FixedLengthChunkStrategy()))),
+                Runnable::run, com.enterprise.ai.support.ArtifactLifecycleTestSupport.transactions());
+        var items = service.personalWork(access());
+        assertEquals(1, items.size());
+        assertFalse(items.toString().contains("confidential"));
+        job.setCreatedByActorId("43");
+        assertEquals(List.of(), service.personalWork(access()));
+        job.setCreatedByActorId("42");
+        kb.setWorkspaceId("moved");
+        assertEquals(List.of(), service.personalWork(access()));
+        kb.setWorkspaceId("default");
+        kb.setVectorCollectionName("collection_b");
+        assertEquals(List.of(), service.personalWork(access()));
+    }
+
     private static DocumentImportAccessContext access() {
         return new DocumentImportAccessContext("default", "42", null, null, null);
     }

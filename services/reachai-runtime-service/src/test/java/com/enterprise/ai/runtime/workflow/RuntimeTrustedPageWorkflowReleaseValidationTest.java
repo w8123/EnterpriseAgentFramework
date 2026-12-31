@@ -31,7 +31,7 @@ class RuntimeTrustedPageWorkflowReleaseValidationTest {
                 + "\"nodes\":[{\"id\":\"input\",\"type\":\"USER_INPUT\",\"config\":{\"outputAlias\":\"params\","
                 + "\"fields\":[{\"name\":\"name\",\"type\":\"string\",\"required\":false,\"source\":\"input.name\"}]}},"
                 + "{\"id\":\"fill\",\"type\":\"PAGE_ACTION\",\"config\":{\"projectCode\":\"p\",\"pageKey\":\"page\",\"actionKey\":\"fill\","
-                + "\"route\":\"/page\",\"inputMapping\":{\"name\":\"params.name\"}}}],\"edges\":[{\"from\":\"input\",\"to\":\"fill\"}]}";
+                + "\"routePattern\":\"/page\",\"inputMapping\":{\"name\":\"params.name\"}}}],\"edges\":[{\"from\":\"input\",\"to\":\"fill\"}]}";
         workflow.setGraphSpecJson(graph);
         assertTrue(service.validate(workflow).valid(), () -> service.validate(workflow).errors().toString());
         workflow.setGraphSpecJson(graph.replace("/page", "/different"));

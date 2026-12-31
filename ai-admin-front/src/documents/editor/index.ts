@@ -1,5 +1,0 @@
-export { default as DocumentEditor } from './DocumentEditor.vue'
-export * from './constants'
-export * from './pagination'
-export * from './richText'
-export * from './immutableDoc'

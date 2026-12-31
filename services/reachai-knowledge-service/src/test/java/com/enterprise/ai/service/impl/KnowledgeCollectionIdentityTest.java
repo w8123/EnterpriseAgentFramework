@@ -1,7 +1,6 @@
 package com.enterprise.ai.service.impl;
 
 import com.enterprise.ai.domain.dto.KnowledgeBaseRequest;
-import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
 import com.enterprise.ai.pipeline.*;
 import com.enterprise.ai.pipeline.step.MetadataPersistStep;
 import com.enterprise.ai.pipeline.step.VectorStoreStep;
@@ -19,6 +18,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.util.*;
+import static com.enterprise.ai.service.impl.KnowledgeIndexTestSupport.workflowText;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -102,10 +102,28 @@ class KnowledgeCollectionIdentityTest {
                     public void process(PipelineContext context) { transactions.executeWithoutResult(status -> metadata.process(context)); }
                 });
         var context = new PipelineContext(); context.setKnowledgeBaseCode("reused-code");
-        context.setVectorCollectionName("untrusted-target"); context.setFileId("file"); context.setFileName("中文文件.txt");
+        context.setImportJobId("job"); context.setImportLeaseOwner("lease");
+        context.setKnowledgeBaseId(bases.selectOne(null).getId());
+        context.setVectorCollectionName(createdCollections.get(0));
+        context.setFileId("file"); context.setFileName("中文文件.txt");
+        db.jdbc().update("""
+                INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,
+                    vector_collection_name,file_name,file_type,file_size,source_object_key,provider_type,status,stage,lease_owner,lease_until)
+                VALUES ('job','file',?,'reused-code',?,'中文文件.txt','txt',1024,'source','JAVA_FAST',
+                    'INDEXING','INDEXING','lease','2099-01-01 00:00:00')
+                """, context.getKnowledgeBaseId(), context.getVectorCollectionName());
         context.setChunks(List.of("中文正文")); context.setVectors(List.of(List.of(1.0f, 0.0f)));
-        var result = new PipelineImportServiceImpl(steps, new KnowledgeBaseLookup(bases), KnowledgeIndexTestSupport.executions(db)).execute(context);
+        context.setSourceFileSize(1024L);
+        var pipeline = new PipelineImportServiceImpl(steps, new KnowledgeBaseLookup(bases));
+        context.setVectorCollectionName("untrusted-target");
+        assertEquals("FAILED", pipeline.execute(context).getStatus());
+        verify(vectors, never()).upsert(anyString(), anyList(), anyList(), anyList(), anyList());
+        context.setVectorCollectionName(createdCollections.get(0));
+        var result = pipeline.execute(context);
         assertEquals("SUCCESS", result.getStatus());
+        assertEquals(1024L, db.jdbc().queryForObject("SELECT file_size FROM knowledge_file_info", Long.class));
+        assertEquals("COMPLETED", db.jdbc().queryForObject("SELECT status FROM knowledge_document_import_job", String.class));
+        assertTrue(context.isImportPublished());
         assertEquals("reused-code", result.getKnowledgeBaseCode());
         assertEquals(createdCollections.get(0), context.getVectorCollectionName());
         assertEquals(createdCollections.get(0), db.jdbc().queryForObject("SELECT collection_name FROM knowledge_chunk", String.class));
@@ -123,14 +141,14 @@ class KnowledgeCollectionIdentityTest {
         transactions.executeWithoutResult(status -> service.deleteByCode("reused-code"));
         create();
         var context = new PipelineContext(); context.setKnowledgeBaseCode("reused-code"); context.setKnowledgeBaseId(oldId);
-        context.setVectorCollectionName(oldCollection); context.setImportJobId("old-job"); context.setFileId("old-file");
+        context.setVectorCollectionName(oldCollection); context.setImportJobId("old-job"); context.setImportLeaseOwner("old-lease"); context.setFileId("old-file");
         var bases = db.mapper(KnowledgeBaseRepository.class);
         var executed = new ArrayList<String>();
         List<PipelineStep> steps = List.of(new PipelineStep() {
             public String getName() { return "METADATA_PERSIST"; }
             public void process(PipelineContext c) { executed.add(c.getKnowledgeBaseCode()); }
         });
-        var result = new PipelineImportServiceImpl(steps, new KnowledgeBaseLookup(bases), KnowledgeIndexTestSupport.executions(db)).execute(context);
+        var result = new PipelineImportServiceImpl(steps, new KnowledgeBaseLookup(bases)).execute(context);
         assertEquals("FAILED", result.getStatus());
         assertTrue(executed.isEmpty());
         var metadata = new MetadataPersistStep(bases, db.mapper(FileInfoRepository.class), db.mapper(ChunkRepository.class),
@@ -154,7 +172,7 @@ class KnowledgeCollectionIdentityTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"import", "reembed", "delete-by-code", "delete-file"})
+    @ValueSource(strings = {"workflow", "reembed", "delete-file"})
     void fileCommandsUseTheOwningPhysicalCollection(String operation) {
         create();
         Long id = db.jdbc().queryForObject("SELECT id FROM knowledge_base", Long.class);
@@ -164,14 +182,11 @@ class KnowledgeCollectionIdentityTest {
         clearInvocations(vectors);
         transactions.executeWithoutResult(status -> {
             switch (operation) {
-                case "import" -> {
-                    var request = new KnowledgeImportRequest(); request.setKnowledgeBaseCode("reused-code");
-                    request.setFileId("new-file"); request.setFileName("new.txt"); request.setChunks(List.of("new text"));
-                    service.importChunks(request);
+                case "workflow" -> {
+                    service.upsertWorkflowText(workflowText("reused-code", "new-file", "new.txt", "new text"));
                     assertEquals(collection, db.jdbc().queryForObject("SELECT collection_name FROM knowledge_chunk WHERE file_id='new-file'", String.class));
                 }
                 case "reembed" -> service.reembedChunk(11L);
-                case "delete-by-code" -> service.deleteByFileId("reused-code", "file");
                 case "delete-file" -> service.deleteFileById("file");
                 default -> throw new IllegalArgumentException(operation);
             }

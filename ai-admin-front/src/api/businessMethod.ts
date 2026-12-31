@@ -1,8 +1,9 @@
 import { controlRequest } from './request'
-import { isBusinessMethodInfo, type BusinessMethodInfo, type BusinessMethodListQuery, type BusinessMethodPageResult } from '@/types/businessMethod'
+import { isBusinessMethodCatalogPage, type BusinessMethodInfo, type BusinessMethodListQuery, type BusinessMethodPageResult } from '@/types/businessMethod'
 import type { AssetReferences } from '@/types/assetReferences'
 
-export function getBusinessMethods(params?: BusinessMethodListQuery & { ungrouped?: boolean }) {
+export function getBusinessMethods(params?: BusinessMethodListQuery) {
+  if (params && ('groupId' in params || 'ungrouped' in params)) throw new Error('不支持该业务分类筛选')
   return controlRequest.get<BusinessMethodPageResult>('/api/business-methods', { params, errorFeedback: 'local' })
 }
 
@@ -22,23 +23,20 @@ export async function listAllBusinessMethods(projectId: number): Promise<Busines
   const identities = new Set<number>()
   let expectedTotal: number | null = null
   for (let current = 1; current <= 100; current++) {
-    const { data } = await getBusinessMethods({ projectId, enabled: true, current, size: 100 })
-    const pages = Number(data?.pages)
-    const total = Number(data?.total)
-    if (!Array.isArray(data?.records) || !Number.isSafeInteger(pages) || pages < 0
-      || !Number.isSafeInteger(total) || total < 0 || data.current !== current
-      || (expectedTotal !== null && total !== expectedTotal)) {
+    const query = { projectId, enabled: true, current, size: 100 }
+    const { data } = await getBusinessMethods(query)
+    if (!isBusinessMethodCatalogPage(data, query) || (expectedTotal !== null && data.total !== expectedTotal)) {
       throw new Error('业务方法目录响应不完整，请重新加载。')
     }
-    expectedTotal = total
+    expectedTotal = data.total
     for (const method of data.records) {
-      if (!isBusinessMethodInfo(method) || method.projectId !== projectId || identities.has(method.assetId)) {
+      if (identities.has(method.assetId)) {
         throw new Error('业务方法目录包含无效或重复的资产身份，请重新加载。')
       }
       identities.add(method.assetId)
       records.push(method)
     }
-    if (current >= pages) {
+    if (current >= data.pages) {
       if (records.length !== expectedTotal) throw new Error('业务方法目录未完整加载，请重新加载。')
       return records
     }

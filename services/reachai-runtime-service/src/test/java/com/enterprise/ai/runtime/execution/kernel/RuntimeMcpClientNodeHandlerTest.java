@@ -29,23 +29,72 @@ class RuntimeMcpClientNodeHandlerTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    private org.mockito.stubbing.Answer<HttpExecutionResult> reply(Map<String, Object> payload, boolean sse) {
+        return invocation -> {
+            HttpExecutionRequest request = invocation.getArgument(0);
+            var response = new java.util.LinkedHashMap<>(payload);
+            response.putIfAbsent("id", objectMapper.readTree(request.body()).path("id").asText());
+            String body = objectMapper.writeValueAsString(response);
+            if (sse) {
+                body = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
+                        + "data: " + body + "\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"other\",\"result\":{}}\n\n";
+            }
+            return new HttpExecutionResult(true, "RUNTIME_HTTP_EXECUTED", 200, Map.of(), body,
+                    sse ? null : response, sse ? "text/event-stream" : "application/json",
+                    20L, body.length(), 0, request.url(), false);
+        };
+    }
+
+    @Test
+    void rejectsUnrelatedOrMalformedJsonAndSseResponsesWithoutRetry() throws Exception {
+        String graph = """
+                {"entryNodeId":"m","exitNodeIds":["m"],"nodes":[{"id":"m","type":"MCP_CALL",
+                "config":{"serverUrl":"https://mcp.example.com/v1","toolName":"orders.place"}}]}
+                """;
+        for (boolean sse : List.of(false, true)) {
+            for (Map<String, Object> payload : List.<Map<String, Object>>of(
+                    Map.of("jsonrpc", "2.0", "id", "other", "result", Map.of()),
+                    Map.of("jsonrpc", "2.0", "id", 23, "error", Map.of("code", 1)),
+                    Map.of("jsonrpc", "2.0"), Map.of("jsonrpc", "2.0", "result", "invalid"),
+                    Map.of("jsonrpc", "2.0", "result", Map.of(), "error", Map.of()))) {
+                var client = mock(WorkflowHttpClient.class);
+                when(client.execute(any())).thenAnswer(reply(payload, sse));
+                var executor = new RuntimeGraphSpecExecutor(objectMapper, null, null, null, null, client, null);
+                assertEquals("RUNTIME_MCP_INVALID_RESPONSE", executor.execute(graph, Map.of()).code());
+                verify(client).execute(any());
+            }
+        }
+    }
+
+    @Test
+    void rejectsRetiredArgumentAliasesBeforeDispatchEvenWhenMappingIsPresent() {
+        var client = mock(WorkflowHttpClient.class);
+        var executor = new RuntimeGraphSpecExecutor(objectMapper, null, null, null, null, client, null);
+        for (String alias : List.of("arguments", "args")) {
+            String graph = """
+                    {"entryNodeId":"m","exitNodeIds":["m"],"nodes":[{"id":"m","type":"MCP_CALL",
+                    "config":{"serverUrl":"https://mcp.example.com/v1","toolName":"orders.place",
+                    "inputMapping":{},"%s":{"quantity":1}}}]}
+                    """.formatted(alias);
+            var result = executor.execute(graph, Map.of());
+            assertFalse(result.success());
+            verify(client, org.mockito.Mockito.never()).execute(any());
+        }
+    }
+
     @Test
     void executesStreamableHttpJsonAndSseMcpToolCallsWithArgumentsAndCredentials() throws Exception {
         WorkflowHttpClient httpClient = mock(WorkflowHttpClient.class);
         Map<String, Object> jsonRpcResp = Map.of(
                 "jsonrpc", "2.0",
-                "id", "req-1",
                 "result", Map.of(
                         "content", List.of(Map.of("type", "text", "text", "查询成功：库存 42 件")),
                         "structuredContent", Map.of("sku", "SKU-100", "stock", 42),
                         "isError", false));
-        when(httpClient.execute(any())).thenReturn(new HttpExecutionResult(
-                true, "RUNTIME_HTTP_EXECUTED", 200, Map.of(),
-                objectMapper.writeValueAsString(jsonRpcResp), jsonRpcResp,
-                "application/json", 38L, 128, 0, "https://mcp.example.com/v1"));
+        org.mockito.Mockito.doAnswer(reply(jsonRpcResp, false)).when(httpClient).execute(any());
 
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
-                objectMapper, null, null, null, null, httpClient, null, null);
+                objectMapper, null, null, null, null, httpClient, null);
 
         String graphJson = objectMapper.writeValueAsString(Map.of(
                 "entryNodeId", "mcp_1",
@@ -53,12 +102,12 @@ class RuntimeMcpClientNodeHandlerTest {
                 "nodes", List.of(Map.of(
                         "id", "mcp_1",
                         "type", "MCP_CALL",
-                        "config", Map.of("mcpConfig", Map.of(
+                        "config", Map.of(
                                 "serverUrl", "https://mcp.example.com/v1",
                                 "toolName", "inventory.query",
                                 "credentialRef", "cred-mcp-token",
                                 "timeoutMs", 15000,
-                                "inputMapping", Map.of("sku", "{{ params.sku }}", "limit", "5")))))));
+                                "inputMapping", Map.of("sku", "{{ params.sku }}", "limit", "5"))))));
 
         RuntimeGraphSpecExecutionResult result = executor.execute(graphJson, Map.of(
                 "params", Map.of("sku", "SKU-100")));
@@ -84,11 +133,8 @@ class RuntimeMcpClientNodeHandlerTest {
         assertEquals("inventory.query", bodyNode.get("params").get("name").asText());
         assertEquals("SKU-100", bodyNode.get("params").get("arguments").get("sku").asText());
 
-        // Also test SSE (text/event-stream) JSON-RPC response parsing
-        String sseBody = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"sse-1\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"SSE OK\"}],\"isError\":false}}\n\n";
-        when(httpClient.execute(any())).thenReturn(new HttpExecutionResult(
-                true, "RUNTIME_HTTP_EXECUTED", 200, Map.of(),
-                sseBody, null, "text/event-stream", 25L, sseBody.length(), 0, "https://mcp.example.com/v1"));
+        org.mockito.Mockito.doAnswer(reply(Map.of("jsonrpc", "2.0",
+                "result", Map.of("content", List.of(Map.of("type", "text", "text", "SSE OK")))), true)).when(httpClient).execute(any());
 
         RuntimeGraphSpecExecutionResult sseResult = executor.execute(graphJson, Map.of("params", Map.of("sku", "SKU-100")));
         assertTrue(sseResult.success());
@@ -99,7 +145,7 @@ class RuntimeMcpClientNodeHandlerTest {
     void failsOnJsonRpcErrorToolIsErrorAndBlocksDuringEval() throws Exception {
         WorkflowHttpClient httpClient = mock(WorkflowHttpClient.class);
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
-                objectMapper, null, null, null, null, httpClient, null, null);
+                objectMapper, null, null, null, null, httpClient, null);
 
         String graphJson = objectMapper.writeValueAsString(Map.of(
                 "entryNodeId", "mcp_1",
@@ -112,22 +158,18 @@ class RuntimeMcpClientNodeHandlerTest {
                                 "toolName", "crm.create")))));
 
         // 1. JSON-RPC error envelope
-        Map<String, Object> rpcErr = Map.of("jsonrpc", "2.0", "id", "1", "error", Map.of("code", -32601, "message", "Method not found"));
-        when(httpClient.execute(any())).thenReturn(new HttpExecutionResult(
-                true, "RUNTIME_HTTP_EXECUTED", 200, Map.of(),
-                objectMapper.writeValueAsString(rpcErr), rpcErr, "application/json", 12L, 64, 0, "https://mcp.example.com/v1"));
+        Map<String, Object> rpcErr = Map.of("jsonrpc", "2.0", "error", Map.of("code", -32601, "message", "Method not found"));
+        org.mockito.Mockito.doAnswer(reply(rpcErr, false)).when(httpClient).execute(any());
         RuntimeGraphSpecExecutionResult rpcFailed = executor.execute(graphJson, Map.of());
         assertFalse(rpcFailed.success());
         assertEquals("RUNTIME_MCP_RPC_ERROR", rpcFailed.code());
         assertTrue(rpcFailed.answer().contains("Method not found"));
 
         // 2. MCP tool isError = true
-        Map<String, Object> toolErr = Map.of("jsonrpc", "2.0", "id", "2", "result", Map.of(
+        Map<String, Object> toolErr = Map.of("jsonrpc", "2.0", "result", Map.of(
                 "content", List.of(Map.of("type", "text", "text", "Permission denied on CRM")),
                 "isError", true));
-        when(httpClient.execute(any())).thenReturn(new HttpExecutionResult(
-                true, "RUNTIME_HTTP_EXECUTED", 200, Map.of(),
-                objectMapper.writeValueAsString(toolErr), toolErr, "application/json", 12L, 64, 0, "https://mcp.example.com/v1"));
+        org.mockito.Mockito.doAnswer(reply(toolErr, false)).when(httpClient).execute(any());
         RuntimeGraphSpecExecutionResult toolFailed = executor.execute(graphJson, Map.of());
         assertFalse(toolFailed.success());
         assertEquals("RUNTIME_MCP_TOOL_ERROR", toolFailed.code());
@@ -151,7 +193,7 @@ class RuntimeMcpClientNodeHandlerTest {
         WorkflowHttpClient httpClient = mock(WorkflowHttpClient.class);
         when(httpClient.isRetryableStatus(503)).thenReturn(true);
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
-                objectMapper, null, null, null, null, httpClient, null, null);
+                objectMapper, null, null, null, null, httpClient, null);
 
         HttpExecutionResult transient503 = new HttpExecutionResult(
                 false, "RUNTIME_HTTP_STATUS_503", 503, Map.of(),
@@ -159,15 +201,10 @@ class RuntimeMcpClientNodeHandlerTest {
                 "https://mcp.example.com/v1", false);
         Map<String, Object> okRpc = Map.of(
                 "jsonrpc", "2.0",
-                "id", "ok-2",
                 "result", Map.of("content", List.of(Map.of("type", "text", "text", "RETRY_OK")), "isError", false));
-        HttpExecutionResult ok200 = new HttpExecutionResult(
-                true, "RUNTIME_HTTP_EXECUTED", 200, Map.of(),
-                objectMapper.writeValueAsString(okRpc), okRpc, "application/json", 20L, 64, 0,
-                "https://mcp.example.com/v1", false);
 
         // 1) Without retryAllowNonIdempotent=true, MCP_CALL must NOT retry even when retry policy is enabled.
-        when(httpClient.execute(any())).thenReturn(transient503, ok200);
+        when(httpClient.execute(any())).thenReturn(transient503).thenAnswer(reply(okRpc, false));
         String disallowedRetryGraph = objectMapper.writeValueAsString(Map.of(
                 "entryNodeId", "mcp_no_retry",
                 "exitNodeIds", List.of("mcp_no_retry"),
@@ -175,9 +212,9 @@ class RuntimeMcpClientNodeHandlerTest {
                         "id", "mcp_no_retry",
                         "type", "MCP_CALL",
                         "retry", Map.of("enabled", true, "maxAttempts", 2, "backoffMs", 0),
-                        "config", Map.of("mcpConfig", Map.of(
+                        "config", Map.of(
                                 "serverUrl", "https://mcp.example.com/v1",
-                                "toolName", "order.create"))))));
+                                "toolName", "order.create")))));
         RuntimeGraphSpecExecutionResult noRetryRes = executor.execute(disallowedRetryGraph, Map.of());
         assertFalse(noRetryRes.success());
         assertEquals("RUNTIME_HTTP_STATUS_503", noRetryRes.code());
@@ -186,7 +223,7 @@ class RuntimeMcpClientNodeHandlerTest {
         // 2) With retryAllowNonIdempotent=true, MCP_CALL retries transient 503 and succeeds on attempt 2.
         org.mockito.Mockito.reset(httpClient);
         when(httpClient.isRetryableStatus(503)).thenReturn(true);
-        when(httpClient.execute(any())).thenReturn(transient503, ok200);
+        when(httpClient.execute(any())).thenReturn(transient503).thenAnswer(reply(okRpc, false));
         String allowedRetryGraph = objectMapper.writeValueAsString(Map.of(
                 "entryNodeId", "mcp_retry",
                 "exitNodeIds", List.of("mcp_retry"),
@@ -194,10 +231,10 @@ class RuntimeMcpClientNodeHandlerTest {
                         "id", "mcp_retry",
                         "type", "MCP_CALL",
                         "retry", Map.of("enabled", true, "maxAttempts", 2, "backoffMs", 0),
-                        "config", Map.of("mcpConfig", Map.of(
+                        "config", Map.of(
                                 "serverUrl", "https://mcp.example.com/v1",
                                 "toolName", "inventory.query",
-                                "retryAllowNonIdempotent", true))))));
+                                "retryAllowNonIdempotent", true)))));
         RuntimeGraphSpecExecutionResult retryRes = executor.execute(allowedRetryGraph, Map.of());
         assertTrue(retryRes.success(), retryRes.answer());
         assertEquals("RETRY_OK", retryRes.answer());

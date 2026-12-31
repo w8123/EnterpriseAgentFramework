@@ -1,6 +1,6 @@
 # 六种语言的能力声明写法
 
-只给被开发者勾选的方法加声明。能力名在项目内唯一；`title`、`description`、参数说明用中文。
+只给本轮对话中经开发者确认的方法加声明。能力名在项目内唯一；`title`、`description`、参数说明用中文。
 
 ## Java（Spring Boot，`reachai-capability-sdk`）
 
@@ -22,7 +22,7 @@ public PageResult<ReceivableRespVO> getReceivablePage(
 }
 ```
 
-- `@ReachCapability` 只放在方法上；`@ReachParam` 放在参数或 DTO 字段上；`@ReachOutput` 只放在出参 DTO 字段上。
+- `@ReachCapability` 只放在方法上；`@ReachParam` 放在参数或 DTO 字段上。返回专用 DTO，只映射经授权的输出字段，在业务端排除敏感数据。
 - `sideEffect` 默认是 WRITE，查询方法一定要显式写 `READ`。
 - 声明所在模块需要依赖 `reachai-capability-sdk`（接入时一般已加）。
 - 同一方法签名的业务规则会变化时，设置 `implementationRevision`。修改规则时同步更新该值，重新同步、评审接纳契约，并重新发布引用它的 Workflow。滚动部署期间，Starter 会拒绝与已固定修订不匹配的调用。
@@ -95,4 +95,4 @@ $reach->capability('erp.receivable.page', [$receivableService, 'page'], [
 
 - 读操作 `READ`；会改数据 `WRITE`；不可撤回 `IRREVERSIBLE`。
 - 需要知道当前员工的操作设 `businessIdentityRequired`，不要在能力里写死用户或绕过业务权限。
-- 不要在启动时自动同步；声明好后通过任务里的 `SDK_SYNC` 同步一次。
+- Java Starter 的 `ANNOTATED_ONLY` 模式默认在注册后同步声明。手动同步时按本包的 `triggerSdkSync` 流程操作，核对平台实际收到的契约。

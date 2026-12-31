@@ -132,6 +132,8 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
         var saved = json.readTree(mapper.selectById(id).getExtraJson());
         assertEquals("保留人工展示信息", saved.path("presentation").path("title").asText());
         assertFalse(saved.has("previousExtraJson"));
+        assertFalse(saved.has("overwriteMode"));
+        assertFalse(saved.path("sdkGraph").has("overwriteMode"));
         assertEquals("SDK", saved.path("sdkGraph").path("source").asText());
     }
 
@@ -217,7 +219,7 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
     void previewReturnsCurrentIdentityButDoesNotChangeDraftRevisionMetadataOrIndex() {
         String id = sync("orders", graph("helper"), true);
         var before = mapper.selectById(id);
-        var proposed = graph("helper");
+        var proposed = graph("helper", 2L);
         proposed.graphSpec().getNodes().get(0).setConfig(Map.of("modelInstanceId", "replacement"));
         var response = registry.sync("orders", new AgentGraphSyncRequest("preview", "SDK", false, List.of(proposed)));
         assertEquals(id, response.items().get(0).workflowId());
@@ -229,24 +231,25 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
     }
 
     @Test
-    void draftSyncKeepsPublishedSnapshotsStatusAndUnrelatedRuntimeDefaults() {
+    void draftSyncKeepsPublishedSnapshotsStatusAndUnrelatedRuntimeDefaults() throws Exception {
         String id = sync("orders", graph("helper"), true);
         var before = mapper.selectById(id);
         var published = new RuntimeWorkflowVersionEntity();
         published.setWorkflowId(id); published.setVersion("v1"); published.setStatus("ACTIVE");
-        published.setSnapshotJson("{\"defaultModelInstanceId\":\"published-model\"}");
+        published.setSnapshotJson(json.writeValueAsString(Map.of("id", id, "defaultModelInstanceId", "published-model")));
         published.setGraphSpecSnapshotJson(before.getGraphSpecJson());
         published.setCanvasSnapshotJson(before.getCanvasJson()); published.setPublishedBy("original-publisher");
         versions.insert(published);
         var savedVersion = versions.selectById(published.getId());
         db.jdbc().update("UPDATE runtime_workflow SET status = 'DISABLED', output_schema_json = '{}', default_resource_config_json = '{\"resource\":\"pinned\"}' WHERE id = ?", id);
-        var changed = graph("helper");
+        var changed = graph("helper", 2L);
         changed.graphSpec().getNodes().get(0).setConfig(Map.of("modelInstanceId", "draft-model"));
         sync("orders", changed, true);
         var draft = mapper.selectById(id);
         assertEquals("DISABLED", draft.getStatus());
         assertEquals("draft-model", draft.getDefaultModelInstanceId());
-        assertEquals("{}", draft.getOutputSchemaJson());
+        assertNull(changed.outputSchema());
+        assertNull(draft.getOutputSchemaJson(), "SDK replacement clears an omitted SDK-owned output schema");
         assertEquals("{\"resource\":\"pinned\"}", draft.getDefaultResourceConfigJson());
         assertEquals(savedVersion, versions.selectById(published.getId()));
         assertTrue(draft.getUpdatedAt().isAfter(before.getUpdatedAt()));
@@ -435,6 +438,10 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
                 spec, Map.of(), output, 8L);
         assertThrows(RuntimeWorkflowRevisionConflictException.class, () -> sync("orders", conflict, true));
         assertEquals(original, mapper.selectById(id));
+        var withoutOutput = new AgentGraphRegistration("refund", "Refund", null, null, null, null, null,
+                spec, Map.of(), null, 9L);
+        assertEquals(id, sync("orders", withoutOutput, true));
+        assertNull(mapper.selectById(id).getOutputSchemaJson());
         assertFalse(workflows.isDeletable(id));
         assertThrows(RuntimeWorkflowEditingException.class, () -> workflows.delete(id));
     }
@@ -525,7 +532,7 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
                     false, 1L, 1, null, Map.of());
         });
         var models = mock(RuntimeModelServiceClient.class);
-        var executor = new RuntimeGraphSpecExecutor(json, models, projects, mock(RuntimeControlCatalogClient.class));
+        var executor = new RuntimeGraphSpecExecutor(json, models, projects, mock(RuntimeControlCatalogClient.class), null, null, null);
         var result = executor.execute(mapper.selectById(id).getGraphSpecJson(), Map.of("params", Map.of("orderId", "o-12")));
         assertTrue(result.success(), result.code() + " / " + result.answer());
         assertEquals(List.of("orders:refund.quote", "orders:refund.amount"), invoked);
@@ -534,7 +541,7 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
     }
 
     private AgentGraphRegistration graphWithTool(String code, String tool) {
-        var graph = graph(code);
+        var graph = graph(code, "orders.update".equals(tool) ? 2L : 1L);
         var nodes = new java.util.ArrayList<>(graph.graphSpec().getNodes());
         nodes.add(GraphSpec.Node.builder().id("lookup").type("TOOL")
                 .ref(GraphSpec.CapabilityRef.builder().kind("TOOL").qualifiedName(tool).build()).build());
@@ -548,11 +555,15 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
     }
 
     private AgentGraphRegistration graph(String code) {
+        return graph(code, 1L);
+    }
+
+    private AgentGraphRegistration graph(String code, long revision) {
         var spec = GraphSpec.builder().node(GraphSpec.Node.builder().id("answer").type("LLM")
                 .config(new LinkedHashMap<>(Map.of("modelInstanceId", "model-a"))).build())
                 .entryNodeId("answer").exitNodeIds(List.of("answer")).build();
         return new AgentGraphRegistration(code, "订单助手", "来自业务声明", null, null, null, null,
-                spec, Map.of("team", "运维"));
+                spec, Map.of("team", "运维"), null, revision);
     }
 
     @SuppressWarnings("unchecked")

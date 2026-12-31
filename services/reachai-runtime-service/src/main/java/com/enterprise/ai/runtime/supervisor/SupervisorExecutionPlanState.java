@@ -49,10 +49,19 @@ final class SupervisorExecutionPlanState {
     }
 
     synchronized PlanDecision record(Map<String, Object> plan, int usedToolCalls) {
+        return record(plan, usedToolCalls, false);
+    }
+
+    /** A reviewed SMART suffix is admitted atomically. No earlier reservation may be reopened. */
+    synchronized PlanDecision record(Map<String, Object> plan, int usedToolCalls, boolean replaceRemaining) {
         if (!inFlight.isEmpty()) {
             return PlanDecision.rejected("Cannot replace the structured plan while a Workflow tool is running");
         }
-        if (hasUnfinished() && !failed()) {
+        if (replaceRemaining && (cursor < 1 || !hasUnfinished() || failed()
+                || !completedPrefix() || completedPositions.size() != cursor)) {
+            return PlanDecision.rejected("A reviewed prefix must be complete before revising the remaining steps");
+        }
+        if (!replaceRemaining && hasUnfinished() && !failed()) {
             return PlanDecision.rejected("Continue the saved structured plan; replan is allowed only after a Workflow failure");
         }
         Object rawNames = plan == null ? null : plan.get("workflowToolNames");
@@ -69,11 +78,16 @@ final class SupervisorExecutionPlanState {
         if (!permittedToolNames.containsAll(names)) {
             return PlanDecision.rejected("workflowToolNames contains a tool outside the permitted published execution-tool allowlist");
         }
-        if (names.stream().anyMatch(name -> blocked.contains(name)
+        int preserved = replaceRemaining ? cursor : 0;
+        if (replaceRemaining && (names.size() <= preserved
+                || !names.subList(0, preserved).equals(planned.subList(0, preserved)))) {
+            return PlanDecision.rejected("The completed Workflow prefix must remain unchanged");
+        }
+        if (names.subList(preserved, names.size()).stream().anyMatch(name -> blocked.contains(name)
                 || completed.contains(name) && !repeatableToolNames.contains(name))) {
             return PlanDecision.rejected("A revised plan must not include a Workflow tool already completed or marked non-retryable in this run");
         }
-        if ((long) usedToolCalls + names.size() > maxToolCalls) {
+        if ((long) usedToolCalls + names.size() - preserved > maxToolCalls) {
             return PlanDecision.rejected("Structured plan exceeds the remaining execution-tool call limit");
         }
         if ((long) planCount + 1 > (long) maxReplans + 1) {
@@ -99,8 +113,8 @@ final class SupervisorExecutionPlanState {
         planCount = nextPlanNo;
         recordedPlan = immutable;
         planned = List.copyOf(names);
-        cursor = 0;
-        completedPositions.clear();
+        cursor = preserved;
+        if (!replaceRemaining) completedPositions.clear();
         failureAtPlanNo = -1;
         return new PlanDecision(null, immutable, nextPlanNo, abandoned);
     }
@@ -153,6 +167,13 @@ final class SupervisorExecutionPlanState {
     synchronized int planCount() { return planCount; }
     synchronized boolean hasUnfinished() { return !planned.isEmpty() && cursor < planned.size(); }
 
+    /** An input continuation can carry one pinned read, never a remaining sequence or a retry. */
+    synchronized boolean canSuspendFinalRead(String toolName) {
+        return StringUtils.hasText(toolName) && cursor == planned.size() - 1
+                && blocked.isEmpty() && repeatableToolNames.contains(toolName)
+                && approvedStepError(toolName) == null;
+    }
+
     synchronized String finalAnswerBlockReason() {
         return hasUnfinished()
                 ? "Complete the remaining structured execution-tool plan first; next required tool: " + planned.get(cursor)
@@ -168,12 +189,7 @@ final class SupervisorExecutionPlanState {
     synchronized Map<String, Object> approvalInput(Map<String, Object> input, Map<String, Integer> callCounts) {
         Map<String, Object> saved = new LinkedHashMap<>(input == null ? Map.of() : input);
         Map<String, Object> continuation = new LinkedHashMap<>();
-        continuation.put("planNo", planCount);
-        continuation.put("recordedPlan", recordedPlan);
-        continuation.put("plannedWorkflowToolNames", List.copyOf(planned));
-        continuation.put("plannedWorkflowCursor", cursor);
-        continuation.put("completedWorkflowToolNames", List.copyOf(completed));
-        continuation.put("completedPlanPositions", List.copyOf(completedPositions));
+        snapshot().writeTo(continuation);
         continuation.put("executionCallCounts", Map.copyOf(callCounts));
         saved.put("__supervisorContinuation", immutableMap(continuation));
         saved.put("__blockedWorkflowTools", List.copyOf(blocked));
@@ -199,58 +215,29 @@ final class SupervisorExecutionPlanState {
     /** Restore the existing owner-validated continuation contract before the run is published to other threads. */
     synchronized void restore(Map<String, Object> input) {
         if (input == null || input.isEmpty()) return;
-        for (String name : names(input.get("__blockedWorkflowTools"), false)) {
-            blocked.add(name);
-            if (!(input.get("__supervisorContinuation") instanceof Map<?, ?>)) completed.add(name);
+        if (!input.containsKey("__supervisorContinuation")) {
+            blocked.addAll(toolNames(input.get("__blockedWorkflowTools")));
+            return;
         }
-        if (!(input.get("__supervisorContinuation") instanceof Map<?, ?> continuation)) return;
-        if (continuation.get("planNo") instanceof Number number && number.intValue() > 0) planCount = number.intValue();
-        if (continuation.get("recordedPlan") instanceof Map<?, ?> plan) {
-            recordedPlan = immutableMap(Map.copyOf(plan));
-            if (planCount == 0) {
-                Object nested = plan.get("planNo");
-                planCount = nested instanceof Number number && number.intValue() > 0 ? number.intValue() : 1;
-            }
+        if (!(input.get("__supervisorContinuation") instanceof Map<?, ?> continuation)) {
+            throw new IllegalArgumentException("Invalid saved execution plan");
         }
-        List<String> names = toolNames(continuation.get("plannedWorkflowToolNames"));
-        if (!names.isEmpty() && continuation.get("plannedWorkflowCursor") instanceof Number value) {
-            planned = List.copyOf(names);
-            cursor = value.intValue();
+        // An approval precedes dispatch. A completed Workflow has already advanced its saved cursor.
+        var saved = Snapshot.read(continuation, permittedToolNames, repeatableToolNames);
+        saved.validateLimits(maxReplans, maxPlanSteps, maxToolCalls);
+        var counts = SupervisorExecutionCallCounts.parse(continuation.get("executionCallCounts"));
+        counts.validateBudget(maxToolCalls);
+        if (counts.total() < saved.completedCalls()
+                || !saved.blockedToolNames().equals(Snapshot.names(input.get("__blockedWorkflowTools")))) {
+            throw new IllegalArgumentException("Inconsistent saved execution plan");
         }
-        if (hasNonRepeatableDuplicates(planned)) {
-            throw new IllegalArgumentException("Repeated plan no longer satisfies the read-only policy");
-        }
-        for (String name : names(continuation.get("completedWorkflowToolNames"), false)) {
-            completed.add(name);
-            if (!repeatableToolNames.contains(name)) blocked.add(name);
-        }
-        Object rawPositions = continuation.get("completedPlanPositions");
-        if (rawPositions instanceof List<?> positions) {
-            for (Object item : positions) {
-                int index;
-                try {
-                    if (!(item instanceof Number)) throw new NumberFormatException();
-                    index = new java.math.BigDecimal(item.toString()).intValueExact();
-                } catch (NumberFormatException | ArithmeticException invalid) {
-                    throw new IllegalArgumentException("Invalid completed plan positions", invalid);
-                }
-                if (index < 0 || index >= planned.size()
-                        || !completed.contains(planned.get(index)) || !completedPositions.add(index)) {
-                    throw new IllegalArgumentException("Invalid completed plan positions");
-                }
-            }
-        } else {
-            if (new LinkedHashSet<>(planned).size() != planned.size()) {
-                throw new IllegalArgumentException("Repeated plans require completed plan positions");
-            }
-            for (int i = 0; i < planned.size(); i++) {
-                if (completed.contains(planned.get(i))) completedPositions.add(i);
-            }
-        }
-        if (cursor < 0 || cursor > planned.size() || !completedPrefix()
-                || cursor < planned.size() && completedPositions.contains(cursor)) {
-            throw new IllegalArgumentException("Invalid saved plan cursor or completed prefix");
-        }
+        planCount = saved.planCount();
+        recordedPlan = saved.recordedPlan();
+        planned = saved.plannedToolNames();
+        cursor = saved.cursor();
+        completed.addAll(saved.completedToolNames());
+        completedPositions.addAll(saved.completedPlanPositions());
+        blocked.addAll(saved.blockedToolNames());
     }
 
     private boolean hasNonRepeatableDuplicates(List<String> names) {
@@ -267,15 +254,11 @@ final class SupervisorExecutionPlanState {
     }
 
     static List<String> toolNames(Object value) {
-        return names(value, true);
-    }
-
-    private static List<String> names(Object value, boolean ignoreNullLiteral) {
         if (!(value instanceof List<?> list)) return List.of();
         List<String> names = new ArrayList<>();
         for (Object item : list) {
             String name = item == null ? null : String.valueOf(item).trim();
-            if (StringUtils.hasText(name) && (!ignoreNullLiteral || !"null".equalsIgnoreCase(name))) names.add(name);
+            if (StringUtils.hasText(name) && !"null".equalsIgnoreCase(name)) names.add(name);
         }
         return names;
     }
@@ -302,5 +285,103 @@ final class SupervisorExecutionPlanState {
 
     record Snapshot(int planCount, int cursor, List<String> plannedToolNames,
                     List<String> completedToolNames, List<Integer> completedPlanPositions,
-                    List<String> blockedToolNames, Map<String, Object> recordedPlan) {}
+                    List<String> blockedToolNames, Map<String, Object> recordedPlan) {
+        void writeTo(Map<String, Object> continuation) {
+            continuation.put("continuationSchemaVersion", SupervisorWorkflowContinuation.SCHEMA_VERSION);
+            continuation.put("planNo", planCount);
+            continuation.put("recordedPlan", recordedPlan);
+            continuation.put("plannedWorkflowToolNames", plannedToolNames);
+            continuation.put("plannedWorkflowCursor", cursor);
+            continuation.put("completedWorkflowToolNames", completedToolNames);
+            continuation.put("completedPlanPositions", completedPlanPositions);
+            continuation.put("blockedWorkflowToolNames", blockedToolNames);
+        }
+
+        static void requireCurrentSchema(Map<?, ?> saved) {
+            if (integer(saved.get("continuationSchemaVersion")) != SupervisorWorkflowContinuation.SCHEMA_VERSION) {
+                throw new IllegalArgumentException("Unsupported continuation schema version");
+            }
+        }
+
+        static Snapshot read(Map<?, ?> saved, Set<String> allowed, Set<String> repeatable) {
+            requireCurrentSchema(saved);
+            int number = integer(saved.get("planNo"));
+            var planned = names(saved.get("plannedWorkflowToolNames"));
+            int cursor = integer(saved.get("plannedWorkflowCursor"));
+            if (number < 1 || cursor < 0 || cursor >= planned.size()
+                    || !(saved.get("recordedPlan") instanceof Map<?, ?> recorded)
+                    || number != integer(recorded.get("planNo"))
+                    || !(number == 1 ? "PLAN" : "REPLAN").equals(recorded.get("kind"))
+                    || !planned.equals(recorded.get("workflowToolNames"))
+                    || !(recorded.get("steps") instanceof List<?> steps) || steps.isEmpty()) {
+                throw new IllegalArgumentException("Invalid saved plan identity, order or cursor");
+            }
+            var completed = names(saved.get("completedWorkflowToolNames"));
+            var blocked = names(saved.get("blockedWorkflowToolNames"));
+            var done = new LinkedHashSet<>(completed);
+            var denied = new LinkedHashSet<>(blocked);
+            if (!allowed.containsAll(planned) || !allowed.containsAll(done) || !allowed.containsAll(denied)
+                    || done.size() != completed.size() || denied.size() != blocked.size()
+                    || done.stream().anyMatch(name -> !repeatable.contains(name) && !denied.contains(name))) {
+                throw new IllegalArgumentException("Invalid saved execution tools or retry restrictions");
+            }
+            if (!(saved.get("completedPlanPositions") instanceof List<?> positions)) {
+                throw new IllegalArgumentException("Completed plan positions are required");
+            }
+            Set<Integer> indices = new LinkedHashSet<>();
+            Set<String> positioned = new LinkedHashSet<>();
+            for (Object raw : positions) {
+                int index = integer(raw);
+                if (index < 0 || index >= planned.size() || !indices.add(index) || !done.contains(planned.get(index))) {
+                    throw new IllegalArgumentException("Invalid completed plan position");
+                }
+                positioned.add(planned.get(index));
+            }
+            var seen = new LinkedHashSet<String>();
+            for (int i = 0; i < planned.size(); i++) {
+                String name = planned.get(i);
+                boolean finished = indices.contains(i);
+                if ((!seen.add(name) && !repeatable.contains(name))
+                        || (i < cursor && !finished) || (i == cursor && finished)
+                        || (!finished && denied.contains(name))) {
+                    throw new IllegalArgumentException("Invalid saved plan prefix, repetition or blocked step");
+                }
+            }
+            // Replans retain turn-wide names even when their positions belong to an earlier plan.
+            if (number == 1 && !positioned.equals(done)) {
+                throw new IllegalArgumentException("Completed tools do not match their plan positions");
+            }
+            return new Snapshot(number, cursor, planned, completed, List.copyOf(indices), blocked, immutableMap(recorded));
+        }
+
+        int completedCalls() {
+            var earlier = new LinkedHashSet<>(completedToolNames);
+            completedPlanPositions.forEach(index -> earlier.remove(plannedToolNames.get(index)));
+            return completedPlanPositions.size() + earlier.size();
+        }
+
+        void validateLimits(int maxReplans, int maxSteps, int maxCalls) {
+            if (planCount > (long) maxReplans + 1 || ((List<?>) recordedPlan.get("steps")).size() > maxSteps
+                    || plannedToolNames.size() > maxCalls) {
+                throw new IllegalArgumentException("Saved plan exceeds the published limits");
+            }
+        }
+
+        private static List<String> names(Object raw) {
+            if (!(raw instanceof List<?> list) || !list.stream().allMatch(item -> item instanceof String name
+                    && StringUtils.hasText(name) && name.equals(name.trim()) && !"null".equalsIgnoreCase(name))) {
+                throw new IllegalArgumentException("Invalid saved execution tool names");
+            }
+            return list.stream().map(String.class::cast).toList();
+        }
+
+        private static int integer(Object value) {
+            if (!(value instanceof Number)) throw new IllegalArgumentException("Saved plan requires an integer");
+            try {
+                return new java.math.BigDecimal(value.toString()).intValueExact();
+            } catch (ArithmeticException | NumberFormatException invalid) {
+                throw new IllegalArgumentException("Saved plan requires an exact integer", invalid);
+            }
+        }
+    }
 }

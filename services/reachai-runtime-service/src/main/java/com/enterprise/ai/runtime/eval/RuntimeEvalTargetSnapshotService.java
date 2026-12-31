@@ -16,21 +16,14 @@ import com.enterprise.ai.runtime.workflow.RuntimePublishedWorkflowSnapshot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -42,7 +35,6 @@ import static com.enterprise.ai.common.util.Texts.firstText;
 
 /** Builds and persists immutable, server-derived Eval target snapshots. */
 @Service
-@RequiredArgsConstructor
 public class RuntimeEvalTargetSnapshotService {
 
     public static final int SNAPSHOT_SCHEMA_VERSION = 2;
@@ -51,6 +43,16 @@ public class RuntimeEvalTargetSnapshotService {
     private final RuntimeAgentExecutionContextResolver executionContextResolver;
     private final RuntimeEvalTargetSnapshotMapper snapshotMapper;
     private final ObjectMapper objectMapper;
+
+    private final RuntimeEvalJsonSupport jsonSupport;
+
+    public RuntimeEvalTargetSnapshotService(RuntimeAgentExecutionContextResolver executionContextResolver,
+                                            RuntimeEvalTargetSnapshotMapper snapshotMapper, ObjectMapper objectMapper) {
+        this.executionContextResolver = executionContextResolver;
+        this.snapshotMapper = snapshotMapper;
+        this.objectMapper = objectMapper;
+        this.jsonSupport = new RuntimeEvalJsonSupport(objectMapper);
+    }
     private RuntimeWorkflowEvalTargetQuery workflowEvalTargetQuery;
 
     @Autowired(required = false)
@@ -73,7 +75,7 @@ public class RuntimeEvalTargetSnapshotService {
             throw new IllegalArgumentException("Eval target Agent config not found: " + configVersionId);
         }
         String snapshotJson = canonicalSnapshotJson(context);
-        String fingerprint = sha256(snapshotJson);
+        String fingerprint = jsonSupport.sha256(snapshotJson);
         String normalizedTenantId = firstText(tenantId, "default");
         RuntimeEvalTargetSnapshotEntity existing = snapshotMapper.selectOne(
                 Wrappers.<RuntimeEvalTargetSnapshotEntity>lambdaQuery()
@@ -121,6 +123,11 @@ public class RuntimeEvalTargetSnapshotService {
                                                   Long workflowVersionId,
                                                   String tenantId,
                                                   String createdBy) {
+        return captureWorkflow(workflowId, workflowVersionId, tenantId, createdBy, null);
+    }
+
+    CapturedWorkflowTarget captureWorkflow(String workflowId, Long workflowVersionId, String tenantId,
+                                           String createdBy, String reviewRevision) {
         if (!StringUtils.hasText(workflowId)) {
             throw new IllegalArgumentException("Eval target workflowId is required");
         }
@@ -132,6 +139,7 @@ public class RuntimeEvalTargetSnapshotService {
             throw new IllegalArgumentException("Eval target Workflow not found: " + workflowId);
         }
         RuntimeWorkflowPublishedVersionView selectedVersion = null;
+        if (workflowVersionId != null && workflowVersionId < 0) throw new IllegalArgumentException("Invalid Workflow version");
         if (workflowVersionId != null && workflowVersionId > 0) {
             selectedVersion = workflowEvalTargetQuery.findVersion(workflowVersionId).orElse(null);
             if (selectedVersion == null || !workflow.getId().equals(selectedVersion.getWorkflowId())) {
@@ -144,9 +152,30 @@ public class RuntimeEvalTargetSnapshotService {
             }
         }
 
-        String graphSpecJson = selectedVersion != null
-                ? firstText(selectedVersion.getGraphSpecSnapshotJson(), workflow.getGraphSpecJson())
-                : workflow.getGraphSpecJson();
+        if (selectedVersion != null) {
+            var release = RuntimePublishedWorkflowSnapshot.read(selectedVersion);
+            if (!workflow.getId().equals(release.workflowId())
+                    || !Objects.equals(workflow.getProjectId(), release.projectId())
+                    || !Objects.equals(workflow.getProjectCode(), release.projectCode())) {
+                throw new IllegalArgumentException("Eval Workflow release identity does not match the target");
+            }
+            var frozen = jsonSupport.readMap(selectedVersion.getSnapshotJson());
+            workflow = RuntimeWorkflowExecutionView.builder()
+                    .id(release.workflowId()).projectId(release.projectId()).projectCode(release.projectCode())
+                    .keySlug(text(frozen.get("keySlug"))).name(text(frozen.get("name")))
+                    .description(text(frozen.get("description"))).workflowKind(release.workflowKind())
+                    .executionEngine(text(frozen.get("executionEngine"))).graphSpecJson(release.graphSpecJson())
+                    .inputSchemaJson(text(frozen.get("inputSchemaJson"))).outputSchemaJson(text(frozen.get("outputSchemaJson")))
+                    .defaultModelInstanceId(release.defaultModelInstanceId())
+                    .defaultResourceConfigJson(release.defaultResourceConfigJson()).build();
+        }
+        String graphSpecJson = workflow.getGraphSpecJson();
+        if (reviewRevision != null && selectedVersion == null) {
+            if (!reviewRevision.equals(workflow.getRevision())) {
+                throw new IllegalArgumentException("评测草稿已改变，请重新核对修订");
+            }
+            graphSpecJson = workflowEvalTargetQuery.pinDraft(workflow.getId(), reviewRevision);
+        }
         if (!StringUtils.hasText(graphSpecJson)) {
             throw new IllegalArgumentException("Eval target Workflow has no GraphSpec definition: " + workflow.getId());
         }
@@ -155,8 +184,10 @@ public class RuntimeEvalTargetSnapshotService {
         String sourceStatus = selectedVersion != null ? firstText(normalized(selectedVersion.getStatus()), "ACTIVE") : "DRAFT";
         String versionRef = selectedVersion != null ? "workflow-version:" + selectedVersion.getId() : "workflow-draft";
 
-        String snapshotJson = canonicalWorkflowSnapshotJson(workflow, selectedVersion, graphSpecJson, resolvedVersionId, versionLabel, sourceStatus);
-        String fingerprint = sha256(snapshotJson);
+        var contracts = reviewRevision == null ? null : workflowEvalTargetQuery.reviewContracts(graphSpecJson);
+        String snapshotJson = canonicalWorkflowSnapshotJson(workflow, selectedVersion, graphSpecJson,
+                resolvedVersionId, versionLabel, sourceStatus, contracts);
+        String fingerprint = jsonSupport.sha256(snapshotJson);
         String normalizedTenantId = firstText(tenantId, "default");
 
         RuntimeEvalTargetSnapshotEntity existing = snapshotMapper.selectOne(
@@ -219,7 +250,7 @@ public class RuntimeEvalTargetSnapshotService {
             throw new IllegalArgumentException("Eval Workflow target snapshot not found: " + snapshotId);
         }
         if (!StringUtils.hasText(snapshot.getSnapshotJson())
-                || !sha256(snapshot.getSnapshotJson()).equalsIgnoreCase(snapshot.getFingerprintSha256())) {
+                || !jsonSupport.sha256(snapshot.getSnapshotJson()).equalsIgnoreCase(snapshot.getFingerprintSha256())) {
             throw new IllegalStateException("Eval target snapshot fingerprint verification failed: " + snapshotId);
         }
         try {
@@ -258,11 +289,12 @@ public class RuntimeEvalTargetSnapshotService {
                                                  String graphSpecJson,
                                                  Long resolvedVersionId,
                                                  String versionLabel,
-                                                 String sourceStatus) {
-        Map<String, Object> root = ordered(
+                                                 String sourceStatus,
+                                                 Map<String,?> reviewContracts) {
+        Map<String, Object> root = jsonSupport.ordered(
                 "schemaVersion", SNAPSHOT_SCHEMA_VERSION,
                 "targetType", "WORKFLOW",
-                "workflow", ordered(
+                "workflow", jsonSupport.ordered(
                         "id", workflow.getId(),
                         "projectId", workflow.getProjectId(),
                         "projectCode", workflow.getProjectCode(),
@@ -275,12 +307,14 @@ public class RuntimeEvalTargetSnapshotService {
                         "outputSchema", jsonValue(workflow.getOutputSchemaJson()),
                         "defaultModelInstanceId", workflow.getDefaultModelInstanceId(),
                         "defaultResourceConfig", jsonValue(workflow.getDefaultResourceConfigJson())),
-                "version", ordered(
+                "version", jsonSupport.ordered(
                         "id", resolvedVersionId,
+                        "draftRevision", version == null ? workflow.getRevision() : null,
                         "version", versionLabel,
                         "sourceStatus", sourceStatus,
                         "snapshot", version == null ? null : jsonValue(version.getSnapshotJson())),
                 "graphSpec", jsonValue(graphSpecJson));
+        if (reviewContracts != null) root.put("reviewContracts", reviewContracts);
         try {
             return objectMapper.writeValueAsString(root);
         } catch (Exception ex) {
@@ -297,7 +331,7 @@ public class RuntimeEvalTargetSnapshotService {
             throw new IllegalArgumentException("Eval Agent target snapshot not found: " + snapshotId);
         }
         if (!StringUtils.hasText(snapshot.getSnapshotJson())
-                || !sha256(snapshot.getSnapshotJson()).equalsIgnoreCase(snapshot.getFingerprintSha256())) {
+                || !jsonSupport.sha256(snapshot.getSnapshotJson()).equalsIgnoreCase(snapshot.getFingerprintSha256())) {
             throw new IllegalStateException("Eval target snapshot fingerprint verification failed: " + snapshotId);
         }
         try {
@@ -320,7 +354,7 @@ public class RuntimeEvalTargetSnapshotService {
     }
 
     String canonicalSnapshotJson(RuntimeAgentExecutionContext context) {
-        Map<String, Object> root = ordered(
+        Map<String, Object> root = jsonSupport.ordered(
                 "schemaVersion", SNAPSHOT_SCHEMA_VERSION,
                 "targetType", "AGENT",
                 "agent", agentSnapshot(context.agent()),
@@ -336,7 +370,7 @@ public class RuntimeEvalTargetSnapshotService {
     }
 
     private Map<String, Object> agentSnapshot(RuntimeAgentExecutionView agent) {
-        return ordered(
+        return jsonSupport.ordered(
                 "id", agent.id(),
                 "projectId", agent.projectId(),
                 "projectCode", agent.projectCode(),
@@ -351,7 +385,7 @@ public class RuntimeEvalTargetSnapshotService {
     }
 
     private Map<String, Object> configSnapshot(RuntimeAgentConfigSnapshot config) {
-        return ordered(
+        return jsonSupport.ordered(
                 "id", config.getId(),
                 "agentId", config.getAgentId(),
                 "versionNo", config.getVersionNo(),
@@ -388,7 +422,7 @@ public class RuntimeEvalTargetSnapshotService {
                 throw new IllegalStateException("Eval target Workflow resolution is missing: " + tool.getWorkflowId());
             }
             RuntimePublishedWorkflowSnapshot.read(target.version());
-            snapshots.add(ordered(
+            snapshots.add(jsonSupport.ordered(
                     "binding", workflowBindingSnapshot(tool),
                     "workflow", workflowDefinitionSnapshot(target.workflow()),
                     "version", workflowVersionSnapshot(target.version())));
@@ -403,7 +437,7 @@ public class RuntimeEvalTargetSnapshotService {
     }
 
     private Map<String, Object> workflowBindingSnapshot(RuntimeAgentWorkflowToolSnapshot tool) {
-        return ordered(
+        return jsonSupport.ordered(
                 "workflowId", tool.getWorkflowId(),
                 "workflowVersionId", tool.getWorkflowVersionId(),
                 "toolName", tool.getToolName(),
@@ -418,7 +452,7 @@ public class RuntimeEvalTargetSnapshotService {
     }
 
     private Map<String, Object> workflowDefinitionSnapshot(RuntimeWorkflowExecutionView workflow) {
-        return ordered(
+        return jsonSupport.ordered(
                 "id", workflow.getId(),
                 "projectId", workflow.getProjectId(),
                 "projectCode", workflow.getProjectCode(),
@@ -436,7 +470,7 @@ public class RuntimeEvalTargetSnapshotService {
     }
 
     private Map<String, Object> workflowVersionSnapshot(RuntimeWorkflowPublishedVersionView version) {
-        return ordered(
+        return jsonSupport.ordered(
                 "id", version.getId(),
                 "workflowId", version.getWorkflowId(),
                 "version", version.getVersion(),
@@ -452,7 +486,7 @@ public class RuntimeEvalTargetSnapshotService {
                                 ? Integer.MAX_VALUE : value.getPriority())
                 .thenComparing(value -> firstText(value.getPublisher(), ""))
                 .thenComparing(value -> firstText(value.getStandardName(), "")));
-        return skills.stream().map(skill -> ordered(
+        return skills.stream().map(skill -> jsonSupport.ordered(
                 "skillId", skill.getSkillId(),
                 "skillVersionId", skill.getSkillVersionId(),
                 "publisher", skill.getPublisher(),
@@ -480,7 +514,7 @@ public class RuntimeEvalTargetSnapshotService {
                         (RuntimeAgentRemoteBindingView value) -> value.getPriority() == null
                                 ? Integer.MAX_VALUE : value.getPriority())
                 .thenComparing(value -> firstText(value.getToolName(), "")));
-        return bindings.stream().map(binding -> ordered(
+        return bindings.stream().map(binding -> jsonSupport.ordered(
                 "principalId", binding.getPrincipalId(),
                 "remoteAgentId", binding.getRemoteAgentId(),
                 "remoteAgentRevisionId", binding.getRemoteAgentRevisionId(),
@@ -502,7 +536,7 @@ public class RuntimeEvalTargetSnapshotService {
             return null;
         }
         try {
-            return sortNode(objectMapper.readTree(raw));
+            return jsonSupport.sort(objectMapper.readTree(raw));
         } catch (Exception ignored) {
             return raw.trim();
         }
@@ -613,7 +647,7 @@ public class RuntimeEvalTargetSnapshotService {
             return text;
         }
         try {
-            return objectMapper.writeValueAsString(sortNode(objectMapper.valueToTree(value)));
+            return objectMapper.writeValueAsString(jsonSupport.sort(objectMapper.valueToTree(value)));
         } catch (Exception ex) {
             throw new IllegalStateException("Eval target snapshot JSON value is invalid", ex);
         }
@@ -764,41 +798,6 @@ public class RuntimeEvalTargetSnapshotService {
         return new RuntimeAgentExecutionContext(
                 agent, config, List.copyOf(tools), List.copyOf(skills), List.copyOf(remoteAgents),
                 List.copyOf(targets), new RuntimeAgentExecutionContext.ResolveTimings(0, 0, 0, 0L, 0L, 0, 0));
-    }
-
-    private JsonNode sortNode(JsonNode node) {
-        if (node == null || node.isNull() || node.isValueNode()) {
-            return node;
-        }
-        if (node.isArray()) {
-            ArrayNode array = objectMapper.createArrayNode();
-            node.forEach(item -> array.add(sortNode(item)));
-            return array;
-        }
-        ObjectNode sorted = objectMapper.createObjectNode();
-        List<String> fields = new ArrayList<>();
-        node.fieldNames().forEachRemaining(fields::add);
-        fields.sort(String::compareTo);
-        fields.forEach(field -> sorted.set(field, sortNode(node.get(field))));
-        return sorted;
-    }
-
-    private String sha256(String value) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest).toLowerCase(Locale.ROOT);
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
-    }
-
-    private Map<String, Object> ordered(Object... entries) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        for (int index = 0; index + 1 < entries.length; index += 2) {
-            result.put(String.valueOf(entries[index]), entries[index + 1]);
-        }
-        return result;
     }
 
     private <T> List<T> safeList(List<T> values) {

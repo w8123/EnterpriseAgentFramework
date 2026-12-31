@@ -48,19 +48,8 @@ describe('supervisor phase + placeholder semantics', () => {
     await pending
   })
 
-  it('B: upserts same stepId started/completed into one phase', async () => {
+  it('B: forwards started and completed for the same step alongside streaming text', async () => {
     const steps: Array<Record<string, unknown>> = []
-    function upsert(raw: Record<string, unknown>) {
-      const stepId = raw.stepId ? String(raw.stepId) : undefined
-      if (stepId) {
-        const index = steps.findIndex((s) => s.stepId === stepId)
-        if (index >= 0) {
-          steps[index] = { ...steps[index], ...raw }
-          return
-        }
-      }
-      steps.push(raw)
-    }
     const transport = baseTransport({
       async *startTurn() {
         yield createEvent('turn.started', {})
@@ -89,7 +78,7 @@ describe('supervisor phase + placeholder semantics', () => {
       transport,
       onDebugEvent(event) {
         if (event.type === 'debug.supervisor.step') {
-          upsert(event.data as Record<string, unknown>)
+          steps.push(event.data as Record<string, unknown>)
         }
       },
       onChange(state) {
@@ -102,42 +91,13 @@ describe('supervisor phase + placeholder semantics', () => {
       },
     })
     await controller.send('流式')
-    expect(steps).toHaveLength(1)
-    expect(steps[0].state).toBe('completed')
-    expect(steps[0].source).toBe('runtime_fallback')
+    expect(steps).toMatchObject([
+      { stepId: 'final-answer', state: 'started', source: 'runtime_fallback' },
+      { stepId: 'final-answer', state: 'completed', source: 'runtime_fallback' },
+    ])
     expect(texts.length).toBeGreaterThanOrEqual(3)
     expect(texts[texts.length - 1]).toBe('第一段答案')
     expect(texts.some((t) => t === '第一')).toBe(true)
     expect(texts.some((t) => t === '第一段')).toBe(true)
-  })
-
-  it('B: legacy supervisor.step without stepId still appends', async () => {
-    const steps: Array<Record<string, unknown>> = []
-    function upsert(raw: Record<string, unknown>) {
-      const stepId = raw.stepId ? String(raw.stepId) : undefined
-      if (stepId) {
-        const index = steps.findIndex((s) => s.stepId === stepId)
-        if (index >= 0) {
-          steps[index] = { ...steps[index], ...raw }
-          return
-        }
-      }
-      steps.push(raw)
-    }
-    const transport = baseTransport({
-      async *startTurn() {
-        yield createEvent('debug.supervisor.step', { name: 'plan', detail: 'a' })
-        yield createEvent('debug.supervisor.step', { name: 'plan', detail: 'b' })
-        yield createEvent('turn.completed', { answer: 'ok' })
-      },
-    })
-    const controller = createConversationController({
-      transport,
-      onDebugEvent(event) {
-        if (event.type === 'debug.supervisor.step') upsert(event.data as Record<string, unknown>)
-      },
-    })
-    await controller.send('兼容')
-    expect(steps).toHaveLength(2)
   })
 })

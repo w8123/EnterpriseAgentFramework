@@ -8,31 +8,6 @@ import type {
 } from './conversationTypes'
 import { createId } from './conversationTypes'
 
-const COMPONENT_ALIASES: Record<string, string> = {
-  form: 'form',
-  text_question: 'text_question',
-  textquestion: 'text_question',
-  select: 'select',
-  choice: 'choice',
-  multi_select: 'multi_select',
-  multiselect: 'multi_select',
-  confirm: 'confirm',
-  table: 'table',
-  detail: 'detail',
-  card: 'card',
-  report: 'report',
-  summary_card: 'summary_card',
-  summarycard: 'summary_card',
-  list_card: 'list_card',
-  listcard: 'list_card',
-  output_card: 'output_card',
-  outputcard: 'output_card',
-  markdown: 'markdown',
-  page_action: 'page_action',
-  pageaction: 'page_action',
-  custom: 'custom',
-}
-
 const READONLY_COMPONENTS = new Set([
   'table',
   'detail',
@@ -62,8 +37,7 @@ function asString(value: unknown): string | undefined {
 }
 
 function normalizeComponent(raw: unknown): string {
-  const text = asString(raw)?.toLowerCase().replace(/[\s-]+/g, '_') || 'custom'
-  return COMPONENT_ALIASES[text] || text
+  return asString(raw)?.toLowerCase() || ''
 }
 
 function normalizeOptions(raw: unknown): UiFieldOptionPayload[] | undefined {
@@ -133,7 +107,7 @@ function normalizeActions(raw: unknown): UiActionPayload[] | undefined {
 function normalizePresentation(raw: unknown): UiPresentationPayload | undefined {
   const record = asRecord(raw)
   if (!record) return undefined
-  const mode = asString(record.mode)?.toLowerCase().replace(/[\s-]+/g, '_') as UiPresentationMode | undefined
+  const mode = asString(record.mode) as UiPresentationMode | undefined
   if (!mode || !PRESENTATION_MODES.has(mode)) return undefined
   return { ...record, mode }
 }
@@ -150,7 +124,7 @@ function stableReadonlyId(component: string, title?: string, message?: string): 
 /**
  * 将后端 / 历史 UiRequest 归一化为 UiRequestV1。
  * - component 统一小写 canonical
- * - 缺 schemaVersion 时按 1.0
+ * - Workflow 使用 1.0；AgentSurface 在内部消息中声明版本
  * - 只读卡片可生成稳定本地 interactionId
  * - 绝不解析或执行 HTML
  */
@@ -158,13 +132,16 @@ export function normalizeUiRequest(raw: unknown): UiRequestV1 | null {
   const record = asRecord(raw)
   if (!record) return null
 
-  const component = normalizeComponent(record.component ?? record.type)
+  const component = normalizeComponent(record.component)
+  const agentSurface = component === 'a2ui' && (record.type === 'AGENT_INPUT' || record.type === 'AGENT_DISPLAY')
+  if (!component || (record.schemaVersion !== '1.0' && !(agentSurface && record.schemaVersion === undefined))) return null
   const title = asString(record.title)
   const message = asString(record.message)
   let interactionId = asString(record.interactionId)
 
   if (!interactionId) {
-    if (READONLY_COMPONENTS.has(component)) {
+    if (component === 'a2ui' && record.type === 'AGENT_INPUT') return null
+    if (READONLY_COMPONENTS.has(component) || component === 'a2ui') {
       interactionId = stableReadonlyId(component, title, message)
     } else {
       interactionId = createId('interaction')
@@ -173,7 +150,6 @@ export function normalizeUiRequest(raw: unknown): UiRequestV1 | null {
 
   const extension = asRecord(record.extension) || undefined
   const schema = asRecord(record.schema)
-    || asRecord(record.renderSchema)
     || asRecord(extension?.renderSchema)
     || undefined
 
@@ -195,7 +171,9 @@ export function normalizeUiRequest(raw: unknown): UiRequestV1 | null {
     data: record.data,
     schema,
     actions: normalizeActions(record.actions),
-    presentation: normalizePresentation(record.presentation ?? extension?.presentation),
+    // Always keep a text fallback for an unavailable or malformed surface.
+    presentation: component === 'a2ui' ? { mode: 'text_and_card' }
+      : normalizePresentation(record.presentation),
     datasources: asRecord(record.datasources) || undefined,
     behavior: asRecord(record.behavior) || undefined,
     extension,
@@ -225,9 +203,10 @@ export function isTextOnlyUiRequest(raw: unknown): boolean {
 export function isBlockingUiRequest(raw: unknown): boolean {
   const request = normalizeUiRequest(raw)
   if (!request) return false
+  if (request.component === 'a2ui') return request.type === 'AGENT_INPUT' && request.behavior?.blocking === true
   const explicit = request.behavior?.blocking
   if (typeof explicit === 'boolean') return explicit
   return !isReadonlyUiComponent(request.component)
 }
 
-export { COMPONENT_ALIASES, READONLY_COMPONENTS }
+export { READONLY_COMPONENTS }

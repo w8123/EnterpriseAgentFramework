@@ -52,28 +52,18 @@ class CapabilityScanProjectCatalogControllerTest {
                 "{\"name\":\"Orders\",\"baseUrl\":\"https://api.example.com\",\"projectBackground\":\"\"}",
                 CapabilityScanProjectCatalogController.ScanProjectUpsertRequest.class);
         assertEquals("", explicitClear.toServiceRequest().projectBackground());
-
-        var tenArg = new CapabilityScanProjectCatalogController.ScanProjectUpsertRequest(
-                "Orders", "orders", "SCAN", "dev", null, "PRIVATE", "https://api.example.com", "", null, null);
-        assertNull(tenArg.toServiceRequest().businessPageUrl());
-        assertNull(tenArg.toServiceRequest().projectBackground());
-
-        var elevenArg = new CapabilityScanProjectCatalogController.ScanProjectUpsertRequest(
-                "Orders", "orders", "SCAN", "dev", null, "PRIVATE", "https://api.example.com", "", null, null,
-                "https://erp.example.com/");
-        assertEquals("https://erp.example.com/", elevenArg.toServiceRequest().businessPageUrl());
-        assertNull(elevenArg.toServiceRequest().projectBackground());
     }
 
     @Test
     void exposesProjectBackgroundOnlyOnDetailResponsesAndKeepsDescriptionUnchanged() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         ScanProjectEntity project = project();
         project.setEnvironment("prod");
         project.setProjectBackground("# 订单系统\n核心交易与库存协同");
 
         when(service.list(null, null, null, null)).thenReturn(List.of(project));
+        when(service.apiCounts(List.of(project))).thenReturn(java.util.Map.of(7L, 4L));
         when(service.get(7L)).thenReturn(project);
         when(service.hasActiveRegistryCredential("orders")).thenReturn(true);
 
@@ -112,7 +102,8 @@ class CapabilityScanProjectCatalogControllerTest {
                 "updateRegistryCredential", Long.class, CapabilityScanProjectCatalogController.ScanProjectRegistryCredentialSaveRequest.class);
         Method sdkAccessCheck = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
                 "sdkAccessCheck", Long.class);
-        Method delete = CapabilityScanProjectCatalogController.class.getDeclaredMethod("delete", Long.class);
+        Method remove = ProjectRemovalController.class.getDeclaredMethod("remove", jakarta.servlet.http.HttpServletRequest.class,
+                ProjectRemovalController.Removal.class);
         Method rescan = CapabilityScanProjectCatalogController.class.getDeclaredMethod("rescan", Long.class);
         Method triggerSdkScan = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
                 "triggerSdkScan", Long.class);
@@ -125,7 +116,9 @@ class CapabilityScanProjectCatalogControllerTest {
         assertArrayEquals(new String[] {"/{id}"}, update.getAnnotation(PutMapping.class).value());
         assertArrayEquals(new String[] {"/{id}/registry-credential"}, updateRegistryCredential.getAnnotation(PatchMapping.class).value());
         assertArrayEquals(new String[] {"/{id}/sdk-access-check"}, sdkAccessCheck.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[] {"/{id}"}, delete.getAnnotation(DeleteMapping.class).value());
+        assertArrayEquals(new String[] {"/internal/capability/project-removal"}, remove.getAnnotation(PostMapping.class).value());
+        org.junit.jupiter.api.Assertions.assertFalse(java.util.Arrays.stream(CapabilityScanProjectCatalogController.class.getDeclaredMethods())
+                .anyMatch(m -> m.isAnnotationPresent(DeleteMapping.class)));
         assertArrayEquals(new String[] {"/{id}/rescan"}, rescan.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/{id}/sdk-sync/scan"},
                 triggerSdkScan.getAnnotation(PostMapping.class).value());
@@ -170,9 +163,10 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void listsScanProjectDtos() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         ScanProjectEntity project = project();
         when(service.list(null, null, null, null)).thenReturn(List.of(project));
+        when(service.apiCounts(List.of(project))).thenReturn(java.util.Map.of(7L, 4L));
 
         ResponseEntity<List<CapabilityScanProjectCatalogController.ScanProjectDTO>> response =
                 controller.list(null, null, null, null);
@@ -182,9 +176,7 @@ class CapabilityScanProjectCatalogControllerTest {
         assertEquals(7L, dto.id());
         assertEquals("Orders", dto.name());
         assertEquals("orders", dto.projectCode());
-        assertEquals(4, dto.toolCount());
         assertEquals(4, dto.apiCount());
-        assertEquals("none", dto.authType());
         assertNull(dto.registryCredentialConfigured());
         verify(service, never()).hasActiveRegistryCredential(anyString());
     }
@@ -192,7 +184,7 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void forwardsListQueryParamsToService() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         ScanProjectEntity project = project();
         project.setSdkRegistrationStatus("PENDING");
         project.setSdkLanguage("php");
@@ -211,7 +203,7 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void getsScanProjectDetailById() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         ScanProjectEntity project = project();
         when(service.get(7L)).thenReturn(project);
         when(service.hasActiveRegistryCredential("orders")).thenReturn(true);
@@ -222,8 +214,10 @@ class CapabilityScanProjectCatalogControllerTest {
         assertEquals(7L, response.getBody().id());
         assertEquals("orders", response.getBody().projectCode());
         assertEquals(Boolean.TRUE, response.getBody().registryCredentialConfigured());
-        assertNull(response.getBody().registryAppKey());
-        assertNull(response.getBody().registryAppSecret());
+        var fields = java.util.Arrays.stream(CapabilityScanProjectCatalogController.ScanProjectDTO.class.getRecordComponents())
+                .map(java.lang.reflect.RecordComponent::getName).toList();
+        org.junit.jupiter.api.Assertions.assertTrue(java.util.Collections.disjoint(fields, java.util.List.of(
+                "registryAppKey", "registryAppSecret", "sdkVersion", "authType", "authApiKeyIn", "authApiKeyName", "authApiKeyValue")));
         verify(service).get(7L);
         verify(service).hasActiveRegistryCredential("orders");
     }
@@ -279,7 +273,7 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void getReturnsNotFoundWhenProjectMissing() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         when(service.get(404L)).thenThrow(new IllegalArgumentException("missing"));
 
         ResponseEntity<CapabilityScanProjectCatalogController.ScanProjectDTO> response = controller.get(404L);
@@ -290,7 +284,7 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void createDelegatesToService() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         ScanProjectEntity project = project();
         CapabilityScanProjectCatalogController.ScanProjectUpsertRequest request =
                 new CapabilityScanProjectCatalogController.ScanProjectUpsertRequest(
@@ -304,7 +298,7 @@ class CapabilityScanProjectCatalogControllerTest {
                         null,
                         null,
                         null
-                );
+                , null, null);
         when(service.create(request.toServiceRequest())).thenReturn(project);
 
         ResponseEntity<CapabilityScanProjectCatalogController.ScanProjectDTO> response = controller.create(request);
@@ -317,7 +311,7 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void createReturnsBadRequestWhenValidationFails() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         CapabilityScanProjectCatalogController.ScanProjectUpsertRequest request =
                 new CapabilityScanProjectCatalogController.ScanProjectUpsertRequest(
                         "",
@@ -330,7 +324,7 @@ class CapabilityScanProjectCatalogControllerTest {
                         null,
                         null,
                         null
-                );
+                , null, null);
         when(service.create(request.toServiceRequest())).thenThrow(new IllegalArgumentException("name required"));
 
         ResponseEntity<CapabilityScanProjectCatalogController.ScanProjectDTO> response = controller.create(request);
@@ -341,7 +335,7 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void updateDelegatesToService() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         ScanProjectEntity project = project();
         CapabilityScanProjectCatalogController.ScanProjectUpsertRequest request =
                 new CapabilityScanProjectCatalogController.ScanProjectUpsertRequest(
@@ -355,7 +349,7 @@ class CapabilityScanProjectCatalogControllerTest {
                         "",
                         null,
                         null
-                );
+                , null, null);
         when(service.update(7L, request.toServiceRequest())).thenReturn(project);
 
         ResponseEntity<CapabilityScanProjectCatalogController.ScanProjectDTO> response = controller.update(7L, request);
@@ -368,7 +362,7 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void updateRegistryCredentialReturnsUpdatedProject() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         ScanProjectEntity project = project();
         CapabilityScanProjectCatalogController.ScanProjectRegistryCredentialSaveRequest request =
                 new CapabilityScanProjectCatalogController.ScanProjectRegistryCredentialSaveRequest("app-orders", "secret");
@@ -384,7 +378,7 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void sdkAccessCheckReturnsReadiness() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         CapabilityScanProjectReadinessService.SdkAccessCheckResponse check =
                 new CapabilityScanProjectReadinessService.SdkAccessCheckResponse(
                         7L,
@@ -404,26 +398,44 @@ class CapabilityScanProjectCatalogControllerTest {
         verify(service).sdkAccessCheck(7L);
     }
 
-    @Test
-    void deleteDelegatesToService() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
-
-        ResponseEntity<?> response = controller.delete(7L);
-
-        assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
-        verify(service).delete(7L);
+    private static org.springframework.mock.web.MockHttpServletRequest verifiedRemoval() {
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        var actor = new com.enterprise.ai.capability.internalauth.CapabilityVerifiedInternalServiceAuth(
+                com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders.CALLER_CONTROL, "PLATFORM_SESSION", null, "9");
+        request.setAttribute(com.enterprise.ai.capability.internalauth.CapabilityVerifiedInternalServiceAuth.REQUEST_ATTR, actor);
+        return request;
     }
 
     @Test
-    void deleteReturnsOwnerAssetBlockersForDirectCalls() {
+    void cannotDeleteUsingOnlyProxyHeaders() {
+        var service = mock(CapabilityScanProjectCatalogService.class);
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        request.addHeader("X-ReachAI-Control-Capability-Proxy","true");
+        assertEquals(HttpStatus.FORBIDDEN, new ProjectRemovalController(service)
+                .remove(request, new ProjectRemovalController.Removal(7L,"orders")).getStatusCode());
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
+
+    @Test
+    void deleteDelegatesToService() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        var controller = new CapabilityScanProjectCatalogController(service);
+        var controller = new ProjectRemovalController(service);
+
+        ResponseEntity<?> response = controller.remove(verifiedRemoval(),new ProjectRemovalController.Removal(7L,"orders"));
+
+        assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
+        verify(service).delete(7L,"orders",9L);
+    }
+
+    @Test
+    void deleteReturnsOwnerAssetBlockersForVerifiedControl() {
+        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
+        var controller = new ProjectRemovalController(service);
         var blockers = new ScanProjectBlockers(true, List.of(), List.of(),
                 List.of(new ScanProjectBlockers.AssetRef("BUSINESS_METHOD", 21L, "orders:read", "查询订单")));
         org.mockito.Mockito.doThrow(new CapabilityScanProjectCatalogService.ScanProjectBlockedException(blockers))
-                .when(service).delete(7L);
-        var response = controller.delete(7L);
+                .when(service).delete(7L,"orders",9L);
+        var response = controller.remove(verifiedRemoval(),new ProjectRemovalController.Removal(7L,"orders"));
         assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
         assertEquals(blockers, response.getBody());
     }
@@ -431,9 +443,9 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void rescansProject() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         CapabilityScanProjectCatalogService.ScanResult result =
-                new CapabilityScanProjectCatalogService.ScanResult(7L, "Orders", 0, List.of());
+                new CapabilityScanProjectCatalogService.ScanResult(7L, "Orders", 0, false, 0);
         when(service.rescan(7L)).thenReturn(result);
 
         ResponseEntity<?> response = controller.rescan(7L);
@@ -441,14 +453,16 @@ class CapabilityScanProjectCatalogControllerTest {
         assertEquals(HttpStatus.OK, response.getStatusCode());
         CapabilityScanProjectCatalogController.ScanResultDTO body =
                 (CapabilityScanProjectCatalogController.ScanResultDTO) response.getBody();
-        assertEquals(0, body.toolCount());
+        assertEquals(0, body.apiCount());
+        assertEquals(false, body.inventoryComplete());
+        assertEquals(0, body.removedCount());
         verify(service).rescan(7L);
     }
 
     @Test
     void rescanReturnsConflictWhenProjectIsStillReferenced() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         ScanProjectBlockers blockers = new ScanProjectBlockers(
                 true,
                 List.of("orders_create"),
@@ -464,16 +478,17 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void obsoleteScanDoesNotMarkTheNewerProjectAsFailed() {
         var service = mock(CapabilityScanProjectCatalogService.class);
-        var controller = new CapabilityScanProjectCatalogController(service);
+        var controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         when(service.rescan(7L)).thenThrow(new CapabilityScanProjectCatalogService.ScanResultStaleException("来源已变化"));
         assertEquals(HttpStatus.CONFLICT, controller.rescan(7L).getStatusCode());
-        verify(service, never()).markFailed(org.mockito.ArgumentMatchers.any(Long.class), anyString());
+        verify(service).rescan(7L);
+        org.mockito.Mockito.verifyNoMoreInteractions(service);
     }
 
     @Test
     void operationBlockersReturnsCatalogBlockers() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         ScanProjectBlockers blockers = new ScanProjectBlockers(
                 true,
                 List.of("orders_create"),
@@ -489,7 +504,7 @@ class CapabilityScanProjectCatalogControllerTest {
     @Test
     void operationBlockersReturnsNotFoundWhenProjectMissing() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class));
         when(service.operationBlockers(404L, ScanProjectBlockers.Operation.RESCAN)).thenThrow(new IllegalArgumentException("missing"));
 
         ResponseEntity<?> response = controller.operationBlockers(404L, ScanProjectBlockers.Operation.RESCAN);
@@ -507,9 +522,7 @@ class CapabilityScanProjectCatalogControllerTest {
         project.setVisibility("PRIVATE");
         project.setBaseUrl("https://api.example.com");
         project.setContextPath("");
-        project.setToolCount(4);
         project.setStatus("created");
-        project.setAuthType(null);
         return project;
     }
 }

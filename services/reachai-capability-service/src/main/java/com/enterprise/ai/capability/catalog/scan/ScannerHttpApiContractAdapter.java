@@ -1,5 +1,6 @@
 package com.enterprise.ai.capability.catalog.scan;
 
+import com.enterprise.ai.capability.catalog.scan.openapi.HttpApiOperation;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiMappingConditionKind;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiMappingConditionOperator;
@@ -12,12 +13,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** Decodes the shared Controller/OpenAPI scanner wire without assigning asset identity. */
+/** Converts a document observation to a contract without assigning asset identity. */
 @Component
 public class ScannerHttpApiContractAdapter {
-    public HttpApiOperationContract contract(ScanProjectEntity project, CapabilityScannerClient.HttpApiData item) {
+    public HttpApiOperationContract contract(ScanProjectEntity project, HttpApiOperation item) {
         List<HttpApiOperationContract.MappingCondition> conditions = new ArrayList<>();
-        for (CapabilityScannerClient.HttpApiMappingConditionData condition : defaultList(item.mappingConditions())) {
+        for (HttpApiOperation.MappingCondition condition : defaultList(item.mappingConditions())) {
             if (condition == null) {
                 throw new IllegalArgumentException("HTTP API mapping condition cannot be null");
             }
@@ -27,7 +28,7 @@ public class ScannerHttpApiContractAdapter {
                     "mapping condition operator"), condition.value()));
         }
         List<HttpApiOperationContract.Parameter> parameters = new ArrayList<>();
-        for (CapabilityScannerClient.HttpApiParameterData parameter : defaultList(item.parameters())) {
+        for (HttpApiOperation.Parameter parameter : defaultList(item.parameters())) {
             if (parameter == null) {
                 throw new IllegalArgumentException("HTTP API parameter cannot be null");
             }
@@ -41,7 +42,7 @@ public class ScannerHttpApiContractAdapter {
         }
         HttpApiOperationContract.RequestBody requestBody = null;
         if (item.requestBody() != null) {
-            CapabilityScannerClient.HttpApiRequestBodyData body = item.requestBody();
+            HttpApiOperation.RequestBody body = item.requestBody();
             if (!"BODY".equals(normalized(body.location()))) {
                 throw new IllegalArgumentException("HTTP API requestBody location must be BODY");
             }
@@ -49,7 +50,7 @@ public class ScannerHttpApiContractAdapter {
                     body.contentTypes());
         }
         List<HttpApiOperationContract.Response> responses = new ArrayList<>();
-        for (CapabilityScannerClient.HttpApiResponseData response : defaultList(item.responses())) {
+        for (HttpApiOperation.Response response : defaultList(item.responses())) {
             if (response == null) {
                 throw new IllegalArgumentException("HTTP API response cannot be null");
             }

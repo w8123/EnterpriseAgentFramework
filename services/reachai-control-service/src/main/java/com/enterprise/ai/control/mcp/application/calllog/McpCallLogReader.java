@@ -45,16 +45,6 @@ public interface McpCallLogReader {
             String externalUserId,
             String toolClientName) {
 
-        public Entry(Long id, String direction, Long publicationId, Long clientId, String clientName,
-                     String method, String toolName, Long projectId, String projectCode, String environment,
-                     String tenantId, Boolean success, Long latencyMs, String errorCategory,
-                     String requestBody, String responseBody, String errorMessage, String traceId,
-                     String runId, String remoteIp, LocalDateTime createdAt) {
-            this(id, direction, publicationId, clientId, clientName, method, toolName, projectId, projectCode,
-                    environment, tenantId, success, latencyMs, errorCategory, requestBody, responseBody,
-                    errorMessage, traceId, runId, remoteIp, createdAt, null, null, null);
-        }
-
         public Entry withoutBodies() {
             return new Entry(id, direction, publicationId, clientId, clientName, method,
                     toolName, projectId, projectCode, environment, tenantId,

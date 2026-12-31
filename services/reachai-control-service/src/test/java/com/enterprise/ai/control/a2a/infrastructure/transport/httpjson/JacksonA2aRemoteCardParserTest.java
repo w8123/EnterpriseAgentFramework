@@ -27,7 +27,10 @@ class JacksonA2aRemoteCardParserTest {
         assertTrue(card.supportedInterfaces().get(0).supportedByFirstRelease());
         assertEquals(64, card.agentCardSha256().length());
         assertEquals("NOT_PRESENT", card.signatureStatus());
-        assertFalse(card.requiresAuthentication());
+        var assessment = new JacksonA2aRemoteAuthenticationPlanner(new ObjectMapper())
+                .assess(card.securitySchemesJson(), card.securityRequirementsJson());
+        assertFalse(assessment.authenticationRequired());
+        assertTrue(assessment.anonymousAllowed());
     }
 
     @Test
@@ -56,6 +59,16 @@ class JacksonA2aRemoteCardParserTest {
 
         String badSecurity = validCard().replace("\"skills\":[", "\"securitySchemes\":[],\"skills\":[");
         assertCode("A2A_REMOTE_CARD_INVALID", badSecurity);
+        String named = validCard().replace("\"skills\":[", "\"securitySchemes\":{\"api\":"
+                + "{\"apiKeySecurityScheme\":{\"location\":\"header\",\"name\":\"X-Key\"}}},"
+                + "\"securityRequirements\":[{\"schemes\":{\"api\":{\"list\":[\"read\"]}}}],\"skills\":[");
+        var card = parser.parse(named.getBytes(StandardCharsets.UTF_8));
+        var auth = new JacksonA2aRemoteAuthenticationPlanner(new ObjectMapper())
+                .assess(card.securitySchemesJson(), card.securityRequirementsJson());
+        assertTrue(auth.authenticationRequired());
+        assertEquals(java.util.List.of("read"), auth.options().get(0).scopes());
+        assertCode("A2A_REMOTE_CARD_INVALID", named.replace("{\"schemes\":{\"api\":{\"list\":[\"read\"]}}}", "{\"api\":[]}"));
+        assertCode("A2A_REMOTE_CARD_INVALID", named.replace("{\"list\":[\"read\"]}", "[]"));
     }
 
     private void assertCode(String expected, String json) {

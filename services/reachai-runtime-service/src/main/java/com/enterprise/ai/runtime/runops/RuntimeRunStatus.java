@@ -13,10 +13,12 @@ public enum RuntimeRunStatus {
 
     public static RuntimeRunStatus fromResult(boolean success, String code) {
         // A successful cancellation acknowledgement is still a cancelled execution.
-        if ("RUNTIME_GRAPH_CANCELLED".equalsIgnoreCase(code)) return CANCELLED;
+        if ("RUNTIME_GRAPH_CANCELLED".equalsIgnoreCase(code) || "AGENT_INPUT_CANCELLED".equalsIgnoreCase(code)) {
+            return CANCELLED;
+        }
         if (success) return COMPLETED;
         if ("SUPERVISOR_CONFIRMATION_REQUIRED".equalsIgnoreCase(code)
-                || "RUNTIME_GRAPH_INTERACTION_WAITING".equalsIgnoreCase(code)) {
+                || "RUNTIME_GRAPH_INTERACTION_WAITING".equalsIgnoreCase(code) || "AGENT_INPUT_REQUIRED".equalsIgnoreCase(code)) {
             return SUSPENDED;
         }
         if (code != null && (upper(code).contains("TIMEOUT") || upper(code).contains("EXPIRED"))) {

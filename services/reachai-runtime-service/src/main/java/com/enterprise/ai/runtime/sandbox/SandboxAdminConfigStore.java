@@ -225,7 +225,7 @@ public class SandboxAdminConfigStore {
                 .filter(baseProperties::allowsRuntime)
                 .toList();
         if (defaultLangs.isEmpty()) {
-            defaultLangs = List.of("python");
+            throw SandboxAdminException.corrupted("部署未允许任何沙箱脚本语言");
         }
 
         EnvironmentConfig defaultEnv = new EnvironmentConfig(
@@ -341,6 +341,33 @@ public class SandboxAdminConfigStore {
                 }
             }
 
+            String verifiedImage = env.verifiedImage() == null ? "" : env.verifiedImage().trim();
+            if (!verifiedImage.isEmpty()) {
+                if (hasControlChars(verifiedImage)
+                        || verifiedImage.contains("://")
+                        || verifiedImage.contains("..")
+                        || verifiedImage.contains("//")
+                        || !OCI_IMAGE_PATTERN.matcher(verifiedImage).matches()) {
+                    throw SandboxAdminException.corrupted("沙箱持久配置文件包含非法已验证镜像标识，拒绝执行");
+                }
+            }
+
+            List<String> verifiedComponents = new ArrayList<>();
+            if (env.verifiedComponents() != null) {
+                for (String rawVerifiedComp : env.verifiedComponents()) {
+                    if (!StringUtils.hasText(rawVerifiedComp)) {
+                        throw SandboxAdminException.corrupted("沙箱持久配置文件包含空白已验证组件标识，拒绝执行");
+                    }
+                    String lowerComp = rawVerifiedComp.trim().toLowerCase(Locale.ROOT);
+                    if (!COMPONENT_ID_PATTERN.matcher(lowerComp).matches()) {
+                        throw SandboxAdminException.corrupted("沙箱持久配置文件包含非法已验证组件标识：" + lowerComp);
+                    }
+                    if (!verifiedComponents.contains(lowerComp)) {
+                        verifiedComponents.add(lowerComp);
+                    }
+                }
+            }
+
             if (SandboxAdminModels.DEFAULT_ENV_ID.equals(id)) {
                 hasDefault = true;
                 if (!SandboxAdminModels.DEFAULT_WORKER_ID.equals(worker) || !skills.isEmpty() || !image.isEmpty()) {
@@ -350,27 +377,33 @@ public class SandboxAdminConfigStore {
 
             normalizedEnvs.add(new EnvironmentConfig(
                     id, name, worker, env.version(), env.max(), env.timeout(), env.out(),
-                    langs, skills, required, image));
+                    langs, skills, required, image, verifiedImage, verifiedComponents));
         }
 
         if (!hasDefault) {
             throw SandboxAdminException.corrupted("沙箱持久配置文件缺少默认环境 default，拒绝执行");
         }
 
-        if (doc.changes() == null || doc.changes().size() > MAX_CHANGES * 2) {
+        if (doc.changes() == null || doc.changes().size() > MAX_CHANGES) {
             throw SandboxAdminException.corrupted("沙箱持久配置文件变更历史损坏，拒绝执行");
         }
-        List<ChangeRecord> normalizedChanges = new ArrayList<>(Math.min(doc.changes().size(), MAX_CHANGES));
-        for (int i = 0; i < doc.changes().size() && i < MAX_CHANGES; i++) {
+        List<ChangeRecord> normalizedChanges = new ArrayList<>(doc.changes().size());
+        for (int i = 0; i < doc.changes().size(); i++) {
             ChangeRecord record = doc.changes().get(i);
             if (record == null || record.at() <= 0L
                     || !StringUtils.hasText(record.actor())
                     || !StringUtils.hasText(record.message())
                     || hasControlChars(record.actor())
-                    || hasControlChars(record.message())) {
+                    || hasControlChars(record.message())
+                    || hasControlChars(record.actorName())
+                    || (record.actorName() != null && record.actorName().length() > 64)) {
                 throw SandboxAdminException.corrupted("沙箱持久配置文件变更记录项损坏，拒绝执行");
             }
-            normalizedChanges.add(new ChangeRecord(record.at(), record.actor().trim(), record.message().trim()));
+            normalizedChanges.add(new ChangeRecord(
+                    record.at(),
+                    record.actor().trim(),
+                    record.message().trim(),
+                    record.actorName() == null ? "" : record.actorName().trim()));
         }
 
         return new SandboxConfigSnapshot(

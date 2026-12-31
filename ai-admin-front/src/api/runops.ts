@@ -9,6 +9,8 @@ import type {
   RunComparison,
   RunDetail,
   RunDiagnostics,
+  RunOpsOverview,
+  RunOpsOverviewParams,
   RunOpsQueryParams,
   RunSummary,
   TraceWorkflowCandidateEligibility,
@@ -21,6 +23,10 @@ export function getRunOpsDetail(traceId: string) {
 
 export function getRecentRunOps(params?: RunOpsQueryParams, config?: AxiosRequestConfig) {
   return controlRequest.get<RunSummary[]>('/api/runops/traces/recent', { ...config, params })
+}
+
+export function getRunOpsOverview(params?: RunOpsOverviewParams, config?: AxiosRequestConfig) {
+  return controlRequest.get<RunOpsOverview>('/api/runops/overview', { ...config, params })
 }
 
 export function getRunOpsDiagnostics(params?: RunOpsQueryParams) {

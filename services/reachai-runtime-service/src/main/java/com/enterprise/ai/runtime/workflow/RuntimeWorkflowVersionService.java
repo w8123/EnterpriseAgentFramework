@@ -24,6 +24,7 @@ public class RuntimeWorkflowVersionService {
     private final RuntimeCapabilityContractPins capabilityContractPins;
     private final RuntimeWorkflowReleaseEventMapper releaseEvents;
     private final RuntimeWorkflowReferenceIndex referenceIndex;
+    private final RuntimeWorkflowImprovementReview improvementReview;
 
     public List<RuntimeWorkflowVersionEntity> listReferencedGraphs() {
         return versionMapper.listReferencedGraphs();
@@ -53,13 +54,12 @@ public class RuntimeWorkflowVersionService {
     @Transactional
     public RuntimeWorkflowVersionEntity publish(String workflowId,
                                                  String version,
-                                                 int rolloutPercent,
                                                  String note,
                                                  String publishedBy,
                                                  String baseRevision) {
         requireActor(publishedBy);
         RuntimeWorkflowDefinitionEntity workflow = workflowService.lockForRelease(workflowId, baseRevision);
-        return publishLocked(workflow, version, rolloutPercent, note, publishedBy, baseRevision, null);
+        return publishLocked(workflow, version, note, publishedBy, baseRevision, null);
     }
 
     @Transactional
@@ -69,6 +69,7 @@ public class RuntimeWorkflowVersionService {
         requirePublicationOwner(workflow, request);
         requireValidRelease(workflow);
         String graph = capabilityContractPins.pin(workflow.getGraphSpecJson(), workflow);
+        improvementReview.requireEvaluated(workflow, graph, () -> resolveActive(workflow.getId()));
         return publicationPreview(workflow, request.version(), request.note(), graph, capabilityContractPins.httpApiRiskFloor(graph),
                 capabilityContractPins.businessMethodRiskFloor(graph));
     }
@@ -82,18 +83,14 @@ public class RuntimeWorkflowVersionService {
         }
         var workflow = workflowService.lockForRelease(request.workflowId(), request.baseRevision());
         requirePublicationOwner(workflow, request);
-        return publishLocked(workflow, request.version(), 100, request.note(), actor, request.baseRevision(), request.expectedPublicationDigest());
+        return publishLocked(workflow, request.version(), request.note(), actor, request.baseRevision(), request.expectedPublicationDigest());
     }
 
-    private RuntimeWorkflowVersionEntity publishLocked(RuntimeWorkflowDefinitionEntity workflow, String version, int rolloutPercent,
+    private RuntimeWorkflowVersionEntity publishLocked(RuntimeWorkflowDefinitionEntity workflow, String version,
                                                         String note, String publishedBy, String baseRevision, String expectedDigest) {
         String workflowId = workflow.getId();
         if (!StringUtils.hasText(version)) {
             throw new IllegalArgumentException("version is required");
-        }
-        if (rolloutPercent != 100) {
-            throw new IllegalArgumentException(
-                    "rolloutPercent must be 100 until deterministic workflow version routing is implemented");
         }
         requireValidRelease(workflow);
         RuntimeWorkflowVersionEntity duplicate = versionMapper.selectOne(Wrappers.<RuntimeWorkflowVersionEntity>lambdaQuery()
@@ -103,6 +100,7 @@ public class RuntimeWorkflowVersionService {
             throw new IllegalArgumentException("workflow version already exists: " + version);
         }
         String publishedGraph = capabilityContractPins.pin(workflow.getGraphSpecJson(), workflow);
+        improvementReview.requireEvaluated(workflow, publishedGraph, () -> resolveActive(workflow.getId()));
         String httpApiRiskFloor = capabilityContractPins.httpApiRiskFloor(publishedGraph);
         String businessMethodRiskFloor = capabilityContractPins.businessMethodRiskFloor(publishedGraph);
         if (expectedDigest != null && !expectedDigest.equals(publicationPreview(workflow, version, note, publishedGraph, httpApiRiskFloor, businessMethodRiskFloor).publicationDigest())) {
@@ -114,10 +112,9 @@ public class RuntimeWorkflowVersionService {
         RuntimeWorkflowVersionEntity entity = new RuntimeWorkflowVersionEntity();
         entity.setWorkflowId(workflowId);
         entity.setVersion(version.trim());
-        entity.setSnapshotJson(writeSnapshot(workflow, publishedGraph, httpApiRiskFloor, businessMethodRiskFloor));
+        entity.setSnapshotJson(writeSnapshot(workflow, httpApiRiskFloor, businessMethodRiskFloor));
         entity.setGraphSpecSnapshotJson(publishedGraph);
         entity.setCanvasSnapshotJson(workflow.getCanvasJson());
-        entity.setRolloutPercent(rolloutPercent);
         entity.setStatus("ACTIVE");
         entity.setPublishedBy(publishedBy);
         entity.setPublishedAt(now);
@@ -155,11 +152,9 @@ public class RuntimeWorkflowVersionService {
     }
 
     private PublicationPreview publicationPreview(RuntimeWorkflowDefinitionEntity workflow, String version, String note, String publishedGraph, String riskFloor, String businessFloor) {
-        Map<String, Object> definition;
-        try {
-            definition = objectMapper.readValue(writeSnapshot(workflow, publishedGraph, riskFloor, businessFloor),
-                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
-        } catch (Exception invalid) { throw new IllegalStateException("Workflow publication snapshot is unavailable", invalid); }
+        var definition = snapshotMetadata(workflow, riskFloor, businessFloor);
+        // Layout is part of the reviewed material but stored in its own version column.
+        definition.put("canvas", workflow.getCanvasJson());
         var active = resolveActive(workflow.getId());
         Long activeId = active == null ? null : active.getId();
         Map<String, Object> material = new LinkedHashMap<>();
@@ -189,7 +184,12 @@ public class RuntimeWorkflowVersionService {
     }
 
     public record PublicationRequest(int contractVersion, String workflowId, Long projectId, String projectCode,
-                                      String baseRevision, String version, String note, String expectedPublicationDigest) { }
+                                      String baseRevision, String version, String note, String expectedPublicationDigest) {
+        @com.fasterxml.jackson.annotation.JsonAnySetter
+        public void rejectUnknownField(String field, Object value) {
+            throw new IllegalArgumentException("Unsupported workflow publication field: " + field);
+        }
+    }
     public record PublicationPreview(int contractVersion, String workflowId, Long projectId, String projectCode,
                                       String baseRevision, String version, String note, Map<String, Object> definition,
                                       String publishedGraph, Long activeVersionId, String publicationDigest) { }
@@ -222,7 +222,6 @@ public class RuntimeWorkflowVersionService {
         capabilityContractPins.validatePinned(target.getGraphSpecSnapshotJson());
         Long previousVersionId = retireActiveVersions(workflowId);
         target.setStatus("ACTIVE");
-        target.setRolloutPercent(100);
         versionMapper.updateById(target);
 
         // Rollback changes the active release. The working copy remains available for continued editing.
@@ -267,7 +266,8 @@ public class RuntimeWorkflowVersionService {
         releaseEvents.insert(event);
     }
 
-    private String writeSnapshot(RuntimeWorkflowDefinitionEntity workflow, String publishedGraph, String httpApiRiskFloor, String businessMethodRiskFloor) {
+    private Map<String, Object> snapshotMetadata(RuntimeWorkflowDefinitionEntity workflow,
+                                                 String httpApiRiskFloor, String businessMethodRiskFloor) {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("httpApiRiskClassified", true);
         if (httpApiRiskFloor != null) {
@@ -287,9 +287,7 @@ public class RuntimeWorkflowVersionService {
         snapshot.put("description", workflow.getDescription());
         snapshot.put("workflowKind", workflow.getWorkflowKind());
         snapshot.put("executionEngine", workflow.getExecutionEngine());
-        snapshot.put("graphSpec", publishedGraph);
         snapshot.put("draftGraphSpec", workflow.getGraphSpecJson());
-        snapshot.put("canvas", workflow.getCanvasJson());
         snapshot.put("inputSchemaJson", workflow.getInputSchemaJson());
         snapshot.put("outputSchemaJson", workflow.getOutputSchemaJson());
         snapshot.put("defaultModelInstanceId", workflow.getDefaultModelInstanceId());
@@ -298,8 +296,13 @@ public class RuntimeWorkflowVersionService {
         snapshot.put("definitionAuthority", workflow.getDefinitionAuthority());
         snapshot.put("creationChannel", workflow.getCreationChannel());
         snapshot.put("extraJson", workflow.getExtraJson());
+        return snapshot;
+    }
+
+    private String writeSnapshot(RuntimeWorkflowDefinitionEntity workflow, String httpApiRiskFloor,
+                                 String businessMethodRiskFloor) {
         try {
-            return objectMapper.writeValueAsString(snapshot);
+            return objectMapper.writeValueAsString(snapshotMetadata(workflow, httpApiRiskFloor, businessMethodRiskFloor));
         } catch (Exception ex) {
             throw new IllegalStateException("workflow snapshot serialize failed: " + ex.getMessage(), ex);
         }

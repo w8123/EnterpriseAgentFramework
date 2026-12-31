@@ -3,31 +3,26 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import HttpApiDetailDialog from './HttpApiDetailDialog.vue'
 
+const cards = vi.hoisted(() => vi.fn())
+vi.mock('@/api/projectSemantics', () => ({ getSemanticCards: cards }))
 const mocks = vi.hoisted(() => ({ detail: vi.fn(), connection: vi.fn(), references: vi.fn(), credentials: vi.fn(),
-  sessionId: null as { value: string } | null, push: vi.fn(), route: {} as any,
-  project: { id: 41, projectCode: 'orders', name: 'Orders' } }))
+  sessionId: null as { value: string } | null, push: vi.fn() }))
 vi.mock('@/api/httpApi', () => ({ getHttpApi: mocks.detail, getHttpApiConnection: mocks.connection,
   getHttpApiReferences: mocks.references, getHttpApiInvocation: vi.fn(), acceptHttpApi: vi.fn(),
   invokeHttpApi: vi.fn(), saveHttpApiConnection: vi.fn(), saveHttpApiProjectDefaultConnection: vi.fn(),
   removeHttpApiConnectionOverride: vi.fn(), removeManualHttpApi: vi.fn() }))
 vi.mock('@/api/workflowCredential', () => ({ listWorkflowCredentials: mocks.credentials }))
-vi.mock('@/composables/usePageProjectScope', async () => {
-  const { ref } = await import('vue')
-  return { usePageProjectScope: () => ({ canLoadData: ref(true), requestParams: ref({ projectId: mocks.project.id, projectCode: mocks.project.projectCode }),
-    resolution: ref({ kind: 'project', project: mocks.project }),
-    requestKey: ref('orders:41'), status: ref('ready'), feedbackMessage: ref(''), recoveryAction: ref('') }) }
-})
 vi.mock('@/auth/platformSession', async () => {
   const { ref } = await import('vue')
   const sessionId = ref('test-session')
   mocks.sessionId = sessionId
   return { platformSessionId: sessionId, platformSessionUser: ref({ userId: 7, permissionGrants: [] }) }
 })
-vi.mock('vue-router', () => ({ useRoute: () => mocks.route,
-  useRouter: () => ({ push: mocks.push }), onBeforeRouteLeave: vi.fn() }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }),
+  onBeforeRouteLeave: vi.fn(), onBeforeRouteUpdate: vi.fn() }))
 
 const owner = { summary: { id: 1, projectId: 41, projectCode: 'orders', environment: 'dev',
-  qualifiedName: 'orders.dev.GET./orders/{orderId}',
+    qualifiedName: 'http-api:orders:dev:' + '1'.repeat(64), sourceKinds: ['MANUAL'],
   httpMethod: 'GET', routeTemplate: '/orders/{orderId}', sourceStatus: 'ACCEPTED',
   sourceConfirmed: true, candidateContractHash: 'a', acceptedContractHash: 'a', sourceSetRevision: 'b' },
   contract: { sideEffect: 'READ_ONLY', authentication: { state: 'NONE', schemes: [], requiredHeaderNames: [] },
@@ -37,7 +32,7 @@ const owner = { summary: { id: 1, projectId: 41, projectCode: 'orders', environm
 let wrapper: ReturnType<typeof mount>
 function start(props: Record<string, unknown> = {}) {
   wrapper = mount(HttpApiDetailDialog, {
-    props: { modelValue: true, apiId: 1, ...props },
+    props: { modelValue: true, apiId: 1, resourceOwner: owner.summary, ...props },
     attachTo: document.body,
     global: { plugins: [ElementPlus], stubs: { RouterLink: { props: ['to'], template: '<a :data-route="JSON.stringify(to)"><slot /></a>' } } },
   })
@@ -45,8 +40,6 @@ function start(props: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.project = { id: 41, projectCode: 'orders', name: 'Orders' }
-  mocks.route = { params: {}, query: { apiDetail: '1' }, hash: '' }
   if (mocks.sessionId) mocks.sessionId.value = 'test-session'
   mocks.detail.mockResolvedValue({ data: owner })
   mocks.connection.mockResolvedValue({ data: { status: 'CONFIGURED', revision: 1, origin: 'http://127.0.0.1:1', authMode: 'NONE' } })
@@ -55,12 +48,25 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); document.body.innerHTML = '' })
 
 describe('HTTP API detail inspector dialog', () => {
-  it('starts with the contract and exposes the unified four task sections in a capability inspector dialog', async () => {
+  it('loads business semantics only when selected for the exact owner', async () => {
+    const qualifiedName = owner.summary.qualifiedName
+    cards.mockResolvedValueOnce({ data: { projectCode: 'orders', domains: [], cards: [
+      { qualifiedName, assetKind: 'HTTP_API', summary: '已核实的订单口径' },
+    ] } })
+    start(); await flushPromises()
+    expect(cards).not.toHaveBeenCalled()
+    ;(document.querySelector('#tab-semantics') as HTMLElement).click()
+    await flushPromises()
+    expect(cards).toHaveBeenCalledWith('orders', { qualifiedName, pageSize: 1 })
+    expect(document.querySelector('#pane-semantics')?.textContent).toContain('已核实的订单口径')
+  })
+
+  it('starts with the contract and exposes the five task sections in a capability inspector dialog', async () => {
     mocks.references.mockResolvedValue({ data: { runtimeEvidence: 'COMPLETE', publicationEvidence: 'COMPLETE', references: [] } })
     start(); await flushPromises()
     expect(document.querySelector('.capability-inspector.http-api-inspector')).not.toBeNull()
     expect(Array.from(document.querySelectorAll('[role="tab"]')).map(tab => tab.textContent?.trim())).toEqual([
-      '输入与返回', '试调用', '使用位置', '接入信息',
+      '输入与返回', '业务语义', '试调用', '使用位置', '接入信息',
     ])
     expect(document.querySelector('#tab-contract')?.getAttribute('aria-selected')).toBe('true')
     expect(document.querySelector('#tab-description')).toBeNull()
@@ -69,19 +75,11 @@ describe('HTTP API detail inspector dialog', () => {
     expect(document.querySelector('[aria-labelledby="api-source-heading"]')).not.toBeNull()
   })
 
-  it('returns to my integrations with the confirmed project and preserves filters and hash', async () => {
-    mocks.project = { id: 36, projectCode: 'bzjs21', name: 'Business' }
-    mocks.route.query = { scope: 'all', apiKeyword: 'weather', marketSource: 'official', apiDetail: '1' }
-    mocks.route.hash = '#connection'
-    mocks.detail.mockResolvedValue({ data: { ...owner, summary: { ...owner.summary, projectId: 36,
-      projectCode: 'bzjs21', sourceKinds: ['API_MARKET_OPERATION'] } } })
-    mocks.references.mockResolvedValue({ data: { runtimeEvidence: 'COMPLETE', publicationEvidence: 'COMPLETE', references: [] } })
+  it.each(['API_MARKET_OPERATION', 'UNKNOWN'])('blocks unsupported source %s before loading a connection', async kind => {
+    mocks.detail.mockResolvedValue({ data: { ...owner, summary: { ...owner.summary, sourceKinds: [kind] } } })
     start(); await flushPromises()
-    Array.from(document.querySelectorAll('button')).find(button => button.textContent?.includes('返回市场接入'))?.click()
-    await flushPromises()
-    expect(mocks.push).toHaveBeenCalledWith({ path: '/api-market', query: expect.objectContaining({
-      projectId: '36', projectCode: 'bzjs21', marketTab: 'integrations', apiKeyword: 'weather', marketSource: 'official',
-    }), hash: '#connection' })
+    expect(document.body.textContent).toContain('来源或标识不受支持')
+    expect(mocks.connection).not.toHaveBeenCalled()
   })
 
   it('separates supported published POST execution from the unchanged Studio read-only boundary', async () => {
@@ -99,22 +97,12 @@ describe('HTTP API detail inspector dialog', () => {
     expect(document.body.textContent).not.toContain('不开放 Workflow')
   })
 
-  it('separates market selection/connection from current Console proof and retains actual Run/Trace link', async () => {
-    mocks.detail.mockResolvedValue({ data: { ...owner, summary: { ...owner.summary, sourceKinds: ['API_MARKET_OPERATION'], qualifiedName: 'http-api:orders:dev:market:' + 'a'.repeat(64) } } })
-    const connection = { status: 'CONFIGURED', revision: 1, credentialRevision: null, origin: 'http://127.0.0.1:1', authMode: 'NONE',
-      verification: { status: 'UNVERIFIED', reason: '已配置不等于已验证', apiId: 1, acceptedContractHash: 'a', sourceSetRevision: 'b',
-        connectionRevision: 1, credentialRevision: null, runId: 7, traceId: 'actual-console-trace' } }
-    mocks.connection.mockResolvedValue({ data: connection }); mocks.references.mockResolvedValue({ data: { runtimeEvidence: 'COMPLETE', publicationEvidence: 'COMPLETE', references: [] } })
-    start(); await flushPromises()
-    expect(document.body.textContent).toContain('连接已配置'); expect(document.body.textContent).toContain('当前市场验证未确认')
-    expect(document.body.textContent).toContain('已配置不等于已验证')
-    mocks.connection.mockResolvedValue({ data: { ...connection, verification: { ...connection.verification, status: 'VERIFIED' } } })
-    Array.from(document.querySelectorAll('button')).find(button => button.textContent?.includes('刷新当前状态'))?.click()
-    await flushPromises(); expect(document.body.textContent).toContain('当前市场验证已确认')
-    expect(document.querySelector('a[data-route*="actual-console-trace"]')).not.toBeNull()
-    mocks.connection.mockResolvedValue({ data: { ...connection, verification: { ...connection.verification, status: 'VERIFIED', sourceSetRevision: 'old-source' } } })
-    Array.from(document.querySelectorAll('button')).find(button => button.textContent?.includes('刷新当前状态'))?.click()
-    await flushPromises(); expect(document.body.textContent).toContain('当前市场验证未确认')
+  it('does not downgrade a retired market identifier into an ordinary HTTP API', async () => {
+    const summary = { ...owner.summary, qualifiedName: 'http-api:orders:dev:market:' + 'a'.repeat(64) }
+    mocks.detail.mockResolvedValue({ data: { ...owner, summary } })
+    start({ resourceOwner: summary }); await flushPromises()
+    expect(document.body.textContent).toContain('来源或标识不受支持')
+    expect(mocks.connection).not.toHaveBeenCalled()
   })
 
   it('shows accepted-to-candidate field changes and checked impact before catalog acceptance', async () => {
@@ -185,7 +173,7 @@ describe('HTTP API detail inspector dialog', () => {
     expect(document.body.textContent).not.toContain('来源未声明响应结构')
   })
 
-  it('shows owner-backed draft and published Workflow positions with their routes', async () => {
+  it('links drafts to Studio and shows the exact published version without a draft redirect', async () => {
     mocks.references.mockResolvedValue({ data: { runtimeEvidence: 'COMPLETE', publicationEvidence: 'COMPLETE',
       references: [{ kind: 'WORKFLOW', id: 'draft-wf', name: '订单处理', stage: 'DRAFT', nodeId: 'api-node' },
         { kind: 'WORKFLOW', id: 'published-wf', name: '订单处理', stage: 'PUBLISHED', versionId: 9 }] } })
@@ -195,9 +183,9 @@ describe('HTTP API detail inspector dialog', () => {
     expect(document.body.textContent).toContain('使用位置')
     expect(document.body.textContent).toContain('订单处理')
     expect(document.querySelector('a[data-route*="WorkflowStudio"]')).not.toBeNull()
-    expect(document.querySelector('a[data-route*="WorkflowVersions"]')).not.toBeNull()
-    const published = JSON.parse(document.querySelector('a[data-route*="WorkflowVersions"]')!.getAttribute('data-route')!)
-    expect(published.query, 'API_USAGE_VERSION_LOCATION_MISSING').toMatchObject({ versionId: '9' })
+    expect(document.querySelectorAll('a[data-route*="WorkflowStudio"]')).toHaveLength(1)
+    expect(document.querySelector('a[data-route*="published-wf"]')).toBeNull()
+    expect(document.body.textContent).toContain('版本 ID 9')
   })
 
   it('never labels partial or failed reference evidence as unused', async () => {

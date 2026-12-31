@@ -1,14 +1,17 @@
 package com.enterprise.ai.runtime.execution;
 
-import com.enterprise.ai.agent.graph.GraphSpecLoopConfig;
+import com.enterprise.ai.runtime.execution.business.RuntimeBusinessReadService;
+import com.enterprise.ai.runtime.execution.market.RuntimeMarketExecution;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeRetrievalClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext;
+import com.enterprise.ai.runtime.execution.policy.WorkflowSimulation;
 import com.enterprise.ai.runtime.execution.http.WorkflowHttpClient;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.execution.checkpoint.WorkflowCheckpointCodec;
+import com.enterprise.ai.runtime.execution.checkpoint.WorkflowCheckpointException;
 import com.enterprise.ai.runtime.execution.kernel.RuntimeGraphSpecExecutionEngine;
 import com.enterprise.ai.runtime.execution.trace.RuntimeExecutionTraceProjector;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,40 +34,8 @@ public final class RuntimeGraphSpecExecutor {
 
     public static final String TRUSTED_IDENTITY_CONTEXT_KEY =
             RuntimeGraphSpecExecutionEngine.TRUSTED_IDENTITY_CONTEXT_KEY;
-    public static final int LOOP_DEFAULT_MAX_ITERATIONS =
-            GraphSpecLoopConfig.DEFAULT_MAX_ITERATIONS;
-    public static final int LOOP_HARD_MAX_ITERATIONS =
-            GraphSpecLoopConfig.HARD_MAX_ITERATIONS;
 
     private final RuntimeGraphSpecExecutionEngine engine;
-
-    public RuntimeGraphSpecExecutor(ObjectMapper objectMapper,
-                                    RuntimeModelServiceClient modelServiceClient,
-                                    RuntimeCapabilityCatalogClient capabilityClient,
-                                    RuntimeControlCatalogClient controlClient) {
-        this(objectMapper, modelServiceClient, capabilityClient, controlClient, null, null, null);
-    }
-
-    public RuntimeGraphSpecExecutor(ObjectMapper objectMapper,
-                                    RuntimeModelServiceClient modelServiceClient,
-                                    RuntimeCapabilityCatalogClient capabilityClient,
-                                    RuntimeControlCatalogClient controlClient,
-                                    RuntimeKnowledgeRetrievalClient knowledgeClient,
-                                    WorkflowHttpClient httpClient) {
-        this(objectMapper, modelServiceClient, capabilityClient, controlClient,
-                knowledgeClient, httpClient, null);
-    }
-
-    public RuntimeGraphSpecExecutor(ObjectMapper objectMapper,
-                                    RuntimeModelServiceClient modelServiceClient,
-                                    RuntimeCapabilityCatalogClient capabilityClient,
-                                    RuntimeControlCatalogClient controlClient,
-                                    RuntimeKnowledgeRetrievalClient knowledgeClient,
-                                    WorkflowHttpClient httpClient,
-                                    RuntimeBusinessIndexResolutionPort businessIndexResolutionPort) {
-        this(objectMapper, modelServiceClient, capabilityClient, controlClient,
-                knowledgeClient, httpClient, businessIndexResolutionPort, null);
-    }
 
     @Autowired
     public RuntimeGraphSpecExecutor(ObjectMapper objectMapper,
@@ -73,8 +44,6 @@ public final class RuntimeGraphSpecExecutor {
                                     RuntimeControlCatalogClient controlClient,
                                     @Autowired(required = false) RuntimeKnowledgeRetrievalClient knowledgeClient,
                                     @Autowired(required = false) WorkflowHttpClient httpClient,
-                                    @Autowired(required = false)
-                                    RuntimeBusinessIndexResolutionPort businessIndexResolutionPort,
                                     @Autowired(required = false) RuntimeHttpApiToolExecutionPort httpApis) {
         this.engine = new RuntimeGraphSpecExecutionEngine(
                 objectMapper,
@@ -83,8 +52,22 @@ public final class RuntimeGraphSpecExecutor {
                 controlClient,
                 knowledgeClient,
                 httpClient,
-                businessIndexResolutionPort,
                 httpApis);
+    }
+
+    @Autowired
+    public void setBusinessReads(RuntimeBusinessReadService service) {
+        engine.setBusinessReads(service);
+    }
+
+    @Autowired(required = false)
+    public void setMarketExecution(RuntimeMarketExecution market) {
+        engine.setMarketExecution(market);
+    }
+
+    @Autowired(required = false)
+    public void setResourceUseClient(com.enterprise.ai.runtime.client.ResourceUseClient client) {
+        engine.setResourceUseClient(client);
     }
 
     @Autowired(required = false)
@@ -160,10 +143,6 @@ public final class RuntimeGraphSpecExecutor {
         return RuntimeGraphSpecExecutionEngine.handledNodeTypes();
     }
 
-    public static Integer parseLoopMaxIterations(Object raw) {
-        return GraphSpecLoopConfig.parseMaxIterations(raw);
-    }
-
     public RuntimeGraphSpecExecutionResult execute(String graphSpecJson, Map<String, Object> request) {
         return execute(graphSpecJson, request, RuntimeGraphSpecExecutionEventSink.NOOP,
                 RuntimeGraphSpecExecutionCancellation.none(),
@@ -222,7 +201,32 @@ public final class RuntimeGraphSpecExecutor {
                 graphSpecJson, request, projector, cancellation, identity, evalContext, stepObserver));
     }
 
+    /** Evaluation worker only. No simulation flags, plans or results enter the regular execution/reset paths. */
+    public WorkflowSimulation.Outcome executeSimulation(String graphSpecJson, Map<String, Object> request,
+                                                         WorkflowExecutionIdentity identity,
+                                                         RuntimeEvalExecutionContext evalContext,
+                                                         WorkflowSimulation plan) {
+        return engine.executeSimulation(graphSpecJson, request, identity, evalContext, plan);
+    }
+
+    /** Only an explicit, fresh Agent call can install an adviser. It cannot be supplied by request or checkpoint. */
+    public RuntimeGraphSpecExecutionResult executeSop(String graphSpecJson, Map<String, Object> request,
+                                                      RuntimeGraphSpecExecutionEventSink sink,
+                                                      RuntimeGraphSpecExecutionCancellation cancellation,
+                                                      WorkflowExecutionIdentity identity,
+                                                      RuntimeEvalExecutionContext evalContext,
+                                                      WorkflowSopPolicy policy) {
+        RuntimeExecutionTraceProjector projector = new RuntimeExecutionTraceProjector(sink);
+        return projector.project(engine.executeSop(graphSpecJson, request, projector, cancellation,
+                identity, evalContext, policy));
+    }
+
     /** Runs only one node (Studio "test this node"); downstream nodes are not executed. */
+    public RuntimeGraphSpecExecutionResult executeSingleNode(String graphSpecJson, Map<String, Object> request,
+                                                             String nodeId, WorkflowExecutionIdentity identity) {
+        return engine.executeSingleNode(graphSpecJson, request, nodeId, identity, RuntimeEvalExecutionContext.none());
+    }
+
     public RuntimeGraphSpecExecutionResult executeSingleNode(String graphSpecJson,
                                                              Map<String, Object> request,
                                                              String nodeId) {
@@ -290,7 +294,7 @@ public final class RuntimeGraphSpecExecutor {
                 graphSpecJson, request, entryNodeId, projector, cancellation, identity, evalContext, stepObserver));
     }
 
-    /** Explicit durable-checkpoint router. Legacy Map checkpoints are the only compatibility path. */
+    /** Only validated Workflow checkpoints may resume execution. */
     public RuntimeGraphSpecExecutionResult executeFromCheckpoint(String graphSpecJson,
                                                                  Map<String, Object> state,
                                                                  String entryNodeId,
@@ -308,11 +312,21 @@ public final class RuntimeGraphSpecExecutor {
                                                                  String executionEngineVersion,
                                                                  WorkflowExecutionIdentity identity,
                                                                  RuntimeStepExecutionObserver stepObserver) {
-        boolean legacy = checkpointSchemaVersion == 0
-                && "LEGACY".equalsIgnoreCase(executionEngineVersion);
+        return executeFromCheckpoint(graphSpecJson, state, entryNodeId, checkpointSchemaVersion, executionEngineVersion,
+                identity, stepObserver, RuntimeGraphSpecExecutionCancellation.none());
+    }
+
+    public RuntimeGraphSpecExecutionResult executeFromCheckpoint(String graphSpecJson,
+                                                                 Map<String, Object> state,
+                                                                 String entryNodeId,
+                                                                 int checkpointSchemaVersion,
+                                                                 String executionEngineVersion,
+                                                                 WorkflowExecutionIdentity identity,
+                                                                 RuntimeStepExecutionObserver stepObserver,
+                                                                 RuntimeGraphSpecExecutionCancellation cancellation) {
         boolean current = checkpointSchemaVersion == WorkflowCheckpointCodec.SCHEMA_VERSION
                 && WorkflowCheckpointCodec.ENGINE_VERSION.equals(executionEngineVersion);
-        if (!legacy && !current) {
+        if (!current) {
             return new RuntimeGraphSpecExecutionResult(
                     false,
                     "RUNTIME_CHECKPOINT_ENGINE_UNSUPPORTED",
@@ -323,10 +337,17 @@ public final class RuntimeGraphSpecExecutor {
                     Map.of("checkpointSchemaVersion", checkpointSchemaVersion,
                             "executionEngineVersion", executionEngineVersion == null ? "" : executionEngineVersion));
         }
+        Map<String, Object> restored;
+        try {
+            restored = RuntimeGraphSpecExecutionEngine.restoreCheckpointScope(state);
+        } catch (WorkflowCheckpointException invalid) {
+            return new RuntimeGraphSpecExecutionResult(false, invalid.code(), invalid.getMessage(),
+                    entryNodeId, null, java.util.List.of(), Map.of());
+        }
         return executeFromNode(
-                graphSpecJson, RuntimeGraphSpecExecutionEngine.restoreCheckpointScope(state), entryNodeId,
+                graphSpecJson, restored, entryNodeId,
                 RuntimeGraphSpecExecutionEventSink.NOOP,
-                RuntimeGraphSpecExecutionCancellation.none(),
+                cancellation,
                 identity == null ? WorkflowExecutionIdentity.untrustedDebug() : identity,
                 RuntimeEvalExecutionContext.none(),
                 stepObserver);

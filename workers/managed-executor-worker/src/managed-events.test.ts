@@ -5,6 +5,37 @@ import { ManagedEventProjector } from './managed-events.js';
 
 const workspace = path.resolve('C:/sandbox/workspace');
 
+test('a retrying Codex error leaves the turn open and preserves the next approval sequence', () => {
+  const projector = fixedProjector();
+  const context = { threadId: 'thr-1', turnId: 'turn-1' };
+  projector.projectNotification({ method: 'turn/started', params: context });
+  assert.deepEqual(projector.projectNotification({
+    method: 'error',
+    params: { ...context, willRetry: true, error: { message: 'Reconnecting... 2/5' } },
+  }), []);
+  const [approval] = projector.projectServerRequest({
+    id: 'approve-1',
+    method: 'item/commandExecution/requestApproval',
+    params: { ...context, command: 'git status' },
+  });
+  assert.equal(approval?.type, 'APPROVAL_REQUESTED');
+  assert.equal(approval?.sequence, 2);
+});
+
+test('only an explicit boolean retry flag on the notification suppresses a terminal error', () => {
+  for (const flags of [{}, { willRetry: false }, { willRetry: 'true' }, { willRetry: 1 }]) {
+    const [event] = fixedProjector().projectNotification({
+      method: 'error',
+      params: {
+        threadId: 'thr-1', turnId: 'turn-1', ...flags,
+        error: { message: 'Reconnecting... 2/5', willRetry: true },
+      },
+    });
+    assert.equal(event?.type, 'APP_SERVER_ERROR');
+    assert.equal(event?.phase, 'FAILED');
+  }
+});
+
 test('drops raw reasoning and command output deltas', () => {
   const projector = fixedProjector();
   assert.deepEqual(projector.projectNotification({

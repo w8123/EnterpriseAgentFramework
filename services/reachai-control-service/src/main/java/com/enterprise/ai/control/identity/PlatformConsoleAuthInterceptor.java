@@ -26,8 +26,6 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class PlatformConsoleAuthInterceptor implements HandlerInterceptor {
 
-    public static final String USER_REQUEST_ATTRIBUTE =
-            "reachai.platform.authenticated-user";
     public static final String SESSION_REQUEST_ATTRIBUTE =
             "reachai.platform.authenticated-session";
     public static final String AUTH_FAILURE_HEADER = "X-ReachAI-Auth-Failure";
@@ -52,7 +50,6 @@ public class PlatformConsoleAuthInterceptor implements HandlerInterceptor {
         List<String> cookieTokens = bearerPresented
                 ? List.of()
                 : sessionCookieService.readSessionTokens(request);
-        // A stale cookie from an older path can precede the live one, so try each.
         PlatformAuthenticatedSession session = (bearerPresented
                 ? bearerAuthService.resolveBearerSession(authorization)
                 : cookieTokens.stream()
@@ -60,9 +57,6 @@ public class PlatformConsoleAuthInterceptor implements HandlerInterceptor {
                         .flatMap(Optional::stream)
                         .findFirst())
                 .orElse(null);
-        if (!cookieTokens.isEmpty() && (session == null || cookieTokens.size() > 1)) {
-            response.addHeader(HttpHeaders.SET_COOKIE, sessionCookieService.expireLegacyCookie(request));
-        }
         if (session == null) {
             if (!cookieTokens.isEmpty()) {
                 response.addHeader(HttpHeaders.SET_COOKIE, sessionCookieService.expireCookie(request));
@@ -82,9 +76,6 @@ public class PlatformConsoleAuthInterceptor implements HandlerInterceptor {
             writePermissionFailure(response, rule.map(value -> value.requiredAnyOf(request.getMethod())).orElse(null));
             return false;
         }
-        // Keep the old user attribute until all existing consumers migrate to
-        // the session principal. Authorization decisions use the new session.
-        request.setAttribute(USER_REQUEST_ATTRIBUTE, session.user());
         request.setAttribute(SESSION_REQUEST_ATTRIBUTE, session);
         if (session.user() != null && session.user().getId() != null) {
             request.setAttribute(

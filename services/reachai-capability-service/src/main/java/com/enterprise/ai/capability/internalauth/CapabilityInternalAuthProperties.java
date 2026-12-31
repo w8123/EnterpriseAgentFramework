@@ -4,12 +4,11 @@ import com.enterprise.ai.common.internalauth.InternalServiceSecretRing;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import com.enterprise.ai.common.internalauth.InternalTransportSecurityPolicy;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
-import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 
 @Component
 public class CapabilityInternalAuthProperties {
@@ -42,24 +41,6 @@ public class CapabilityInternalAuthProperties {
         this.production = isProduction(environment);
     }
 
-    public CapabilityInternalAuthProperties(String serviceSecret,
-                                            String acceptedServiceSecrets,
-                                            long skewSeconds,
-                                            long nonceTtlSeconds,
-                                            int nonceMaxEntries,
-                                            int maxBodyBytes) {
-        this(serviceSecret, acceptedServiceSecrets, skewSeconds, nonceTtlSeconds,
-                nonceMaxEntries, maxBodyBytes, null);
-    }
-
-    public CapabilityInternalAuthProperties(String serviceSecret,
-                                            long skewSeconds,
-                                            long nonceTtlSeconds,
-                                            int nonceMaxEntries,
-                                            int maxBodyBytes) {
-        this(serviceSecret, "", skewSeconds, nonceTtlSeconds, nonceMaxEntries, maxBodyBytes, null);
-    }
-
     @PostConstruct
     void validate() {
         if (skewSeconds < 1 || nonceMaxEntries < 1 || maxBodyBytes < 1
@@ -80,8 +61,7 @@ public class CapabilityInternalAuthProperties {
     public int maxBodyBytes() { return maxBodyBytes; }
 
     private static boolean isProduction(Environment environment) {
-        return environment != null && Arrays.stream(environment.getActiveProfiles())
-                .map(profile -> profile.trim().toLowerCase(Locale.ROOT))
-                .anyMatch(profile -> "prod".equals(profile) || "production".equals(profile));
+        return environment != null && (InternalTransportSecurityPolicy.isProduction(environment.getActiveProfiles())
+                || InternalTransportSecurityPolicy.isProduction(environment.getDefaultProfiles()));
     }
 }

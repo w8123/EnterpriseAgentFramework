@@ -155,11 +155,11 @@ public class ControlAutomationController {
         PlatformAuthenticatedSession session = access.require(request, AutomationManagementAccess.OPERATE);
         ResponseEntity<Object> current = scopedDetail(session, automationKey, AutomationManagementAccess.OPERATE);
         if (!current.getStatusCode().is2xxSuccessful()) return current;
-        var command = new LinkedHashMap<String, Object>();
-        if (current.getBody() instanceof Map<?, ?> scope) command.put("expectedRevision", scope.get("revision"));
-        command.put("requestId", java.util.UUID.randomUUID().toString());
-        if (body != null) command.putAll(body);
-        return gateway.post(INTERNAL_BASE + "/" + segment(automationKey) + ":run", command, access.actorId(session));
+        if (body == null || !(body.get("requestId") instanceof String) || !(body.get("expectedRevision") instanceof Number)) {
+            return ResponseEntity.badRequest().body(Map.of("code", "AUTOMATION_REQUEST_INVALID",
+                    "message", "立即运行必须指定当前修订号和本次请求标识"));
+        }
+        return gateway.post(INTERNAL_BASE + "/" + segment(automationKey) + ":run", body, access.actorId(session));
     }
 
     @GetMapping("/api/automations/{automationKey}/occurrences")
@@ -179,12 +179,13 @@ public class ControlAutomationController {
     public ResponseEntity<Object> retry(
             HttpServletRequest request,
             @PathVariable String automationKey,
-            @PathVariable Long occurrenceId) {
+            @PathVariable Long occurrenceId,
+            @RequestBody(required = false) Map<String, Object> body) {
         PlatformAuthenticatedSession session = access.require(request, AutomationManagementAccess.OPERATE);
         ResponseEntity<Object> current = scopedDetail(session, automationKey, AutomationManagementAccess.OPERATE);
         if (!current.getStatusCode().is2xxSuccessful()) return current;
         return gateway.post(INTERNAL_BASE + "/" + segment(automationKey) + "/occurrences/"
-                + occurrenceId + ":retry", null, access.actorId(session));
+                + occurrenceId + ":retry", body, access.actorId(session));
     }
 
     @PostMapping("/api/automations/{automationKey}/occurrences/{occurrenceId}:cancel")

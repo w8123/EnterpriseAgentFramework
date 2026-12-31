@@ -33,7 +33,55 @@ import static org.mockito.Mockito.when;
 
 class RuntimeProjectWorkflowExecutionServiceTest {
 
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final WorkflowPersistenceFixture persistence = new WorkflowPersistenceFixture();
+
+
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Test void personalResponseGoesOnlyToTheCurrentCallerAndNeverToCheckpointOrOtel() {
+        var workflows = mock(RuntimeWorkflowDefinitionMapper.class);
+        var versions = mock(RuntimeWorkflowVersionMapper.class);
+        var snapshots = mock(RuntimePublishedWorkflowSnapshotQuery.class);
+        var workflow = new RuntimeWorkflowDefinitionEntity();
+        workflow.setId("personal1");
+        workflow.setName("Personal");
+        workflow.setKeySlug("personal");
+        workflow.setStatus("ACTIVE");
+        when(workflows.selectById("personal1")).thenReturn(workflow);
+        var version = new RuntimeWorkflowVersionEntity();
+        version.setId(71L);
+        version.setWorkflowId("personal1");
+        version.setVersion("v1");
+        when(versions.listActive("personal1")).thenReturn(List.of(version));
+        var graph = """
+                {"schemaVersion":2,"nodes":[{"id":"reply","type":"ANSWER"}],"edges":[]}
+                """;
+        when(snapshots.resolve("personal1",71L)).thenReturn(new RuntimePublishedWorkflowSnapshot(
+                "personal1",71L,graph,"GENERAL",null,null,null,null, null));
+        var executor = mock(RuntimeGraphSpecExecutor.class);
+        when(executor.execute(any(),any(),any(),any(),any(),any(),any())).thenReturn(
+                new com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult(
+                        true,"OK","private response","reply","ANSWER",List.of(),Map.of("structuredOutput",Map.of("qty",12))));
+        var store = mock(RuntimeProjectWorkflowExecutionStore.class);
+        var otel = mock(RuntimeWorkflowOtelTraceExporter.class);
+        var cp = mock(RuntimeWorkflowCheckpointService.class);
+        var service = new RuntimeProjectWorkflowExecutionService(workflows, versions, snapshots, executor,
+                null,null,objectMapper,store,null,otel);
+        service.setCheckpointService(cp);
+        var lifecycle = mock(RuntimeRunLifecycleService.class);
+        service.setRunLifecycleService(lifecycle);
+        var answer = service.runPersonal("platform-user:9","personal1","my question", Map.of());
+        assertEquals("private response",answer.answer());
+        assertEquals(Map.of("qty",12),answer.structuredOutput());
+        var rows = ArgumentCaptor.forClass(RuntimeProjectWorkflowExecutionService.ExecutionView.class);
+        verify(store,org.mockito.Mockito.times(2)).save(any(),eq("personal:platform-user:9:personal1"),rows.capture(),any(),any());
+        assertTrue(rows.getValue().success());
+        assertTrue(rows.getAllValues().stream().allMatch(row -> row.answer() == null && row.structuredOutput() == null));
+        org.mockito.Mockito.verifyNoInteractions(cp,otel);
+        verify(lifecycle).beginPublishedWorkflow(any(),any(),eq("PERSONAL_APP"),any(),eq(Map.of()),any());
+        verify(lifecycle).finishWorkflow(any(),eq(true),any(),org.mockito.ArgumentMatchers.isNull(),eq(0),any());
+    }
 
     @Test
     void runExecutesPublishedWorkflowSuspendsOnHumanApprovalAndResumesViaSignal() throws Exception {
@@ -47,7 +95,7 @@ class RuntimeProjectWorkflowExecutionServiceTest {
                 objectMapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         RuntimeWorkflowDefinitionEntity def = new RuntimeWorkflowDefinitionEntity();
         def.setId("wf-approval-1");
@@ -79,13 +127,16 @@ class RuntimeProjectWorkflowExecutionServiceTest {
 
         RuntimePublishedWorkflowSnapshot snapshot = new RuntimePublishedWorkflowSnapshot(
                 "wf-approval-1", 55L, objectMapper.writeValueAsString(graph),
-                "STANDARD", 10L, "erp", null, null);
+                "GENERAL", 10L, "erp", null, null, null);
         when(snapshotQuery.resolve("wf-approval-1", 55L)).thenReturn(snapshot);
         when(sessionService.createWaitingSession(any()))
                 .thenReturn(new RuntimeWorkflowInteractionSessionService.WaitingSession("ix_saved", "{}"));
 
         RuntimeProjectWorkflowExecutionService service = new RuntimeProjectWorkflowExecutionService(
-                workflowMapper, versionMapper, snapshotQuery, executor, sessionService, resumeService, objectMapper);
+                workflowMapper, versionMapper, snapshotQuery, executor, sessionService, resumeService, objectMapper,
+                persistence.executionStore(objectMapper),
+                new RuntimeWorkflowWebhookDispatcher(objectMapper),
+                new RuntimeWorkflowOtelTraceExporter(objectMapper, "", ""));
         RuntimeTraceRootService rootSpans = mock(RuntimeTraceRootService.class);
         RuntimeTraceEvidenceWriter traceEvidence = mock(RuntimeTraceEvidenceWriter.class);
         RuntimeRunLifecycleService runLifecycle = mock(RuntimeRunLifecycleService.class);

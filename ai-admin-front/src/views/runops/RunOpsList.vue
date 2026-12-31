@@ -66,6 +66,7 @@
           <el-option label="最近 7 天" :value="7" />
           <el-option label="最近 14 天" :value="14" />
           <el-option label="最近 30 天" :value="30" />
+          <el-option label="最近 90 天" :value="90" />
         </LiquidGlassSelect>
         <LiquidGlassSelect
           v-model="draftFilters.status"
@@ -93,6 +94,7 @@
           <el-option label="智能体" value="AGENT" />
           <el-option label="工作流" value="WORKFLOW" />
           <el-option label="MCP 工具调用" value="MCP" />
+          <el-option label="应用业务写入" value="BUSINESS_WRITE" />
           <el-option label="业务方法试调用" value="CONSOLE_CAPABILITY" />
           <el-option label="API 试调用" value="CONSOLE_HTTP_API" />
         </LiquidGlassSelect>
@@ -145,6 +147,7 @@
           <div class="card-header diagnostics-header">
             <div class="diagnostics-heading">
               <h2>运行概况</h2>
+              <span class="card-header__meta">最近 {{ requestParams.limit }} 条内</span>
               <LiquidGlassNav source="backdrop" class="diagnostics-nav" aria-label="运行概况视图">
                 <button type="button" :aria-pressed="diagnosticView === 'failures'" aria-controls="runops-diagnostics-content" @click="openDiagnostics('failures')">
                   失败原因
@@ -299,14 +302,14 @@
       v-model:page-size="pageSize"
       class="runs-card"
       :loading="loading"
-      :total="runsLoadError ? 0 : filteredRuns.length"
+      :total="runsLoadError ? 0 : runs.length"
       :page-sizes="[10, 20, 50]"
       pagination-label="运行记录分页"
     >
       <template #toolbar>
         <div class="card-header">
           <h2>运行记录</h2>
-          <span class="card-header__meta">{{ runsLoadError ? '数据未就绪' : `当前匹配 ${filteredRuns.length} 条` }}</span>
+          <span class="card-header__meta">{{ runsToolbarMeta }}</span>
         </div>
       </template>
       <div class="table-panel runs-panel">
@@ -321,7 +324,7 @@
             </LiquidGlassButton>
           </LiquidGlassEmptyState>
           <el-table
-            v-else-if="filteredRuns.length"
+            v-else-if="runs.length"
             class="runops-table runs-table"
             :data="pagedRuns"
             height="100%"
@@ -460,6 +463,7 @@
 </template>
 
 <script setup lang="ts">
+import { runTypeLabel, runVersionLabel } from './runLabels'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -531,10 +535,8 @@ const diagnosticsLoading = ref(false)
 const runsLoadError = ref<string | null>(null)
 const diagnosticsLoadError = ref<string | null>(null)
 const loadError = computed(() => {
-  if (runsLoadError.value && diagnosticsLoadError.value) {
-    return `${runsLoadError.value}；${diagnosticsLoadError.value}`
-  }
-  return runsLoadError.value || diagnosticsLoadError.value
+  const errors = [runsLoadError.value, diagnosticsLoadError.value].filter(Boolean)
+  return errors.length ? errors.join('；') : null
 })
 let runsReqSeq = 0
 let diagnosticsReqSeq = 0
@@ -544,7 +546,7 @@ const diagnosticView = ref<'failures' | 'versions'>('failures')
 const runs = ref<RunSummary[]>([])
 const currentPage = ref(1)
 const pageSize = ref(10)
-const entryTypes: RunEntryType[] = ['DEBUG', 'STUDIO_READ_ONLY_TRIAL', 'EMBED', 'GATEWAY', 'EVAL', 'REPLAY', 'API', 'AUTOMATION', 'MCP', 'CONSOLE']
+const entryTypes: RunEntryType[] = ['DEBUG', 'STUDIO_READ_ONLY_TRIAL', 'EMBED', 'GATEWAY', 'EVAL', 'REPLAY', 'PERSONAL_APP', 'HOSTED_APP', 'API', 'AUTOMATION', 'MCP', 'CONSOLE']
 const diagnostics = ref<RunDiagnostics>({ failureClusters: [], versionComparisons: [] })
 
 type FilterState = {
@@ -566,15 +568,34 @@ function initialProjectCode() {
   return canReadAllRunOps.value ? '' : readableRunOpsProjects.value[0] || ''
 }
 
+const VALID_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
+  'RUNNING',
+  'SUSPENDED',
+  'COMPLETED',
+  'FAILED',
+  'CANCELLED',
+  'TIMED_OUT',
+])
+
+function initialStatus(): '' | RunStatus {
+  const raw = typeof route.query.status === 'string' ? route.query.status.trim().toUpperCase() : ''
+  return VALID_RUN_STATUSES.has(raw as RunStatus) ? (raw as RunStatus) : ''
+}
+
+function initialDays(): number {
+  const raw = typeof route.query.days === 'string' ? Number.parseInt(route.query.days.trim(), 10) : Number.NaN
+  return Number.isFinite(raw) && raw >= 1 && raw <= 90 ? raw : 7
+}
+
 const draftFilters = reactive<FilterState>({
   projectCode: initialProjectCode(),
-  status: '',
+  status: initialStatus(),
   runType: '',
   entryType: '',
   agentId: typeof route.query.agentId === 'string' ? route.query.agentId.trim() : '',
   userId: '',
   keyword: typeof route.query.keyword === 'string' ? route.query.keyword.trim() : '',
-  days: 7,
+  days: initialDays(),
 })
 
 const appliedFilters = reactive<FilterState>({ ...draftFilters })
@@ -588,14 +609,12 @@ const requestParams = computed<RunOpsQueryParams>(() => ({
   userId: appliedFilters.userId.trim() || undefined,
   keyword: appliedFilters.keyword.trim() || undefined,
   days: appliedFilters.days,
-  limit: 200,
+  limit: 100,
 }))
-
-const filteredRuns = computed(() => runs.value)
 
 const pagedRuns = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
-  return filteredRuns.value.slice(start, start + pageSize.value)
+  return runs.value.slice(start, start + pageSize.value)
 })
 
 const advancedFilterCount = computed(() => {
@@ -606,26 +625,29 @@ const advancedFilterCount = computed(() => {
   return count
 })
 
+const runsToolbarMeta = computed(() => {
+  if (runsLoadError.value) return '数据未就绪'
+  if (loading.value) return '正在读取运行记录'
+  const total = diagnostics.value.totals?.runs
+  const shown = runs.value.length
+  return total != null && total >= shown
+    ? `共 ${total} 条 · 列表展示最近 ${shown} 条`
+    : `列表展示 ${shown} 条 · 最多 ${requestParams.value.limit} 条`
+})
+
 const kpis = computed<MetricStripItem[]>(() => {
-  if (runsLoadError.value) {
-    return [
-      { key: 'runs', label: '运行数', value: '—', hint: '数据加载异常', tone: 'danger' },
-      { key: 'failed', label: '失败数', value: '—', hint: '数据加载异常', tone: 'danger' },
-      { key: 'waiting', label: '等待审批', value: '—', hint: '数据加载异常', tone: 'warning' },
-      { key: 'latency', label: '平均耗时', value: '—', hint: '数据加载异常' },
-    ]
-  }
-  const total = filteredRuns.value.length
-  const failed = filteredRuns.value.filter((run) => ['FAILED', 'TIMED_OUT'].includes(run.status)).length
-  const waiting = filteredRuns.value.filter((run) => run.status === 'SUSPENDED').length
-  const avgLatency = total
-    ? Math.round(filteredRuns.value.reduce((sum, run) => sum + (run.latencyMs ?? 0), 0) / total)
-    : 0
+  const totals = diagnostics.value.totals
+  const hint = diagnosticsLoading.value ? '正在读取统计' : '统计暂不可用'
   return [
-    { key: 'runs', label: '运行数', value: String(total), hint: `最近 ${appliedFilters.days} 天` },
-    { key: 'failed', label: '失败数', value: String(failed), hint: '失败与超时的运行', tone: failed > 0 ? 'danger' : 'neutral' },
-    { key: 'waiting', label: '等待审批', value: String(waiting), hint: '当前阻塞于人工审批', tone: waiting > 0 ? 'warning' : 'neutral' },
-    { key: 'latency', label: '平均耗时', value: formatLatencyMs(avgLatency), hint: '按每次发起的运行统计' },
+    { key: 'runs', label: '运行数', value: String(totals?.runs ?? '—'),
+      hint: totals ? `最近 ${appliedFilters.days} 天 · 当前筛选` : hint },
+    { key: 'failed', label: '失败数', value: String(totals?.failed ?? '—'),
+      hint: totals ? '失败与超时的运行' : hint, tone: totals?.failed ? 'danger' : 'neutral' },
+    { key: 'waiting', label: '等待审批', value: String(totals?.waitingApproval ?? '—'),
+      hint: totals ? '筛选范围内等待人工审批' : hint, tone: totals?.waitingApproval ? 'warning' : 'neutral' },
+    { key: 'latency', label: '平均耗时',
+      value: totals?.averageLatencyMs == null ? '—' : formatLatencyMs(totals.averageLatencyMs),
+      hint: totals ? '仅统计已记录耗时的运行' : hint },
   ]
 })
 
@@ -644,6 +666,7 @@ async function loadRuns() {
     return
   }
   const seq = ++runsReqSeq
+  runs.value = []
   runsLoadError.value = null
   loading.value = true
   try {
@@ -675,6 +698,7 @@ async function loadDiagnostics() {
     return
   }
   const seq = ++diagnosticsReqSeq
+  diagnostics.value = { failureClusters: [], versionComparisons: [] }
   diagnosticsLoadError.value = null
   diagnosticsLoading.value = true
   try {
@@ -696,12 +720,8 @@ async function loadDiagnostics() {
   }
 }
 
-async function loadAll() {
-  await Promise.allSettled([loadRuns(), loadDiagnostics()])
-}
-
 async function refreshAll() {
-  await loadAll()
+  await Promise.allSettled([loadRuns(), loadDiagnostics()])
 }
 
 onBeforeUnmount(() => {
@@ -745,6 +765,7 @@ function resetFilters() {
 function runObjectLabel(run: RunSummary) {
   if (run.runType === 'AGENT') return run.agentName || run.agentKeySlug || run.agentId || '-'
   if (run.runType === 'WORKFLOW') return run.workflowName || run.workflowKeySlug || run.workflowId || '-'
+  if (run.runType === 'BUSINESS_WRITE') return '应用业务写入'
   if (run.runType === 'CONSOLE_CAPABILITY') return '业务方法试调用'
   if (run.runType === 'CONSOLE_HTTP_API') return 'API 试调用'
   return run.workflowName || run.workflowKeySlug || run.workflowId
@@ -765,25 +786,6 @@ function runObjectId(run: RunSummary) {
   if (run.runType === 'AGENT') return run.agentKeySlug || run.agentId || '-'
   if (run.runType === 'WORKFLOW') return run.workflowKeySlug || run.workflowId || '-'
   return run.workflowKeySlug || run.workflowId || run.runtimeType || '-'
-}
-
-function runVersionLabel(run: RunSummary) {
-  if (run.runType === 'MCP' && !run.workflowVersion && run.workflowVersionId == null) return '-'
-  const version = run.runType === 'AGENT' ? run.agentConfigVersion : run.workflowVersion
-  const versionId = run.runType === 'AGENT' ? run.agentConfigVersionId : run.workflowVersionId
-  if (!version && versionId == null) return '-'
-  return `${version || '-'}${versionId == null ? '' : ` · #${versionId}`}`
-}
-
-function runTypeLabel(runType?: string) {
-  const labels: Record<string, string> = {
-    AGENT: '智能体',
-    WORKFLOW: '工作流',
-    MCP: 'MCP 工具调用',
-    CONSOLE_CAPABILITY: '业务方法试调用',
-    CONSOLE_HTTP_API: 'API 试调用',
-  }
-  return runType ? labels[runType] || runType : '-'
 }
 
 function diagnosticObjectLabel(row: FailureCluster | VersionComparison) {
@@ -838,6 +840,8 @@ function entryTypeLabel(entryType?: RunEntryType) {
     EVAL: '评测',
     REPLAY: '重放',
     AUTOMATION: '自动化',
+    PERSONAL_APP: '个人应用',
+    HOSTED_APP: '宿主应用',
     API: 'API',
     MCP: 'MCP',
     CONSOLE: '控制台',
@@ -866,15 +870,15 @@ function runStatusLabel(run: RunSummary) {
 }
 
 function statusTagType(status?: string) {
-  if (status === 'COMPLETED' || status === 'SUCCESS') return 'success'
+  if (status === 'COMPLETED') return 'success'
   if (status === 'RUNNING') return 'primary'
-  if (status === 'SUSPENDED' || status === 'WAITING_APPROVAL' || status === 'WAITING_USER') return 'warning'
+  if (status === 'SUSPENDED') return 'warning'
   if (status === 'CANCELLED') return 'info'
   return 'danger'
 }
 
 function isFailedStatus(status?: string) {
-  return status === 'FAILED' || status === 'TIMED_OUT' || status === 'TIMEOUT'
+  return status === 'FAILED' || status === 'TIMED_OUT'
 }
 
 function toPercent(value?: number) {
@@ -925,8 +929,8 @@ onMounted(async () => {
   await refreshAll()
 })
 
-watch([filteredRuns, pageSize], () => {
-  const maxPage = Math.max(1, Math.ceil(filteredRuns.value.length / pageSize.value) || 1)
+watch([runs, pageSize], () => {
+  const maxPage = Math.max(1, Math.ceil(runs.value.length / pageSize.value) || 1)
   if (currentPage.value > maxPage) currentPage.value = maxPage
 })
 </script>

@@ -53,17 +53,6 @@ final class PublicationHttp {
                 try (OutputStream stream = http.getOutputStream()) { stream.write(payload); }
             }
             int status = http.getResponseCode();
-            if (status == 400 && body != null && ReachAiPublishedTools.WORKFLOW_CALL.equals(body.path("method").asText())) {
-                // Older Control versions return HTTP 400 with JSON-RPC -32601 for this extension.
-                try (InputStream error = http.getErrorStream()) {
-                    if (error != null) {
-                        JsonNode response = JSON.readTree(error);
-                        if (response != null && body.path("id").equals(response.path("id"))
-                                && "2.0".equals(response.path("jsonrpc").asText())
-                                && response.path("error").path("code").asInt() == -32601) return response;
-                    }
-                }
-            }
             if (status < 200 || status >= 300) throw new IOException("ReachAI publication returned HTTP " + status);
             try (InputStream stream = http.getInputStream()) {
                 JsonNode response = JSON.readTree(stream);

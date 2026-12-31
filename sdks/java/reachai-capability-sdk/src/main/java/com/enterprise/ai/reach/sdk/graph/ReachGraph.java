@@ -24,14 +24,127 @@ public final class ReachGraph {
     private ReachGraph() {
     }
 
-    /** Legacy LLM graph declaration. It registers a Workflow on the platform. */
-    public static Builder agent(String code) {
-        return new Builder(code, true);
-    }
-
     /** Full Workflow GraphSpec v2 builder (supports all deterministic, AI, loop, parallel and approval nodes). */
     public static Builder workflow(String code) {
-        return new Builder(code, false);
+        return new Builder(code);
+    }
+
+    private static final Set<String> VARIABLE_RESERVED = new LinkedHashSet<String>(Arrays.asList(
+            "input", "message", "params", "sys", "env", "conversation", "nodeOutput", "lastOutput",
+            "previousOutput", "route", "lastRoute", "var"));
+
+    /** Same writable business and conversation paths as Runtime. */
+    public static String variableTarget(Object raw) {
+        if (!(raw instanceof String)) throw new IllegalArgumentException("VARIABLE_ASSIGN target must be a string");
+        String target = ((String) raw).trim();
+        if (target.startsWith("$.")) target = target.substring(2);
+        String root = target.startsWith("conversation.") ? "conversation." : "var.";
+        String path = target.startsWith(root) ? target.substring(root.length()) : target;
+        for (String part : path.split("\\.", -1)) {
+            if (!part.matches("[A-Za-z_][A-Za-z0-9_]*") || part.startsWith("__") || VARIABLE_RESERVED.contains(part)) {
+                throw new IllegalArgumentException("Invalid VARIABLE_ASSIGN target: " + target);
+            }
+        }
+        return root + path;
+    }
+
+    /** Validate only fields belonging to this node type. Also used for deserialized GraphSpec. */
+    public static String invalidNodeField(String type, Map<String, Object> config) {
+        switch (type) {
+            case "TEMPLATE":
+                if (config.containsKey("content")) return "content";
+                break;
+            case "VARIABLE_AGGREGATOR":
+                if (config.containsKey("mode")) return "mode";
+                break;
+            case "IF_ELSE":
+                for (String key : Arrays.asList("groups", "cases", "conditions")) {
+                    if (config.containsKey(key)) return key;
+                }
+                break;
+            case "PARAMETER_EXTRACT":
+                for (String key : Arrays.asList("parameters", "mode", "input")) {
+                    if (config.containsKey(key)) return key;
+                }
+                Object mode = config.get("extractMode");
+                if (!"expression".equals(mode) && !"llm".equals(mode)) return "extractMode";
+                break;
+            case "INTENT_CLASSIFIER":
+                if (config.containsKey("categories")) return "categories";
+                if (config.containsKey("input")) return "input";
+                break;
+            case "DOCUMENT_EXTRACT":
+                if (config.containsKey("source")) return "source";
+                Object source = config.get("sourceExpression");
+                if (!(source instanceof String) || !hasText((String) source)) return "sourceExpression";
+                break;
+            case "CODE":
+                if (config.containsKey("language")) {
+                    Object raw = config.get("language");
+                    if (!(raw instanceof String) || !Arrays.asList("javascript", "python", "expression")
+                            .contains(((String) raw).trim().toLowerCase(Locale.ROOT))) return "language";
+                }
+                break;
+            case "KNOWLEDGE_WRITE":
+                for (String key : Arrays.asList("title", "content", "writeMode", "mode", "tags")) {
+                    if (config.containsKey(key)) return key;
+                }
+                break;
+            case "HUMAN_APPROVAL":
+                for (String key : Arrays.asList("assigneeMode", "approvers", "approverUserIds", "approverRoleCodes", "timeoutAction")) {
+                    if (config.containsKey(key)) return key;
+                }
+                break;
+            case "KNOWLEDGE_RETRIEVAL":
+                if (config.containsKey("knowledgeBaseCode")) return "knowledgeBaseCode";
+                if (config.containsKey("minScore")) return "minScore";
+                Object codes = config.get("knowledgeBaseCodes");
+                if (!(codes instanceof List) || ((List<?>) codes).isEmpty()) return "knowledgeBaseCodes";
+                for (Object code : (List<?>) codes) {
+                    if (!(code instanceof String) || !hasText((String) code)) return "knowledgeBaseCodes";
+                }
+                Object raw = config.get("similarityThreshold");
+                if (raw != null) {
+                    if (!(raw instanceof Number)) return "similarityThreshold";
+                    double threshold = ((Number) raw).doubleValue();
+                    if (!Double.isFinite(threshold) || threshold < 0 || threshold > 1) return "similarityThreshold";
+                }
+                break;
+            default:
+                break;
+        }
+        return null;
+    }
+
+    /** Shared by the DSL and local runner, including graphs supplied as JSON. */
+    public static void validateVariableAssign(Map<String, Object> config) {
+        Object assignments = config.getOrDefault("assignments", Collections.emptyMap());
+        Object operations = config.getOrDefault("operations", Collections.emptyList());
+        if (!(assignments instanceof Map) || !(operations instanceof List)) {
+            throw new IllegalArgumentException("VARIABLE_ASSIGN requires an assignments object or operations array");
+        }
+        Map<?, ?> values = (Map<?, ?>) assignments;
+        List<?> steps = (List<?>) operations;
+        if (values.isEmpty() == steps.isEmpty()) {
+            throw new IllegalArgumentException("VARIABLE_ASSIGN requires exactly one non-empty assignments or operations");
+        }
+        Set<String> targets = new LinkedHashSet<String>();
+        for (Object key : values.keySet()) {
+            if (!targets.add(variableTarget(key))) {
+                throw new IllegalArgumentException("Repeated VARIABLE_ASSIGN target requires operations: " + key);
+            }
+        }
+        for (Object step : steps) {
+            if (!(step instanceof Map)) throw new IllegalArgumentException("Invalid VARIABLE_ASSIGN operation");
+            Map<?, ?> op = (Map<?, ?>) step;
+            variableTarget(op.get("target"));
+            Object operator = op.containsKey("operator") ? op.get("operator") : "set";
+            if (!(operator instanceof String) || !Arrays.asList("set", "clear", "append", "extend",
+                    "increment", "decrement", "multiply", "divide")
+                    .contains(((String) operator).trim().toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException("Invalid VARIABLE_ASSIGN operator: " + operator);
+            }
+        }
     }
 
     /** Helper for building an IF_ELSE / LIST_OPERATOR / WHILE condition entry. */
@@ -52,13 +165,11 @@ public final class ReachGraph {
 
     public static class Builder {
         private final String code;
-        private final boolean requireLlm;
         private String name;
         private String description;
         private String executionEngine = "GRAPH_SPEC";
         private String modelInstanceId;
-        private String systemPrompt;
-        private String visibility = "PROJECT";
+        private long sourceRevision = 1L;
         private String explicitEntryNodeId;
         private final Set<String> explicitExitNodeIds = new LinkedHashSet<String>();
         private final Map<String, Object> env = new LinkedHashMap<String, Object>();
@@ -70,10 +181,9 @@ public final class ReachGraph {
         private final Map<String, Object> metadata = new LinkedHashMap<String, Object>();
         private NodeDraft currentNode;
 
-        private Builder(String code, boolean requireLlm) {
+        private Builder(String code) {
             this.code = requireText(code, "agent graph code");
             this.name = this.code;
-            this.requireLlm = requireLlm;
         }
 
         public Builder name(String name) {
@@ -104,17 +214,37 @@ public final class ReachGraph {
         }
 
         public Builder systemPrompt(String systemPrompt) {
-            String text = trimToNull(systemPrompt);
-            if (currentNode != null && ("LLM".equals(currentNode.type) || "PARAMETER_EXTRACT".equals(currentNode.type))) {
-                currentNode.config.put("systemPrompt", text);
-            } else {
-                this.systemPrompt = text;
-            }
+            return shortcut(requireCurrentNode(), "system", systemPrompt);
+        }
+
+        public Builder revision(long revision) {
+            if (revision <= 0) throw new IllegalArgumentException("source revision must be positive");
+            this.sourceRevision = revision;
             return this;
         }
 
-        public Builder visibility(String visibility) {
-            this.visibility = textOr(visibility, this.visibility).toUpperCase(Locale.ROOT);
+        @SuppressWarnings("unchecked")
+        private Builder shortcut(NodeDraft node, String role, String content) {
+            if ("PARAMETER_EXTRACT".equals(node.type)) {
+                node.config.put(role + "Prompt", trimToNull(content));
+                return this;
+            }
+            if (!"LLM".equals(node.type)) throw new IllegalArgumentException("Prompt requires an LLM or PARAMETER_EXTRACT node");
+            List<Map<String, Object>> messages = (List<Map<String, Object>>) node.config.computeIfAbsent(
+                    "messages", key -> new ArrayList<Map<String, Object>>());
+            Map<String, Object> selected = null;
+            for (Map<String, Object> message : messages) {
+                if (role.equals(message.get("role")) && !Boolean.FALSE.equals(message.get("enabled"))) {
+                    selected = message;
+                    if ("system".equals(role)) break;
+                }
+            }
+            if (selected == null) {
+                selected = new LinkedHashMap<String, Object>();
+                selected.put("role", role);
+                messages.add("system".equals(role) ? 0 : messages.size(), selected);
+            }
+            selected.put("content", content == null ? "" : content);
             return this;
         }
 
@@ -436,6 +566,7 @@ public final class ReachGraph {
 
         public Builder retrieve(String id, String knowledgeBaseCode, String queryExpression) {
             currentNode = addNode(id, "KNOWLEDGE_RETRIEVAL");
+            currentNode.config.put("evidencePolicy", "REQUIRED");
             List<String> codes = new ArrayList<String>();
             codes.add(requireText(knowledgeBaseCode, "knowledge base code"));
             currentNode.config.put("knowledgeBaseCodes", codes);
@@ -475,8 +606,11 @@ public final class ReachGraph {
         }
 
         public Builder evidencePolicy(String policy) {
-            requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put(
-                    "evidencePolicy", requireText(policy, "evidencePolicy").toUpperCase(Locale.ROOT));
+            String value = requireText(policy, "evidencePolicy").toUpperCase(Locale.ROOT);
+            if (!"OPTIONAL".equals(value) && !"REQUIRED".equals(value)) {
+                throw new IllegalArgumentException("evidencePolicy must be REQUIRED or OPTIONAL");
+            }
+            requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put("evidencePolicy", value);
             return this;
         }
 
@@ -572,21 +706,6 @@ public final class ReachGraph {
                 currentNode.config.put("contentExpression", contentExpression.trim());
             }
             return this;
-        }
-
-        public Builder tags(String... tags) {
-            requireCurrentNode("KNOWLEDGE_WRITE").config.put("tags", nonBlankList(tags));
-            return this;
-        }
-
-        public Builder mode(String writeMode) {
-            requireCurrentNode("KNOWLEDGE_WRITE").config.put(
-                    "mode", requireText(writeMode, "knowledgeWrite mode").toLowerCase(Locale.ROOT));
-            return this;
-        }
-
-        public Builder capability(String id) {
-            return tool(id);
         }
 
         /** Resolved against the authenticated registering project by ReachAI. */
@@ -697,11 +816,13 @@ public final class ReachGraph {
         }
 
         public Builder parameterExtract(String id, String extractMode, String inputExpression) {
+            String mode = textOr(extractMode, "expression").toLowerCase(Locale.ROOT);
+            if (!"expression".equals(mode) && !"llm".equals(mode)) throw new IllegalArgumentException("Invalid extractMode");
             currentNode = addNode(id, "PARAMETER_EXTRACT");
-            currentNode.config.put("extractMode", textOr(extractMode, "expression").toLowerCase(Locale.ROOT));
+            currentNode.config.put("extractMode", mode);
             currentNode.config.put("inputExpression", textOr(inputExpression, "input"));
             currentNode.config.put("fields", new ArrayList<Map<String, Object>>());
-            if ("llm".equalsIgnoreCase(extractMode) && modelInstanceId != null) {
+            if ("llm".equals(mode) && modelInstanceId != null) {
                 currentNode.config.put("modelInstanceId", modelInstanceId);
             }
             return this;
@@ -741,15 +862,22 @@ public final class ReachGraph {
             return this;
         }
 
+        /** Distinct plain writes read one snapshot. Repeated targets and mixed calls run in call order. */
         @SuppressWarnings("unchecked")
         public Builder assign(String target, Object expression) {
             NodeDraft node = requireCurrentNode("VARIABLE_ASSIGN");
+            String key = requireText(target, "assignment target");
+            String normalized = variableTarget(key);
             Map<String, Object> assignments = (Map<String, Object>) node.config.get("assignments");
+            if (node.config.containsKey("operations") || assignments != null
+                    && assignments.keySet().stream().anyMatch(previous -> variableTarget(previous).equals(normalized))) {
+                return assignOp(key, "set", expression);
+            }
             if (assignments == null) {
                 assignments = new LinkedHashMap<String, Object>();
                 node.config.put("assignments", assignments);
             }
-            assignments.put(requireText(target, "assignment target"), expression);
+            assignments.put(key, expression);
             return this;
         }
 
@@ -760,19 +888,31 @@ public final class ReachGraph {
         @SuppressWarnings("unchecked")
         public Builder assignOp(String target, String operator, Object value) {
             NodeDraft node = requireCurrentNode("VARIABLE_ASSIGN");
+            Map<String, Object> op = variableOperation(target, operator, value);
             List<Map<String, Object>> ops = (List<Map<String, Object>>) node.config.get("operations");
             if (ops == null) {
                 ops = new ArrayList<Map<String, Object>>();
+                Map<String, Object> assignments = (Map<String, Object>) node.config.remove("assignments");
+                if (assignments != null) {
+                    for (Map.Entry<String, Object> assignment : assignments.entrySet()) {
+                        ops.add(variableOperation(assignment.getKey(), "set", assignment.getValue()));
+                    }
+                }
                 node.config.put("operations", ops);
-            }
-            Map<String, Object> op = new LinkedHashMap<String, Object>();
-            op.put("target", requireText(target, "operation target"));
-            op.put("operator", requireText(operator, "operation operator").toLowerCase(Locale.ROOT));
-            if (value != null) {
-                op.put("value", value);
             }
             ops.add(op);
             return this;
+        }
+
+        private Map<String, Object> variableOperation(String target, String operator, Object value) {
+            Map<String, Object> op = new LinkedHashMap<String, Object>();
+            op.put("target", requireText(target, "operation target"));
+            String name = requireText(operator, "operation operator").toLowerCase(Locale.ROOT);
+            op.put("operator", name);
+            if (value != null || "set".equals(name)) {
+                op.put("value", value);
+            }
+            return op;
         }
 
         public Builder template(String id, String templateText) {
@@ -788,7 +928,7 @@ public final class ReachGraph {
 
         public Builder variableAggregator(String id, String mode) {
             currentNode = addNode(id, "VARIABLE_AGGREGATOR");
-            currentNode.config.put("mode", textOr(mode, "object").toLowerCase(Locale.ROOT));
+            currentNode.config.put("aggregateMode", textOr(mode, "object").toLowerCase(Locale.ROOT));
             currentNode.config.put("items", new ArrayList<Map<String, Object>>());
             return this;
         }
@@ -956,15 +1096,10 @@ public final class ReachGraph {
         public Builder language(String language) {
             NodeDraft node = requireCurrentNode("CODE");
             String raw = requireText(language, "code language").toLowerCase(Locale.ROOT);
-            String normalized;
-            if ("python".equals(raw) || "python3".equals(raw) || "py".equals(raw)) {
-                normalized = "python";
-            } else if ("javascript".equals(raw) || "js".equals(raw)) {
-                normalized = "javascript";
-            } else {
-                normalized = raw;
+            if (!"javascript".equals(raw) && !"python".equals(raw) && !"expression".equals(raw)) {
+                throw new IllegalArgumentException("Invalid CODE language");
             }
-            node.config.put("language", normalized);
+            node.config.put("language", raw);
             return this;
         }
 
@@ -1218,8 +1353,11 @@ public final class ReachGraph {
         }
 
         public Builder loopErrorMode(String errorMode) {
-            requireCurrentNode("LOOP").config.put(
-                    "errorMode", requireText(errorMode, "loop errorMode").toUpperCase(Locale.ROOT));
+            String mode = requireText(errorMode, "loop errorMode").toUpperCase(Locale.ROOT);
+            if (!Arrays.asList("TERMINATE", "SKIP", "KEEP").contains(mode)) {
+                throw new IllegalArgumentException("Invalid loop errorMode");
+            }
+            requireCurrentNode("LOOP").config.put("errorMode", mode);
             return this;
         }
 
@@ -1307,7 +1445,6 @@ public final class ReachGraph {
             currentNode = addNode(id, "HUMAN_APPROVAL");
             currentNode.config.put("title", requireText(title, "approval title"));
             currentNode.config.put("prompt", requireText(prompt, "approval prompt"));
-            currentNode.config.put("timeoutSeconds", Long.valueOf(3600L));
             return this;
         }
 
@@ -1342,7 +1479,10 @@ public final class ReachGraph {
         }
 
         public Builder onTimeout(String policy) {
-            requireCurrentNode("HUMAN_APPROVAL").config.put("onTimeout", requireText(policy, "onTimeout"));
+            if (!"fail".equals(policy) && !"route_timeout".equals(policy)) {
+                throw new IllegalArgumentException("onTimeout must be fail or route_timeout");
+            }
+            requireCurrentNode("HUMAN_APPROVAL").config.put("onTimeout", policy);
             return this;
         }
 
@@ -1365,21 +1505,10 @@ public final class ReachGraph {
             return this;
         }
 
-        public Builder assigneeMode(String mode) {
-            return approverMode(mode);
-        }
-
-        public Builder approverUserIds(String... userIds) {
-            return approverUsers(userIds);
-        }
-
-        public Builder approverRoleCodes(String... roleCodes) {
-            return approverRoles(roleCodes);
-        }
-
         public Builder interaction(String id, String interactionType, String title) {
             currentNode = addNode(id, "INTERACTION");
-            currentNode.config.put("interactionType", requireText(interactionType, "interactionType").toUpperCase(Locale.ROOT));
+            currentNode.config.put("interactionType", hasText(interactionType)
+                    ? interactionType.trim().replace('-', '_').toUpperCase(Locale.ROOT) : "COLLECT_INPUT");
             if (hasText(title)) {
                 currentNode.config.put("title", title.trim());
             }
@@ -1551,19 +1680,16 @@ public final class ReachGraph {
             NodeDraft node = requireCurrentNode();
             String text = requireText(qualifiedName, "qualified name");
             node.ref.setQualifiedName(text);
-            node.ref.setName(lastSegment(text));
-            node.config.put("qualifiedName", text);
+            node.ref.setName(text);
             return this;
         }
 
         public Builder systemPrompt(String id, String systemPrompt) {
-            findNode(requireText(id, "node id")).config.put("systemPrompt", trimToNull(systemPrompt));
-            return this;
+            return shortcut(findNode(requireText(id, "node id")), "system", systemPrompt);
         }
 
         public Builder userPrompt(String userPrompt) {
-            requireCurrentNode().config.put("userPrompt", trimToNull(userPrompt));
-            return this;
+            return shortcut(requireCurrentNode(), "user", userPrompt);
         }
 
         @SuppressWarnings("unchecked")
@@ -1593,12 +1719,19 @@ public final class ReachGraph {
         }
 
         public Builder from(String expression) {
-            requireCurrentNode().config.put("inputExpression", trimToNull(expression));
+            requireCurrentNode("INTENT_CLASSIFIER", "PARAMETER_EXTRACT").config.put(
+                    "inputExpression", requireText(expression, "input expression"));
             return this;
         }
 
         public Builder config(String key, Object value) {
-            requireCurrentNode().config.put(requireText(key, "config key"), value);
+            NodeDraft node = requireCurrentNode();
+            String field = requireText(key, "config key");
+            Map<String, Object> updated = new LinkedHashMap<String, Object>(node.config);
+            updated.put(field, value);
+            String invalid = invalidNodeField(node.type, updated);
+            if (invalid != null) throw new IllegalArgumentException(node.type + " invalid config." + invalid);
+            node.config.put(field, value);
             return this;
         }
 
@@ -1699,10 +1832,6 @@ public final class ReachGraph {
             return this;
         }
 
-        public Builder loopEdge(String from, String to, String condition, int maxTraversals) {
-            return cyclicEdge(from, to, condition, maxTraversals);
-        }
-
         public Builder routeEdge(String from, String routeId, String to) {
             String route = requireText(routeId, "routeId");
             String cond = route.startsWith("route:") ? route : "route:" + route;
@@ -1766,8 +1895,8 @@ public final class ReachGraph {
             if (spec == null || spec.getNodes() == null || spec.getNodes().isEmpty()) {
                 throw new IllegalArgumentException("workflow graph must declare at least one node");
             }
-            return new ReachAgentGraph(code, name, description, executionEngine, modelInstanceId, systemPrompt,
-                    visibility, spec, metadata);
+            return new ReachAgentGraph(code, name, description, executionEngine, modelInstanceId, sourceRevision,
+                    spec, metadata);
         }
 
         private NodeDraft addNode(String id, String type) {
@@ -1833,18 +1962,16 @@ public final class ReachGraph {
 
         private void validate() {
             Set<String> ids = new LinkedHashSet<String>();
-            boolean hasLlm = false;
             for (NodeDraft node : nodes) {
+                if ("VARIABLE_ASSIGN".equals(node.type)) validateVariableAssign(node.config);
+                String invalid = invalidNodeField(node.type, node.config);
+                if (invalid != null) throw new IllegalArgumentException(node.type + " invalid config." + invalid);
                 if (!ids.add(node.id)) {
                     throw new IllegalArgumentException("duplicate graph node id: " + node.id);
                 }
-                hasLlm = hasLlm || "LLM".equals(node.type);
             }
             if (nodes.isEmpty()) {
-                throw new IllegalArgumentException("agent graph must declare at least one node");
-            }
-            if (requireLlm && !hasLlm) {
-                throw new IllegalArgumentException("agent graph must declare at least one LLM node");
+                throw new IllegalArgumentException("workflow must declare at least one node");
             }
             if (hasText(explicitEntryNodeId)) {
                 requireEndpoint(ids, explicitEntryNodeId);
@@ -2016,11 +2143,6 @@ public final class ReachGraph {
             return END;
         }
         return text;
-    }
-
-    private static String lastSegment(String value) {
-        int index = value.lastIndexOf('.');
-        return index >= 0 ? value.substring(index + 1) : value;
     }
 
     private static String requireText(String value, String label) {

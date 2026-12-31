@@ -1,25 +1,8 @@
 import type { AiPromptScenario } from '../aiPromptScenarios'
-import { PLATFORM_PREAMBLE } from '../promptHelpers'
 
 const scenario: AiPromptScenario = {
   key: 'workflow-draft',
   title: '用一句话建一个 Workflow',
-  category: 'workflow',
-  audience: ['developer'],
-  connection: 'platform',
-  summary: 'AI 按你的描述建 Workflow 草稿、校验、只读试运行，最后申请发布。',
-  order: 10,
-  variables: [
-    { name: 'projectCode', label: '项目编码' },
-    { name: 'workflowKey', label: '已有 Workflow（可选）' },
-  ],
-  template: `${PLATFORM_PREAMBLE}
-
-请先读取 reachai_guide（topic="workflow-draft"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
-
-任务：用一句话建一个 Workflow
-上下文：projectCode="{{projectCode}}"，workflowKey="{{workflowKey}}"
-我的需求：<请在这里补充真实需求>`,
   examples: [
     {
       title: '低库存商品汇总',

@@ -13,7 +13,6 @@ import com.enterprise.ai.runtime.trace.RuntimeToolCallLogMapper;
 import com.enterprise.ai.runtime.trace.RuntimeTraceSpanEntity;
 import com.enterprise.ai.runtime.trace.RuntimeTraceSpanMapper;
 import com.enterprise.ai.runtime.trace.RuntimeTraceQueryService;
-import com.enterprise.ai.runtime.trace.RuntimeTraceSummaryView;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -53,7 +52,7 @@ class RuntimeRunOpsQueryServiceTest {
         when(runMapper.selectList(any())).thenReturn(List.of(run));
 
         List<RuntimeRunOpsSummaryView> summaries = service.recent(
-                "qmssmp", null, "AGENT", "EMBED", "agent-1", "user-1", 20, 7);
+                "demoqa", null, "AGENT", "EMBED", "agent-1", "user-1", null, null, 20, 7);
 
         assertEquals(1, summaries.size());
         assertEquals("trace-direct", summaries.get(0).traceId());
@@ -71,7 +70,7 @@ class RuntimeRunOpsQueryServiceTest {
                 RuntimeRunEntity.class);
         when(runMapper.selectList(any())).thenReturn(List.of());
 
-        service.recent(null, null, null, null, null, null, 100, 1);
+        service.recent(null, null, null, null, null, null, null, null, 100, 1);
         service.diagnostics(null, null, null, null, null, null, null, 100, 1);
 
         @SuppressWarnings("rawtypes")
@@ -91,7 +90,7 @@ class RuntimeRunOpsQueryServiceTest {
                 RuntimeRunEntity.class);
         when(runMapper.selectList(any())).thenReturn(List.of());
 
-        service.recent("qmssmp", "COMPLETED", "agent", "debug", "agent-1", "user-1", 25, 14);
+        service.recent("demoqa", "COMPLETED", "agent", "debug", "agent-1", "user-1", null, null, 25, 14);
 
         @SuppressWarnings("rawtypes")
         ArgumentCaptor<Wrapper> captor = ArgumentCaptor.forClass(Wrapper.class);
@@ -104,7 +103,7 @@ class RuntimeRunOpsQueryServiceTest {
         assertTrue(sql.contains("entry_type"));
         assertTrue(sql.contains("agent_id"));
         assertTrue(sql.contains("user_id"));
-        assertTrue(wrapper.getParamNameValuePairs().containsValue("qmssmp"));
+        assertTrue(wrapper.getParamNameValuePairs().containsValue("demoqa"));
         assertTrue(wrapper.getParamNameValuePairs().containsValue("COMPLETED"));
         assertTrue(wrapper.getParamNameValuePairs().containsValue("AGENT"));
         assertTrue(wrapper.getParamNameValuePairs().containsValue("DEBUG"));
@@ -183,6 +182,43 @@ class RuntimeRunOpsQueryServiceTest {
     }
 
     @Test
+    void diagnosticsAggregateUsesTheSameProjectKeywordAndTimeWindowWithoutTheSampleLimit() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "runops-totals"),
+                RuntimeRunEntity.class);
+        when(runMapper.selectList(any())).thenReturn(List.of(
+                supervisorRun("trace-sample", "FAILED"), supervisorRun("trace-sample-extra", "COMPLETED")));
+        when(runMapper.selectMaps(any())).thenReturn(List.of(java.util.Map.of(
+                "RUNS", 234L, "FAILED", 128L, "WAITINGAPPROVAL", 7L, "AVERAGELATENCYMS", 32.6)));
+        var report = service.diagnostics("demoqa", null, "AGENT", "EMBED", "agent-1", "user", "sample", 1, 7);
+        assertEquals(new RuntimeRunOpsViews.RuntimeRunOpsTotals(234, 128, 7, 33L), report.totals());
+
+        @SuppressWarnings("rawtypes")
+        ArgumentCaptor<Wrapper> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(runMapper).selectList(captor.capture());
+        verify(runMapper).selectMaps(captor.capture());
+        var sample = (LambdaQueryWrapper<?>) captor.getAllValues().get(0);
+        var aggregate = (LambdaQueryWrapper<?>) captor.getAllValues().get(1);
+        assertTrue(sample.getSqlSegment().contains("limit 2"));
+        assertFalse(aggregate.getSqlSegment().contains("limit"));
+        assertEquals(sample.getParamNameValuePairs(), aggregate.getParamNameValuePairs());
+        assertTrue(aggregate.getSqlSelect().contains("suspension_reason = 'APPROVAL'"));
+        assertTrue(aggregate.getSqlSelect().contains("AVG(latency_ms)"));
+    }
+
+    @Test
+    void diagnosticsPreserveRootKindWithoutAnAgentOrWorkflow() {
+        for (String type : List.of("MCP", "BUSINESS_WRITE", "CONSOLE_CAPABILITY", "CONSOLE_HTTP_API", "MANAGED_EXECUTION")) {
+            var root = run(1L, "trace-" + type, "FAILED", 0, LocalDateTime.now().minusMinutes(1), LocalDateTime.now());
+            root.setRunType(type);
+            root.setErrorCode("UNAVAILABLE");
+            when(runMapper.selectList(any())).thenReturn(List.of(root));
+            when(runMapper.selectOne(any())).thenReturn(root);
+            var diagnostics = service.diagnostics(null, null, null, null, null, null, null, 20, 7);
+            assertEquals(type, diagnostics.versionComparisons().get(0).versionType());
+        }
+    }
+
+    @Test
     void diagnosticsGroupsAgentRunsByPublishedConfigVersionWithoutFallbackMetrics() {
         RuntimeRunEntity success = supervisorRun("trace-success", "COMPLETED");
         RuntimeRunEntity failed = supervisorRun("trace-failed", "FAILED");
@@ -196,7 +232,7 @@ class RuntimeRunOpsQueryServiceTest {
         when(guardMapper.selectList(any())).thenReturn(List.of());
 
         RuntimeRunOpsDiagnosticsView diagnostics = service.diagnostics(
-                "qmssmp", null, "AGENT", null, "agent-1", null, 20, 7);
+                "demoqa", null, "AGENT", null, "agent-1", null, null, 20, 7);
 
         assertEquals(1, diagnostics.failureClusters().size());
         assertEquals("AGENT", diagnostics.failureClusters().get(0).versionType());
@@ -222,7 +258,7 @@ class RuntimeRunOpsQueryServiceTest {
         when(guardMapper.selectList(any())).thenReturn(List.of());
 
         RuntimeRunOpsDiagnosticsView diagnostics = service.diagnostics(
-                "qmssmp", null, "AGENT", null, "agent-1", null, 20, 7);
+                "demoqa", null, "AGENT", null, "agent-1", null, null, 20, 7);
 
         assertEquals("TIMEOUT".equals(spanStatus) ? 1 : 0, diagnostics.failureClusters().size());
         assertEquals(spanStatus, service.detail(root.getTraceId()).spans().get(0).status());
@@ -235,7 +271,7 @@ class RuntimeRunOpsQueryServiceTest {
         run.setRunType("AGENT");
         run.setEntryType("EMBED");
         run.setStatus(status);
-        run.setProjectCode("qmssmp");
+        run.setProjectCode("demoqa");
         run.setTenantId("tenant-1");
         run.setSessionId("session-1");
         run.setUserId("user-1");
@@ -269,15 +305,15 @@ class RuntimeRunOpsQueryServiceTest {
                 run(1L, "trace-a", "FAILED", 2,
                         LocalDateTime.parse("2026-06-29T12:00:00"), LocalDateTime.parse("2026-06-29T12:01:00"))));
 
-        List<RuntimeTraceSummaryView> summaries = service.listRecentTraces("user-1", 20, 7);
+        List<RuntimeRunOpsSummaryView> summaries = service.recent(null, null, null, null, null, "user-1", null, null, 20, 7);
 
         assertEquals(2, summaries.size());
         assertEquals("trace-b", summaries.get(0).traceId());
-        assertEquals(1, summaries.get(0).callCount());
-        assertEquals(1L, summaries.get(0).successCount());
+        assertEquals(1, summaries.get(0).toolCallCount());
+        assertEquals("COMPLETED", summaries.get(0).status());
         assertEquals("trace-a", summaries.get(1).traceId());
-        assertEquals(2, summaries.get(1).callCount());
-        assertEquals(0L, summaries.get(1).successCount());
+        assertEquals(2, summaries.get(1).toolCallCount());
+        assertEquals("FAILED", summaries.get(1).status());
         assertEquals(LocalDateTime.parse("2026-06-29T12:00:00"), summaries.get(1).startedAt());
         assertEquals(LocalDateTime.parse("2026-06-29T12:01:00"), summaries.get(1).endedAt());
     }
@@ -322,8 +358,8 @@ class RuntimeRunOpsQueryServiceTest {
         span.setStatus(status);
         span.setMetadataJson("WORKFLOW_TOOL".equals(spanType)
                 ? "{\"workflowId\":\"wf-1\",\"workflowName\":\"班组查询\",\"workflowVersionId\":21,"
-                + "\"step\":{\"fromNodeId\":\"input\",\"toNodeId\":\"query\","
-                + "\"condition\":\"success\",\"route\":\"next\",\"interactionId\":\"approval-1\"}}"
+                + "\"fromNodeId\":\"input\",\"toNodeId\":\"query\","
+                + "\"condition\":\"success\",\"route\":\"next\",\"interactionId\":\"approval-1\"}"
                 : "{}");
         span.setErrorCode("FAILED".equals(status) ? "WORKFLOW_FAILED" : null);
         span.setLatencyMs(100);

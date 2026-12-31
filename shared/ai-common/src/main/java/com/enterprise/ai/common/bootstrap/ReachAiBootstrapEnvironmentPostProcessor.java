@@ -16,9 +16,6 @@ import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.util.StringUtils;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.Reader;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -28,16 +25,13 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * First-start convenience shared by the five services, so a new installation only needs a
- * database:
+ * First-start setup shared by ReachAI services:
  * <ol>
  *   <li>reads the user's {@code reachai.env} (process environment still wins);</li>
- *   <li>keeps retired environment variable names working, with a warning;</li>
  *   <li>creates the schema when the database is empty;</li>
  *   <li>generates the installation's secrets on that first start and reuses them afterwards.</li>
  * </ol>
@@ -47,10 +41,8 @@ public final class ReachAiBootstrapEnvironmentPostProcessor implements Environme
 
     /** The "-systemEnvironment" suffix makes Spring Boot bind env-style names (EAF_EMBED_TOKEN_SECRET) here too. */
     static final String CONFIG_FILE_SOURCE = "reachaiConfigFile-systemEnvironment";
-    static final String RETIRED_ENV_SOURCE = "reachaiRetiredEnvironmentVariables";
     public static final String GENERATED_SECRETS_SOURCE = "reachaiGeneratedSecrets";
     public static final String SECRETS_FILE_PROPERTY = "reachai.bootstrap.secrets-file";
-    static final String RETIRED_ENV_RESOURCE = "reachai/retired-environment-variables.properties";
     static final Set<String> SERVICES = Set.of(
             "reachai-model-service", "reachai-knowledge-service", "reachai-capability-service",
             "reachai-runtime-service", "reachai-control-service", "reachai-document-service");
@@ -63,7 +55,7 @@ public final class ReachAiBootstrapEnvironmentPostProcessor implements Environme
 
     @Override
     public int getOrder() {
-        // After application.yml is loaded, before the development defaults fill remaining gaps.
+        // Resolve explicit application.yml settings before filling missing secrets.
         return ConfigDataEnvironmentPostProcessor.ORDER + 1;
     }
 
@@ -77,12 +69,14 @@ public final class ReachAiBootstrapEnvironmentPostProcessor implements Environme
         if (enabled) loadConfigFile(environment);
         configureDatabase(environment);
         if (!enabled) return;
-        applyRetiredEnvironmentVariables(environment);
         bootstrapDatabaseAndSecrets(environment, applicationName);
     }
 
     static void configureDatabase(ConfigurableEnvironment environment) {
         String url = resolve(environment, "spring.datasource.url");
+        // Test contexts can initialize their own schema with DROP/CREATE scripts.
+        // Never redirect an explicitly selected in-memory database to an external server.
+        if (url != null && url.startsWith("jdbc:h2:mem:")) return;
         boolean configured = Stream.of("REACHAI_DB_TYPE", "REACHAI_DB_HOST", "REACHAI_DB_URL",
                 "REACHAI_DB_SCHEMA", "REACHAI_DB_USER", "REACHAI_DB_PASSWORD", "REACHAI_DB_PORT")
                 .anyMatch(k -> StringUtils.hasText(environment.getProperty(k)));
@@ -114,36 +108,6 @@ public final class ReachAiBootstrapEnvironmentPostProcessor implements Environme
             log.info("ReachAI 读取配置文件 " + file + "（" + values.size() + " 项；同名环境变量优先）");
         } catch (IOException failure) {
             throw new IllegalStateException("无法读取配置文件 " + file + "：" + failure.getMessage(), failure);
-        }
-    }
-
-    private void applyRetiredEnvironmentVariables(ConfigurableEnvironment environment) {
-        Properties retired = new Properties();
-        try (InputStream input = getClass().getClassLoader().getResourceAsStream(RETIRED_ENV_RESOURCE)) {
-            if (input == null) {
-                return;
-            }
-            try (Reader reader = new InputStreamReader(input, StandardCharsets.UTF_8)) {
-                retired.load(reader);
-            }
-        } catch (IOException failure) {
-            return;
-        }
-        Map<String, Object> values = new LinkedHashMap<>();
-        for (String name : retired.stringPropertyNames()) {
-            String value = rawValue(environment, name);
-            if (value == null) {
-                continue;
-            }
-            String[] properties = retired.getProperty(name).split(",");
-            for (String property : properties) {
-                values.put(property.trim(), value);
-            }
-            log.warn("环境变量 " + name + " 已不再单独列出，本次仍按旧值生效；以后直接设置配置项 "
-                    + String.join(" / ", properties) + "，或删掉它使用默认值");
-        }
-        if (!values.isEmpty()) {
-            addAfterEnvironment(environment, new MapPropertySource(RETIRED_ENV_SOURCE, values));
         }
     }
 
@@ -191,7 +155,7 @@ public final class ReachAiBootstrapEnvironmentPostProcessor implements Environme
                 useSecrets(environment, secretsFile, applicationName);
             } else if (generateInsideLock && state == SchemaBootstrap.State.EXISTING) {
                 log.warn("ReachAI 数据库已有数据，但未找到 " + secretsFile + "，沿用已有密钥配置。"
-                        + "如果其他服务已经生成过这个文件，说明 5 个服务没用同一个 REACHAI_HOME，请改成同一个目录");
+                        + "如果其他服务已经生成过这个文件，请核对所有服务是否使用同一个 REACHAI_HOME");
             }
         } catch (java.sql.SQLException failure) {
             // Drivers may include credentials, bound data or the full URL in error messages.
@@ -214,7 +178,7 @@ public final class ReachAiBootstrapEnvironmentPostProcessor implements Environme
             String internal = environment.getProperty("reachai.internal.service-secret");
             if (StringUtils.hasText(internal)) {
                 log.info("ReachAI " + applicationName + " 内部通信密钥指纹 " + fingerprint(internal)
-                        + "（5 个服务必须一致）");
+                        + "（所有服务必须一致）");
             }
         } catch (IOException failure) {
             throw new IllegalStateException("无法读取密钥文件 " + secretsFile + "：" + failure.getMessage(), failure);
@@ -235,18 +199,6 @@ public final class ReachAiBootstrapEnvironmentPostProcessor implements Environme
         } else {
             sources.addFirst(source);
         }
-    }
-
-    private static String rawValue(ConfigurableEnvironment environment, String name) {
-        Object value = Stream.of(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
-                        StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME, CONFIG_FILE_SOURCE)
-                .map(environment.getPropertySources()::get)
-                .filter(source -> source != null)
-                .map(source -> source.getProperty(name))
-                .filter(found -> found != null && StringUtils.hasText(String.valueOf(found)))
-                .findFirst()
-                .orElse(null);
-        return value == null ? null : String.valueOf(value);
     }
 
     private static String resolve(ConfigurableEnvironment environment, String property) {

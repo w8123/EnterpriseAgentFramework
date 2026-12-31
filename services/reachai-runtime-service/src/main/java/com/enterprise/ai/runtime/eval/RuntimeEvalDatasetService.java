@@ -62,11 +62,16 @@ public class RuntimeEvalDatasetService {
         this.workflowCheckpointService = workflowCheckpointService;
     }
 
-    public List<RuntimeEvalDatasetSummaryView> list(String tenantId, String targetId) {
+    public List<RuntimeEvalDatasetSummaryView> list(String tenantId, String targetId, String targetType) {
         String tenant = normalizedTenant(tenantId);
-        String canonicalTargetId = canonicalAgentId(targetId);
+        String type = StringUtils.hasText(targetType) ? targetType.trim().toUpperCase(java.util.Locale.ROOT) : null;
+        if (type != null && !"AGENT".equals(type) && !"WORKFLOW".equals(type)) {
+            throw new IllegalArgumentException("Unsupported evaluation target type");
+        }
+        String canonicalTargetId = "WORKFLOW".equals(type) ? targetId : canonicalAgentId(targetId);
         return datasetMapper.selectList(Wrappers.<RuntimeEvalDatasetEntity>lambdaQuery()
                         .eq(RuntimeEvalDatasetEntity::getTenantId, tenant)
+                        .eq(type != null, RuntimeEvalDatasetEntity::getTargetType, type)
                         .eq(StringUtils.hasText(canonicalTargetId), RuntimeEvalDatasetEntity::getTargetId, canonicalTargetId)
                         .ne(RuntimeEvalDatasetEntity::getStatus, "ARCHIVED")
                         .orderByDesc(RuntimeEvalDatasetEntity::getUpdatedAt)
@@ -100,6 +105,9 @@ public class RuntimeEvalDatasetService {
 
     @Transactional
     public RuntimeEvalDatasetDetailView create(Map<String, Object> request) {
+        if (request == null || request.containsKey("agentId") || request.containsKey("workflowId")) {
+            throw new IllegalArgumentException("Eval dataset requires targetId");
+        }
         String targetType = upper(defaultText(request, "targetType", "AGENT"));
         if (!"AGENT".equals(targetType) && !"WORKFLOW".equals(targetType)) {
             throw new IllegalArgumentException("Eval dataset targetType supports AGENT or WORKFLOW only");
@@ -107,7 +115,7 @@ public class RuntimeEvalDatasetService {
         String resolvedTargetId;
         String resolvedProjectCode;
         if ("WORKFLOW".equals(targetType)) {
-            String requestedTargetId = requiredText(request, "targetId", "workflowId");
+            String requestedTargetId = requiredText(request, "targetId");
             if (workflowEvalTargetQuery == null) {
                 throw new IllegalStateException("Workflow eval target query is not configured for Eval datasets");
             }
@@ -118,7 +126,7 @@ public class RuntimeEvalDatasetService {
             resolvedTargetId = workflow.getId();
             resolvedProjectCode = workflow.getProjectCode();
         } else {
-            String requestedTargetId = requiredText(request, "targetId", "agentId");
+            String requestedTargetId = requiredText(request, "targetId");
             var agent = agentIdentities.find(requestedTargetId).orElseThrow(() ->
                     new IllegalArgumentException("Eval dataset Agent target not found: " + requestedTargetId));
             resolvedTargetId = agent.id();
@@ -444,11 +452,14 @@ public class RuntimeEvalDatasetService {
         Set<String> uniqueKeys = new HashSet<>();
         for (int index = 0; index < rows.size(); index++) {
             Map<String, Object> row = rows.get(index);
-            String itemKey = firstText(text(row, "itemKey"), text(row, "caseNo"), "ITEM-" + (index + 1));
+            if (row.containsKey("caseNo") || row.containsKey("inputParams")) {
+                throw new IllegalArgumentException("Eval dataset items use itemKey and input");
+            }
+            String itemKey = firstText(text(row, "itemKey"), "ITEM-" + (index + 1));
             if (!uniqueKeys.add(itemKey.toLowerCase(Locale.ROOT))) {
                 throw new IllegalArgumentException("Duplicate Eval dataset itemKey: " + itemKey);
             }
-            Map<String, Object> input = json.map(firstValue(row, "input", "inputParams"));
+            Map<String, Object> input = json.map(row.get("input"));
             Map<String, Object> expected = row.containsKey("expected")
                     ? json.map(row.get("expected")) : Map.of("success", true);
             Map<String, Object> metadata = json.map(row.get("metadata"));
@@ -474,7 +485,8 @@ public class RuntimeEvalDatasetService {
     }
 
     private List<Map<String, Object>> items(Map<String, Object> request) {
-        return json.mapList(firstValue(request, "items", "cases"));
+        if (request.containsKey("cases")) throw new IllegalArgumentException("Eval dataset requires items");
+        return json.mapList(request.get("items"));
     }
 
     private RuntimeEvalDatasetSummaryView summaryView(RuntimeEvalDatasetEntity value) {
@@ -500,22 +512,10 @@ public class RuntimeEvalDatasetService {
                 value.getSourceTraceId(), value.getEnabled(), value.getOrdinalNo(), value.getContentSha256());
     }
 
-    private String requiredText(Map<String, Object> request, String... fields) {
-        for (String field : fields) {
-            String value = text(request, field);
-            if (StringUtils.hasText(value)) {
-                return value;
-            }
-        }
-        throw new IllegalArgumentException("Eval dataset " + String.join("/", fields) + " is required");
-    }
-
-    private Object firstValue(Map<String, Object> values, String... fields) {
-        if (values == null) return null;
-        for (String field : fields) {
-            if (values.containsKey(field) && values.get(field) != null) return values.get(field);
-        }
-        return null;
+    private String requiredText(Map<String, Object> request, String field) {
+        String value = text(request, field);
+        if (!StringUtils.hasText(value)) throw new IllegalArgumentException("Eval dataset " + field + " is required");
+        return value;
     }
 
     private String text(Map<String, Object> values, String field) {
@@ -544,14 +544,6 @@ public class RuntimeEvalDatasetService {
         var agentOpt = agentIdentities.find(lookup).map(agent -> agent.id()).filter(StringUtils::hasText);
         if (agentOpt.isPresent()) {
             return agentOpt.get();
-        }
-        if (workflowEvalTargetQuery != null) {
-            var wfOpt = workflowEvalTargetQuery.findWorkflow(lookup)
-                    .map(RuntimeWorkflowExecutionView::getId)
-                    .filter(StringUtils::hasText);
-            if (wfOpt.isPresent()) {
-                return wfOpt.get();
-            }
         }
         return lookup;
     }
@@ -589,16 +581,7 @@ public class RuntimeEvalDatasetService {
         if (!StringUtils.hasText(datasetTargetId) || exec == null) {
             return false;
         }
-        if (datasetTargetId.equals(exec.workflowId()) || datasetTargetId.equals(exec.workflowCode())) {
-            return true;
-        }
-        if (workflowEvalTargetQuery != null && StringUtils.hasText(exec.workflowCode())) {
-            String resolved = workflowEvalTargetQuery.findWorkflow(exec.workflowCode())
-                    .map(RuntimeWorkflowExecutionView::getId)
-                    .orElse(null);
-            return datasetTargetId.equals(resolved);
-        }
-        return false;
+        return datasetTargetId.equals(exec.workflowId());
     }
 
     @SuppressWarnings("unchecked")

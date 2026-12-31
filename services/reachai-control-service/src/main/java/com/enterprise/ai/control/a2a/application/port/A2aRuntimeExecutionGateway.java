@@ -53,7 +53,7 @@ public interface A2aRuntimeExecutionGateway {
             String principalKey) {
     }
 
-    record CancelResult(boolean accepted, boolean active, boolean queuedBeforeStart) {
+    record CancelResult(boolean accepted) {
     }
 
     enum FailureKind {

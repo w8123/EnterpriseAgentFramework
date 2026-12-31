@@ -30,7 +30,7 @@ describe('enabledStudioNodeKinds', () => {
       descriptor({
         type: 'INTERACTION',
         canvasKind: 'interaction',
-        maturity: 'BETA',
+        maturity: 'STABLE',
         runtimeExecutable: true,
         publishable: false,
         studioEnabled: true,
@@ -50,7 +50,7 @@ describe('enabledStudioNodeKinds', () => {
       descriptor({
         type: 'PAGE_ACTION',
         canvasKind: 'pageAction',
-        maturity: 'BETA',
+        maturity: 'STABLE',
       }),
     ], true)
 
@@ -81,13 +81,13 @@ describe('enabledStudioNodeKinds', () => {
       descriptor({
         type: 'PAGE_ACTION',
         canvasKind: 'pageAction',
-        maturity: 'BETA',
+        maturity: 'STABLE',
         unavailableReason: null,
       }),
       descriptor({
         type: 'INTERACTION',
         canvasKind: 'interaction',
-        maturity: 'BETA',
+        maturity: 'STABLE',
         runtimeExecutable: true,
         studioEnabled: true,
         publishable: false,
@@ -96,7 +96,7 @@ describe('enabledStudioNodeKinds', () => {
         unavailableReason: 'Only PRESENT_OUTPUT is enabled; pause/resume variants remain closed',
       }),
     ])
-    expect(map.pageAction?.maturity).toBe('BETA')
+    expect(map.pageAction?.maturity).toBe('STABLE')
     expect(map.interaction?.studioEnabled).toBe(true)
     expect(map.interaction?.enabledVariants).toEqual(['PRESENT_OUTPUT'])
     expect(map.interaction?.unavailableReason).toContain('pause/resume')
@@ -110,7 +110,7 @@ describe('resolveStudioNodeCreation / paste create guard', () => {
     descriptor({
       type: 'INTERACTION',
       canvasKind: 'interaction',
-      maturity: 'BETA',
+      maturity: 'STABLE',
       runtimeExecutable: true,
       publishable: false,
       studioEnabled: true,

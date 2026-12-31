@@ -27,7 +27,6 @@ public final class RuntimeExecutionEventBridgeSink implements RuntimeGraphSpecEx
             "code",
             "nextNodeId",
             "attempt",
-            "attemptCount",
             "maxAttempts",
             "errorPolicyDecision",
             "fallbackNodeId",
@@ -169,7 +168,7 @@ public final class RuntimeExecutionEventBridgeSink implements RuntimeGraphSpecEx
     @Override
     public void onExecutionCancelled(Map<String, Object> safePayload) {
         // The outer execution boundary emits the single canonical RUN_CANCELLED terminal event.
-        // Keep this callback only for the legacy live-stream contract.
+        // The debug stream also receives the current node through its cancellation callback.
         delegate.onExecutionCancelled(safePayload);
     }
 
@@ -187,7 +186,7 @@ public final class RuntimeExecutionEventBridgeSink implements RuntimeGraphSpecEx
                 executionEventPrefix + ":" + nextSequence,
                 nextSequence,
                 type,
-                firstText(context, "runId", "runtimeRunId"),
+                firstText(context, "runId"),
                 firstText(context, "traceId"),
                 firstText(context, "workflowId"),
                 longValue(context.get("workflowVersionId")),

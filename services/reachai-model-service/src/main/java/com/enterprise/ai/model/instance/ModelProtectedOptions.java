@@ -67,8 +67,7 @@ public final class ModelProtectedOptions {
         }
     }
 
-    /** 浅合并：defaults 为底，overrides 覆盖同名键，并剥离平台内部路由元数据。 */
-    public static Map<String, Object> mergeOptions(Map<String, Object> defaults, Map<String, Object> overrides) {
+    static Map<String, Object> mergeDefaults(Map<String, Object> defaults, Map<String, Object> overrides) {
         Map<String, Object> merged = new LinkedHashMap<>();
         if (defaults != null) {
             merged.putAll(defaults);
@@ -76,6 +75,12 @@ public final class ModelProtectedOptions {
         if (overrides != null) {
             merged.putAll(overrides);
         }
+        return merged;
+    }
+
+    /** Outbound requests never include local routing metadata. */
+    public static Map<String, Object> mergeOptions(Map<String, Object> defaults, Map<String, Object> overrides) {
+        var merged = mergeDefaults(defaults, overrides);
         INTERNAL_ROUTING_KEYS.forEach(merged::remove);
         return merged;
     }

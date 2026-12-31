@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.client.control;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.cloud.openfeign.FeignClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,8 +24,19 @@ public interface RuntimeControlCatalogClient {
     @PostMapping("/internal/control/prompts/resolve")
     List<PromptFragment> resolvePrompts(@RequestBody PromptRequest request);
 
-    record PromptRequest(Long projectId, List<PromptReference> references) { }
-    record PromptReference(String key, Integer version) { }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record PromptRequest(Long projectId, List<PromptReference> references, String appKind, String appId) {
+        public PromptRequest(Long projectId, List<PromptReference> references) {
+            this(projectId, references, null, null);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record PromptReference(String key, Integer version, Long templateId, String label) {
+        public PromptReference(String key, Integer version) {
+            this(key, version, null, null);
+        }
+    }
     record PromptFragment(String key, int version, String content) { }
 
     @GetMapping("/internal/control/page-actions/lookup")
@@ -79,7 +91,8 @@ public interface RuntimeControlCatalogClient {
         }
     }
 
-    record AutomationRunAsRequest(String tenantId, String actorId, Long projectId, String projectCode) {
+    record AutomationRunAsRequest(String tenantId, String actorId, Long projectId, String projectCode,
+                                  String targetType, String mode) {
     }
 
     record AutomationRunAsResolution(String code, String tenantId, String externalUserId, List<String> roles) {
@@ -106,29 +119,6 @@ public interface RuntimeControlCatalogClient {
             Object metadata,
             String status
     ) {
-        public PageActionCatalogEntry(
-                String projectCode,
-                String pageKey,
-                String actionKey,
-                String status) {
-            this(
-                    null,
-                    projectCode,
-                    pageKey,
-                    actionKey,
-                    null,
-                    null,
-                    null,
-                    false,
-                    null,
-                    Map.of(),
-                    Map.of(),
-                    Map.of(),
-                    List.of(),
-                    null,
-                    Map.of(),
-                    status);
-        }
     }
 
     record PageBridgeExecutionRequest(String sessionId,
@@ -151,44 +141,6 @@ public interface RuntimeControlCatalogClient {
                                       Long effectApprovalId,
                                       Long effectApprovalRevision,
                                       String effectCatalogHash) {
-        public PageBridgeExecutionRequest(String sessionId, String projectCode, String agentId,
-                                          String currentPageKey, String targetPageKey, String targetRoute,
-                                          String actionKey, Map<String, Object> args, boolean confirmRequired,
-                                          int confirmationTimeoutMs, int executionTimeoutMs, String identitySource,
-                                          String identityTenantId, String identityUserId, String supervisorTraceId,
-                                          String resumeNavigationRequestId, String navigationInteractionId) {
-            this(sessionId, projectCode, agentId, currentPageKey, targetPageKey, targetRoute, actionKey, args,
-                    confirmRequired, confirmationTimeoutMs, executionTimeoutMs, identitySource, identityTenantId,
-                    identityUserId, supervisorTraceId, resumeNavigationRequestId, navigationInteractionId, null, null, null);
-        }
-        public PageBridgeExecutionRequest(String sessionId, String projectCode, String agentId,
-                                          String currentPageKey, String targetPageKey, String targetRoute,
-                                          String actionKey, Map<String, Object> args, boolean confirmRequired,
-                                          int confirmationTimeoutMs, int executionTimeoutMs, String identitySource,
-                                          String identityTenantId, String identityUserId, String supervisorTraceId,
-                                          String resumeNavigationRequestId) {
-            this(sessionId, projectCode, agentId, currentPageKey, targetPageKey, targetRoute, actionKey,
-                    args, confirmRequired, confirmationTimeoutMs, executionTimeoutMs,
-                    identitySource, identityTenantId, identityUserId, supervisorTraceId, resumeNavigationRequestId, null);
-        }
-        public PageBridgeExecutionRequest(String sessionId, String projectCode, String agentId,
-                                          String currentPageKey, String targetPageKey, String targetRoute,
-                                          String actionKey, Map<String, Object> args, boolean confirmRequired,
-                                          int confirmationTimeoutMs, int executionTimeoutMs, String identitySource,
-                                          String identityTenantId, String identityUserId, String supervisorTraceId) {
-            this(sessionId, projectCode, agentId, currentPageKey, targetPageKey, targetRoute, actionKey,
-                    args, confirmRequired, confirmationTimeoutMs, executionTimeoutMs,
-                    identitySource, identityTenantId, identityUserId, supervisorTraceId, null, null);
-        }
-        public PageBridgeExecutionRequest(String sessionId, String projectCode, String agentId,
-                                          String currentPageKey, String targetPageKey, String targetRoute,
-                                          String actionKey, Map<String, Object> args, boolean confirmRequired,
-                                          int confirmationTimeoutMs, int executionTimeoutMs, String identitySource,
-                                          String identityTenantId, String identityUserId) {
-            this(sessionId, projectCode, agentId, currentPageKey, targetPageKey, targetRoute, actionKey,
-                    args, confirmRequired, confirmationTimeoutMs, executionTimeoutMs,
-                    identitySource, identityTenantId, identityUserId, null, null, null);
-        }
     }
 
     record PageBridgeExecutionResponse(boolean success,

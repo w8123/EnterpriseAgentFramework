@@ -1,7 +1,7 @@
 package com.enterprise.ai.control.mcp.application.employee;
 
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.EmployeeOwner;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.ApprovedExecution;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.ApprovedExecution;
 import com.enterprise.ai.control.mcp.application.port.McpWriteApprovalRepository;
 import com.enterprise.ai.control.mcp.application.port.McpWriteApprovalRepository.SearchQuery;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
@@ -24,32 +24,36 @@ public class McpWriteApprovalService {
     private static final int COMMENT_LIMIT = 500;
 
     private final McpWriteApprovalRepository repository;
-    private final McpEmployeeProtocolService protocolService;
+    private final EmployeeOperationService operations;
     private final ObjectMapper objectMapper;
 
     public McpWriteApprovalService(McpWriteApprovalRepository repository,
-                                   McpEmployeeProtocolService protocolService,
+                                   EmployeeOperationService operations,
                                    ObjectMapper objectMapper) {
         this.repository = repository;
-        this.protocolService = protocolService;
+        this.operations = operations;
         this.objectMapper = objectMapper;
     }
 
-    public Page list(java.util.List<String> projects, String state, String keyword, int limit, int offset,
-                     java.util.function.Predicate<String> seesArguments) {
+    public Page list(List<String> projects, String state, String keyword, int limit, int offset,
+                     java.util.function.Predicate<String> seesArguments, List<String> approvableProjects,
+                     List<Long> ownEmployees) {
         LocalDateTime now = LocalDateTime.now();
         var page = repository.search(new SearchQuery(projects, state, keyword, limit, offset), now);
-        return new Page(page.items().stream().map(item -> view(item, now, seesArguments.test(item.projectCode()))).toList(),
-                page.total(), repository.countPending(now, projects), limit, offset);
+        return new Page(page.items().stream().map(item -> view(item, now, seesArguments.test(item.projectCode()), ownEmployees)).toList(),
+                page.total(), repository.countPending(now, approvableProjects, ownEmployees), limit, offset);
     }
 
     public String projectCode(long id) {
         return require(id).projectCode();
     }
 
-    public ApprovalView get(long id, boolean includeArguments) {
-        LocalDateTime now = LocalDateTime.now();
-        return view(require(id), now, includeArguments);
+    public long applicant(long id) {
+        return require(id).businessUserId();
+    }
+
+    public ApprovalView get(long id, boolean includeArguments, List<Long> ownEmployees) {
+        return view(require(id), LocalDateTime.now(), includeArguments, ownEmployees);
     }
 
     public ApprovalView approve(long id, String approver, String comment) {
@@ -60,7 +64,7 @@ public class McpWriteApprovalService {
         }
         ApprovedExecution execution;
         try {
-            execution = protocolService.executeApproved(approval);
+            execution = operations.executeApproved(approval);
         } catch (RuntimeException unexpected) {
             execution = new ApprovedExecution(false, Map.of(), "MCP_APPROVAL_EXECUTION_FAILED",
                     "执行时出现异常", null, null);
@@ -68,7 +72,7 @@ public class McpWriteApprovalService {
         Map<String, Object> output = execution.refusal() == null ? execution.output()
                 : Map.of("reason", execution.refusal());
         repository.finish(id, execution.success() ? McpWriteApprovalStatus.SUCCEEDED : McpWriteApprovalStatus.FAILED,
-                protocolService.resultJson(output), execution.success() ? null : execution.errorCode(),
+                operations.resultJson(output), execution.success() ? null : execution.errorCode(),
                 execution.runId(), execution.traceId(), LocalDateTime.now());
         return view(require(id), LocalDateTime.now(), true);
     }
@@ -86,7 +90,7 @@ public class McpWriteApprovalService {
     public List<Map<String, Object>> mine(EmployeeOwner owner) {
         LocalDateTime now = LocalDateTime.now();
         return repository.findByOwner(owner.tenantId(), owner.businessUserId(), 20).stream()
-                .map(approval -> protocolService.employeeView(approval, now))
+                .map(approval -> operations.employeeView(approval, now))
                 .toList();
     }
 
@@ -113,16 +117,21 @@ public class McpWriteApprovalService {
     }
 
     private ApprovalView view(McpWriteApproval approval, LocalDateTime now, boolean includeArguments) {
+        return view(approval, now, includeArguments, List.of());
+    }
+
+    private ApprovalView view(McpWriteApproval approval, LocalDateTime now, boolean includeArguments, List<Long> ownEmployees) {
         return new ApprovalView(approval.id(), approval.visibleState(now).name(), approval.tenantId(),
                 approval.connectionId(), approval.userName(), approval.externalUserId(), approval.toolKind(),
                 approval.projectCode(), approval.systemName(), approval.publicationId(), approval.revisionNo(),
                 approval.toolName(), approval.toolDescription(), approval.sourceKind(), approval.sourceRef(),
                 approval.riskLevel(),
-                includeArguments ? parse(approval.argumentsJson()) : null,
+                includeArguments && !"MCP_APPROVAL_ARGUMENTS_INVALID".equals(approval.errorCode())
+                        ? operations.verifiedArguments(approval).orElse(null) : null,
                 approval.decidedBy(), approval.decidedAt(), approval.decisionComment(), approval.executedAt(),
                 includeArguments && approval.resultJson() != null ? parse(approval.resultJson()) : null,
                 approval.errorCode(), approval.runId(), approval.traceId(), approval.expiresAt(),
-                approval.createdAt());
+                approval.createdAt(), ownEmployees.contains(approval.businessUserId()));
     }
 
     private Object parse(String json) {
@@ -139,7 +148,7 @@ public class McpWriteApprovalService {
                                String sourceKind, String sourceRef, String riskLevel, Object arguments,
                                String decidedBy, LocalDateTime decidedAt, String decisionComment,
                                LocalDateTime executedAt, Object result, String errorCode, String runId,
-                               String traceId, LocalDateTime expiresAt, LocalDateTime createdAt) {
+                               String traceId, LocalDateTime expiresAt, LocalDateTime createdAt, boolean ownRequest) {
     }
 
     public record Page(List<ApprovalView> items, long total, long pendingCount, int limit, int offset) {

@@ -3,8 +3,8 @@ import path from 'node:path'
 
 const root = process.cwd()
 const docPath = 'docs/contracts/internal-apis.md'
-const internalPathPattern = /(?:\/ai)?\/internal\/(?:runtime|capability|control|knowledge|model)(?:\/[^"`'\s),}]*)?/g
-const internalPrefixPattern = /^\/internal\/(?:runtime|capability|control|knowledge|model)(?:\/|$)/
+const internalPathPattern = /(?:\/ai)?\/internal\/(?:runtime|capability|control|knowledge|model|document)(?:\/[^"`'\s),}]*)?/g
+const internalPrefixPattern = /^\/internal\/(?:runtime|capability|control|knowledge|model|document)(?:\/|$)/
 const mappingAnnotationPattern = /@(Get|Post|Put|Patch|Delete|Request)Mapping\b(?:\s*\(((?:[^)"]|"(?:\\.|[^"\\])*")*)\))?/g
 const requestMappingPattern = /@RequestMapping\b(?:\s*\(((?:[^)"]|"(?:\\.|[^"\\])*")*)\))?/g
 
@@ -195,7 +195,8 @@ function collectJavaSourceFiles() {
   const globalConsts = new Map()
   const parsedFiles = []
 
-  for (const sourceRoot of serviceRoots) {
+  // Service controllers may reference request paths declared by a shared Java contract.
+  for (const sourceRoot of [...serviceRoots, 'shared/ai-common/src/main/java']) {
     for (const abs of walkFiles(sourceRoot, (target) => target.endsWith('.java'))) {
       const rel = relPath(abs)
       const cleanText = stripJavaComments(fs.readFileSync(abs, 'utf8'))

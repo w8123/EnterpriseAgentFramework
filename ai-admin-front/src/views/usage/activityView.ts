@@ -1,5 +1,4 @@
 import type { ActivityInsight, ActivityInsightStatus } from '@/types/mcp'
-import type { ModelInstance } from '@/types/model'
 
 export type ActivityView = 'operations' | 'keywords' | 'problems' | 'people' | 'insights'
 
@@ -37,13 +36,4 @@ export function insightEvidence(item: ActivityInsight): string {
   if (n('retriedThenSucceeded')) parts.push(`${n('retriedThenSucceeded')} 次重试后成功`)
   if (n('gaveUp')) parts.push(`${n('gaveUp')} 次没再重试`)
   return parts.join(' · ')
-}
-
-/** 测试默认用 DeepSeek Flash 一类便宜的模型。 */
-export function pickDefaultModel(models: ModelInstance[]): ModelInstance | undefined {
-  return (
-    models.find((model) => /flash/i.test(`${model.name} ${model.modelName}`)) ??
-    models.find((model) => /deepseek/i.test(`${model.name} ${model.modelName}`)) ??
-    models[0]
-  )
 }

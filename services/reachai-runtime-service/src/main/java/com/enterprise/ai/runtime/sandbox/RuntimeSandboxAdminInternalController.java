@@ -60,7 +60,7 @@ public class RuntimeSandboxAdminInternalController {
         if (actionUpper.equals("EXECUTOR_CHANGE")) {
             return ResponseEntity.ok(executors.change(signedActor, request.payload()));
         }
-        Overview overview = adminService.execute(actionUpper, signedActor, request.payload());
+        Overview overview = adminService.execute(actionUpper, signedActor, request.actorName(), request.payload());
         return ResponseEntity.ok(overview);
     }
 

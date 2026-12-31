@@ -10,12 +10,11 @@ defineProps<{
   status: DashboardDomainStatus
   items: DashboardAttentionSignal[]
   hasSignals: boolean
-  sampleCount: number
+  totalRuns: number
 }>()
 
 defineEmits<{
   open: [target: RouteLocationRaw]
-  viewAll: []
   retry: []
 }>()
 </script>
@@ -43,7 +42,7 @@ defineEmits<{
       </button>
     </div>
     <div v-else class="ops-attention-clear">
-      <strong>{{ sampleCount ? '本次样本未发现异常信号' : '暂无运行数据' }}</strong>
+      <strong>{{ totalRuns ? '当前范围未发现异常信号' : '暂无运行数据' }}</strong>
     </div>
   </div>
 </template>

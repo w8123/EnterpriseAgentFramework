@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.supervisor;
 
+import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -48,10 +49,9 @@ final class SupervisorKnowledgeTerminalAnswer {
             for (JsonNode node : nodes) {
                 if (!knowledgeId.equals(node.path("id").asText())
                         || !"KNOWLEDGE_RETRIEVAL".equals(node.path("type").asText())) continue;
-                JsonNode config = node.path("config");
-                JsonNode policy = config.has("evidencePolicy") ? config.path("evidencePolicy")
-                        : config.path("knowledgeConfig").path("evidencePolicy");
-                return "REQUIRED".equalsIgnoreCase(policy.asText().trim()) ? result.answer() : null;
+                var config = mapper.treeToValue(node, GraphSpec.Node.class).configOrEmpty();
+                return "REQUIRED".equalsIgnoreCase(String.valueOf(config.get("evidencePolicy")).trim())
+                        ? result.answer() : null;
             }
         } catch (Exception ignored) {
             // An unreadable published snapshot cannot establish a direct-delivery contract.

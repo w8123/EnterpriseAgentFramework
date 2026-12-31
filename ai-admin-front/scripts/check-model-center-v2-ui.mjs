@@ -71,7 +71,8 @@ mustInclude(types, "export type ModelType = 'LLM' | 'EMBEDDING' | 'RERANKER'", '
 mustInclude(types, "export type ModelTestStatus = 'UNKNOWN' | 'SUCCESS' | 'FAILED'", 'types/model.ts must define ModelTestStatus')
 
 mustInclude(api, "/templates", 'api/model.ts must expose templates')
-mustInclude(api, 'from-template', 'api/model.ts must expose from-template')
+mustInclude(api, "'/instances/provider-accounts'", 'model onboarding must use provider accounts')
+mustInclude(api, '`${PROVIDER_ACCOUNTS}/${id}/instances`', 'model creation must target a provider account')
 mustInclude(api, 'test-draft', 'api/model.ts must expose test-draft')
 mustInclude(api, '/archive', 'api/model.ts must expose archive')
 mustNotInclude(api, 'deleteModelInstance', 'api/model.ts must not export deleteModelInstance')
@@ -132,6 +133,7 @@ for (const key of KNOWN_ICON_KEYS) {
 
 const picker = read('src/views/model/components/ModelTemplatePicker.vue')
 const onboarding = read('src/views/model/components/ModelOnboardingDialog.vue')
+mustInclude(onboarding, 'createProviderAccountInstances(', 'onboarding must create models on a provider account')
 const modelUi = read('src/views/model/modelCenterUi.ts')
 
 mustInclude(modelUi, 'export function buildProviderGroups', 'modelCenterUi must group templates by provider')

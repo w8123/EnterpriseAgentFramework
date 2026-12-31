@@ -1,6 +1,6 @@
 # 在 Java 项目中定义 Agent 和 Workflow
 
-先完成 [Java Starter 接入](java-starter.md)。业务方法在 Spring Bean 上声明 `@ReachCapability`，Workflow 定义步骤和数据流，Agent 声明职责以及可以选择的 Workflow。下面以售后试算为例，模型别名 `customer-service` 需要项目管理员先[授予项目使用权](java-resources.md)。
+先完成 [Java Starter 接入](java-starter.md)。业务方法在 Spring Bean 上声明 `@ReachCapability`，Workflow 定义步骤和数据流，Agent 声明职责以及可以选择的 Workflow。下面以售后试算为例，模型别名 `customer-service` 需要项目管理员先[勾选代码定义用途](java-resources.md)。
 
 ## 让两个定义随业务系统启动登记
 
@@ -60,6 +60,33 @@ public RefundQuote quote(@ReachParam(name = "orderId") String orderId) {
 
 项目已获准使用托管分析时，可追加 `.managedExecutor("order-analysis")`，在 Control 对应项目的 `executors` 配置中将该别名映射到 `ANALYZE_READONLY`。当前受托管的执行器是 Codex，使用已有的只读分析沙箱、显式选择和审计。模型、Skill、工作流及执行器分别授权。
 
+## 让代码 Agent 使用关联项目和 API 市场
+
+可以在同一个 `ReachAgent` 上声明本项目查询、关联项目查询、关联项目写入申请和市场连接。下面的项目、操作和连接编号仅作示例，`sourceRevision` 取自平台展示的市场操作修订。
+
+```java
+ReachAgent purchasingAgent(String sourceRevision) {
+    return ReachAgent.define("purchasing")
+            .revision(2)
+            .name("采购助手")
+            .instructions("查询库存，按员工要求提交采购申请。")
+            .model("assistant")
+            .linkedProject(8L, "erp", "CAPABILITY:erp.inventory")
+            .requestWrite(8L, "erp", "CAPABILITY", "erp.purchase.create")
+            .marketTool(11L, 2L, 13L, sourceRevision)
+            .build();
+}
+```
+
+将返回值注册为 Spring Bean。若市场连接只授权某个 Agent，先登记不带该连接的首个修订，取得 Agent 标识并完成授权，再提高修订号加入连接。已获所属项目授权或企业公共授权的连接也可直接声明。
+
+- 默认关闭所属项目能力。需要同时查本项目订单时，加上 `.ownerProject("orders", "CAPABILITY:orders.lookup")`，项目编码须与签名凭据匹配。
+- `.linkedProject` 最多关联 8 个项目。查询键用 `CAPABILITY:` 或 `HTTP_API:` 加目标目录的原始来源标识。省略查询键会选择该项目允许的全部只读操作，发布时固定版本。
+- `.requestWrite` 每次声明一个操作，分别传来源种类和原始来源标识。只申请写入时可省去 `.linkedProject`。先登记草稿，再由目标项目核准该候选版本、具体操作和入口。执行仍需核验员工身份、实时权限、本人确认及审批策略。
+- `.marketTool` 依次传连接 ID、连接修订、操作 ID 和 64 位小写十六进制来源修订。最多 16 个连接。SDK Agent 只能使用无参数或由管理员固定参数的市场操作，代码无需持有服务凭据。
+
+跨项目或市场组合只能搭配经平台核验的本地只读 Workflow。请勿同时配置 Skill、委派、执行器、沙箱或能力钩子。依赖变更应提高 `revision` 后重新核对授权并发布。字段格式与跨语言提交方式见 [SDK 接入协议](../contracts/sdk-protocol.md#java-声明的-agent)。
+
 ## 核对来源并发布
 
 1. 用接入凭据启动业务项目，在「业务能力」核对注解方法及接纳状态，在 Workflow 列表打开「退款试算」。选择 `calculate` 可以查看节点入出参。
@@ -68,11 +95,23 @@ public RefundQuote quote(@ReachParam(name = "orderId") String orderId) {
 
 删除 Bean 或者停止其中一个实例后，平台保留已登记资产和历史运行。退役时应先核对 Agent 和发布连接的依赖，再停用对应入口。
 
-旧的 `ReachGraph.agent(...)` 仍按 Workflow 图登记。纯业务方法链推荐用 `ReachWorkflow.define(...)`；需要在 Java 代码中直接编排完整工作流图（结构化/自愈重试/视觉/只读工具流式循环 `LLM`、`DOCUMENT_EXTRACT`、`IF_ELSE`、`INTENT_CLASSIFIER`、`VARIABLE_ASSIGN` 多操作符、`HTTP_REQUEST`、`CODE`、`LIST_OPERATOR`、`LOOP`、`PARALLEL` 含 `dynamicParallel(...)` 动态扇出与 `stateReducer(...)` 状态归约、有界回边 `cyclicEdge(...)`、`SUB_WORKFLOW` 含 `subWorkflowAllowPause(true)`、`INTERACTION` 含 `REVIEW_EDIT` 审阅编辑表单、`HUMAN_APPROVAL`、中间 `ANSWER` 及节点重试/超时/容错策略）时，可使用 Java 8 DSL `ReachGraph.workflow(...)` 与路径辅助类 `ReachVars`，也可在 Workflow Studio 的「Workflow 源码」抽屉导出 Java / Python / TypeScript 代码。JDK 17 模块 `reachai-workflow-jvm` 除线性 `ReachJvmWorkflows` 外，另提供 `ReachJvmGraphRunner` 用于进程内本地只读执行与单测验证 `ReachGraph`：默认对平台治理节点保持 fail-closed，支持受控回边循环、状态归约、`DYNAMIC_MAP` 动态扇出、`LocalRunOptions.interruptBefore/After(...)` 动态断点与 `forkAndReplay(...)` 本地时间旅行，单测中可显式按需启用 `enableInteractiveTesting()`（驱动 `REVIEW_EDIT` / `HUMAN_APPROVAL` 挂起与 `resume(...)` 恢复）、`toolAwareLlmBridge`（测试 `agentTools` 工具循环与结构化 Schema 自愈重试）及 `mockHttpHandler` / `mockMcpHandler` / `mockSubWorkflow` / `codeRunner` 桩。配合 `ReachEvalRunner`（精确/包含/JSON/轨迹断言与可选自动回传 `CI_EVAL` 反馈）与 `ReachTracer`（嵌套客户端 Span 采集与 `flushToExecution`）可在 CI 中完成闭环回归。代码同步的 Workflow 骨架与权限绑定保持只读，平台层支持在 Workflow Studio 通过顶栏「参数热调」抽屉（对应 `PUT /api/workflows/{id}/sdk-param-overrides`）对白名单安全参数（Prompt、温度、检索 `topK` 与 `similarityThreshold`、回复模板、审批文案）做受控热调或一键恢复代码默认，并在后续 SDK 同步中自动保留存活项。使用 `ReachAgent.define(...)` 声明会出现在 Agent 列表的智能体（支持 `.handoff(...)` 同项目专职移交与 `.contextPromptTemplate(...)` / `.allowToolsForRole(...)` / `.redactPii(...)` / `.outputBlockedKeywords(...)` / `.beforeModelCapability(...)` / `.afterModelCapability(...)` 执行前后钩子）。
+### 编排工作流图
+
+纯业务方法链用 `ReachWorkflow.define(...)`。需要条件、检索、循环、并行、子流程或审批时，使用 Java 8 的 `ReachGraph.workflow(...).revision(1L)` 和路径辅助类 `ReachVars`。Studio 的「Workflow 源码」抽屉可导出 Java、Python 或 TypeScript。三种语言的 `ReachGraph` 均默认修订 1，修改定义用 `.revision(2)` 等正整数递增。旧修订不能覆盖新草稿，同修订不同内容会冲突。登记时不接受图级 `systemPrompt` 或 `visibility`，资源访问由平台授权控制。
+
+Java 调用 `.llm("reply").systemPrompt("按条款回答").userPrompt("{{ input }}")` 会直接生成有序的 `messages`。调用 `.messages(...)` 可整体替换消息，`.promptMessage(...)` 可逐条追加。检索默认要求证据，需要为 `.retrieve(...)` 分别配置 `.routeEdge("kb", "evidence", "reply")` 与 `.routeEdge("kb", "no_evidence", "missing")`，其中 `missing` 是明确答复未找到证据的节点。其他规则见[节点配置](../workflow.md#节点配置)。
+
+在 Studio 顶栏「参数热调」中可覆盖代码定义的部分参数或恢复原值。模型、工具、权限和图结构由代码维护。调用 `PUT /api/workflows/{id}/sdk-param-overrides` 时，`systemPrompt` 修改第一条启用的系统消息，`userPrompt` 修改最后一条启用的用户消息，缺少对应消息时创建。温度、`topP` 与 `maxTokens` 写入 `modelParams`。分类器只接受 `llmPrompt`。检索、回复模板与审批文案的可调字段见[热调规则](../../services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/workflow/RuntimeSdkWorkflowHotTuneSupport.java)。后续同步保留仍然有效的覆盖。
+
+JDK 17 的 `ReachJvmGraphRunner` 可在进程内验证只读图。默认禁止需要平台治理的操作。测试中可按需开启 `enableInteractiveTesting()`，用 `resume(...)` 验证审阅和审批恢复。还可通过 `toolAwareLlmBridge`、`mockHttpHandler`、`mockMcpHandler`、`mockSubWorkflow` 和 `codeRunner` 提供本地测试替身。用 `ReachAgent.define(...)` 声明显示在 Agent 列表中的智能体。
 
 Spring Boot Starter 会自动装配统一门面 `ReachAiClient`（同时保留 `ReachWorkflowClient` 与 `ReachAiResources` Bean，均自动感知 Enrollment 持久化凭据与静态凭据），业务服务可直接 `@Autowired ReachAiClient` 对本项目已发布 Workflow 发起同步 `runWorkflow(...)`、强类型 `runWorkflow(ReachWorkflow, input)` / `bindWorkflow(...)`、SSE 流式 `workflows().stream(...)`（支持 `onDelta`、`onReasoningDelta` 与 `onProgress` 自定义进度事件）、多轮 `RunOptions.conversationId(...)`、动态断点 `RunOptions.interruptBefore/After(...)`、检查点与时间旅行（`listCheckpoints` / `getCheckpoint` / `updateState` / `recover`）、执行反馈与客户端 Span 上报（`submitFeedback` / `listFeedback` / `appendClientSpans`）、异步 `start(...)` + `awaitCompletion(...)`、有界并发批处理 `runBatch(...)`、挂起恢复 `signal(...)` / `approve(...)` / `reject(...)` 或 `cancel(...)`，并可通过 `RunOptions` 传入 `idempotencyKey` 与 `businessKey`。
 
-升级旧的 SDK 流程时，先给项目授权原来使用的模型和知识库，再登记和发布新修订。旧快照如果缺少可验证的资源绑定，会在使用该资源时被拒绝。项目知识库授权仅开放检索，含 `KNOWLEDGE_WRITE` 的 SDK 图会在登记时被拒绝。完整兼容规则见 [SDK 接入协议](../contracts/sdk-protocol.md)。
+重复连接流式接口时，若原执行仍在运行或取消中，`StreamListener.onSnapshot(...)` 会收到原执行编号，可交给 `awaitCompletion(...)` 继续查询。`CANCELLING` 表示执行实例还没有确认取消。写入结果不明确时先按单号查证，避免换键重发。
+
+从 Studio 导出 Java、Python 或 TypeScript 源码时，已绑定的模型和知识库会显示登记时使用的别名。若源码顶部提示需要替换，请在登记前将标出的实例 ID 或知识库编码改成具有代码定义权限的别名。开启检索查询改写时，还要指定改写模型别名，或在流程上设置有权限的默认对话模型。
+
+已发布的快照缺少可验证的资源绑定时，平台会拒绝使用该资源。项目知识库授权仅开放检索，含 `KNOWLEDGE_WRITE` 的 SDK 图会在登记时被拒绝。资源绑定规则见 [SDK 接入协议](../contracts/sdk-protocol.md)。
 
 如果同一个方法签名背后的业务规则会变化，可以在 `@ReachCapability` 上声明 `implementationRevision = "refund-rule-v2"`。升级同一方法编码时，分别核对项目契约和目标实例：
 
@@ -84,7 +123,9 @@ Spring Boot Starter 会自动装配统一门面 `ReachAiClient`（同时保留 `
 
 如果旧审批必须在过渡期继续执行旧规则，给新规则使用新的方法编码，让两套方法同时出现在项目的完整同步清单中，并在接收流量的副本提供对应实现。未声明修订的方法保留原调用方式。
 
-发布代码 Workflow 时，在「发布 Workflow 版本」窗口核对每个声明修订的业务方法。对应代码 Agent 详情页的「代码定义依赖与发布核对」、项目详情顶部的提示抽屉以及存在代码 Agent 或待处理登记时的接入工作台，也会显示当前代码所需修订，以及已发布 Agent 实际固定的 Workflow 版本。点击「刷新心跳」可重新统计最近 5 分钟在线的实例。匹配数表示这些实例上报了所需方法和修订，其他修订或缺失该版本路由计入「无对应修订」。旧 SDK 或清单读取失败计入「未知」。当各在线实例分别上报独立可达地址时，平台在派发带 `implementationRevision` 锁定的调用时会优先路由至匹配该修订的在线实例；若多副本共用同一网关入口地址，则仍按网关地址转发，混部期间到达其他修订仍可能返回 409。
+发布代码 Workflow 时，在「发布 Workflow 版本」窗口核对每个声明修订的业务方法。在 **项目详情 → 编排与发布 → 代码 Agent 接入状态** 或对应代码 Agent 详情页的 **代码定义依赖与发布核对**，可对照当前代码所需修订和已发布 Agent 实际固定的 Workflow 版本。
+
+点 **刷新心跳** 可重新统计最近 5 分钟在线的实例。匹配数表示这些实例上报了所需方法和修订，其他修订或缺失该版本路由计入「无对应修订」。未上报版本路由清单或清单读取失败计入「未知」。当各在线实例分别上报独立可达地址时，平台在派发带 `implementationRevision` 锁定的调用时会优先路由至匹配该修订的在线实例。若多副本共用同一网关入口地址，则仍按网关地址转发，混部期间到达其他修订仍可能返回 409。
 
 同一项目的并发副本使用不同的 `reachai.project.instance-id`。可用 Pod 名称或实例槽位标识；未配置时 Starter 在进程启动时生成唯一标识，重启后的旧记录在心跳过期后退出统计。
 
@@ -123,7 +164,7 @@ if (result.isSuccess()) {
 
 类型化发布需要图的终点具有明确的输出契约。例如退款方法返回 `RefundQuote`，调用方拿到的就是这个 DTO。复杂图可以设置一个输出节点整理对外字段。平台在发起写审批或执行前核对项目、Workflow 编码和该固定版本的输入、输出契约。需要固定连接上的 Tool 名称时，使用 `tools.bind(refundQuote, publishedToolName)`。同一个 MCP 服务只允许添加同一来源一次。员工连接有多个系统时，用 `tools.forProject("order-service").bind(refundQuote)` 指定项目。可以组合项目和别名。
 
-没有匹配的授权发布时，`getErrorCode()` 返回 `MCP_WORKFLOW_BINDING_NOT_FOUND`。检查连接权限、Java 定义与已发布版本，并确认管理员已在升级 Control 后重新发布对应的 MCP 服务。多个匹配返回 `MCP_WORKFLOW_BINDING_AMBIGUOUS`，多系统连接缺少项目返回 `MCP_WORKFLOW_BINDING_PROJECT_REQUIRED`。旧版 Control 未实现此协议方法时，SDK 返回 `MCP_WORKFLOW_BINDING_UNSUPPORTED`。
+没有匹配的授权发布时，`getErrorCode()` 返回 `MCP_WORKFLOW_BINDING_NOT_FOUND`。检查连接权限、Java 定义与已发布版本，并确认管理员已发布对应的 MCP 服务。多个匹配返回 `MCP_WORKFLOW_BINDING_AMBIGUOUS`，多系统连接缺少项目返回 `MCP_WORKFLOW_BINDING_PROJECT_REQUIRED`。HTTP 非 2xx 响应按 `MCP_TRANSPORT_ERROR` 处理，不能降级为普通工具调用。
 
 单步只读方法用 `ReachBusinessRefusal` 返回可向用户展示的拒绝原因时，调用方从 `getPublicMessage()` 读取提示。该值为空时，界面使用自己的通用提示。开发者可以用错误码、运行编号和追踪号排查。
 
@@ -139,9 +180,9 @@ JsonNode latest = agent.getTask(task.get("id").asText());
 
 ## 在业务 JVM 内执行只读 Java 方法链
 
-JDK 17 及以上的业务程序可额外引入 `com.enterprise.ai:reachai-workflow-jvm:1.0.0`，并把同一个 `ReachWorkflow` 交给 `com.enterprise.ai.reach.jvm.ReachJvmWorkflows`。该运行器在当前业务线程上传递实际 Java 对象，适合本地查询和试算。
+JDK 17 及以上的业务程序可额外引入 `com.enterprise.ai:reachai-workflow-jvm:2.0.1`，并把同一个 `ReachWorkflow` 交给 `com.enterprise.ai.reach.jvm.ReachJvmWorkflows`。该运行器在当前业务线程上传递实际 Java 对象，适合本地查询和试算。
 
-打开自建平台的 `/api/ai-assist/artifacts/manifest`，在 `optionalArtifacts` 找到该运行器的安装命令、JAR、POM 及对应的 SHA-256。已有环境升级平台时先按 [SQL 清单](../../sql/README.md) 安装 Agent 来源字段。
+打开自建平台的 `/api/ai-assist/artifacts/manifest`，在 `optionalArtifacts` 找到该运行器的安装命令、JAR、POM 及对应的 SHA-256。平台数据库须符合[当前基线](../../sql/README.md#版本检查与升级)。旧开发库请保留，另建空库验证。
 
 ```java
 ReachJvmWorkflows runner = new ReachJvmWorkflows(host);

@@ -23,6 +23,15 @@ public class ModelDiscoveryService {
     private final ModelInstanceService modelInstanceService;
     private final OpenAiCompatibleRuntimeClient runtimeClient;
 
+    public ModelDiscoveryResponse refresh(String id) {
+        var model = modelInstanceService.toRuntime(modelInstanceService.getEntityForTest(id));
+        if (!"LLM".equals(model.getModelType())) throw new BizException(400, "请选择对话模型");
+        var models = runtimeClient.listModels(model);
+        long count = models.stream().filter(row -> !row.metadata().isEmpty()).count();
+        return new ModelDiscoveryResponse(true, count == 0 ? "厂商未返回能力字段，已匹配本地目录" : "已更新厂商能力",
+                model.getProvider(), (int) count, List.of());
+    }
+
     public ModelDiscoveryResponse discover(ModelInstanceRequest request) {
         if (request != null && !StringUtils.hasText(request.getModelName())) {
             request.setModelName(DISCOVERY_PLACEHOLDER_MODEL);

@@ -101,6 +101,6 @@ export const managerShots = [
     await settle(page, 1500)
   }),
   managerPage('manager-tool-acl', '调用权限', '/settings/tool-acl'),
-  managerPage('manager-my-approvals', '待办与审核', '/me/ai-approvals'),
-  managerPage('manager-evolution', '流程进化', '/evolution'),
+  managerPage('manager-my-approvals', '消息与待办', '/me/work'),
+  managerPage('manager-evolution', '流程改进', '/evolution'),
 ]

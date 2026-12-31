@@ -23,6 +23,9 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class KnowledgeSettingsGateway implements McpPlatformKnowledgeSettingsPort {
+    private final com.enterprise.ai.control.identity.ResourceAccessService resources;
+    private final KnowledgeModelAccess modelAccess;
+
     public static final Set<String> SETTINGS_FIELDS = Set.of(
             "name", "description", "rerankModelInstanceId", "scope", "projectCode",
             "chunkSize", "chunkOverlap", "splitType", "searchMode", "topK",
@@ -57,12 +60,7 @@ public class KnowledgeSettingsGateway implements McpPlatformKnowledgeSettingsPor
         if (changes == null || changes.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "settings changes are required");
 
         if (changes.containsKey("embeddingModelInstanceId")) {
-            Object requested = changes.get("embeddingModelInstanceId");
-            String requestedId = requested instanceof String s ? s.trim() : null;
-            String lockedId = current.path("embeddingModelInstanceId").asText(null);
-            if (!Objects.equals(requestedId, lockedId)) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "embeddingModelInstanceId is locked after knowledge base creation");
-            }
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "embeddingModelInstanceId is locked after knowledge base creation");
         }
 
         if (changes.containsKey("rerankModelInstanceId")
@@ -72,14 +70,18 @@ public class KnowledgeSettingsGateway implements McpPlatformKnowledgeSettingsPor
                 if (!(modelId instanceof String id) || id.isBlank()) {
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "model instance is required");
                 }
-                var modelResponse = models.get(actor, id);
-                if (modelResponse == null || !modelResponse.getStatusCode().is2xxSuccessful()) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "model instance is unavailable in the caller scope");
-                }
-                var model = json.valueToTree(modelResponse.getBody()).path("data");
-                if (!id.equals(model.path("id").asText()) || !"RERANKER".equals(model.path("modelType").asText())
-                        || !"ACTIVE".equals(model.path("status").asText())) {
-                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "an active model of the expected type is required");
+                if ("RESOURCE".equals(current.path("resource").path("scope").asText())) {
+                    modelAccess.require(actor, id, "RERANKER");
+                } else {
+                    var modelResponse = models.get(actor, id);
+                    if (modelResponse == null || !modelResponse.getStatusCode().is2xxSuccessful()) {
+                        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "model instance is unavailable in the caller scope");
+                    }
+                    var model = json.valueToTree(modelResponse.getBody()).path("data");
+                    if (!id.equals(model.path("id").asText()) || !"RERANKER".equals(model.path("modelType").asText())
+                            || !"ACTIVE".equals(model.path("status").asText())) {
+                        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "an active model of the expected type is required");
+                    }
                 }
             }
         }
@@ -127,6 +129,10 @@ public class KnowledgeSettingsGateway implements McpPlatformKnowledgeSettingsPor
     private JsonNode expectedResourceAfter(JsonNode currentResource, JsonNode afterSettings) {
         var target = json.createObjectNode();
         String scope = afterSettings.path("scope").asText(currentResource.path("scope").asText("WORKSPACE"));
+        if ("RESOURCE".equals(scope) != "RESOURCE".equals(currentResource.path("scope").asText())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "独立知识库不可转换权限范围");
+        }
+        if ("RESOURCE".equals(scope)) target.set("id", currentResource.get("id"));
         target.put("scope", scope);
         target.put("workspaceId", currentResource.path("workspaceId").asText());
         if ("PROJECT".equals(scope) && afterSettings.hasNonNull("projectCode")) {
@@ -141,7 +147,8 @@ public class KnowledgeSettingsGateway implements McpPlatformKnowledgeSettingsPor
         if (expected == null || actual == null || !actual.isObject()) return false;
         String expectedProject = expected.path("projectCode").isNull() ? null : expected.path("projectCode").asText(null);
         String actualProject = actual.path("projectCode").isNull() ? null : actual.path("projectCode").asText(null);
-        return Objects.equals(expected.path("scope").asText(null), actual.path("scope").asText(null))
+        return Objects.equals(expected.path("id"), actual.path("id"))
+                && Objects.equals(expected.path("scope").asText(null), actual.path("scope").asText(null))
                 && Objects.equals(expected.path("workspaceId").asText(null), actual.path("workspaceId").asText(null))
                 && Objects.equals(expectedProject, actualProject);
     }
@@ -180,6 +187,13 @@ public class KnowledgeSettingsGateway implements McpPlatformKnowledgeSettingsPor
 
     private void require(PlatformAuthenticatedSession actor, String permission, JsonNode resource) {
         String scope = resource.path("scope").asText();
+        if ("RESOURCE".equals(scope)) {
+            String action = PlatformPermissions.KNOWLEDGE_READ.equals(permission) ? "READ" : "WRITE";
+            if (!resources.allows(actor, "KNOWLEDGE", resource.path("id").asText(), action)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "缺少知识库操作权限");
+            }
+            return;
+        }
         if (!Set.of("SHARED", "WORKSPACE", "PROJECT").contains(scope)
                 || !resource.path("workspaceId").isTextual()
                 || resource.path("workspaceId").asText().isBlank()

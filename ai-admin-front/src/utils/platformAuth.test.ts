@@ -67,7 +67,6 @@ describe('platform auth browser storage', () => {
     localStorage.setItem('reachai.platform.user', JSON.stringify({ userId: 7, username: 'admin' }))
     localStorage.setItem('reachai.platform.expiresAt', '2030-01-01T00:00:00.000Z')
     sessionStorage.setItem('reachai.platform.accessToken', 'pat_tab')
-    sessionStorage.setItem('reachai.platform.explorationNotice.ack.v3.pls_7', 'true')
 
     discardLegacyPlatformPersistentSession()
 
@@ -75,7 +74,6 @@ describe('platform auth browser storage', () => {
     expect(localStorage.getItem('reachai.platform.user')).toBeNull()
     expect(localStorage.getItem('reachai.platform.expiresAt')).toBeNull()
     expect(sessionStorage.getItem('reachai.platform.accessToken')).toBeNull()
-    expect(sessionStorage.getItem('reachai.platform.explorationNotice.ack.v3.pls_7')).toBeNull()
   })
 
   it('publishes a non-secret logout event for other tabs', () => {

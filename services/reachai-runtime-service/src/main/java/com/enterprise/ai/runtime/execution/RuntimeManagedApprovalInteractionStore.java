@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.execution;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -8,6 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Objects;
 
@@ -22,6 +24,31 @@ public class RuntimeManagedApprovalInteractionStore {
     private final RuntimeInteractionEventMapper events;
     private final ObjectMapper json;
 
+    /** Reconstruct spent waiting time from closed, Runtime-timestamped interactions of this execution only. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public long previousWaitMillis(Scope scope) {
+        var rows = sessions.selectList(new LambdaQueryWrapper<RuntimeInteractionSessionEntity>()
+                .select(RuntimeInteractionSessionEntity::getCreateTime, RuntimeInteractionSessionEntity::getUpdateTime,
+                        RuntimeInteractionSessionEntity::getExpiresAt)
+                .eq(RuntimeInteractionSessionEntity::getSourceType, SOURCE)
+                .eq(RuntimeInteractionSessionEntity::getInteractionType, TYPE)
+                .eq(RuntimeInteractionSessionEntity::getExecutionEngineVersion, ENGINE)
+                .eq(RuntimeInteractionSessionEntity::getRunId, scope.executionId())
+                .eq(RuntimeInteractionSessionEntity::getTraceId, scope.executionId())
+                .eq(RuntimeInteractionSessionEntity::getTenantId, scope.tenantId())
+                .eq(RuntimeInteractionSessionEntity::getUserId, scope.userId())
+                .ne(RuntimeInteractionSessionEntity::getId, scope.interactionId())
+                .in(RuntimeInteractionSessionEntity::getStatus, "COMPLETED", "EXPIRED", "CANCELLED"));
+        long elapsed = 0;
+        for (var row : rows) {
+            if (row.getCreateTime() == null || row.getUpdateTime() == null) continue;
+            var end = row.getUpdateTime();
+            if (row.getExpiresAt() != null && end.isAfter(row.getExpiresAt())) end = row.getExpiresAt();
+            elapsed += Math.max(0, Duration.between(row.getCreateTime(), end).toMillis());
+        }
+        return elapsed;
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public OpenResult open(Start start) {
         Scope scope = start.scope();
@@ -35,7 +62,7 @@ public class RuntimeManagedApprovalInteractionStore {
         row.setStatus("WAITING_USER");
         row.setRevision(0);
         row.setResumeCheckpointJson(start.checkpointJson());
-        row.setCheckpointSchemaVersion(0);
+        row.setCheckpointSchemaVersion(1);
         row.setExecutionEngineVersion(ENGINE);
         row.setUiRequestJson(start.uiRequestJson());
         row.setTenantId(scope.tenantId());
@@ -80,6 +107,17 @@ public class RuntimeManagedApprovalInteractionStore {
                 .set("submitted_payload_json", submittedJson)
                 .set("update_time", event.at()));
         return recordChange(changed, scope, expired ? "EXPIRED" : "SUBMITTED", event);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean expire(Scope scope, int revision, String resultJson, Event event) {
+        int changed = sessions.update(null, guarded(scope, revision)
+                .eq("status", "WAITING_USER")
+                .le("expires_at", event.at())
+                .set("status", "EXPIRED")
+                .set("result_json", resultJson)
+                .set("update_time", event.at()));
+        return recordChange(changed, scope, "EXPIRED", event);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

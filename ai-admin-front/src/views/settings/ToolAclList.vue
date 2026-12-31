@@ -694,17 +694,7 @@ async function handleExplain() {
     ElMessage.warning('请至少选择一个角色')
     return
   }
-  const targets: ToolAclTargetRef[] = explainForm.targetsRaw
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => !!l)
-    .map((line) => {
-      // 兼容旧写法 `TOOL:名称` / `ALL:名称`；其余整行都是能力标识（标识本身可能含冒号）
-      const prefixed = /^(TOOL|ALL):(.+)$/i.exec(line)
-      return prefixed
-        ? { kind: prefixed[1].toUpperCase() as ToolAclTargetKind, name: prefixed[2].trim() }
-        : { kind: 'TOOL' as ToolAclTargetKind, name: line }
-    })
+  const targets = parseLines(explainForm.targetsRaw, 'TOOL')
   if (!targets.length) {
     ElMessage.warning('请至少填写一个能力')
     return

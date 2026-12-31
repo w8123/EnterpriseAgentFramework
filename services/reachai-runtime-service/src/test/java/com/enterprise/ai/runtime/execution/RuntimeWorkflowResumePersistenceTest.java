@@ -53,7 +53,9 @@ class RuntimeWorkflowResumePersistenceTest {
                 mock(RuntimeInteractionExpiryTracePort.class), mock(RuntimeSupervisorApprovalService.class)));
         executor = mock(RuntimeGraphSpecExecutor.class);
         when(executor.executeFromCheckpoint(any(), any(), any(), anyInt(), any(), any())).thenReturn(done());
-        resume = transactional(new RuntimeInteractionResumeService(waits, executor, json, expiry));
+        var resumes = new RuntimeInteractionResumeService(waits, executor, json, expiry);
+        resumes.setSupervisorPlanValidator(mock(RuntimeInteractionResumeService.SupervisorPlanValidator.class));
+        resume = transactional(resumes);
         waits.createWaitingSession(new RuntimeWorkflowInteractionSessionService.CreateRequest(ID, "WORKFLOW",
                 "run-a", "trace-a", "wf-a", 23L, GRAPH, "form", "COLLECT_INPUT",
                 Map.of("lastOutput", "已读取的业务数据"), Map.of("component", "form"), Map.of(),
@@ -74,10 +76,10 @@ class RuntimeWorkflowResumePersistenceTest {
                         "PAGE_BRIDGE_COMPLETED", "SUCCESS", Map.of(), List.of()));
         var actualExecutor = new RuntimeGraphSpecExecutor(json,
                 mock(com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.class),
-                mock(com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient.class), control);
+                mock(com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient.class), control, null, null, null);
         String graph = """
                 {"schemaVersion":2,"env":{"reachaiTrustedPageDraft":true},"entryNodeId":"action","exitNodeIds":["action"],"nodes":[
-                  {"id":"action","type":"PAGE_ACTION","config":{"pageKey":"personal","actionKey":"fill","route":"/personal",
+                  {"id":"action","type":"PAGE_ACTION","config":{"pageKey":"personal","actionKey":"fill","routePattern":"/personal",
                     "inputMapping":{"nickname":"params.nickname","address":"params.address"}}}
                 ]}
                 """;
@@ -93,7 +95,10 @@ class RuntimeWorkflowResumePersistenceTest {
         String interactionId = waiting.interactionId();
         waits.createWaitingSession(new RuntimeWorkflowInteractionSessionService.CreateRequest(interactionId, "WORKFLOW",
                 "run-page", "trace-page", "wf-page", 25L, graph, "action", "CONFIRM_ACTION",
-                waiting.resumeCheckpoint(), waiting.uiRequest(), Map.of(), "orders", "tenant-a", "chat-a", "user-a", 120));
+                waiting.resumeCheckpoint(), waiting.uiRequest(), Map.of(), "orders", "tenant-a", "chat-a", "user-a",
+                ((Number) ((Map<?, ?>) waiting.uiRequest()).get("ttlSeconds")).intValue()));
+        var persisted = sessions.selectById(interactionId);
+        assertEquals(persisted.getCreateTime().plusMinutes(30), persisted.getExpiresAt());
         var expiry = transactional(new RuntimeInteractionExpiryProcessor(sessions, waits,
                 mock(RuntimeInteractionExpiryTracePort.class), mock(RuntimeSupervisorApprovalService.class)));
         var actualResume = transactional(new RuntimeInteractionResumeService(waits, actualExecutor, json, expiry));
@@ -497,4 +502,45 @@ class RuntimeWorkflowResumePersistenceTest {
 
     private RuntimeInteractionSessionEntity row() { return sessions.selectById(ID); }
     private int eventCount() { return db.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_interaction_event", Integer.class); }
+    @Test
+    void formAndChoiceRestoreFromDatabaseAndRouteWithoutReplaying() throws Exception {
+        var graphExecutor = new RuntimeGraphSpecExecutor(json,
+                mock(com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.class),
+                mock(com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient.class),
+                mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class), null, null, null);
+        String graph = """
+            {"schemaVersion":2,"entryNodeId":"form","exitNodeIds":["east","west"],"nodes":[
+             {"id":"form","type":"INTERACTION","config":{"interactionType":"COLLECT_INPUT","title":"选择日期",
+              "fields":[{"key":"day","type":"string","label":"日期","required":true}]}},
+             {"id":"choice","type":"INTERACTION","config":{"interactionType":"USER_CHOICE","title":"选择场地",
+              "options":[{"label":"西区","value":"w","route":"west"},{"label":"东区","value":"e","route":"east"}]}},
+             {"id":"east","type":"ANSWER","config":{"template":"已选东区"}},
+             {"id":"west","type":"ANSWER","config":{"template":"已选西区"}}],
+             "edges":[{"from":"form","to":"choice","condition":"always"},
+              {"from":"choice","to":"east","condition":"route:east"},{"from":"choice","to":"west","condition":"route:west"}]}
+            """;
+        var waiting = graphExecutor.execute(graph, Map.of("sessionId","chat-a","projectCode","orders"),
+                WorkflowExecutionIdentity.fromEmbedSession("tenant-a",7L,"orders","user-a"));
+        assertTrue(waiting.isWaitingUser());
+        assertTrue(json.valueToTree(waiting.uiRequest()).at("/extension/a2ui/messages/0/createSurface").isObject());
+        String first = waiting.interactionId();
+        waits.createWaitingSession(new RuntimeWorkflowInteractionSessionService.CreateRequest(first,"WORKFLOW",
+                "run-book","trace-book","wf-book",26L,graph,"form","COLLECT_INPUT",
+                waiting.resumeCheckpoint(),waiting.uiRequest(),Map.of(),"orders","tenant-a","chat-a","user-a",120));
+        var expiry = transactional(new RuntimeInteractionExpiryProcessor(sessions,waits,
+                mock(RuntimeInteractionExpiryTracePort.class),mock(RuntimeSupervisorApprovalService.class)));
+        var service = transactional(new RuntimeInteractionResumeService(waits,graphExecutor,json,expiry));
+        var input = Map.<String,Object>of("action","submit","values",Map.of("day","2026-12-24"),"idempotencyKey","day");
+        var choice = service.resume(first,input,owner());
+        assertTrue(json.valueToTree(choice).at("/uiRequest/extension/a2ui/messages/0/createSurface").isObject(), choice.toString());
+        var second = String.valueOf(choice.get("interactionId"));
+        assertEquals("WAITING_USER",sessions.selectById(second).getStatus());
+        assertTrue(sessions.selectById(second).getResumeCheckpointJson().contains("2026-12-24"));
+        var restored = transactional(new RuntimeInteractionResumeService(waits,graphExecutor,json,expiry));
+        var selected = Map.<String,Object>of("action","choose","values",Map.of("value","e"),"idempotencyKey","choice");
+        var done = restored.resume(second,selected,owner());
+        assertEquals("已选东区",done.get("answer"),done.toString());
+        assertEquals("COMPLETED",sessions.selectById(second).getStatus());
+        assertEquals(true,restored.resume(second,selected,owner()).get("idempotentReplay"));
+    }
 }

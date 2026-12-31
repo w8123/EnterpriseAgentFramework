@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -151,7 +152,6 @@ class DocumentImportJobWorkerTest {
             job.setLeaseUntil(LocalDateTime.now().plusMinutes(1));
             return 1;
         });
-        when(jobs.renewIndexingLease(anyString(), anyString(), anyInt())).thenReturn(1);
         when(jobs.failIndexing(anyString(), anyString(), anyString())).thenAnswer(invocation -> {
             job.setStatus(DocumentImportJobStatus.FAILED.name());
             job.setStage("INDEXING");
@@ -297,7 +297,6 @@ class DocumentImportJobWorkerTest {
             job.setLeaseUntil(LocalDateTime.now().plusMinutes(1));
             return 1;
         });
-        when(jobs.finalizeIndexing(anyString(), anyString(), any())).thenReturn(0);
         InMemoryArtifactStore artifacts = new InMemoryArtifactStore();
         byte[] parsed = objectMapper.writeValueAsBytes(parsedResult());
         artifacts.put(job.getParseArtifactObjectKey(), new ByteArrayInputStream(parsed), parsed.length,
@@ -321,19 +320,28 @@ class DocumentImportJobWorkerTest {
         DocumentImportJobRepository jobs = mock(DocumentImportJobRepository.class);
         when(jobs.selectOne(any())).thenReturn(job);
         when(jobs.claimForIndexing(anyString(), anyString(), anyInt())).thenReturn(1);
-        when(jobs.renewIndexingLease(anyString(), anyString(), anyInt())).thenReturn(0);
+        when(jobs.failIndexing(anyString(), anyString(), anyString())).thenReturn(0);
         InMemoryArtifactStore artifacts = new InMemoryArtifactStore();
         byte[] parsed = objectMapper.writeValueAsBytes(parsedResult());
         artifacts.put(job.getParseArtifactObjectKey(), new ByteArrayInputStream(parsed), parsed.length,
                 "application/json");
         PipelineImportService pipeline = mock(PipelineImportService.class);
-        when(pipeline.execute(any())).thenReturn(PipelineResult.builder()
-                .status("FAILED").errorMessage("stale failure").build());
+        var vectors = mock(com.enterprise.ai.vector.VectorService.class);
+        when(pipeline.execute(any())).thenAnswer(invocation -> {
+            PipelineContext context = invocation.getArgument(0);
+            context.setVectorCollectionName("physical_unit_test");
+            context.setVectorIds(List.of("attempt-vector"));
+            return PipelineResult.builder().status("FAILED").errorMessage("stale failure").build();
+        });
 
-        worker(jobs, artifacts, mock(DocumentParseRouter.class), pipeline)
+        worker(jobs, artifacts, mock(DocumentParseRouter.class), pipeline, vectors)
                 .process(job.getJobId());
 
-        verify(jobs).failIndexing(anyString(), anyString(), anyString());
+        var lease = ArgumentCaptor.forClass(String.class);
+        verify(jobs).claimForIndexing(eq(job.getJobId()), lease.capture(), anyInt());
+        verify(jobs).failIndexing(eq(job.getJobId()), eq(lease.getValue()), anyString());
+        verify(vectors, never()).deleteById(anyString(), anyString());
+        assertTrue(artifacts.contains(job.getParseArtifactObjectKey()));
     }
 
     private DocumentImportJobWorker worker(DocumentImportJobRepository jobs, DocumentArtifactStore artifacts,

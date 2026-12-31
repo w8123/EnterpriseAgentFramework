@@ -33,7 +33,7 @@ class RuntimeHttpApiConnectionEgressContractTest {
         var credentials = mock(RuntimeWorkflowCredentialService.class);
         var owner = new HttpApiConsoleContracts.ExecutionContext(1, 3L, "http-api:bzjs21:count",
                 36L, "bzjs21", "dev", "GET", "/count", true, "ACCEPTED", null,
-                "same-hash", "same-hash", "source", json.createObjectNode(), true, null);
+                "same-hash", "same-hash", "source", json.createObjectNode(), true, null, true, null);
         when(capability.getHttpApiExecutionContext(3L, "bzjs21")).thenReturn(owner);
         var service = new RuntimeHttpApiConnectionService(mapper, mock(RuntimeHttpApiProjectConnectionMapper.class), capability, credentials,
                 WorkflowHttpEgressPolicy.productionDefault());

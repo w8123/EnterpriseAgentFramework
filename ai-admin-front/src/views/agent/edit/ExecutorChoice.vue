@@ -29,6 +29,7 @@ const DEFAULT_TOOLS = [
   'managed_executor.status',
   'managed_executor.read_result',
 ] as const
+const DEFAULT_APPROVAL_SECONDS = 30 * 60
 const PROVIDERS: ReadonlyArray<{ value: ExecutorProvider; label: string }> = [
   { value: 'CODEX', label: 'Codex CLI' },
   { value: 'OPENCODE', label: 'OpenCode CLI' },
@@ -101,7 +102,7 @@ const detail = computed(() => {
     modelRef: str(m.modelRef) ?? '',
     acceptanceProfile: str(m.acceptanceProfile)?.trim() || 'PROJECT_DEFAULT',
     maxWallTimeSeconds: clamp(m.maxWallTimeSeconds, 600, 60, 14400),
-    approvalTimeoutSeconds: clamp(m.approvalTimeoutSeconds, 120, 30, 1800),
+    approvalTimeoutSeconds: clamp(m.approvalTimeoutSeconds, DEFAULT_APPROVAL_SECONDS, 30, 1800),
     maxDelegationsPerRun: 1,
   }
 })
@@ -155,7 +156,7 @@ const updateMe = (patch: Partial<ManagedExecutor>) => {
     acceptanceProfile:
       (patch.acceptanceProfile ?? str(cur?.acceptanceProfile) ?? '').trim() || 'PROJECT_DEFAULT',
     maxWallTimeSeconds: clamp(patch.maxWallTimeSeconds ?? cur?.maxWallTimeSeconds, 600, 60, 14400),
-    approvalTimeoutSeconds: clamp(patch.approvalTimeoutSeconds ?? cur?.approvalTimeoutSeconds, 120, 30, 1800),
+    approvalTimeoutSeconds: clamp(patch.approvalTimeoutSeconds ?? cur?.approvalTimeoutSeconds, DEFAULT_APPROVAL_SECONDS, 30, 1800),
     maxDelegationsPerRun: 1,
     ...(typeof cur?.priority === 'number' ? { priority: cur.priority } : {}),
   }
@@ -208,11 +209,10 @@ const loadOptions = async () => {
   loading.value = true
   loadError.value = false
   try {
-    const raw: unknown = await controlRequest.get<{ providers: ExecutorOpt[] }>(
+    const { data: body } = await controlRequest.get<{ providers: ExecutorOpt[]; autoRouteEnabled: boolean }>(
       '/api/sandbox/executor-options',
     )
     if (seq !== reqSeq) return
-    const body = isRec(raw) ? (Array.isArray(raw.providers) ? raw : isRec(raw.data) ? raw.data : null) : null
     if (!body || !Array.isArray(body.providers)) throw new Error('invalid')
     const next: Record<string, ExecutorOpt> = {}
     for (const i of body.providers)
@@ -328,7 +328,7 @@ onMounted(() => {
         /><span class="ec-hint">必填项，留空将回退为 PROJECT_DEFAULT</span></label
       >
       <label class="ec-field"
-        ><span class="ec-label">最长运行秒数</span
+        ><span class="ec-label">执行时限（秒）</span
         ><input
           class="ec-ctrl"
           type="number"
@@ -338,10 +338,10 @@ onMounted(() => {
           :value="detail.maxWallTimeSeconds"
           :disabled="isDisabled || !knownProv"
           @change="onNum('maxWallTimeSeconds', 600, 60, 14400, $event)"
-        /><span class="ec-hint">范围 60 至 14400，默认 600</span></label
+        /><span class="ec-hint">范围 60 至 14400，默认 600。<template v-if="selectedProvider === 'CODEX'">等待人工审批时暂停计时。</template></span></label
       >
-      <label class="ec-field"
-        ><span class="ec-label">审批超时秒数</span
+      <label v-if="selectedProvider === 'CODEX'" class="ec-field"
+        ><span class="ec-label">单次审批时限（秒）</span
         ><input
           class="ec-ctrl"
           type="number"
@@ -350,8 +350,8 @@ onMounted(() => {
           step="1"
           :value="detail.approvalTimeoutSeconds"
           :disabled="isDisabled || !knownProv"
-          @change="onNum('approvalTimeoutSeconds', 120, 30, 1800, $event)"
-        /><span class="ec-hint">范围 30 至 1800，默认 120</span></label
+          @change="onNum('approvalTimeoutSeconds', DEFAULT_APPROVAL_SECONDS, 30, 1800, $event)"
+        /><span class="ec-hint">范围 30 至 1800，默认 30 分钟。每个任务累计最多等待 2 小时。</span></label
       >
       <p class="ec-hint ec-full">
         单次运行最多委派 {{ detail.maxDelegationsPerRun }} 次，允许工具

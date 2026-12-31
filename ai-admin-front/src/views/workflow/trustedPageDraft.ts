@@ -66,7 +66,7 @@ export function buildTrustedPageDraft(preview: PageActionReviewPreview, projectC
     nodes: [
       { id: 'user_input', type: 'USER_INPUT', config: { outputAlias: 'params', fields } },
       { id: 'page_action', type: 'PAGE_ACTION', config: { projectCode, pageKey: preview.pageKey,
-        actionKey: preview.actionKey, route: preview.routePattern, inputMapping, confirm: true } },
+        actionKey: preview.actionKey, routePattern: preview.routePattern, inputMapping, confirm: true } },
     ],
     edges: [{ id: 'input_to_action', from: 'user_input', to: 'page_action' }],
     entryNodeId: 'user_input', exitNodeIds: ['page_action'],

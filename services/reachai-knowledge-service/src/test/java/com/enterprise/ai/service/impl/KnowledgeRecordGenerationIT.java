@@ -9,18 +9,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 @EnabledIfSystemProperty(named = "reachai.mysql.publicationVerification", matches = "true")
 class KnowledgeRecordGenerationIT {
     @Test void insertionAndUpdateIdentity() throws Exception {
-        try (var source = KnowledgePublicationMysqlDatabase.withFileAssociations(10)) {
+        try (var source = new KnowledgePublicationMysqlDatabase(10)) {
             new KnowledgeRecordGenerationTest.Context(source).verifyInsertionAndUpdates();
         }
     }
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void reembeddingRejectsReusedPrimaryKeys(boolean registered) throws Exception {
-        try (var source = KnowledgePublicationMysqlDatabase.withFileAssociations(10)) {
+        try (var source = new KnowledgePublicationMysqlDatabase(10)) {
             new KnowledgeRecordGenerationTest.Context(source).verifyReembedding(registered);
         }
     }
     @Test void unchangedIdentityCanPublishAndTargetsAreFrozen() throws Exception {
-        try (var source = KnowledgePublicationMysqlDatabase.withFileAssociations(10)) {
+        try (var source = new KnowledgePublicationMysqlDatabase(10)) {
             var context = new KnowledgeRecordGenerationTest.Context(source);
             context.verifyFrozenTargets(); context.verifySuccessfulPublication();
         }

@@ -2,6 +2,8 @@ package com.enterprise.ai.control.agentskill;
 
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.SkillSummary;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.ResourceAccessService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -15,6 +17,36 @@ public class AgentSkillAccessPolicy {
     private static final Set<String> GLOBAL_GOVERNANCE_PERMISSIONS = Set.of(
             "skill:review", "skill:publish", "skill:script:approve");
 
+    private ResourceAccessService resources;
+
+    @Autowired
+    void setResources(ResourceAccessService resources) {
+        this.resources = resources;
+    }
+
+    public boolean independent(SkillSummary skill) {
+        return skill != null && "INDEPENDENT".equals(normalizedVisibility(skill.visibility()));
+    }
+
+    private boolean resource(PlatformAuthenticatedSession session, SkillSummary skill, String action) {
+        return resources != null && skill.id() != null && !StringUtils.hasText(skill.projectCode())
+                && resources.allows(session, "SKILL", skill.id().toString(), action);
+    }
+
+    public boolean canManage(PlatformAuthenticatedSession session, SkillSummary skill) {
+        return independent(skill) && resource(session, skill, "MANAGE");
+    }
+
+    public boolean canReadFiles(PlatformAuthenticatedSession session, SkillSummary skill) {
+        return canAccess(session, "skill:read", skill)
+                && (!independent(skill) || resource(session, skill, "FILE_READ"));
+    }
+
+    public boolean canDownload(PlatformAuthenticatedSession session, SkillSummary skill) {
+        return canAccess(session, "skill:read", skill)
+                && (!independent(skill) || resource(session, skill, "DOWNLOAD"));
+    }
+
     public void requirePermission(PlatformAuthenticatedSession session, String permission) {
         if (!hasAnyPermission(session, permission)) {
             throw AgentSkillException.forbidden(
@@ -26,6 +58,17 @@ public class AgentSkillAccessPolicy {
                              String permission,
                              SkillSummary skill) {
         if (skill == null || !hasAnyPermission(session, permission)) return false;
+        if (independent(skill)) {
+            return switch (permission) {
+                case "skill:read" -> resource(session, skill, "READ");
+                case "skill:import" -> resource(session, skill, "IMPORT");
+                case "skill:publish" -> resource(session, skill, "PUBLISH");
+                case "skill:review" -> resource(session, skill, "REVIEW");
+                case "skill:bind" -> independentBindingPermission(session) && resource(session, skill, "USE");
+                case "skill:script:approve" -> resource(session, skill, "SCRIPT");
+                default -> false;
+            };
+        }
         if (isPlatformAdmin(session)) return true;
         String visibility = normalizedVisibility(skill.visibility());
         return switch (visibility) {
@@ -50,6 +93,7 @@ public class AgentSkillAccessPolicy {
 
     public boolean canEditMetadata(PlatformAuthenticatedSession session, SkillSummary skill) {
         if (skill == null || session == null) return false;
+        if (independent(skill)) return resource(session, skill, "WRITE");
         if (isPlatformAdmin(session)) return true;
         String visibility = normalizedVisibility(skill.visibility());
         return switch (visibility) {
@@ -73,6 +117,7 @@ public class AgentSkillAccessPolicy {
     public boolean canAuthorVersion(PlatformAuthenticatedSession session, SkillSummary skill) {
         if (skill == null || session == null) return false;
         if ("reachai".equalsIgnoreCase(skill.publisher())) return false;
+        if (independent(skill)) return resource(session, skill, "WRITE") && canReadFiles(session, skill);
         if (isPlatformAdmin(session)) return true;
         String visibility = normalizedVisibility(skill.visibility());
         return switch (visibility) {
@@ -101,6 +146,13 @@ public class AgentSkillAccessPolicy {
                 && canAccess(session, "skill:publish", skill);
     }
 
+    public boolean canReadAgent(PlatformAuthenticatedSession session, String agentId, String projectCode) {
+        if (registeredApp("AGENT", agentId, projectCode)) {
+            return resources.allows(session, "AGENT", agentId, "READ");
+        }
+        return canReadAgentProject(session, projectCode);
+    }
+
     public boolean canReadAgentProject(PlatformAuthenticatedSession session, String projectCode) {
         if (session == null || !hasAnyPermission(session, "agent:read")) return false;
         if (isPlatformAdmin(session)) return true;
@@ -115,6 +167,12 @@ public class AgentSkillAccessPolicy {
                                    String projectCode) {
         requirePermission(session, permission);
         String normalized = normalizedVisibility(visibility);
+        if ("INDEPENDENT".equals(normalized)) {
+            if (StringUtils.hasText(projectCode) || resources == null || !resources.canCreate(session, "SKILL")) {
+                throw AgentSkillException.forbidden("Independent Skill creation denied");
+            }
+            return;
+        }
         if ("PROJECT".equals(normalized)) {
             if (!StringUtils.hasText(projectCode)
                     || !session.hasResourcePermission(permission, "PROJECT", null, projectCode.trim())) {
@@ -151,7 +209,35 @@ public class AgentSkillAccessPolicy {
         }
     }
 
+    public boolean registeredApp(String kind, String id, String projectCode) {
+        return resources != null && !StringUtils.hasText(projectCode) && StringUtils.hasText(id)
+                && resources.isRegistered(kind, id);
+    }
+
+    private boolean independentBindingPermission(PlatformAuthenticatedSession session) {
+        return session.hasGlobalPermission("skill:bind")
+                || session.permissionGrants().stream().anyMatch(grant -> "INDEPENDENT".equals(grant.scopeType())
+                        && "*".equals(grant.scopeValue()) && "skill:bind".equals(grant.permissionCode()));
+    }
+
+    public void requireAppScope(PlatformAuthenticatedSession session, String kind, String id) {
+        requirePermission(session, "skill:bind");
+        if (!independentBindingPermission(session) || resources == null || !resources.allows(session, kind, id, "READ")) {
+            throw AgentSkillException.forbidden("Application resource access denied");
+        }
+    }
+
+    public boolean canBindToApp(SkillSummary skill, String kind, String id) {
+        if (independent(skill)) {
+            return resources != null && skill.id() != null && !StringUtils.hasText(skill.projectCode())
+                    && resources.allowsUse(kind, id, "SKILL", skill.id().toString());
+        }
+        return skill != null && Set.of("SHARED", "PUBLIC").contains(normalizedVisibility(skill.visibility()))
+                && "reachai".equalsIgnoreCase(skill.publisher());
+    }
+
     public boolean canBindToAgentProject(SkillSummary skill, String agentProjectCode) {
+        if (independent(skill)) return false;
         if (skill == null || !"PROJECT".equals(normalizedVisibility(skill.visibility()))) return true;
         return StringUtils.hasText(skill.projectCode())
                 && StringUtils.hasText(agentProjectCode)

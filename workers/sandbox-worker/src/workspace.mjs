@@ -13,10 +13,6 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const OPEN_NOFOLLOW_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 const ALLOWED_IO_EXTENSIONS = new Set(['.xlsx', '.docx', '.pptx', '.csv', '.txt', '.json', '.png', '.pdf']);
 
-function defaultFail(code, message) {
-  return Object.assign(new Error(message), { name: 'SandboxExecutionError', code });
-}
-
 function ensure(condition, createError, code, message) {
   if (!condition) throw createError(code, message);
 }
@@ -119,10 +115,8 @@ async function collectDirectory(dirMeta, label, restrictExtension, budget, creat
   return collected.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 }
 
-export async function prepareWorkspace(runDir, workspace, fail = defaultFail) {
-  const createError = typeof fail === 'function' ? fail : defaultFail;
+export async function prepareWorkspace(runDir, workspace, createError) {
   ensure(typeof runDir === 'string' && Boolean(runDir.trim()), createError, 'SANDBOX_WORKSPACE_INVALID', 'Invalid workspace runDir');
-  if (workspace === undefined || workspace === null) return { env: {}, collect: async () => undefined };
   ensure(isPlainObject(workspace), createError, 'SANDBOX_WORKSPACE_INVALID', 'Workspace must be an object');
   const incomingBudget = { fileCount: 0, totalBytes: 0 };
   const inputFiles = decodeIncomingFiles(workspace.inputs, 'inputs', true, incomingBudget, createError);

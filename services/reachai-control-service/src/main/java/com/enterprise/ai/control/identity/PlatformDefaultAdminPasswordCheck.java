@@ -36,9 +36,6 @@ public class PlatformDefaultAdminPasswordCheck {
         if (!StringUtils.hasText(passwordHash)) {
             return false;
         }
-        if (passwordHash.startsWith("{plain}")) {
-            return PlatformAuthProperties.DEVELOPMENT_ADMIN_PASSWORD.equals(passwordHash.substring("{plain}".length()));
-        }
         try {
             return platformPasswordEncoder.matches(PlatformAuthProperties.DEVELOPMENT_ADMIN_PASSWORD, passwordHash);
         } catch (IllegalArgumentException unsupportedHash) {

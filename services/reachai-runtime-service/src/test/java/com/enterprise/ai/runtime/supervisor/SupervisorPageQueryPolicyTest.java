@@ -22,6 +22,28 @@ class SupervisorPageQueryPolicyTest {
         assertEquals(Map.of("pageNum", 3, "pageSize", 20), SupervisorPageQueryPolicy.ruleFirstArgs(schema, "查询第3页，每页20条"));
     }
 
+    @Test void pageDefaultsRespectTheCatalogAndIntegerFiltersStaySpecific() {
+        var schema = Map.<String, Object>of("properties", Map.of(
+                "pageNum", Map.of("type", "integer"),
+                "pageSize", Map.of("type", "integer", "default", 25),
+                "status", Map.of("type", "integer"),
+                "sourceType", Map.of("type", "integer")));
+        assertEquals(Map.of("pageNum", 1, "pageSize", 25, "status", 2, "sourceType", 3),
+                SupervisorPageQueryPolicy.ruleFirstArgs(schema, "查询订单状态2，订单来源3"));
+        var sizeOnly = Map.<String, Object>of("properties", Map.of("size", Map.of("type", "integer")));
+        assertEquals(Map.of("size", 10), SupervisorPageQueryPolicy.ruleFirstArgs(sizeOnly, "查询订单"));
+    }
+
+    @Test void unsupportedNumericTypesAndReceiverFiltersCannotStartABroaderPageRead() {
+        var schema = Map.<String, Object>of("properties", Map.of(
+                "status", Map.of("type", "long"), "receiverPhone", Map.of("type", "string")));
+        for (String message : java.util.List.of("查询订单状态2", "查询收货人王某", "查询手机号码1234")) {
+            var args = SupervisorPageQueryPolicy.ruleFirstArgs(schema, message);
+            assertTrue(args.isEmpty());
+            assertTrue(SupervisorPageQueryPolicy.hasUnresolvedSpecificFilter(schema, args, message));
+        }
+    }
+
     @Test void unmappedOrUnsupportedSpecificFiltersRequireNormalPlanning() {
         var schema = Map.<String, Object>of("properties", Map.of("orderSn", Map.of("type", "string", "description", "订单号")));
         var args = SupervisorPageQueryPolicy.ruleFirstArgs(schema, "查询订单号1234");

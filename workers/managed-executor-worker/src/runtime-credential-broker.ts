@@ -18,7 +18,7 @@ const ARTIFACT_TYPES = new Set([
   'PATCH', 'TEST_REPORT', 'EXECUTION_SUMMARY', 'EVIDENCE_MANIFEST', 'EVENT_LOG',
 ]);
 
-type BrokerBodyMode = 'NONE' | 'OPTIONAL_JSON' | 'JSON' | 'ARTIFACT';
+type BrokerBodyMode = 'NONE' | 'JSON' | 'ARTIFACT';
 
 interface BrokerRoute {
   method: string;
@@ -274,10 +274,10 @@ function allowedRoute(
     return null;
   }
   const base = `/internal/runtime/managed-worker/executions/${encodeURIComponent(executionId)}`;
-  const optionalJsonPostPaths = new Set([`${base}:claim`, `${base}:heartbeat`]);
-  if (method === 'POST' && optionalJsonPostPaths.has(parsed.pathname) && parsed.search === '') {
+  const emptyPostPaths = new Set([`${base}:claim`, `${base}:heartbeat`]);
+  if (method === 'POST' && emptyPostPaths.has(parsed.pathname) && parsed.search === '') {
     return {
-      method, path: parsed.pathname, maximumBodyBytes: JSON_REQUEST_LIMIT, bodyMode: 'OPTIONAL_JSON',
+      method, path: parsed.pathname, maximumBodyBytes: 0, bodyMode: 'NONE',
     };
   }
   const jsonPostPaths = new Set([`${base}/events:batch`, `${base}:complete`]);
@@ -307,15 +307,15 @@ function exactContentLength(request: IncomingMessage, route: BrokerRoute): numbe
   if (request.headers['transfer-encoding'] !== undefined) return null;
   const raw = request.headers['content-length'];
   if (raw === undefined) {
-    return route.bodyMode === 'NONE' || route.bodyMode === 'OPTIONAL_JSON' ? 0 : null;
+    return route.bodyMode === 'NONE' ? 0 : null;
   }
   if (typeof raw !== 'string' || !/^\d{1,10}$/.test(raw)) return null;
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < 0 || value > route.maximumBodyBytes) return null;
   if (route.bodyMode === 'NONE') return value === 0 ? 0 : null;
   const contentType = request.headers['content-type'];
-  if (route.bodyMode === 'JSON' || route.bodyMode === 'OPTIONAL_JSON') {
-    if (value === 0) return route.bodyMode === 'OPTIONAL_JSON' ? 0 : null;
+  if (route.bodyMode === 'JSON') {
+    if (value === 0) return null;
     return contentType === 'application/json' ? value : null;
   }
   return typeof contentType === 'string'

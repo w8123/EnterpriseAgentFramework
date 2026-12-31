@@ -179,9 +179,6 @@ watch(drawerOpen, (open) => { if (!open) evidence.value = null })
 .cell-stack .danger {
   color: var(--status-danger);
 }
-.warning {
-  color: var(--status-warning);
-}
 .person-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

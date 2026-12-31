@@ -75,11 +75,7 @@ public class AiCostService {
         return includeRuns ? source.decisionRoutes(window) : List.of();
     }
 
-    public CostReport report(Integer days, String projectCode, boolean includeRuns) {
-        return report(UsageWindow.of(days, projectCode, null), includeRuns);
-    }
-
-    public CostReport report(UsageWindow window, boolean includeRuns) {
+    public CostReport report(UsageWindow window, boolean includeRuns, boolean includePeople) {
         int safeDays = window.days();
         String project = window.project();
         if (!includeRuns) {
@@ -102,9 +98,11 @@ public class AiCostService {
         }
 
         Set<AccountKey> keys = new LinkedHashSet<>();
-        for (TokenRow row : rows) {
-            AccountKey key = accountKey(row);
-            if (key != null) keys.add(key);
+        if (includePeople) {
+            for (TokenRow row : rows) {
+                AccountKey key = accountKey(row);
+                if (key != null) keys.add(key);
+            }
         }
         Map<AccountKey, AccountRow> accounts = new HashMap<>();
         if (!keys.isEmpty()) {
@@ -144,24 +142,26 @@ public class AiCostService {
             if (row.day() != null) {
                 byDay.computeIfAbsent(row.day(), day -> new Acc(day.toString(), day.toString())).add(row, cost, unit, missing, row.dayRuns());
             }
-            AccountKey key = accountKey(row);
-            AccountRow account = key == null ? null : AccountRow.resolve(accounts, key, row.globalUserId(),
-                    row.day() == null ? null : row.day().atTime(java.time.LocalTime.MAX));
-            String personKey;
-            String personName;
-            if (key == null) {
-                personKey = "x:" + channel;
-                personName = UNATTRIBUTED_LABELS.getOrDefault(channel, "其他");
-            } else if (account != null && account.businessUserId() != null) {
-                personKey = "u:" + account.businessUserId();
-                personName = StringUtils.hasText(account.name()) ? account.name() : key.externalUserId();
-            } else {
-                personKey = key.fallback(row.globalUserId());
-                personName = account != null && StringUtils.hasText(account.name()) ? account.name()
-                        : key.appId() + " 账号 " + key.externalUserId();
+            if (includePeople) {
+                AccountKey key = accountKey(row);
+                AccountRow account = key == null ? null : AccountRow.resolve(accounts, key, row.globalUserId(),
+                        row.day() == null ? null : row.day().atTime(java.time.LocalTime.MAX));
+                String personKey;
+                String personName;
+                if (key == null) {
+                    personKey = "x:" + channel;
+                    personName = UNATTRIBUTED_LABELS.getOrDefault(channel, "其他");
+                } else if (account != null && account.businessUserId() != null) {
+                    personKey = "u:" + account.businessUserId();
+                    personName = StringUtils.hasText(account.name()) ? account.name() : key.externalUserId();
+                } else {
+                    personKey = key.fallback(row.globalUserId());
+                    personName = account != null && StringUtils.hasText(account.name()) ? account.name()
+                            : key.appId() + " 账号 " + key.externalUserId();
+                }
+                String finalName = personName;
+                byPerson.computeIfAbsent(personKey, k -> new Acc(k, finalName)).add(row, cost, unit, missing, row.runs());
             }
-            String finalName = personName;
-            byPerson.computeIfAbsent(personKey, k -> new Acc(k, finalName)).add(row, cost, unit, missing, row.runs());
             String system = StringUtils.hasText(row.projectCode()) ? row.projectCode() : "-";
             bySystem.computeIfAbsent(system, k -> new Acc(k, "-".equals(k) ? "不属于某个系统" : k)).add(row, cost, unit, missing, row.runs());
             byChannel.get(channel).add(row, cost, unit, missing, row.runs());

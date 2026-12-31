@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import StatusTag from '@/components/common/StatusTag.vue'
 import type { ModelInstanceTestResult } from '@/types/model'
-import { formatDateTime, formatLatency, testStatusLabel, testStatusTone } from '../modelCenterUi'
+import { formatLatency, testStatusLabel, testStatusTone } from '../modelCenterUi'
 
 defineProps<{
   result?: ModelInstanceTestResult | null
   stale?: boolean
-  testedAt?: string | null
 }>()
 </script>
 
@@ -14,7 +13,7 @@ defineProps<{
   <div v-if="result || stale" class="model-test-result" :class="{ 'is-stale': stale }">
     <div class="model-test-result__header">
       <StatusTag
-        v-if="result"
+        v-if="result && !stale"
         :label="result.success ? '测试通过' : '测试失败'"
         :tone="result.success ? 'success' : 'danger'"
       />
@@ -31,10 +30,6 @@ defineProps<{
         <div v-if="result.dimension != null">
           <dt>Embedding 维度</dt>
           <dd>{{ result.dimension }}</dd>
-        </div>
-        <div v-if="testedAt">
-          <dt>测试时间</dt>
-          <dd>{{ formatDateTime(testedAt) }}</dd>
         </div>
         <div v-if="result.lastTestStatus">
           <dt>状态</dt>

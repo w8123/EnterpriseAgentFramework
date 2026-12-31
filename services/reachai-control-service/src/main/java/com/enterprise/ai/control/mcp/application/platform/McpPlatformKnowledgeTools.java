@@ -79,10 +79,10 @@ final class McpPlatformKnowledgeTools {
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("approvalId", text("已批准的取消审批标识")), List.of("approvalId"), false),
             new Tool("reachai_knowledge_chunk_reembed", "重新向量化一个知识切片（例如修改内容后），与文件详情页上的「重新向量化」相同；需要对该知识库有写权限，可以安全地再次执行。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("fileId", text("文件标识"), "chunkId", integer("切片编号")), List.of("fileId", "chunkId"), false),
-            new Tool("reachai_knowledge_chunk_request_change", "申请本人审核一次知识切片修改：改写内容（UPDATE，可同时改标题）或启用/停用（TOGGLE）。冻结当前切片与新内容；申请不会改变切片。改写生效后再调用 reachai_knowledge_chunk_reembed 刷新向量。",
+            new Tool("reachai_knowledge_chunk_request_change", "申请本人审核一次知识切片修改：改写内容（UPDATE，可同时改标题）或启用/停用（TOGGLE）。冻结当前切片与新内容；申请不会改变切片。改写正文时同步更新向量。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("operation", Map.of("type", "string", "enum", List.of("UPDATE", "TOGGLE"), "description", "操作"),
                     "fileId", text("文件标识"), "chunkId", integer("切片编号"), "title", text("新标题，可选"),
-                    "content", text("新内容，最多 8000 字"), "enabled", Map.of("type", "boolean", "description", "启用或停用"),
+                    "content", Map.of("type", "string", "maxLength", 8000, "description", "新内容，最多 8000 字"), "enabled", Map.of("type", "boolean", "description", "启用或停用"),
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "fileId", "chunkId", "invocationId"), false),
             new Tool("reachai_knowledge_chunk_execute_approved_change", "执行本人已批准的一次知识切片修改；切片已被他人改动时拒绝。结果未知时查询原审批并重新读取文件切片，不新建申请重试。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
@@ -93,7 +93,7 @@ final class McpPlatformKnowledgeTools {
                     "workspaceId", text("工作空间，默认 default"), "projectCode", text("项目编码，范围为 PROJECT 时必填")),
                     List.of("code", "name", "embeddingModelInstanceId"), false),
             new Tool("reachai_knowledge_retrieval_test", "在可读的知识库里做一次检索测试，返回命中的切片与得分；默认不记入命中统计。",
-                    PlatformPermissions.KNOWLEDGE_READ, Map.of("query", text("检索问题"), "knowledgeBaseCodes", Map.of("type", "array", "minItems", 1, "maxItems", 20,
+                    PlatformPermissions.KNOWLEDGE_READ, Map.of("query", Map.of("type", "string", "maxLength", 2000, "description", "检索问题"), "knowledgeBaseCodes", Map.of("type", "array", "minItems", 1, "maxItems", 20,
                             "items", Map.of("type", "string"), "description", "知识库编码"), "topK", integer("返回条数，1–50"),
                     "recordHit", Map.of("type", "boolean", "description", "是否记入命中统计，默认否")), List.of("query", "knowledgeBaseCodes")),
             new Tool("reachai_knowledge_request_delete", "申请本人审核删除一个知识库（连同其中所有文件和切片）或其中一个文件。冻结知识库与文件清单；删除无法撤销，所以要本人批准。",
@@ -111,27 +111,33 @@ final class McpPlatformKnowledgeTools {
                     List.of("uploadId", "knowledgeBaseCode"), false),
             new Tool("reachai_knowledge_import_file_reparse", "重新解析未提交导入任务里的一个文件，只更新预览；写入知识库仍要经过提交审核。结果未知时先读取导入任务。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("fileId", text("导入文件标识")), List.of("fileId"), false),
-            new Tool("reachai_business_indexes_list", "列出业务索引；需要全局知识读取权限。",
+            new Tool("reachai_business_indexes_list", "列出业务数据索引；需要全局知识读取权限。",
                     PlatformPermissions.KNOWLEDGE_READ, Map.of(), List.of()),
-            new Tool("reachai_business_index_get", "读取业务索引定义；需要全局知识读取权限。",
-                    PlatformPermissions.KNOWLEDGE_READ, Map.of("indexCode", text("业务索引编码")), List.of("indexCode")),
-            new Tool("reachai_business_index_stats", "读取业务索引统计；需要全局知识读取权限。",
-                    PlatformPermissions.KNOWLEDGE_READ, Map.of("indexCode", text("业务索引编码")), List.of("indexCode")),
-            new Tool("reachai_business_index_search", "在业务索引内检索；需要全局知识读取权限。",
-                    PlatformPermissions.KNOWLEDGE_READ, Map.of("indexCode", text("业务索引编码"), "query", text("搜索内容"),
-                    "topK", integer("返回数量，1–100"), "scoreThreshold", Map.of("type", "number", "minimum", 0, "maximum", 1),
-                    "filters", McpPlatformInputSchemas.dynamic("按索引定义将标量字段映射到允许值数组")), List.of("indexCode", "query")),
-            new Tool("reachai_business_index_create", "新建业务索引（空索引，记录由业务系统推送），与页面上的「新建」相同；需要全局知识写入权限。结果未知时先读取业务索引列表，不要直接再次创建。",
+            new Tool("reachai_business_index_get", "读取业务数据索引定义；需要全局知识读取权限。",
+                    PlatformPermissions.KNOWLEDGE_READ, Map.of("indexCode", text("业务数据索引编码")), List.of("indexCode")),
+            new Tool("reachai_business_index_stats", "读取业务数据索引统计；需要全局知识读取权限。",
+                    PlatformPermissions.KNOWLEDGE_READ, Map.of("indexCode", text("业务数据索引编码")), List.of("indexCode")),
+            new Tool("reachai_business_index_failures", "读取业务数据索引最多 100 条失败记录的标识、修订和原因。需要全局知识读取权限。",
+                    PlatformPermissions.KNOWLEDGE_READ, Map.of("indexCode", text("业务数据索引编码")), List.of("indexCode")),
+            new Tool("reachai_business_index_retry", "重新排队选定的失败记录。先核对失败原因，结果未知时重新读取统计与失败记录。",
+                    PlatformPermissions.KNOWLEDGE_WRITE, Map.of("indexCode", text("业务数据索引编码"),
+                    "bizIds", Map.of("type", "array", "items", Map.of("type", "string", "maxLength", 128),
+                            "minItems", 1, "maxItems", 100, "uniqueItems", true)), List.of("indexCode", "bizIds"), false),
+            new Tool("reachai_business_index_search", "在业务数据索引内检索；需要全局知识读取权限。",
+                    PlatformPermissions.KNOWLEDGE_READ, Map.of("indexCode", text("业务数据索引编码"), "query", text("搜索内容"),
+                    "topK", integer("返回数量，1–50"), "mode", Map.of("type", "string", "enum", List.of("EXACT", "KEYWORD", "VECTOR", "HYBRID")), "scoreThreshold", Map.of("type", "number", "minimum", 0, "maximum", 1),
+                    "filters", McpPlatformInputSchemas.dynamic("按索引定义将字段映射到字符串数组，按 IN 匹配")), List.of("indexCode", "query")),
+            new Tool("reachai_business_index_create", "新建业务数据索引（空索引，记录由业务系统推送），与页面上的「新建」相同；需要全局知识写入权限。结果未知时先读取业务数据索引列表，不要直接再次创建。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("index", McpPlatformInputSchemas.index(true)),
                     List.of("index"), false),
-            new Tool("reachai_business_index_rebuild", "按当前定义重建业务索引的向量，与页面上的「重建」相同；需要全局知识写入权限。结果未知时先读取统计。",
-                    PlatformPermissions.KNOWLEDGE_WRITE, Map.of("indexCode", text("业务索引编码")), List.of("indexCode"), false),
-            new Tool("reachai_business_index_request_change", "申请本人审核一次业务索引修改或删除：修改会改变检索它的 Agent 看到的内容，删除会移除全部记录且不能恢复，所以要本人批准。修改时 fields 只传要改的字段。",
+            new Tool("reachai_business_index_rebuild", "按当前定义重建业务数据索引的向量，与页面上的「重建」相同；需要全局知识写入权限。结果未知时先读取统计。",
+                    PlatformPermissions.KNOWLEDGE_WRITE, Map.of("indexCode", text("业务数据索引编码")), List.of("indexCode"), false),
+            new Tool("reachai_business_index_request_change", "申请本人审核一次业务数据索引修改或删除：修改会改变检索它的 Agent 看到的内容，删除会移除全部记录且不能恢复，所以要本人批准。修改时 fields 只传要改的字段。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("operation", Map.of("type", "string", "enum", List.of("UPDATE", "DELETE"), "description", "操作"),
-                    "indexCode", text("业务索引编码"),
+                    "indexCode", text("业务数据索引编码"),
                     "fields", McpPlatformInputSchemas.index(false),
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "indexCode", "invocationId"), false),
-            new Tool("reachai_business_index_execute_approved_change", "执行本人已批准的一次业务索引修改或删除；索引定义已被改动时拒绝。结果未知时查询原审批并重新读取业务索引，不新建申请重试。",
+            new Tool("reachai_business_index_execute_approved_change", "执行本人已批准的一次业务数据索引修改或删除；索引定义已被改动时拒绝。结果未知时查询原审批并重新读取业务数据索引，不新建申请重试。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false)
     );
 
@@ -189,7 +195,7 @@ final class McpPlatformKnowledgeTools {
                     if (arguments.containsKey("scope")) fields.put("scope", enumText(arguments, "scope", Set.of("SHARED", "WORKSPACE", "PROJECT")));
                     yield ctx.knowledgeBases.create(identity, fields);
                 }
-            case "reachai_knowledge_retrieval_test" -> ctx.knowledgeBases.retrievalTest(identity, requiredText(arguments, "query"),
+            case "reachai_knowledge_retrieval_test" -> ctx.knowledgeBases.retrievalTest(identity, requiredText(arguments, "query", 2000),
                         stringList(arguments, "knowledgeBaseCodes", 20), arguments.containsKey("topK") ? boundedInt(arguments, "topK", 5, 50) : null,
                         Boolean.TRUE.equals(optionalBoolean(arguments, "recordHit")));
             case "reachai_knowledge_request_delete" -> {
@@ -203,7 +209,7 @@ final class McpPlatformKnowledgeTools {
                     var operation = McpPlatformKnowledgeChunkPort.Operation.valueOf(enumText(arguments, "operation", Set.of("UPDATE", "TOGGLE")));
                     Map<String, Object> change = new LinkedHashMap<>();
                     if (operation == McpPlatformKnowledgeChunkPort.Operation.UPDATE) {
-                        change.put("content", requiredText(arguments, "content"));
+                        change.put("content", requiredText(arguments, "content", 8000));
                         if (optionalText(arguments, "title") != null) change.put("title", optionalText(arguments, "title"));
                     } else {
                         change.put("enabled", optionalBoolean(arguments, "enabled"));
@@ -235,6 +241,9 @@ final class McpPlatformKnowledgeTools {
             case "reachai_business_index_execute_approved_change" -> ctx.businessIndexes.execute(identity, requiredText(arguments, "approvalId"));
             case "reachai_business_index_get" -> ctx.knowledge.getBusinessIndex(actor, requiredText(arguments, "indexCode"));
             case "reachai_business_index_stats" -> ctx.knowledge.businessIndexStats(actor, requiredText(arguments, "indexCode"));
+            case "reachai_business_index_failures" -> ctx.knowledge.businessIndexFailures(actor, requiredText(arguments, "indexCode"));
+            case "reachai_business_index_retry" -> ctx.businessIndexes.retry(identity, requiredText(arguments, "indexCode"),
+                    failedIds(arguments.get("bizIds")));
             case "reachai_business_index_search" -> ctx.knowledge.searchBusinessIndex(actor,
                         requiredText(arguments, "indexCode"), indexSearchBody(arguments));
             default -> throw new McpDomainException("MCP_TOOL_NOT_VISIBLE", "unknown platform tool");
@@ -314,10 +323,25 @@ final class McpPlatformKnowledgeTools {
         return parameters;
     }
 
+    private static List<String> failedIds(Object raw) {
+        if (!(raw instanceof List<?> ids) || ids.isEmpty() || ids.size() > 100) {
+            throw new McpDomainException("MCP_PARAMS_INVALID", "Select 1 to 100 failed records");
+        }
+        List<String> selected = new ArrayList<>();
+        for (Object id : ids) {
+            if (!(id instanceof String s) || s.isBlank() || s.length() > 128 || selected.contains(s)) {
+                throw new McpDomainException("MCP_PARAMS_INVALID", "Select valid, distinct record IDs");
+            }
+            selected.add(s);
+        }
+        return selected;
+    }
+
     private static Map<String, Object> indexSearchBody(Map<String, Object> args) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("query", requiredText(args, "query"));
-        body.put("topK", boundedInt(args, "topK", 10, 100));
+        body.put("topK", boundedInt(args, "topK", 10, 50));
+        if (args.containsKey("mode")) body.put("mode", enumText(args, "mode", Set.of("EXACT", "KEYWORD", "VECTOR", "HYBRID")));
         Object threshold = args.get("scoreThreshold");
         if (threshold != null) {
             if (!(threshold instanceof Number value) || !Double.isFinite(value.doubleValue())
@@ -328,13 +352,13 @@ final class McpPlatformKnowledgeTools {
         }
         Object rawFilters = args.get("filters");
         if (rawFilters != null) {
-            if (!(rawFilters instanceof Map<?, ?> filters) || filters.size() > 32) {
-                throw new McpDomainException("MCP_PARAMS_INVALID", "filters must be an object with at most 32 fields");
+            if (!(rawFilters instanceof Map<?, ?> filters) || filters.size() > 16) {
+                throw new McpDomainException("MCP_PARAMS_INVALID", "filters must be an object with at most 16 fields");
             }
             Map<String, List<String>> safeFilters = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : filters.entrySet()) {
                 if (!(entry.getKey() instanceof String key) || !key.matches("[A-Za-z_][A-Za-z0-9_]{0,127}")
-                        || !(entry.getValue() instanceof List<?> values) || values.size() > 100) {
+                        || !(entry.getValue() instanceof List<?> values) || values.isEmpty() || values.size() > 100) {
                     throw new McpDomainException("MCP_PARAMS_INVALID", "invalid filter field or values");
                 }
                 List<String> safeValues = new ArrayList<>();
@@ -346,9 +370,9 @@ final class McpPlatformKnowledgeTools {
                 }
                 safeFilters.put(key, safeValues);
             }
-            body.put("filters", safeFilters);
+            body.put("conditions", safeFilters.entrySet().stream().map(entry ->
+                    Map.of("field", entry.getKey(), "op", "IN", "value", entry.getValue())).toList());
         }
-        // includeAttachmentMatch retired with attachment subsystem
 
         return body;
     }

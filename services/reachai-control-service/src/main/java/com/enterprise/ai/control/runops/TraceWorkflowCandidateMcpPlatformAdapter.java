@@ -3,7 +3,7 @@ package com.enterprise.ai.control.runops;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformDelegatedRequestScope;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformRunCandidatePort;
-import com.enterprise.ai.control.runops.TraceWorkflowCandidateApplicationService.CreateCandidateTaskRequest;
+import com.enterprise.ai.control.runops.TraceWorkflowCandidateController.CreateTaskBody;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
@@ -22,6 +22,6 @@ class TraceWorkflowCandidateMcpPlatformAdapter implements McpPlatformRunCandidat
 
     @Override
     public ResponseEntity<?> create(PlatformAuthenticatedSession actor, String traceId, String executorProvider) {
-        return scope.run(actor, request -> controller.createTask(request, traceId, new CreateCandidateTaskRequest(executorProvider, null)));
+        return scope.run(actor, request -> controller.createTask(request, traceId, new CreateTaskBody(executorProvider)));
     }
 }

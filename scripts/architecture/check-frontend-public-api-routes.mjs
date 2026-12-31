@@ -12,7 +12,7 @@ let failures = 0
 const forbiddenRoutes = [
   {
     pattern: /(?<!@)\/api\/agent(?:\/|$|\?|#|['"`])/,
-    target: '/api/runtime/**, /api/workflows/**, /api/capability-mining/**',
+    target: '/api/runtime/**, /api/workflows/**',
   },
   {
     pattern: /(?<!@)\/api\/agent\/studio(?:\/|$|\?|#|['"`])/,
@@ -35,8 +35,8 @@ const forbiddenRoutes = [
     target: '/api/workflows/credentials'
   },
   {
-    pattern: /(?<!@)\/api\/skill-mining(?:\/|$|\?|#|['"`])/,
-    target: '/api/capability-mining'
+    pattern: /(?<!@)\/api\/(?:skill|capability)-mining(?:\/|$|\?|#|['"`])/,
+    target: 'retired route; use the documented /api/flow-evolution/** operations'
   },
   {
     pattern: /(?<!@)\/api\/platform\/embed\/pages\/catalog(?:\/|$|\?|#|['"`])/,

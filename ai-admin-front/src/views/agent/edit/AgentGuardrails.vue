@@ -7,12 +7,12 @@
     <section class="middleware-card">
       <header class="middleware-card__head">
         <div>
-          <strong>生命周期钩子与安全护栏（Middleware）</strong>
-          <p>在模型规划前注入上下文、收敛工具或调用只读前置业务方法；在回答生成后自动脱敏 PII 或阻断违规输出。</p>
+          <strong>生命周期钩子与安全护栏</strong>
+          <p>在模型规划前注入上下文、收敛可用工具或调用只读前置业务能力；在回答生成后自动脱敏敏感信息或阻断违规输出。</p>
         </div>
       </header>
       <div class="form-grid two">
-        <el-form-item label="回答自动脱敏（PII Redaction）" class="wide">
+        <el-form-item label="回答敏感信息自动脱敏" class="wide">
           <el-select
             v-model="middlewareForm.redactPii"
             multiple
@@ -63,7 +63,7 @@
           />
         </el-form-item>
 
-        <el-form-item label="动态上下文提示词补充（beforeModel）" class="wide">
+        <el-form-item label="规划前动态上下文补充" class="wide">
           <el-input
             v-model="middlewareForm.contextPromptTemplate"
             type="textarea"
@@ -73,7 +73,7 @@
           />
         </el-form-item>
 
-        <el-form-item label="禁用工具列表（deniedTools）" class="wide">
+        <el-form-item label="禁用工具列表" class="wide">
           <el-select
             v-model="middlewareForm.deniedTools"
             multiple
@@ -86,18 +86,18 @@
           />
         </el-form-item>
 
-        <el-form-item label="前置只读钩子（@ReachCapability）">
+        <el-form-item label="前置只读业务能力">
           <el-input
             v-model="middlewareForm.beforeModelCapability"
-            placeholder="同项目只读方法编码，可选"
+            placeholder="同项目只读业务能力标识，可选"
             @change="syncAgentP1ToEntryConfig"
           />
         </el-form-item>
 
-        <el-form-item label="后置只读复核钩子（@ReachCapability）">
+        <el-form-item label="后置只读复核能力">
           <el-input
             v-model="middlewareForm.afterModelCapability"
-            placeholder="同项目只读方法编码，可选"
+            placeholder="同项目只读业务能力标识，可选"
             @change="syncAgentP1ToEntryConfig"
           />
         </el-form-item>

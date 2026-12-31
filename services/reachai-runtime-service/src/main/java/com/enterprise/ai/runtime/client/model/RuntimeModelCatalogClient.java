@@ -11,8 +11,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static com.enterprise.ai.common.util.Texts.firstText;
-
 @FeignClient(
         name = "reachai-model-catalog-runtime",
         url = "${services.model-service.url:http://localhost:18601}",
@@ -38,8 +36,7 @@ public interface RuntimeModelCatalogClient {
             }
             Map<String, Object> normalized = new LinkedHashMap<>();
             normalized.put("id", stringValue(item.get("id")));
-            normalized.put("keySlug", stringValue(item.get("keySlug")));
-            normalized.put("displayName", firstText(stringValue(item.get("displayName")), stringValue(item.get("name"))));
+            normalized.put("name", stringValue(item.get("name")));
             normalized.put("provider", stringValue(item.get("provider")));
             normalized.put("modelName", stringValue(item.get("modelName")));
             normalized.put("modelType", stringValue(item.get("modelType")));

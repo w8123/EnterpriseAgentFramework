@@ -20,7 +20,7 @@ class RuntimeGraphSpecComputeNodesTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(objectMapper,
             mock(RuntimeModelServiceClient.class), mock(RuntimeCapabilityCatalogClient.class),
-            mock(RuntimeControlCatalogClient.class));
+            mock(RuntimeControlCatalogClient.class), null, null, null);
 
     private RuntimeGraphSpecExecutionResult run(String nodeJson, String answerTemplate, Map<String, Object> request) {
         String graph = """
@@ -183,7 +183,7 @@ class RuntimeGraphSpecComputeNodesTest {
                  "subWorkflowConfig":{"workflowId":"read-child","versionId":7}}}
                 """;
         RuntimeGraphSpecExecutionResult result = run(node, "done", Map.of());
-        assertEquals("RUNTIME_GRAPH_SUB_WORKFLOW_REFERENCE_CONFLICT", result.code());
+        assertEquals("RUNTIME_GRAPH_NODE_CONFIG_UNSUPPORTED", result.code());
     }
 
     @Test
@@ -197,8 +197,8 @@ class RuntimeGraphSpecComputeNodesTest {
                         Map.of("fileId", "wf-1", "chunkCount", 1)));
         executor.setKnowledgeWriteClient(client);
         String node = """
-                {"id":"n","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"faq","title":"客户 {{ params.name }}",
-                  "content":"{{ params.name }} 的处理记录","outputAlias":"saved"}}
+                {"id":"n","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"faq","titleExpression":"客户 {{ params.name }}",
+                  "contentExpression":"{{ params.name }} 的处理记录","outputAlias":"saved"}}
                 """;
         String graph = """
                 {"schemaVersion":2,"entryNodeId":"n","exitNodeIds":["answer"],

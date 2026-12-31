@@ -24,7 +24,10 @@ public final class PageWorkbenchContract {
             String businessPageUrl,
             String componentPath,
             List<ResourceInput> resources,
-            List<ActionInput> actions) {
+            List<ActionInput> actions,
+            Long expectedPageId,
+            String primaryModuleKey,
+            boolean retainUnlistedActions) {
     }
 
     public record ResourceInput(
@@ -105,7 +108,8 @@ public final class PageWorkbenchContract {
             String sourceType,
             String status,
             JsonNode metadata,
-            LocalDateTime lastVerifiedAt) {
+            LocalDateTime lastVerifiedAt,
+            String submitPolicy) {
     }
 
     public record PageMapSummaryView(
@@ -237,21 +241,6 @@ public final class PageWorkbenchContract {
             List<String> remainingQuestions,
             WorkflowDraftView workflow,
             WorkflowDraftValidationView validation) {
-        public WorkflowEngineeringDraftView(
-                String schema,
-                String taskId,
-                String pageKey,
-                String summary,
-                List<String> selectedActionKeys,
-                List<String> referencedFiles,
-                List<String> acceptanceCriteria,
-                List<String> remainingQuestions,
-                WorkflowDraftView workflow,
-                WorkflowDraftValidationView validation) {
-            this(schema, taskId, pageKey, summary, selectedActionKeys,
-                    referencedFiles, acceptanceCriteria, null,
-                    remainingQuestions, workflow, validation);
-        }
     }
 
     public record WorkflowDraftView(
@@ -286,28 +275,6 @@ public final class PageWorkbenchContract {
             String configStatus,
             boolean published,
             String replacedWorkflowId) {
-        public WorkflowDeliveryView(
-                String schema,
-                String taskId,
-                String pageKey,
-                String workflowId,
-                String workflowKeySlug,
-                String workflowName,
-                Long workflowVersionId,
-                String workflowVersion,
-                LocalDateTime publishedAt,
-                String agentId,
-                String agentKeySlug,
-                Long agentConfigVersionId,
-                Integer agentConfigVersion,
-                String toolName,
-                String configStatus,
-                boolean published) {
-            this(schema, taskId, pageKey, workflowId, workflowKeySlug,
-                    workflowName, workflowVersionId, workflowVersion,
-                    publishedAt, agentId, agentKeySlug, agentConfigVersionId,
-                    agentConfigVersion, toolName, configStatus, published, null);
-        }
     }
 
     public record PageIntegrationReadinessView(
@@ -411,6 +378,25 @@ public final class PageWorkbenchContract {
             boolean structuredPresentationRequired,
             boolean structuredPresentationObserved,
             LocalDateTime checkedAt) {
+    }
+
+    public record PageActionReferenceView(
+            String agentId,
+            String agentName,
+            String agentKeySlug,
+            String workflowId,
+            String workflowKeySlug,
+            String workflowName,
+            String workflowProjectCode,
+            String workflowStatus,
+            Long workflowVersionId,
+            String workflowVersion,
+            String graphSource,
+            String nodeId,
+            String nodeName,
+            String projectCode,
+            String pageKey,
+            String actionKey) {
     }
 
     public record PublishedWorkflowView(

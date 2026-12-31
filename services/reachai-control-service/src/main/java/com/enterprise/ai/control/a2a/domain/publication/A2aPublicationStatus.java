@@ -4,7 +4,6 @@ import com.enterprise.ai.control.a2a.domain.A2aDomainText;
 
 public enum A2aPublicationStatus {
     DRAFT,
-    VALIDATING,
     READY,
     PUBLISHED,
     SUSPENDED,

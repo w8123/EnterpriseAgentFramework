@@ -74,33 +74,6 @@
     </svg>
 
     <svg
-      v-else-if="iconKey === 'ai-semantic'"
-      class="metric-icon-bg__svg"
-      viewBox="0 0 24 24"
-      focusable="false"
-    >
-      <path d="M5.2 7.1h7.2" />
-      <path d="M5.2 11.2h5.5" />
-      <path d="M5.2 15.3h6.6" />
-      <path d="M16.6 5.3l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7.7-1.6Z" />
-      <circle cx="16.3" cy="16.2" r="2.5" />
-      <path d="M18.5 17.6 20.2 19.3" />
-    </svg>
-
-    <svg
-      v-else-if="iconKey === 'tool-publish'"
-      class="metric-icon-bg__svg"
-      viewBox="0 0 24 24"
-      focusable="false"
-    >
-      <path d="M6.2 9.7 12 6.4l5.8 3.3-5.8 3.4-5.8-3.4Z" />
-      <path d="M6.2 9.7v5.8l5.8 3.4 5.8-3.4V9.7" />
-      <path d="M12 13.1v5.8" />
-      <path d="M12 2.8v3.4" />
-      <path d="m9.8 4.9 2.2-2.1 2.2 2.1" />
-    </svg>
-
-    <svg
       v-else-if="iconKey === 'agent-total'"
       class="metric-icon-bg__svg"
       viewBox="0 0 24 24"
@@ -153,37 +126,6 @@
     </svg>
 
     <svg
-      v-else-if="iconKey === 'agent-ready'"
-      class="metric-icon-bg__svg metric-icon-bg__svg--agent-ready"
-      viewBox="0 0 24 24"
-      focusable="false"
-    >
-      <rect x="5.5" y="8" width="11.2" height="9.2" rx="2.4" />
-      <path d="M11.1 5.4v2.6" />
-      <circle cx="11.1" cy="4.6" r="0.9" />
-      <path d="M8.7 12h.1" />
-      <path d="M13.4 12h.1" />
-      <path d="M9.2 15h3.8" />
-      <path d="M16.7 11.4h2.2" />
-      <path d="M16.7 15h2.2" />
-      <circle cx="20.1" cy="11.4" r="1.2" />
-      <circle cx="20.1" cy="15" r="1.2" />
-    </svg>
-
-    <svg
-      v-else-if="iconKey === 'model-total'"
-      class="metric-icon-bg__svg"
-      viewBox="0 0 24 24"
-      focusable="false"
-    >
-      <rect x="5" y="5" width="14" height="14" rx="3" />
-      <path d="M9 2.8v2.2M15 2.8v2.2M9 19v2.2M15 19v2.2" />
-      <path d="M2.8 9H5M2.8 15H5M19 9h2.2M19 15h2.2" />
-      <circle cx="12" cy="12" r="3.2" />
-      <path d="M12 9.8v4.4M9.8 12h4.4" />
-    </svg>
-
-    <svg
       v-else-if="iconKey === 'model-ready'"
       class="metric-icon-bg__svg"
       viewBox="0 0 24 24"
@@ -193,30 +135,6 @@
       <path d="M8.2 10.2h7.6M8.2 13.8h4.2" />
       <circle cx="17.5" cy="16.7" r="3.1" />
       <path d="m16 16.7 1 1 2-2.2" />
-    </svg>
-
-    <svg
-      v-else-if="iconKey === 'model-providers'"
-      class="metric-icon-bg__svg"
-      viewBox="0 0 24 24"
-      focusable="false"
-    >
-      <circle cx="12" cy="6" r="2.5" />
-      <circle cx="6" cy="17.5" r="2.5" />
-      <circle cx="18" cy="17.5" r="2.5" />
-      <path d="M10.8 8.2 7.3 15.3M13.2 8.2l3.5 7.1M8.5 17.5h7" />
-    </svg>
-
-    <svg
-      v-else-if="iconKey === 'model-types'"
-      class="metric-icon-bg__svg"
-      viewBox="0 0 24 24"
-      focusable="false"
-    >
-      <rect x="4.8" y="4.8" width="5.8" height="5.8" rx="1.4" />
-      <rect x="13.4" y="4.8" width="5.8" height="5.8" rx="1.4" />
-      <rect x="4.8" y="13.4" width="5.8" height="5.8" rx="1.4" />
-      <path d="M16.3 13.4v5.8M13.4 16.3h5.8" />
     </svg>
 
     <svg
@@ -287,9 +205,6 @@ const toneAliases: Record<string, MetricTone> = {
   danger: 'danger',
   info: 'info',
   neutral: 'neutral',
-  green: 'success',
-  orange: 'warning',
-  muted: 'neutral',
 }
 
 const semanticTone = computed<MetricTone>(() => toneAliases[props.tone] ?? 'brand')

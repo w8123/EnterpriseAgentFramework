@@ -29,6 +29,40 @@ class AgentSkillBindingSnapshotAssemblerTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
+    void independentWorkflowRequiresBothActorAndApplicationUseBeforeAttestingPublishedVersion() {
+        var catalog = mock(AgentSkillCatalogService.class);
+        var policy = new AgentSkillAccessPolicy();
+        var resources = mock(com.enterprise.ai.control.identity.ResourceAccessService.class);
+        policy.setResources(resources);
+        var session = mock(PlatformAuthenticatedSession.class);
+        when(session.permissions()).thenReturn(List.of("skill:bind"));
+        when(session.permissionGrants()).thenReturn(List.of(
+                new com.enterprise.ai.control.identity.PlatformPermissionGrant("skill:bind", "INDEPENDENT", "*")));
+        var request = mock(HttpServletRequest.class);
+        when(request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE)).thenReturn(session);
+        when(resources.isRegistered("WORKFLOW", "flow")).thenReturn(true);
+        when(resources.allows(session, "WORKFLOW", "flow", "READ")).thenReturn(true);
+        when(resources.allows(session, "SKILL", "11", "USE")).thenReturn(true);
+        SkillSummary independent = new SkillSummary(11L, "team", "demo-skill", "Demo", "Description",
+                "INDEPENDENT", null, null, "ACTIVE", 21L, 21L, 1L, LocalDateTime.now(),
+                "1.2.3", "PUBLISHED", "1.2.3", false, null);
+        when(catalog.publishedBindingDescriptor(11L, 21L))
+                .thenReturn(new BindingDescriptor(independent, descriptor(false).version()));
+        var assembler = new AgentSkillBindingSnapshotAssembler(catalog, policy,
+                mock(PlatformAuthorizationService.class), objectMapper);
+        Map<String, Object> draft = Map.of("skills", List.of(Map.of(
+                "skillId", 11L, "skillVersionId", 21L, "visibility", "PUBLIC")));
+        assertThrows(AgentSkillException.class,
+                () -> assembler.assembleForApplication(request, draft, null, "WORKFLOW", "flow"));
+        when(resources.allowsUse("WORKFLOW", "flow", "SKILL", "11")).thenReturn(true);
+        var result = assembler.assembleForApplication(request, draft, null, "WORKFLOW", "flow");
+        var snapshot = (Map<?, ?>) ((List<?>) result.get("skills")).get(0);
+        assertEquals("INDEPENDENT", snapshot.get("visibility"));
+        assertEquals(21L, snapshot.get("skillVersionId"));
+        assertThrows(AgentSkillException.class, () -> assembler.assembleForAiCodingProject(draft, "orders"));
+    }
+
+    @Test
     void replacesUntrustedBrowserMetadataWithPublishedCatalogSnapshot() {
         AgentSkillCatalogService catalog = mock(AgentSkillCatalogService.class);
         AgentSkillAccessPolicy accessPolicy = mock(AgentSkillAccessPolicy.class);
@@ -52,7 +86,7 @@ class AgentSkillBindingSnapshotAssemblerTest {
         draft.put("systemPrompt", "prompt");
         draft.put("skills", List.of(selected));
 
-        Map<String, Object> assembled = assembler.assemble(request, draft);
+        Map<String, Object> assembled = assembler.assemble(request, draft, null);
 
         @SuppressWarnings("unchecked")
         Map<String, Object> snapshot = ((List<Map<String, Object>>) assembled.get("skills")).get(0);
@@ -88,7 +122,7 @@ class AgentSkillBindingSnapshotAssemblerTest {
         assembler.assemble(request, Map.of("skills", List.of(Map.of(
                 "skillId", 11L,
                 "skillVersionId", 21L,
-                "scriptPolicy", "SANDBOX_REVIEWED"))));
+                "scriptPolicy", "SANDBOX_REVIEWED"))), null);
 
         verify(accessPolicy).requireAgentBindScope(session, "skill:bind", null);
         verify(authorization).requireGlobalPermission(session, "skill:script:approve");
@@ -101,7 +135,7 @@ class AgentSkillBindingSnapshotAssemblerTest {
                 mock(PlatformAuthorizationService.class), objectMapper);
         Map<String, Object> draft = Map.of("systemPrompt", "legacy");
 
-        assertSame(draft, assembler.assemble(null, draft));
+        assertSame(draft, assembler.assemble(null, draft, null));
     }
 
     @Test
@@ -153,7 +187,8 @@ class AgentSkillBindingSnapshotAssemblerTest {
         LocalDateTime now = LocalDateTime.now();
         SkillSummary skill = new SkillSummary(
                 11L, "reachai", "demo-skill", "Demo Skill", "Demo description",
-                "PUBLIC", "ACTIVE", 21L, 21L, 1L, now);
+                "PUBLIC", null, null, "ACTIVE", 21L, 21L, 1L, now,
+                "1.2.3", "PUBLISHED", "1.2.3", hasScripts, null);
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("schema", "reachai.agent-skill-package-manifest.v1");
         manifest.put("name", "demo-skill");
@@ -167,7 +202,7 @@ class AgentSkillBindingSnapshotAssemblerTest {
                 "a".repeat(64), "b".repeat(64), 512L, "Apache-2.0", ">=1.0",
                 hasScripts, objectMapper.createObjectNode(), objectMapper.valueToTree(manifest),
                 objectMapper.createObjectNode(), objectMapper.valueToTree(Map.of("hasScripts", hasScripts)),
-                objectMapper.createObjectNode(), "reviewer", now, "publisher", now, now, now);
+                objectMapper.createObjectNode(), "reviewer", now, "publisher", now, now, now, "Demo Skill");
         return new BindingDescriptor(skill, version);
     }
 }

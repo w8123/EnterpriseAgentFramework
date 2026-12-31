@@ -8,6 +8,10 @@ import org.apache.ibatis.annotations.Param;
 
 @Mapper
 public interface RuntimeAgentMapper extends BaseMapper<RuntimeAgentEntity> {
+    @Select("SELECT id, project_id, project_code FROM runtime_agent WHERE id = #{id}")
+    @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
+    RuntimeAgentEntity marketOwner(@Param("id") String id);
+
     /** One bounded lookup; an alias belonging to another row must never shadow a stable Agent ID. */
     @Select("""
             SELECT id, project_id, project_code, key_slug, name, description, visibility,

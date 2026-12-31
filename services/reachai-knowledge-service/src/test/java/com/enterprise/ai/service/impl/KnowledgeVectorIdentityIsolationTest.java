@@ -1,6 +1,5 @@
 package com.enterprise.ai.service.impl;
 
-import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
 import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.document.job.DocumentIndexVectorManifest;
@@ -20,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import static com.enterprise.ai.service.impl.KnowledgeIndexTestSupport.workflowText;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -64,36 +64,40 @@ class KnowledgeVectorIdentityIsolationTest {
             case "maximum-length" -> "f".repeat(128);
             default -> "正常文件-1";
         };
-        var request = new KnowledgeImportRequest();
-        request.setKnowledgeBaseCode("kb"); request.setFileId(fileId); request.setFileName("测试文档.txt");
-        request.setChunks(List.of("第一段", "第二段"));
+        var command = workflowText("kb", fileId, "测试文档.txt", "第一段", "第二段");
         for (int attempt = 0; attempt < 2; attempt++) {
-            service.importChunks(request);
+            service.upsertWorkflowText(command);
             assertEquals(writes.get(writes.size() - 1), db.jdbc().queryForList(
                     "SELECT vector_id FROM knowledge_chunk ORDER BY chunk_index", String.class));
-            db.jdbc().update("DELETE FROM knowledge_chunk");
-            db.jdbc().update("DELETE FROM knowledge_file_info");
+            service.deleteFileById(fileId);
         }
-        List<String> directIds = writes.get(0);
-        assertTrue(Collections.disjoint(directIds, writes.get(1)));
-        assertNamespace(directIds, execution);
+        List<String> workflowIds = writes.get(0);
+        assertTrue(Collections.disjoint(workflowIds, writes.get(1)));
+        assertNamespace(workflowIds, execution);
 
         var executions = KnowledgeIndexTestSupport.executions(db);
         var step = new VectorStoreStep(vectors, executions);
         var context = new PipelineContext();
-        context.setKnowledgeBaseCode("kb"); context.setKnowledgeBaseId(7L); context.setVectorCollectionName("kb"); context.setFileId(fileId); context.setChunks(request.getChunks());
+        context.setKnowledgeBaseCode("kb"); context.setKnowledgeBaseId(7L); context.setVectorCollectionName("kb"); context.setFileId(fileId); context.setChunks(command.chunks());
         context.setVectors(List.of(List.of(1.0f, 0.0f), List.of(0.0f, 1.0f)));
-        context.setIndexOperation("PIPELINE"); context.setIndexExecutionId(java.util.UUID.randomUUID().toString());
+        context.setImportJobId("job"); context.setImportLeaseOwner("first-lease");
+        db.jdbc().update("""
+                INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,
+                    vector_collection_name,file_name,file_type,source_object_key,provider_type,status,stage,lease_owner,lease_until)
+                VALUES ('job',?,7,'kb','kb','测试文档.txt','txt','source','JAVA_FAST',
+                    'INDEXING','INDEXING','first-lease','2099-01-01 00:00:00')
+                """, fileId);
         step.process(context);
         List<String> pipelineIds = List.copyOf(context.getVectorIds());
         assertThrows(com.enterprise.ai.pipeline.PipelineException.class, () -> step.process(context));
-        context.setIndexExecutionId(java.util.UUID.randomUUID().toString());
+        db.jdbc().update("UPDATE knowledge_document_import_job SET lease_owner='second-lease' WHERE job_id='job'");
+        context.setImportLeaseOwner("second-lease");
         step.process(context);
         assertTrue(Collections.disjoint(pipelineIds, context.getVectorIds()));
         assertEquals(pipelineIds, writes.get(2));
         assertEquals(context.getVectorIds(), writes.get(3));
         assertNamespace(pipelineIds, execution);
-        assertTrue(Collections.disjoint(directIds, pipelineIds));
+        assertTrue(Collections.disjoint(workflowIds, pipelineIds));
         assertEquals(4, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_document_index_execution WHERE write_acknowledged=1", Integer.class));
     }
 

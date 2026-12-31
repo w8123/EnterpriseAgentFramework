@@ -14,23 +14,22 @@ class A2aPrincipalContextTest {
 
     @Test
     void createsImmutableServerAttestedPrincipalScope() {
-        Set<String> sourceScopes = new HashSet<>(Set.of("task:send"));
+        Set<String> sourceScopes = new HashSet<>(Set.of("a2a:message:send"));
         A2aPrincipalContext context = new A2aPrincipalContext(
                 7L,
                 "partner-order-agent",
                 A2aPrincipalType.REMOTE_AGENT,
                 "tenant-a",
-                A2aAuthenticationMethod.OAUTH2_CLIENT_CREDENTIALS,
+                A2aAuthenticationMethod.API_KEY,
                 A2aTrustLevel.TRUSTED,
-                sourceScopes,
-                null);
+                sourceScopes);
 
-        sourceScopes.add("task:admin");
+        sourceScopes.add("a2a:tasks:get");
 
-        assertTrue(context.hasScope("task:send"));
-        assertFalse(context.hasScope("task:admin"));
+        assertTrue(context.scopes().contains("a2a:message:send"));
+        assertFalse(context.scopes().contains("a2a:tasks:get"));
         assertThrows(UnsupportedOperationException.class,
-                () -> context.scopes().add("task:cancel"));
+                () -> context.scopes().add("a2a:tasks:cancel"));
     }
 
     @Test
@@ -43,8 +42,7 @@ class A2aPrincipalContextTest {
                         "",
                         A2aAuthenticationMethod.ANONYMOUS,
                         A2aTrustLevel.UNTRUSTED,
-                        Set.of(),
-                        null));
+                        Set.of()));
 
         assertEquals("A2A_PRINCIPAL_INVALID", exception.code());
     }

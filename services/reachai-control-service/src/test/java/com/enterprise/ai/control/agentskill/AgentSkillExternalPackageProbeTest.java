@@ -47,7 +47,8 @@ class AgentSkillExternalPackageProbeTest {
             20 * 1024 * 1024,
             100 * 1024 * 1024,
             20 * 1024 * 1024,
-            1024);
+            1024,
+                64L << 20, 256L << 20, 64L << 20, 8192);
 
     @Test
     @EnabledIfSystemProperty(named = EXTERNAL_SKILL_DIR, matches = ".+")

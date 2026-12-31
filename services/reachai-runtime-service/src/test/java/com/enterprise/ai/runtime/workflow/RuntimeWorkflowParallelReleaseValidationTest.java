@@ -11,7 +11,23 @@ import static org.mockito.Mockito.mock;
 class RuntimeWorkflowParallelReleaseValidationTest {
 
     private final RuntimeWorkflowReleaseValidationService service =
-            new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), new ObjectMapper());
+            new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), new ObjectMapper(),
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class));
+
+    @Test
+    void itemsDoNotOverrideStaticModeOrEnableRetiredSendMode() {
+        String graph = """
+                {"entryNodeId":"fork","exitNodeIds":["done"],"nodes":[
+                 {"id":"fork","type":"PARALLEL","config":%s},
+                 {"id":"done","type":"ANSWER","config":{"template":"done"}}],
+                 "edges":[{"from":"fork","to":"done","condition":"always"}]}
+                """;
+        for (String config : java.util.List.of("{\"mode\":\"SEND\"}", "{\"itemsExpression\":\"params.items\"}",
+                "{\"mode\":\"STATIC\",\"itemsExpression\":\"params.items\"}")) {
+            assertTrue(hasError(service.validate(workflow(graph.formatted(config))), "GRAPH_PARALLEL_MODE_INVALID"), config);
+        }
+    }
 
     @Test
     void acceptsForkThatMeetsAtOneJoin() {

@@ -6,13 +6,7 @@ import org.springframework.util.StringUtils;
 
 import java.util.Map;
 
-/**
- * Resolves the public Workflow input/output schemas without requiring authors to
- * duplicate the schemas already declared by GraphSpec.
- *
- * <p>Published version data is checked before the mutable working copy so an
- * Agent Tool always exposes the contract pinned to its Workflow version.</p>
- */
+/** Published contracts never fall back to the working copy. GraphSpec declares only inputSchema. */
 public final class RuntimeWorkflowSchemaResolver {
 
     private RuntimeWorkflowSchemaResolver() {
@@ -21,43 +15,23 @@ public final class RuntimeWorkflowSchemaResolver {
     public static String inputSchemaJson(ObjectMapper objectMapper,
                                          RuntimeWorkflowDefinitionEntity workflow,
                                          RuntimeWorkflowVersionEntity version) {
-        return resolve(objectMapper, workflow, version, "inputSchemaJson", "inputSchema");
+        if (version != null) {
+            return publishedInputSchemaJson(objectMapper, RuntimeWorkflowPublishedVersionView.fromEntity(version));
+        }
+        if (workflow == null) return null;
+        String explicit = workflow.getInputSchemaJson();
+        return StringUtils.hasText(explicit) ? explicit.trim()
+                : graphSchemaJson(objectMapper, workflow.getGraphSpecJson(), "inputSchema");
     }
 
     public static String outputSchemaJson(ObjectMapper objectMapper,
                                           RuntimeWorkflowDefinitionEntity workflow,
                                           RuntimeWorkflowVersionEntity version) {
-        return resolve(objectMapper, workflow, version, "outputSchemaJson", "outputSchema");
-    }
-
-    private static String resolve(ObjectMapper objectMapper,
-                                  RuntimeWorkflowDefinitionEntity workflow,
-                                  RuntimeWorkflowVersionEntity version,
-                                  String snapshotField,
-                                  String graphField) {
         if (version != null) {
-            Map<String, Object> snapshot = readMap(objectMapper, version.getSnapshotJson());
-            String explicitPublishedSchema = schemaJson(objectMapper, snapshot.get(snapshotField));
-            if (StringUtils.hasText(explicitPublishedSchema)) {
-                return explicitPublishedSchema;
-            }
-            String publishedGraph = firstText(version.getGraphSpecSnapshotJson(), text(snapshot.get("graphSpec")));
-            String publishedGraphSchema = graphSchemaJson(objectMapper, publishedGraph, graphField);
-            if (StringUtils.hasText(publishedGraphSchema)) {
-                return publishedGraphSchema;
-            }
-            return null;
+            return schemaJson(objectMapper, readMap(objectMapper, version.getSnapshotJson()).get("outputSchemaJson"));
         }
-        if (workflow == null) {
-            return null;
-        }
-        String explicitWorkingSchema = "inputSchemaJson".equals(snapshotField)
-                ? workflow.getInputSchemaJson()
-                : workflow.getOutputSchemaJson();
-        if (StringUtils.hasText(explicitWorkingSchema)) {
-            return explicitWorkingSchema.trim();
-        }
-        return graphSchemaJson(objectMapper, workflow.getGraphSpecJson(), graphField);
+        if (workflow == null || !StringUtils.hasText(workflow.getOutputSchemaJson())) return null;
+        return workflow.getOutputSchemaJson().trim();
     }
 
     public static String publishedInputSchemaJson(ObjectMapper objectMapper,
@@ -66,7 +40,7 @@ public final class RuntimeWorkflowSchemaResolver {
         Map<String, Object> snapshot = readMap(objectMapper, version.getSnapshotJson());
         String explicit = schemaJson(objectMapper, snapshot.get("inputSchemaJson"));
         return StringUtils.hasText(explicit) ? explicit : graphSchemaJson(objectMapper,
-                firstText(version.getGraphSpecSnapshotJson(), text(snapshot.get("graphSpec"))), "inputSchema");
+                version.getGraphSpecSnapshotJson(), "inputSchema");
     }
 
     /** An explicit tool binding with properties overrides the pinned published input contract. */
@@ -112,16 +86,4 @@ public final class RuntimeWorkflowSchemaResolver {
         }
     }
 
-    private static String text(Object value) {
-        return value == null ? null : String.valueOf(value);
-    }
-
-    private static String firstText(String... values) {
-        for (String value : values) {
-            if (StringUtils.hasText(value)) {
-                return value.trim();
-            }
-        }
-        return null;
-    }
 }

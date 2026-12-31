@@ -61,6 +61,7 @@ function deferred<T>() {
 
 function createDeps() {
   return {
+    canDebug: ref(true),
     debugSessionScope: ref('owner-42:workflow-1'),
     workflowId: ref('workflow-1'),
     studio: ref(null),
@@ -295,6 +296,16 @@ describe('useWorkflowStudioDebugRun account changes during async work', () => {
     mounted.unmount()
   })
 
+  it('blocks direct node debugging without a debug grant', async () => {
+    const deps = createDeps()
+    deps.canDebug = ref(false)
+    deps.selectedNode = computed(() => ({ id: 'node' }) as never)
+    const mounted = mountDebugRun(deps)
+    await mounted.debugRun.handleRunNodeDebug()
+    expect(mocks.debugWorkflowNode).not.toHaveBeenCalled()
+    mounted.unmount()
+  })
+
   it('ignores a late node result without clearing a new account node request', async () => {
     const node = deferred<unknown>()
     mocks.debugWorkflowNode.mockReturnValue(node.promise)
@@ -338,6 +349,9 @@ describe('useWorkflowStudioDebugRun account changes during async work', () => {
     deps.debugMessage.value = 'alice-private-input'
     deps.nodeDebugMessage.value = 'alice-private-node-input'
     deps.nodeDebugStateJson.value = '{"secret":"alice-context"}'
+    deps.nodeDebugStateText.value = '{"draft":"alice"}'
+    deps.replayTraceInput.value = 'alice-trace'
+    deps.selectedRecentTraceId.value = 'alice-trace'
     deps.debugInputParams.private = 'alice-context'
     const mounted = mountDebugRun(deps)
     const replay = mounted.debugRun.handleLoadTraceReplay('alice-trace')
@@ -350,6 +364,9 @@ describe('useWorkflowStudioDebugRun account changes during async work', () => {
     expect(deps.debugMessage.value).toBe('')
     expect(deps.nodeDebugMessage.value).toBe('')
     expect(deps.nodeDebugStateJson.value).toBe('{}')
+    expect(deps.nodeDebugStateText.value).toBe('{}')
+    expect(deps.replayTraceInput.value).toBe('')
+    expect(deps.selectedRecentTraceId.value).toBe('')
     expect(deps.debugInputParams).toEqual({})
     expect(mocks.success).not.toHaveBeenCalled()
     mounted.unmount()

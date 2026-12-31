@@ -5,503 +5,296 @@
       presentation="plain"
       action-presentation="inline"
       domain="knowledge"
-      :title="indexDetail?.indexName || '索引详情'"
+      :title="index?.indexName || '业务数据索引'"
+      tag-placement="title"
       show-back
-      back-label="返回业务索引列表"
-      @back="router.push('/biz-index')"
+      back-label="返回业务数据索引列表"
+      @back="back"
     >
       <template #tags>
-        <el-tag effect="plain" size="small">{{ indexDetail?.indexCode || indexCode }}</el-tag>
-        <StatusTag
-          v-if="indexDetail?.projectCode"
-          :label="`项目 · ${indexDetail.projectCode}`"
-          tone="info"
-        />
+        <StatusTag v-if="index" v-bind="indexStatus(index.status)" />
       </template>
-      <template #meta>
-        <span class="index-source">来源系统 · {{ indexDetail?.sourceSystem || '—' }}</span>
+      <template v-if="index" #meta>
+        <div class="identity">
+          <button type="button" title="复制索引编码" aria-label="复制索引编码" @click="copyCode">{{ code }}<el-icon><CopyDocument /></el-icon></button>
+          <span>项目 {{ index.projectCode || '未绑定' }}</span>
+          <span>租户 {{ index.tenantId || '未配置' }}</span>
+          <span>来源 {{ index.sourceSystem }}</span>
+        </div>
       </template>
       <template #actions>
-        <LiquidGlassButton v-if="canWriteKnowledge" source="wallpaper" :icon="Refresh" :loading="rebuildLoading" @click="handleRebuild">
-          重建索引
+        <LiquidGlassDropdown v-if="index && writable" trigger="click" source="wallpaper" @command="handleAction">
+          <LiquidGlassButton source="wallpaper" circle :icon="MoreFilled" :disabled="loading || deleting" aria-label="更多索引操作" />
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="link" :icon="Link">复制详情链接</el-dropdown-item>
+              <el-dropdown-item command="delete" divided :icon="Delete"><span class="danger">删除索引</span></el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </LiquidGlassDropdown>
+        <LiquidGlassButton source="wallpaper" circle :icon="Refresh" title="刷新索引" :loading="loading" :disabled="editing || deleting" aria-label="刷新索引" @click="load" />
+        <LiquidGlassButton v-if="index && writable" source="wallpaper" type="primary" :icon="EditPen"
+          :disabled="loading || deleting" @click="editing = true">
+          {{ index.status === 'PENDING' ? '配置并激活' : '编辑索引' }}
         </LiquidGlassButton>
-        <el-tooltip content="接入指南" placement="bottom">
-          <LiquidGlassButton source="wallpaper" :icon="QuestionFilled" circle aria-label="接入指南" @click="guideVisible = true" />
-        </el-tooltip>
       </template>
     </PageHeader>
 
-    <section class="biz-index-layout">
-      <!-- 搜索测试：详情页的主操作，放在左侧主栏 -->
-      <LiquidGlassCard source="wallpaper" class="biz-index-search" aria-labelledby="biz-index-search-title">
-        <header class="section-head">
-          <h2 id="biz-index-search-title">搜索测试</h2>
-          <p>用一句自然语言检验这个索引能否召回想要的业务记录。</p>
-        </header>
-        <form class="search-form" @submit.prevent="handleSearch">
-          <LiquidGlassInput
-            v-model="searchQuery"
-            class="search-form__input"
-            :prefix-icon="Search"
-            placeholder="输入语义搜索内容"
-            aria-label="搜索内容"
-            :disabled="indexEmpty"
-            clearable
-          />
-          <LiquidGlassButton type="primary" native-type="submit" :loading="searchLoading" :disabled="indexEmpty || !searchQuery.trim()">搜索</LiquidGlassButton>
-        </form>
+    <LiquidGlassNotice v-if="error" type="error" title="无法查看索引" :description="error">
+      <template #actions><LiquidGlassButton @click="load">重新加载</LiquidGlassButton></template>
+    </LiquidGlassNotice>
+    <LiquidGlassNotice v-else-if="!index" title="正在读取索引配置…" />
+    <template v-else>
+      <LiquidGlassNotice v-if="index.status === 'PENDING'" type="warning" title="SDK 已声明索引，等待激活"
+        description="核对租户与字段，选择向量模型。激活时默认开通本项目 SDK 同步和搜索。" />
+      <LiquidGlassNotice v-if="statsError" type="warning" title="统计暂不可用" :description="statsError">
+        <template #actions><LiquidGlassButton @click="loadStats">重试</LiquidGlassButton></template>
+      </LiquidGlassNotice>
 
-        <div class="search-summary">
-          <MetricStrip presentation="inline" source="wallpaper" :items="statMetrics" aria-label="索引统计" />
-        </div>
-        <div class="results-heading">
-          <h3>检索结果</h3>
-          <span>{{ searchLoading ? '正在检索…' : searchExecuted && !searchError ? `${searchResults.length} 条匹配` : '按相似度排序' }}</span>
-        </div>
-        <el-table v-if="searchResults.length > 0" :data="searchResults" stripe class="search-results">
-          <el-table-column prop="bizId" label="业务ID" min-width="140" />
-          <el-table-column prop="bizType" label="业务类型" width="130">
-            <template #default="{ row }">{{ row.bizType || '-' }}</template>
-          </el-table-column>
-          <el-table-column prop="score" label="相似度" width="100" align="center">
-            <template #default="{ row }">
-              <el-tag :type="row.score >= 0.8 ? 'success' : row.score >= 0.6 ? 'warning' : 'info'" size="small">
-                {{ (row.score * 100).toFixed(1) }}%
-              </el-tag>
+      <LiquidGlassCard :key="scope" source="wallpaper" class="index-workspace">
+        <LiquidGlassTabs v-model="tab" presentation="underline" source="backdrop">
+          <el-tab-pane v-for="pane in panes" :key="pane.name" :label="pane.label" :name="pane.name" lazy>
+            <template #label>
+              <span class="tab-label" :aria-label="pane.label"><el-icon><component :is="pane.icon" /></el-icon><span class="full">{{ pane.label }}</span><span class="short" aria-hidden="true">{{ pane.short }}</span>
+                <span v-if="pane.name === 'sync' && hasFailure" class="failure-dot" aria-label="有同步异常" />
+              </span>
             </template>
-          </el-table-column>
-          <el-table-column prop="matchContent" label="匹配内容" min-width="340" show-overflow-tooltip />
-        </el-table>
-        <div v-else class="search-empty" role="status" aria-live="polite">
-          <el-icon class="search-empty__icon"><Search /></el-icon>
-          <h3>{{ searchLoading ? '正在检索业务记录' : searchError ? '搜索未完成' : indexEmpty ? '尚未同步业务记录' : searchExecuted ? '未找到匹配记录' : '用业务描述查找记录' }}</h3>
-          <p>{{ searchLoading ? '结果将按相似度从高到低展示。' : searchError ? '请稍后重试，或检查索引和检索服务状态。' : indexEmpty ? '先通过 SDK 同步业务数据，再在这里验证检索效果。' : searchExecuted ? '换个描述试试，或检查已同步数据的文本模板。' : '输入任务、订单等业务描述，查看命中的结构化摘要。' }}</p>
-          <LiquidGlassButton v-if="indexEmpty && !searchLoading" @click="guideVisible = true">查看接入指南</LiquidGlassButton>
-        </div>
+            <IndexOverview v-if="pane.name === 'overview'" :index="index" :stats="stats" :fields="fields"
+              :embedding="embeddingLabel" :reranker="rerankerLabel" :has-failure="hasFailure" @navigate="tab = $event" />
+            <IndexFields v-else-if="pane.name === 'structure'" :fields="fields" :template="index.textTemplate || ''" />
+            <IndexSync v-else-if="pane.name === 'sync' && tab === 'sync'" :index="index" :stats="stats" :writable="writable" :refresh-key="refreshKey"
+              @refresh="load" @guide="tab = 'sdk'" @test="tab = 'test'" />
+            <IndexSearch v-else-if="pane.name === 'test'" :active="tab === 'test'" :index="index" :stats="stats" :fields="fields"
+              @searched="loadStats" @guide="tab = 'sdk'" @sync="tab = 'sync'" />
+            <IndexSdk v-else-if="pane.name === 'sdk'" :active="tab === 'sdk'" :index="index" :fields="fields" />
+          </el-tab-pane>
+        </LiquidGlassTabs>
       </LiquidGlassCard>
 
-      <aside class="biz-index-aside">
-        <LiquidGlassCard source="wallpaper" aria-labelledby="biz-index-info-title">
-          <header class="section-head">
-            <h2 id="biz-index-info-title">索引配置</h2>
-          </header>
-          <dl class="info-list">
-            <div class="is-wide"><dt>所属项目</dt><dd>{{ indexDetail?.projectCode || '未绑定项目' }}</dd></div>
-            <div class="is-wide"><dt>文本模板</dt><dd><code class="template-code">{{ indexDetail?.textTemplate || '-' }}</code></dd></div>
-            <div class="is-wide"><dt>来源系统</dt><dd>{{ indexDetail?.sourceSystem || '-' }}</dd></div>
-            <div class="is-wide"><dt>备注</dt><dd>{{ indexDetail?.remark || '-' }}</dd></div>
-          </dl>
-          <details class="advanced-config">
-            <summary>高级配置</summary>
-            <dl class="info-list">
-              <div class="is-wide"><dt>Embedding 实例 ID</dt><dd class="instance-id">{{ indexDetail?.embeddingModelInstanceId || '-' }}</dd></div>
-              <div><dt>向量维度</dt><dd>{{ indexDetail?.dimension || '-' }}</dd></div>
-              <div class="is-wide"><dt>创建时间</dt><dd>{{ indexDetail?.createTime?.replace('T', ' ') || '-' }}</dd></div>
-            </dl>
-          </details>
-        </LiquidGlassCard>
-      </aside>
-    </section>
-
-    <AppDrawer
-      v-model="guideVisible"
-      title="接入指南"
-      :size="'min(720px, 100vw)'"
-      description="业务系统用项目凭证把数据推送到这个索引。示例已填入当前索引编码和字段。"
-    >
-      <LiquidGlassTabs v-model="guideTab" class="guide-tabs">
-        <el-tab-pane v-for="guide in guides" :key="guide.key" :label="guide.label" :name="guide.key">
-          <div class="code-block">
-            <div class="code-header">
-              <span>{{ guide.caption }}</span>
-              <el-button size="small" link @click="copyText(guide.code)">复制</el-button>
-            </div>
-            <pre><code>{{ guide.code }}</code></pre>
-          </div>
-        </el-tab-pane>
-      </LiquidGlassTabs>
-    </AppDrawer>
+      <IndexEditor v-if="editing && writable" :key="scope" :index="index" :start-at="tab === 'structure' ? 1 : tab === 'sdk' ? 2 : 0" @close="editing = false" @saved="saved" />
+      <AppDialog v-model="confirming" title="删除业务数据索引" width="min(460px, 96vw)" :show-close="!deleting"
+        :close-on-press-escape="!deleting" :close-on-click-modal="false">
+        <p>将删除项目 {{ index.projectCode }}、租户 {{ index.tenantId }} 的索引 {{ code }} 和全部索引记录。删除后无法恢复，编码也不能复用。</p>
+        <p v-if="deleteError" role="alert">{{ deleteError }}</p>
+        <template #footer>
+          <LiquidGlassButton :disabled="deleting" @click="confirming = false">取消</LiquidGlassButton>
+          <LiquidGlassButton type="danger" :loading="deleting" @click="remove">确认删除</LiquidGlassButton>
+        </template>
+      </AppDialog>
+    </template>
   </WorkbenchPage>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { QuestionFilled, Refresh, Search } from '@element-plus/icons-vue'
-import AppDrawer from '@/components/common/AppDrawer.vue'
+import { CopyDocument, Delete, EditPen, Grid, Link, Monitor, MoreFilled, Odometer, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
-import MetricStrip from '@/components/common/MetricStrip.vue'
-import type { MetricStripItem } from '@/components/common/glassWorkbench'
-import { LiquidGlassButton, LiquidGlassCard, LiquidGlassInput, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import StatusTag from '@/components/common/StatusTag.vue'
-import { getBizIndexDetail, getBizIndexStats, bizIndexRebuild, bizIndexSearch } from '@/api/bizIndex'
-import type { BizIndex, BizIndexStats, BizSearchItem } from '@/types/bizIndex'
-import { usePlatformCan } from '@/auth/usePlatformCan'
-import { PLATFORM_PERMISSION_KNOWLEDGE_WRITE } from '@/auth/platformAccess'
-const { can } = usePlatformCan()
-const canWriteKnowledge = computed(() => can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
+import AppDialog from '@/components/common/AppDialog.vue'
+import { LiquidGlassButton, LiquidGlassCard, LiquidGlassDropdown, LiquidGlassNotice, LiquidGlassTabs } from '@/components/common/liquid-glass'
+import { deleteBizIndex, getBizIndexDetail, getBizIndexStats } from '@/api/bizIndex'
+import type { BizIndex, BizIndexForm, BizIndexStats } from '@/types/bizIndex'
+import { copyAiCodingText } from '@/utils/aiCodingClipboard'
+import { errorText, indexAccess, useIndexScope } from './biz-index/indexAccess'
+import { useKnowledgeModels } from './knowledge/useKnowledgeModels'
+import { fieldsOf, indexRoute, indexStatus } from './biz-index/indexModel'
+import IndexEditor from './biz-index/IndexEditor.vue'
+import IndexFields from './biz-index/IndexFields.vue'
+import IndexOverview from './biz-index/IndexOverview.vue'
+import IndexSync from './biz-index/IndexSync.vue'
+import IndexSearch from './biz-index/IndexSearch.vue'
+import IndexSdk from './biz-index/IndexSdk.vue'
 
 const route = useRoute()
 const router = useRouter()
-const indexCode = route.params.code as string
+const { project, tenant, scope, canRead, inScope } = useIndexScope()
+const code = computed(() => String(route.params.code))
+const panes = [
+  { name: 'overview', label: '概览', short: '概览', icon: Odometer },
+  { name: 'structure', label: '数据结构', short: '结构', icon: Grid },
+  { name: 'sync', label: '数据同步', short: '同步', icon: RefreshRight },
+  { name: 'test', label: '检索测试', short: '检索', icon: Search },
+  { name: 'sdk', label: 'SDK 接入', short: 'SDK', icon: Monitor },
+]
+const tab = computed({
+  get: () => panes.find(pane => pane.name === route.query.tab)?.name ?? 'overview',
+  set: (value: string) => { void router.replace({ query: { ...route.query, tab: value } }) },
+})
+const index = ref<BizIndex>()
+const stats = ref<BizIndexStats>()
+const hasFailure = computed(() => !!(stats.value?.failedCount || stats.value?.rebuildFailedCount || index.value?.status === 'FAILED'))
+const error = ref('')
+const statsError = ref('')
+const loading = ref(false)
+const editing = ref(false)
+const confirming = ref(false)
+const deleting = ref(false)
+const deleteError = ref('')
+const refreshKey = ref(0)
+function modelLabel(type: 'EMBEDDING' | 'RERANKER', id: () => string | null | undefined) {
+  const { models } = useKnowledgeModels(type, () => id() ? index.value?.projectCode || undefined : undefined)
+  return computed(() => {
+    const model = models.value.find(item => item.id === id())
+    return model?.name || model?.modelName || id()
+  })
+}
+const embeddingLabel = modelLabel('EMBEDDING', () => index.value?.embeddingModelInstanceId)
+const rerankerLabel = modelLabel('RERANKER', () => index.value?.rerankModelInstanceId)
+const fields = computed(() => fieldsOf(index.value?.fieldSchema || ''))
+const writable = computed(() => !!index.value && inScope(index.value) && indexAccess(index.value.projectCode, true))
+let generation = 0
+let statsGeneration = 0
+let timer: ReturnType<typeof setTimeout> | undefined
 
-const indexDetail = ref<BizIndex | null>(null)
-const stats = ref<BizIndexStats | null>(null)
-const statsLoading = ref(false)
-const rebuildLoading = ref(false)
+async function copyCode() {
+  if ((await copyAiCodingText(code.value)).copied) ElMessage.success('已复制索引编码')
+  else ElMessage.warning('请选中索引编码手动复制')
+}
+async function handleAction(command: string) {
+  if (command === 'link' && index.value) {
+    const href = router.resolve(indexRoute(index.value, tab.value)).href
+    if ((await copyAiCodingText(new URL(href, window.location.href).href)).copied) ElMessage.success('已复制详情链接')
+    else ElMessage.warning('浏览器未允许复制，请手动复制页面地址')
+  }
+  if (command === 'delete' && writable.value && !loading.value && !deleting.value) {
+    deleteError.value = ''
+    confirming.value = true
+  }
+}
 
-const searchQuery = ref('')
-const searchLoading = ref(false)
-const searchResults = ref<BizSearchItem[]>([])
-const searchExecuted = ref(false)
-const searchError = ref(false)
-const indexEmpty = computed(() => stats.value !== null && stats.value.recordCount === 0)
-
-const statMetrics = computed<MetricStripItem[]>(() => [
-  { key: 'records', label: '索引记录', value: statsLoading.value && !stats.value ? '…' : stats.value?.recordCount ?? 0 },
-  { key: 'vectors', label: '总向量数', value: stats.value?.totalVectorCount ?? 0, tone: 'brand' },
-  { key: 'dimension', label: '向量维度', value: indexDetail.value?.dimension ?? '—' },
-])
-
-const guideTab = ref('http')
-const guideVisible = ref(false)
-
-async function loadDetail() {
-  const { data } = await getBizIndexDetail(indexCode)
-  indexDetail.value = data
+function back() {
+  void router.push({ name: 'BizIndexList', query: { projectCode: project.value || undefined, tenantId: tenant.value || undefined } })
 }
 
 async function loadStats() {
-  statsLoading.value = true
+  const row = index.value
+  if (!row) return
+  clearTimeout(timer)
+  const request = ++statsGeneration
+  statsError.value = ''
   try {
-    const { data } = await getBizIndexStats(indexCode)
+    const { data } = await getBizIndexStats(row.indexCode)
+    if (request !== statsGeneration || row !== index.value) return
+    if (!data || data.indexCode !== row.indexCode) throw new Error('统计信息与索引不匹配。')
+    const changed = stats.value && (data.failedCount !== stats.value.failedCount || data.rebuildFailedCount !== stats.value.rebuildFailedCount)
     stats.value = data
-  } finally {
-    statsLoading.value = false
+    if (changed && !loading.value) refreshKey.value++
+    if (!editing.value && !confirming.value && data.status && row.status !== data.status && !loading.value) {
+      void load()
+      return
+    }
+    if (data.pendingCount || data.status === 'REBUILDING' || data.status !== row.status) {
+      timer = setTimeout(loadStats, 5000)
+    }
+  } catch (e) {
+    if (request === statsGeneration) {
+      stats.value = undefined
+      statsError.value = errorText(e)
+    }
   }
 }
 
-async function handleRebuild() {
-  rebuildLoading.value = true
+async function load() {
+  if (editing.value || deleting.value || loading.value) return
+  const request = ++generation
+  clearTimeout(timer)
+  statsGeneration++
+  error.value = statsError.value = ''
+  loading.value = true
   try {
-    await bizIndexRebuild(indexCode)
-    ElMessage.success('索引重建完成')
+    if (!canRead.value || !/^[A-Za-z][A-Za-z0-9_]{1,62}$/.test(code.value)) throw new Error('请核对索引链接和项目读取权限。')
+    const { data } = await getBizIndexDetail(code.value)
+    if (request !== generation) return
+    if (!data || data.indexCode !== code.value || !inScope(data)) throw new Error('索引与当前项目或租户不匹配，请返回列表重新选择。')
+    index.value = data
+    refreshKey.value++
     await loadStats()
-  } catch {
-    // 错误已在拦截器中处理
-  } finally {
-    rebuildLoading.value = false
-  }
-}
-
-async function handleSearch() {
-  if (!searchQuery.value.trim() || indexEmpty.value || searchLoading.value) return
-  searchLoading.value = true
-  searchExecuted.value = true
-  searchError.value = false
-  searchResults.value = []
-  try {
-    const { data } = await bizIndexSearch(indexCode, {
-      query: searchQuery.value,
-      topK: 10,
-      scoreThreshold: 0.3,
-    })
-    searchResults.value = data?.results ?? []
-  } catch {
-    searchError.value = true
-  } finally {
-    searchLoading.value = false
-  }
-}
-
-function copyText(text: string) {
-  navigator.clipboard.writeText(text)
-  ElMessage.success('已复制')
-}
-
-/** 根据字段定义生成示例 fields */
-function buildExampleFields(): Record<string, string> {
-  if (!indexDetail.value?.fieldSchema) return { field1: '示例值1', field2: '示例值2' }
-  try {
-    const schema = JSON.parse(indexDetail.value.fieldSchema)
-    const fields: Record<string, string> = {}
-    for (const f of schema.fields || []) {
-      fields[f.name] = `示例${f.label || f.name}`
+  } catch (e) {
+    if (request === generation) {
+      index.value = stats.value = undefined
+      error.value = errorText(e)
     }
-    return fields
-  } catch {
-    return { field1: '示例值1', field2: '示例值2' }
+  } finally {
+    if (request === generation) loading.value = false
   }
 }
 
-const curlExample = computed(() => {
-  const fields = buildExampleFields()
-  const project = indexDetail.value?.projectCode || 'your-project-code'
-  const data = {
-    bizId: 'YOUR_BIZ_ID',
-    bizType: 'YOUR_TYPE',
-    fields,
-    metadata: { key: 'value' },
-    ownerUserId: 'user_001',
-    ownerOrgId: 'org_001',
+function saved(form: BizIndexForm) {
+  editing.value = false
+  if (tenant.value && tenant.value !== form.tenantId) void router.replace(indexRoute(form, tab.value))
+  else void load()
+}
+
+async function remove() {
+  if (!confirming.value || !writable.value || deleting.value || !index.value) return
+  const request = generation
+  deleting.value = true
+  deleteError.value = ''
+  clearTimeout(timer)
+  try {
+    await deleteBizIndex(index.value.indexCode)
+    if (request !== generation) return
+    ElMessage.success('已删除业务数据索引')
+    confirming.value = false
+    back()
+  } catch (e) {
+    if (request === generation) deleteError.value = errorText(e)
+  } finally {
+    if (request === generation) deleting.value = false
   }
-
-  return `# 业务系统入口只接受结构化 JSON，并要求 REACHAI_PROJECT_REQUEST_V1。
-# body SHA-256 和签名必须基于发送的精确字节；请优先使用 Java Starter 生成下列值。
-
-curl -X POST "https://your-reachai-host/api/knowledge-ingress/projects/${project}/biz-index/${indexCode}/upsert" \\
-  -H "Content-Type: application/json" \\
-  -H "X-ReachAI-App-Key: <app-key>" \\
-  -H "X-ReachAI-Timestamp: <epoch-millis>" \\
-  -H "X-ReachAI-Nonce: <single-use-nonce>" \\
-  -H "X-ReachAI-Body-SHA256: <sha256-of-exact-body>" \\
-  -H "X-ReachAI-Signature: <hmac-signature>" \\
-  --data-binary '${JSON.stringify(data)}'`
-})
-
-const javaExample = computed(() => {
-  const fields = buildExampleFields()
-  const fieldEntries = Object.entries(fields)
-    .map(([k, v]) => `fields.put("${k}", "${v}");`)
-    .join('\n')
-
-  return `// ReachAiBusinessIndexClient 由 reachai-spring-boot2-starter 自动配置，兼容 JDK 8。
-// registry.url、project.code、app-key 和 app-secret 复用项目注册配置。
-@Autowired
-private ReachAiBusinessIndexClient businessIndexClient;
-
-Map<String, String> fields = new HashMap<>();
-${fieldEntries}
-
-Map<String, Object> data = new HashMap<>();
-data.put("bizId", "YOUR_BIZ_ID");
-data.put("bizType", "YOUR_TYPE");
-data.put("fields", fields);
-Map<String, Object> metadata = new HashMap<>();
-metadata.put("key", "value");
-data.put("metadata", metadata);
-data.put("ownerUserId", "user_001");
-data.put("ownerOrgId", "org_001");
-
-// Starter 会对方法、公共路径、项目、时间、nonce 和精确 JSON body 统一入签。
-businessIndexClient.upsert("${indexCode}", data);
-
-// 删除同样使用 body-bound POST，避免 bizId 路径编码歧义。
-// businessIndexClient.deleteRecord("${indexCode}", "YOUR_BIZ_ID");`
-})
-
-const searchExample = computed(() => {
-  return `# 搜索是平台控制台能力，需要实时平台 session 和 platform:read 权限。
-# 业务 Agent 不应调用该接口读取索引正文，而应走 Runtime 的权威回源链路。
-curl -X POST "https://your-reachai-host/api/knowledge/biz-index/${indexCode}/search" \\
-  -H "Authorization: Bearer <short-lived-platform-session>" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "query": "你的搜索内容",
-    "topK": 10,
-    "scoreThreshold": 0.5,
-    "filters": {
-      "owner_org_id": ["org_001"]
-    }
-  }'`
-})
-
-const guides = computed(() => [
-  { key: 'http', label: '签名 HTTP', caption: '项目凭证签名请求形态', code: curlExample.value },
-  { key: 'java', label: 'Java', caption: '推送数据示例（Java / ReachAI Starter）', code: javaExample.value },
-  { key: 'search', label: '控制台搜索', caption: '平台会话搜索示例（cURL）', code: searchExample.value },
-])
-
-onMounted(() => {
-  loadDetail()
-  loadStats()
-})
+}
+function invalidate() {
+  generation++
+  statsGeneration++
+  clearTimeout(timer)
+}
+watch([scope, tab], () => {
+  editing.value = confirming.value = false
+  deleteError.value = ''
+}, { flush: 'sync' })
+watch(scope, () => {
+  invalidate()
+  index.value = stats.value = undefined
+  loading.value = deleting.value = false
+  void load()
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(invalidate)
 </script>
 
 <style scoped lang="scss">
-.biz-index-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(280px, 3fr);
-  gap: var(--layout-section-gap);
-  align-items: start;
+.biz-index-detail-page :deep(.app-page-header:not(.is-collapsed) .app-page-header__meta) { max-height: none; }
+.index-workspace { padding-top: 0; }
+.short { display: none; }
+.index-workspace :deep(.el-tab-pane) { padding: 20px 2px 2px; }
+.identity, .identity button, .tab-label { display: flex; align-items: center; gap: 7px; }
+.identity { flex-wrap: wrap; gap: 4px 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.identity button {
+  min-width: 0; cursor: pointer; padding: 0; border: 0; border-radius: 3px;
+  background: none; font: 13px/1.6 var(--font-family-mono); color: inherit;
 }
-
-.biz-index-aside {
-  display: grid;
-  gap: var(--layout-section-gap);
-  min-width: 0;
+.identity button:hover { color: var(--text-on-wallpaper); text-decoration: underline; }
+.identity span { display: inline-flex; align-items: center; }
+.identity span::before { content: ''; height: 12px; border-left: 1px solid currentColor; opacity: .35; margin: 0 12px; }
+.tab-label { font-size: 14px; }
+.tab-label .el-icon { font-size: 17px; }
+.failure-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--status-danger); }
+.danger, [role=alert] { color: var(--status-danger); }
+@media (max-width: 820px) {
+  .tab-label .el-icon { display: none; }
+  .identity { gap: 4px 14px; }
+  .identity span::before { display: none; }
+  .index-workspace :deep(.el-tabs__nav) { gap: 16px; }
 }
-
-.biz-index-search {
-  min-width: 0;
-}
-
-.section-head {
-  display: grid;
-  gap: 2px;
-  margin-bottom: 12px;
-
-  h2 {
-    margin: 0;
-    color: var(--text-primary);
-    font-size: 15px;
-    font-weight: 650;
-  }
-
-  p {
-    margin: 0;
-    color: var(--text-secondary);
-    font-size: 12px;
-  }
-}
-
-.search-form {
-  display: flex;
-  gap: var(--layout-control-gap);
-
-  &__input {
-    flex: 1;
-    min-width: 0;
-  }
-}
-
-.index-source {
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.search-summary {
-  padding: 14px 0 18px;
-}
-
-.results-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-divider);
-  color: var(--text-secondary);
-  font-size: 12px;
-
-  h3 { margin: 0; color: var(--text-primary); font-size: 13px; font-weight: 600; }
-}
-
-.search-results { margin-top: 12px; }
-
-.search-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 36px 16px 28px;
-  text-align: center;
-
-  &__icon { margin-bottom: 12px; color: var(--text-muted); font-size: 26px; }
-  h3 { margin: 0; color: var(--text-primary); font-size: 14px; font-weight: 600; }
-  p { margin: 8px 0 16px; color: var(--text-secondary); font-size: 12px; line-height: 1.7; }
-}
-
-.advanced-config {
-  margin-top: 18px;
-  border-top: 1px solid var(--border-divider);
-
-  summary { padding: 14px 0; cursor: pointer; color: var(--text-secondary); font-size: 13px; }
-  summary:focus-visible { outline: 2px solid var(--brand-active); outline-offset: 2px; }
-  .instance-id { font-family: 'Consolas', monospace; font-size: 12px; }
-}
-
-.info-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
-  margin: 0;
-
-  > div {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .is-wide {
-    grid-column: 1 / -1;
-  }
-
-  dt {
-    color: var(--text-muted);
-    font-size: 12px;
-  }
-
-  dd {
-    margin: 0;
-    color: var(--text-primary);
-    font-size: 13px;
-    overflow-wrap: anywhere;
-  }
-}
-
-.template-code {
-  display: block;
-  padding: 6px 10px;
-  border: 1px solid var(--border-glass-edge);
-  border-radius: var(--radius-md);
-  background: var(--surface-glass-inset);
-  color: var(--text-primary);
-  font-family: 'Consolas', 'Monaco', monospace;
-  font-size: 12.5px;
-  word-break: break-all;
-}
-
-.code-block {
-  overflow: hidden;
-  border: 1px solid var(--border-glass-edge);
-  border-radius: var(--radius-lg);
-  background: var(--code-surface);
-
-  .code-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 8px 14px;
-    border-bottom: 1px solid var(--border-divider);
-    color: var(--text-secondary);
-    font-size: 12.5px;
-  }
-
-  pre {
-    margin: 0;
-    padding: 14px;
-    overflow: auto;
-
-    code {
-      color: var(--code-text);
-      font-family: 'Consolas', 'Monaco', monospace;
-      font-size: 12.5px;
-      line-height: 1.6;
-      white-space: pre-wrap;
-      word-break: break-all;
-    }
-  }
-}
-
-@media (max-width: 1100px) {
-  .biz-index-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 480px) {
-  .info-list {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .search-form {
-    flex-wrap: wrap;
-
-    :deep(.liquid-glass-button) {
-      width: 100%;
-    }
-  }
+@media (max-width: 580px) {
+  .tab-label { font-size: 13px; gap: 3px; }
+  .full { position: absolute; clip-path: inset(50%); white-space: nowrap; width: 1px; height: 1px; overflow: hidden; }
+  .short { display: inline; }
+  .identity, .identity button { font-size: 12px; line-height: 1.5; }
+  .index-workspace :deep(.el-tabs__nav) { width: 100%; justify-content: space-between; }
+  .index-workspace :deep(.el-tabs__nav) { gap: 10px; }
+  .index-workspace :deep(.el-tab-pane) { padding-top: 14px; }
 }
 </style>

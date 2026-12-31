@@ -28,15 +28,30 @@ import type {
   WorkflowExternalApiKey,
   WorkflowExternalApiKeyCreateRequest,
   WorkflowExternalApiKeyCreationResult,
-  WorkflowExternalApiMutationResult,
 } from '@/types/workflow'
 import type { AgentConfigDraft, AgentConfigVersion } from '@/types/agent'
+
+export interface AgentEngineProfile {
+  id: string
+  label: string
+  engine: string
+  maxRequests?: number
+  maxInputTokens?: number
+  maxOutputTokens?: number
+  timeoutMs?: number
+}
+
+export interface AgentPlannerProfile extends Required<AgentEngineProfile> {
+  defaultRoute: boolean
+}
 
 export interface AgentDraftEditContext {
   agentId: string
   projectId: number | null
   projectCode: string | null
   revision: string
+  engineProfiles?: AgentEngineProfile[]
+  plannerProfiles?: AgentPlannerProfile[]
   base: AgentConfigVersion | null
   active: AgentConfigVersion | null
   identity: Pick<Agent, 'name' | 'keySlug' | 'description' | 'visibility' | 'allowedRolesJson' | 'enabled'>
@@ -118,17 +133,25 @@ export function copyAgentConfigToDraftIfUnchanged(agentId: string, configVersion
   )
 }
 
+export interface AgentBusinessReview {
+  digest: string
+  selected: string[]
+  writes: string[]
+  removed: string[]
+}
+
 export function reviewAgentPublication(agentId: string, configVersionId: number, baseRevision: string) {
-  return controlRequest.post<{ revision: string; workflowVersions: Record<string, number> }>(
+  return controlRequest.post<{ revision: string; workflowVersions: Record<string, number>; businessReview?: AgentBusinessReview }>(
     `/api/agents/${encodeURIComponent(agentId)}/config-versions/${configVersionId}/publication-context`,
     { baseRevision }, { errorFeedback: 'local' },
   )
 }
 
-export function publishAgentConfigIfUnchanged(agentId: string, configVersionId: number, baseRevision: string, workflowVersions: Record<string, number>) {
+export function publishAgentConfigIfUnchanged(agentId: string, configVersionId: number, baseRevision: string,
+                                              workflowVersions: Record<string, number>, businessDigest?: string) {
   return controlRequest.post<AgentDraftEditContext>(
     `/api/agents/${encodeURIComponent(agentId)}/config-versions/${configVersionId}/publish-if-unchanged`,
-    { baseRevision, workflowVersions }, { errorFeedback: 'local' },
+    { baseRevision, workflowVersions, businessDigest }, { errorFeedback: 'local' },
   )
 }
 
@@ -158,12 +181,8 @@ export function searchWorkflows(params: {
   keyword?: string
   current?: number
   size?: number
-}) {
-  return controlRequest.get<WorkflowSearchPage>('/api/workflows/search', { params })
-}
-
-export function getWorkflow(id: string) {
-  return controlRequest.get<WorkflowWorkingCopy>(`/api/workflows/${encodeURIComponent(id)}`)
+}, config?: AxiosRequestConfig) {
+  return controlRequest.get<WorkflowSearchPage>('/api/workflows/search', { ...config, params })
 }
 
 export function getWorkflowWorkingCopy(id: string, config?: AxiosRequestConfig) {
@@ -171,7 +190,7 @@ export function getWorkflowWorkingCopy(id: string, config?: AxiosRequestConfig) 
 }
 
 export function createWorkflow(data: WorkflowWorkingCopyInput) {
-  return controlRequest.post<WorkflowWorkingCopy>('/api/workflows', normalizeWorkingCopyInput(data))
+  return controlRequest.post<WorkflowWorkingCopy>('/api/workflows', data)
 }
 
 export function deleteWorkflow(id: string) {
@@ -305,17 +324,9 @@ export function getWorkflowExternalApiAccess(workflowId: string) {
 }
 
 export function updateWorkflowExternalApiEnabled(workflowId: string, enabled: boolean) {
-  return controlRequest.put<WorkflowExternalApiMutationResult>(
+  return controlRequest.put<WorkflowExternalApiAccess>(
     `/api/workflows/${encodeURIComponent(workflowId)}/external-api`,
     { enabled },
-    { errorFeedback: 'local' },
-  )
-}
-
-export function rotateWorkflowExternalApiSecret(workflowId: string) {
-  return controlRequest.post<WorkflowExternalApiMutationResult>(
-    `/api/workflows/${encodeURIComponent(workflowId)}/external-api/rotate-secret`,
-    {},
     { errorFeedback: 'local' },
   )
 }
@@ -343,15 +354,4 @@ export function revokeWorkflowExternalApiKey(workflowId: string, keyId: string) 
     `/api/workflows/${encodeURIComponent(workflowId)}/external-api/keys/${encodeURIComponent(keyId)}`,
     { errorFeedback: 'local' },
   )
-}
-
-function normalizeWorkingCopyInput(data: WorkflowWorkingCopyInput) {
-  if (!data.graphSpec) {
-    return data
-  }
-  const { graphSpec, ...rest } = data
-  return {
-    ...rest,
-    graphSpecJson: rest.graphSpecJson ?? JSON.stringify(graphSpec),
-  }
 }

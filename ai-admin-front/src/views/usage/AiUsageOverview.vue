@@ -21,12 +21,14 @@ import AiUsageDashboard from './AiUsageDashboard.vue'
 import AiUsagePeople from './AiUsagePeople.vue'
 import AiUsageRecords from './AiUsageRecords.vue'
 import { approvalSummary, formatCount, formatRate, periodOptions } from './aiUsageView'
+import { PLATFORM_PERMISSION_MCP_HUB_READ } from '@/auth/platformAccess'
+import { canUseProjectPermission } from './usageAccess'
 import { useUsageScope } from './useUsageScope'
 import { useAuditExport } from './useAuditExport'
 
 const router = useRouter()
 const isMobile = useMobileShell()
-const { catalog, scope, globalAccess, systems, rememberCostSystems, scopeLabel, report, loading, loadError, updatedAt, activeTab } =
+const { catalog, scope, globalAccess, canReadMcp, canReadRuns, systems, rememberCostSystems, scopeLabel, report, loading, loadError, updatedAt, activeTab } =
   useUsageScope()
 const { exporting, exportAudit, exportError, exportNotice } = useAuditExport(scope)
 
@@ -86,10 +88,11 @@ const metrics = computed<MetricStripItem[]>(() => {
       action-presentation="inline"
       domain="governance"
       title="AI 使用情况"
-      description="按业务系统查看活跃员工、对话和调用趋势，追踪执行失败与模型费用。"
+      :description="canReadMcp ? '按业务系统查看活跃员工、对话和调用趋势，追踪执行失败。' : '按业务系统查看模型用量与费用。'"
     >
       <template #actions>
         <LiquidGlassButton
+          v-if="canReadMcp"
           source="wallpaper"
           :icon="Download"
           :loading="exporting"
@@ -178,12 +181,12 @@ const metrics = computed<MetricStripItem[]>(() => {
       description="当前账号仅可分系统查看使用情况。"
     />
     <template v-else>
-      <LiquidGlassNotice v-if="exportError" type="error" title="审计记录导出失败" :description="exportError">
+      <LiquidGlassNotice v-if="canReadMcp && exportError" type="error" title="审计记录导出失败" :description="exportError">
         <template #actions>
           <LiquidGlassButton :disabled="exporting" @click="exportAudit">重新导出</LiquidGlassButton>
         </template>
       </LiquidGlassNotice>
-      <LiquidGlassNotice v-if="exportNotice" type="warning" title="审计记录未完整导出" :description="exportNotice" />
+      <LiquidGlassNotice v-if="canReadMcp && exportNotice" type="warning" title="审计记录未完整导出" :description="exportNotice" />
       <LiquidGlassNotice
         v-if="report?.embedNotice && ['overview','people'].includes(activeTab)"
         source="wallpaper"
@@ -216,10 +219,10 @@ const metrics = computed<MetricStripItem[]>(() => {
         </div>
         <div v-else class="usage-nav">
           <LiquidGlassTabs v-model="activeTab" presentation="underline" class="usage-tabs" aria-label="使用情况视图">
-            <el-tab-pane name="overview" label="使用概览" />
-            <el-tab-pane name="people" label="员工使用" />
-            <el-tab-pane name="operations" label="业务操作" />
-            <el-tab-pane name="cost" label="模型费用" />
+            <el-tab-pane v-if="canReadMcp" name="overview" label="使用概览" />
+            <el-tab-pane v-if="canReadMcp" name="people" label="员工使用" />
+            <el-tab-pane v-if="canReadMcp" name="operations" label="业务操作" />
+            <el-tab-pane v-if="canReadRuns" name="cost" label="模型费用" />
           </LiquidGlassTabs>
           <div v-if="activeTab === 'overview'" class="related">
             <LiquidGlassButton link @click="activeTab = 'activity'">员工操作分析</LiquidGlassButton>
@@ -231,6 +234,7 @@ const metrics = computed<MetricStripItem[]>(() => {
         <AiUsageCostPanel
           v-else-if="activeTab === 'cost'"
           @systems="rememberCostSystems"
+          :can-read-people="canReadMcp"
           :key="scope.viewer"
           :as-of="scope.asOf"
           :days="scope.days"
@@ -267,7 +271,7 @@ const metrics = computed<MetricStripItem[]>(() => {
             <LiquidGlassButton v-if="scope.days < 90" @click="catalog.applyField('days', '90')">
               查看近 90 天
             </LiquidGlassButton>
-            <LiquidGlassButton v-if="globalAccess && scope.projectCode" @click="catalog.clear(['system'])">
+            <LiquidGlassButton v-if="scope.projectCode && canUseProjectPermission(PLATFORM_PERMISSION_MCP_HUB_READ)" @click="catalog.clear(['system'])">
               查看全部业务系统
             </LiquidGlassButton>
             <LiquidGlassButton v-if="!isMobile" @click="router.push('/mcp-hub/employee-connections')">

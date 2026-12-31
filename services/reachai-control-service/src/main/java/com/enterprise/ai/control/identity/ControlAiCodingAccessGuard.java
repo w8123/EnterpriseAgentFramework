@@ -80,10 +80,7 @@ public class ControlAiCodingAccessGuard {
             Object body = response.getBody();
             Map<String, Object> root = mapValue(body);
             Long projectId = longValue(mapValue(root.get("workflow")).get("projectId"));
-            if (projectId == null) {
-                projectId = longValue(root.get("projectId"));
-            }
-            if (projectId == null) {
+            if (projectId == null || projectId <= 0) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                         "workflow context does not include projectId");
             }

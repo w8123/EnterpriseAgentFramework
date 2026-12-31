@@ -14,6 +14,25 @@ function jsonResponse(data: unknown, status = 200) {
 describe('EmployeeWorkflowApps', () => {
   afterEach(() => vi.unstubAllGlobals())
 
+  it('labels fields with business names and links invalid input to its error', async () => {
+    vi.stubGlobal('fetch', () => jsonResponse([{ workflowId: 'review', name: '核对', fields: [
+      { name: 'qty', type: 'integer', description: '数量', required: true },
+      { name: 'attachment', type: 'file', description: '附件' },
+    ] }]))
+    const wrapper = mount(EmployeeWorkflowApps, { attachTo: document.body, props: { getToken: async () => 'session' } })
+    try {
+      await flushPromises()
+      const number = wrapper.get('input[type="number"]')
+      expect(wrapper.get('label[for="' + number.attributes('id') + '"] span').text()).toBe('数量')
+      expect(number.attributes('aria-required')).toBe('true')
+      expect(wrapper.get('.emp-wf__native-file').attributes('aria-label')).toContain('附件')
+      await wrapper.get('form').trigger('submit')
+      expect(number.attributes('aria-invalid')).toBe('true')
+      expect(document.getElementById(number.attributes('aria-describedby')!)?.textContent).toContain('数量')
+      expect(document.activeElement).toBe(number.element)
+    } finally { wrapper.unmount() }
+  })
+
   it('loads authorized workflow apps, selects deep-linked workflow, and executes a run', async () => {
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       if (url === '/api/employee-portal/workflows') {

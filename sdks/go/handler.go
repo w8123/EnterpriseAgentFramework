@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -221,13 +220,6 @@ func (c *Client) invoke(w http.ResponseWriter, r *http.Request, name string) {
 		respond(w, http.StatusBadRequest, map[string]any{"error": "INVALID_ARGUMENTS"})
 		return
 	}
-	if item.definition.BusinessIndexResolver {
-		if m, ok := value.(map[string]any); ok {
-			if _, exists := m["request"]; !exists {
-				value = map[string]any{"request": m}
-			}
-		}
-	}
 	if item.input.validate(value) != nil {
 		respond(w, http.StatusBadRequest, map[string]any{"error": "INVALID_ARGUMENTS"})
 		return
@@ -263,14 +255,9 @@ func (c *Client) invoke(w http.ResponseWriter, r *http.Request, name string) {
 		respond(w, http.StatusInternalServerError, map[string]any{"success": false, "code": "CAPABILITY_EXECUTION_FAILED", "message": "业务方法执行失败"})
 		return
 	}
-	if item.definition.BusinessIndexResolver {
-		result, err = validateResolution(result, input["request"].(map[string]any), identity)
-	} else {
-		var plain any
-		plain, err = copyJSON(result)
-		if err == nil {
-			err = item.output.validate(plain)
-		}
+	plain, err := copyJSON(result)
+	if err == nil {
+		err = item.output.validate(plain)
 	}
 	if err != nil {
 		respond(w, http.StatusInternalServerError, map[string]any{"success": false, "code": "CAPABILITY_EXECUTION_FAILED", "message": "业务方法执行失败"})
@@ -359,11 +346,11 @@ func (c *Client) embed(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusBadGateway, map[string]any{"error": "EXCHANGE_FAILED"})
 		return
 	}
-	payload := dataMap(result)
+	payload, _ := result["data"].(map[string]any)
 	token, _ := payload["token"].(string)
 	seconds, ok := payload["expiresIn"].(json.Number)
-	v, e := seconds.Float64()
-	if token == "" || !ok || e != nil || v <= 0 || principal.BusinessSessionID != "" && payload["businessSessionBound"] != true || expiry != nil && payload["businessSessionExpiryApplied"] != true {
+	v, e := seconds.Int64()
+	if result["code"] != json.Number("200") || strings.TrimSpace(token) == "" || !ok || e != nil || v <= 0 || principal.BusinessSessionID != "" && payload["businessSessionBound"] != true || expiry != nil && payload["businessSessionExpiryApplied"] != true {
 		respond(w, http.StatusBadGateway, map[string]any{"error": "EXCHANGE_FAILED"})
 		return
 	}
@@ -379,7 +366,7 @@ func (c *Client) RevokeBusinessSession(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if fmt.Sprint(result["code"]) != "200" {
+	if result["code"] != json.Number("200") {
 		return errors.New("business session revocation not confirmed")
 	}
 	return nil

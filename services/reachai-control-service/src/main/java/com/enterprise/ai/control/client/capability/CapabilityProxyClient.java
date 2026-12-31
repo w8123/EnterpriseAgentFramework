@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.client.capability;
 
+import com.enterprise.ai.common.capability.InputDefaultPolicy;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -13,6 +14,11 @@ import java.util.Map;
 
 @FeignClient(name = "reachai-capability-proxy", url = "${services.capability-service.url:http://localhost:18605}")
 public interface CapabilityProxyClient {
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/capability/input-default-policies/read")
+    InputDefaultPolicy inputDefaultPolicy(@RequestBody InputDefaultPolicy.Request request);
+
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/capability/input-default-policies/replace")
+    InputDefaultPolicy replaceInputDefaultPolicy(@RequestBody InputDefaultPolicy.Request request);
 
     @RequestMapping(method = RequestMethod.POST, path = "/api/registry/projects/register")
     ResponseEntity<Map<String, Object>> registerProject(
@@ -54,6 +60,14 @@ public interface CapabilityProxyClient {
 
     @RequestMapping(method = RequestMethod.GET, path = "/internal/capability/tools/{qualifiedName}")
     ResponseEntity<Map<String, Object>> getToolDefinition(@PathVariable("qualifiedName") String qualifiedName);
+
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/capability/internal-tool-contracts")
+    com.enterprise.ai.common.capability.InternalToolContracts.Result internalToolContracts(
+            @RequestBody com.enterprise.ai.common.capability.InternalToolContracts.Request request);
+
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/capability/http-apis/mcp-contract")
+    ResponseEntity<com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpContractView> getHttpApiMcpContract(
+            @RequestBody Map<String, Object> body);
 
     @RequestMapping(method = RequestMethod.GET, path = "/internal/capability/embed/credentials")
     ResponseEntity<Object> listEmbedCredentialPolicies(@RequestParam(value = "projectCode", required = false) String projectCode,

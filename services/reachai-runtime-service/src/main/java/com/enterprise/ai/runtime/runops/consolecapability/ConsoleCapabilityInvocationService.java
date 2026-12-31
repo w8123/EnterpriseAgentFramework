@@ -133,17 +133,6 @@ public class ConsoleCapabilityInvocationService {
 
     /** Startup only converges records which have passed their individual dispatch deadline. */
     @EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
-    public void recoverUnconfirmedDispatches() {
-        try {
-            recoverExpiredInvocations();
-        } catch (RuntimeException unavailableBeforeMigration) {
-            // Deployments run the SQL upgrade before this Runtime. Do not turn an older binary/table mismatch
-            // into an unrelated startup outage; no dispatch can be recovered or retried from this branch.
-            log.warn("Console Capability UNKNOWN recovery is unavailable: {}",
-                    unavailableBeforeMigration.getClass().getSimpleName());
-        }
-    }
-
     @Scheduled(fixedDelayString = "${reachai.runtime.console-capability.expiry-recovery-fixed-delay-ms:60000}",
             initialDelayString = "${reachai.runtime.console-capability.expiry-recovery-initial-delay-ms:60000}")
     public void recoverExpiredInvocations() {
@@ -158,9 +147,9 @@ public class ConsoleCapabilityInvocationService {
             for (ConsoleCapabilityInvocationEntity candidate : candidates) {
                 convergeExpiredInvocation(candidate.getInvocationId());
             }
-        } catch (RuntimeException unavailableBeforeMigration) {
+        } catch (RuntimeException failure) {
             log.warn("Console Capability deadline recovery is unavailable: {}",
-                    unavailableBeforeMigration.getClass().getSimpleName());
+                    failure.getClass().getSimpleName());
         }
     }
 
@@ -321,7 +310,6 @@ public class ConsoleCapabilityInvocationService {
                                 String status,
                                 String stage,
                                 String code,
-                                boolean unknown,
                                 String resultJson,
                                 boolean resultTruncated,
                                 LocalDateTime now,
@@ -352,7 +340,7 @@ public class ConsoleCapabilityInvocationService {
                                              boolean resultTruncated,
                                              LocalDateTime now,
                                              Long latencyHint) {
-        int changed = updateTerminal(entity, status, stage, code, "UNKNOWN".equals(status), resultJson,
+        int changed = updateTerminal(entity, status, stage, code, resultJson,
                 resultTruncated, now, latencyHint);
         if (changed == 0) return;
         finishTraceAndRun(entity, status, stage, code, now, latencyHint, resultJson != null);

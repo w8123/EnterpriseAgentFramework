@@ -6,7 +6,6 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionParameter;
@@ -37,7 +36,7 @@ class CapabilityToolCatalogServiceTest {
         assertTrue(selected.contains("project_id")); assertTrue(selected.contains("qualified_name"));
         org.junit.jupiter.api.Assertions.assertFalse(selected.contains("parameters_json"));
         org.junit.jupiter.api.Assertions.assertFalse(selected.contains("capability_metadata_json"));
-        org.mockito.Mockito.verifyNoInteractions(projectMapper, scanToolMapper);
+        org.mockito.Mockito.verifyNoInteractions(projectMapper);
     }
 
     @BeforeAll
@@ -49,11 +48,9 @@ class CapabilityToolCatalogServiceTest {
 
     private final ToolDefinitionMapper toolMapper = mock(ToolDefinitionMapper.class);
     private final ScanProjectMapper projectMapper = mock(ScanProjectMapper.class);
-    private final ScanProjectToolMapper scanToolMapper = mock(ScanProjectToolMapper.class);
     private final CapabilityToolCatalogService service = new CapabilityToolCatalogService(
             toolMapper,
             projectMapper,
-            scanToolMapper,
             new ObjectMapper()
     );
 
@@ -68,7 +65,7 @@ class CapabilityToolCatalogServiceTest {
             return page;
         });
 
-        IPage<ToolDefinitionEntity> result = service.page(1, 20, "order", "manual", true, 7L);
+        IPage<ToolDefinitionEntity> result = service.page(1, 20, "order", "scanner", true, 7L);
 
         assertEquals(1, result.getTotal());
         assertEquals("orders_create", result.getRecords().get(0).getName());
@@ -76,20 +73,9 @@ class CapabilityToolCatalogServiceTest {
         var query = (com.baomidou.mybatisplus.core.conditions.AbstractWrapper<?, ?, ?>) capturedQuery.get();
         assertTrue(query.getSqlSegment().toLowerCase().contains("asset_type"));
         assertTrue(query.getParamNameValuePairs().containsValue("BUSINESS_METHOD"));
-        assertTrue(query.getParamNameValuePairs().containsValue("HTTP_API"));
+        org.junit.jupiter.api.Assertions.assertFalse(query.getParamNameValuePairs().containsValue("HTTP_API"));
+        assertTrue(query.getParamNameValuePairs().containsValue("scanner"));
         verify(toolMapper).selectPage(any(), any());
-    }
-
-    @Test
-    void recognizesTrustedSdkBindingWithoutCreatingOrEditingProjection() {
-        ToolDefinitionEntity owned = tool("orders_create", "Create order");
-        owned.setSourceQualifiedName("orders:create");
-        owned.setAssetType("BUSINESS_METHOD");
-        owned.setSourceLocation(null);
-
-        assertTrue(service.isSdkBackedTool(owned));
-        assertEquals("BUSINESS_METHOD", owned.getAssetType());
-        org.mockito.Mockito.verifyNoInteractions(toolMapper);
     }
 
     @Test
@@ -103,25 +89,16 @@ class CapabilityToolCatalogServiceTest {
     }
 
     @Test
-    void convertsJsonSchemaObjectToParameterList() {
+    void keepsStructuredChildrenAndMetadataWithoutAcceptingASchemaObject() {
+        assertThrows(IllegalArgumentException.class, () -> service.parseParameters("""
+                {"type":"object","properties":{"query":{"type":"string"}}}
+                """));
         List<ToolDefinitionParameter> parameters = service.parseParameters("""
-                {
-                  "type": "object",
-                  "properties": {
-                    "query": {
-                      "type": "object",
-                      "title": "Query filters",
-                      "sourceHint": "由订单上下文提供",
-                      "properties": {
-                        "pageIndex": {"type": "integer", "default": 1, "minimum": 1},
-                        "pageSize": {"type": ["integer", "null"], "example": 20, "maximum": 100}
-                      },
-                      "required": ["pageIndex"]
-                    }
-                  },
-                  "required": ["query"],
-                  "additionalProperties": false
-                }
+                [{"name":"query","type":"object","description":"Query filters","required":true,
+                  "metadata":{"sourceHint":"由订单上下文提供"},"children":[
+                    {"name":"pageIndex","type":"integer","required":true,"metadata":{"default":1,"minimum":1}},
+                    {"name":"pageSize","type":"integer","required":false,"metadata":{"example":20,"maximum":100}}
+                  ]}]
                 """);
 
         assertEquals(1, parameters.size());

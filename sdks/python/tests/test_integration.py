@@ -37,6 +37,10 @@ def system():
         return await call_next()
     async def upstream(request):
         if request.url.path.endswith('/exchange'):
+            payload = json.loads(request.content)
+            assert payload['sdkLanguage'] == 'python'
+            assert payload['sdkInstanceId'] == reach.registry.instance_id
+            assert request.headers.get('X-ReachAI-Body-Signature')
             return httpx.Response(200, json={'code': 200, 'data': {'token': 'fake', 'expiresIn': 60, 'businessSessionBound': True, 'businessSessionExpiryApplied': True}})
         if request.url.path.endswith('/capabilities/sync'):
             data = json.loads(request.content)
@@ -71,6 +75,10 @@ async def test_concurrent_users_are_isolated_and_roles_enforced(system):
             assert response.status_code == 200
             assert response.json() == {'user': user, 'tenant': tenant, 'value': i}
         await asyncio.gather(*(query(i) for i in range(64)))
+        denied = await client.post('/reachai/capabilities/order.query/invoke',
+                                   headers={'X-ReachAI-Invocation-Token': make_token(tenant='outside')},
+                                   json={'orderId': 1})
+        assert denied.status_code == 403 and denied.json() == {'error': 'FORBIDDEN'}
         assert (await client.post('/reachai/capabilities/order.query/invoke', headers={'X-ReachAI-Invocation-Token': make_token(roles=['other'])}, json={'orderId': 1})).status_code == 403
         assert (await client.post('/reachai/capabilities/order.query/invoke', headers={'X-ReachAI-Invocation-Token': make_token(user='')}, json={'orderId': 1})).status_code == 401
         assert (await client.post('/reachai/capabilities/order.query/invoke', headers={'X-ReachAI-Invocation-Token': make_token()}, json={'orderId': 1, 'roles': ['admin']})).status_code == 400
@@ -87,9 +95,15 @@ async def test_broker_requires_origin_and_host_login_and_binding(system):
         assert (await client.post('/reachai/embed/token', json=body)).status_code == 403
         assert (await client.post('/reachai/embed/token', headers={'Origin': 'http://evil', 'X-Test-Auth': 'yes'}, json=body)).status_code == 403
         assert (await client.post('/reachai/embed/token', headers={'Origin': 'http://host'}, json=body)).status_code == 401
+        snake = {'agent_id': 'agent', 'page_instance_id': 'page', 'origin': 'http://host'}
+        assert (await client.post('/reachai/embed/token', headers={'Origin': 'http://host', 'X-Test-Auth': 'yes'}, json=snake)).status_code == 422
         good = await client.post('/reachai/embed/token', headers={'Origin': 'http://host', 'X-Test-Auth': 'yes'}, json=body)
         assert good.status_code == 200 and good.json()['businessSessionBound']
         assert (await client.post('/reachai/embed/token', headers={'Origin': 'http://host', 'X-Test-Auth': 'yes'}, json={**body, 'externalUserId': 'admin'})).status_code == 422
+        for field in ('sdkLanguage', 'sdkInstanceId'):
+            spoof = await client.post('/reachai/embed/token', headers={'Origin': 'http://host', 'X-Test-Auth': 'yes'},
+                                      json={**body, field: 'other'})
+            assert spoof.status_code == 422
     await outbound.aclose()
 
 
@@ -177,3 +191,17 @@ async def test_bridge_that_skips_execution_fails_and_oversized_body_is_rejected(
         assert response.status_code == 413
     assert called == []
     await reach.registry.close()
+
+@pytest.mark.asyncio
+async def test_embed_requires_application_success_envelope(system, monkeypatch):
+    app, reach, outbound = system
+    token = {'token': 'fake', 'expiresIn': 60, 'businessSessionBound': True, 'businessSessionExpiryApplied': True}
+    async def exchange(*args, **kwargs):
+        return reply
+    monkeypatch.setattr(reach.registry, 'post', exchange)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://host') as client:
+        for reply in (token, {'data': token}, {'code': '200', 'data': token}, {'code': 200, 'data': None, **token}):
+            res = await client.post('/reachai/embed/token', headers={'Origin': 'http://host', 'X-Test-Auth': 'yes'},
+                                    json={'agentId': 'agent', 'pageInstanceId': 'page'})
+            assert res.status_code == 502
+    await outbound.aclose()

@@ -179,10 +179,6 @@ export function parseSkillSandboxContract(
 
   if (manifest && Array.isArray(manifest.files)) {
     for (const file of manifest.files) {
-      if (typeof file === 'string') {
-        if (isLikelyScriptFile(file)) registeredScriptSet.add(file.trim())
-        continue
-      }
       if (!isObjectRecord(file)) continue
       const path = String(file.path ?? '').trim()
       const kind = typeof file.kind === 'string' ? file.kind : undefined

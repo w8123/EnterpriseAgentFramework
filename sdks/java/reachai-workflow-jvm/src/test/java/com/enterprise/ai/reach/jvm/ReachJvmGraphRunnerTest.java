@@ -3,6 +3,7 @@ package com.enterprise.ai.reach.jvm;
 import com.enterprise.ai.reach.sdk.graph.ReachAgentGraph;
 import com.enterprise.ai.reach.sdk.graph.ReachGraph;
 import com.enterprise.ai.reach.sdk.graph.ReachVars;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -12,8 +13,160 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class ReachJvmGraphRunnerTest {
+
+    @Test
+    void requiredEvidenceCountsHitsInsteadOfTheNumberOfKnowledgeBases() throws Exception {
+        record Example(String name, List<Object> results, String expected) {}
+        var samples = new ObjectMapper().readValue(
+                new java.io.File("../../../scripts/fixtures/workflow-evidence.json"), Example[].class);
+        for (Example sample : samples) {
+            var builder = ReachGraph.workflow("evidence").retrieve("kb", "kb_0", "params.question").similarityThreshold(0.75);
+            for (int i = 1; i < sample.results().size(); i++) builder.knowledgeBase("kb_" + i);
+            var graph = builder.answer("hit", "HIT").answer("miss", "MISS")
+                    .routeEdge("kb", "evidence", "hit").routeEdge("kb", "no_evidence", "miss")
+                    .exit("hit", "miss").build();
+            var seen = new ArrayList<String>();
+            var runner = ReachJvmGraphRunner.builder().knowledgeBridge((id, query, k, threshold) -> {
+                assertEquals(0.75, threshold);
+                seen.add(id);
+                return sample.results().get(Integer.parseInt(id.substring(3)));
+            }).build();
+            var actual = runner.run(graph, Map.of("question", "test"));
+            assertTrue(actual.success(), actual.errorMessage());
+            assertEquals(sample.results().size(), seen.size(), sample.name());
+            assertEquals(sample.expected(), actual.answer(), sample.name());
+        }
+    }
+
+    @Test
+    void simulatedExpiryStopsByDefaultAndOnlyRoutesWhenConfigured() {
+        var runner = ReachJvmGraphRunner.builder().enableInteractiveTesting().build();
+        for (String policy : List.of("default", "fail", "route_timeout")) {
+            var builder = ReachGraph.workflow("approval").humanApproval("gate", "Review", "Confirm?");
+            if (!policy.equals("default")) builder.onTimeout(policy);
+            var graph = builder.answer("ok", "YES").answer("late", "LATE")
+                    .routeEdge("gate", "approved", "ok").routeEdge("gate", "timeout", "late")
+                    .exit("ok", "late").build();
+            var pending = runner.run(graph, Map.of());
+            assertTrue(pending.waiting(), policy);
+            var actual = runner.resume(pending, "timeout", Map.of());
+            if (policy.equals("route_timeout")) {
+                assertTrue(actual.success(), actual.errorMessage());
+                assertEquals("LATE", actual.answer());
+            } else {
+                assertFalse(actual.success());
+                assertEquals("JVM_GRAPH_INTERACTION_EXPIRED", actual.code());
+                assertFalse(actual.visitedNodeIds().contains("late"));
+            }
+        }
+        var missing = ReachGraph.workflow("bad").humanApproval("gate", "Review", "Confirm?")
+                .onTimeout("route_timeout").answer("ok", "YES").edge("gate", "ok").build();
+        var invalid = runner.run(missing, Map.of());
+        assertEquals("JVM_GRAPH_INVALID", invalid.code());
+        assertTrue(invalid.visitedNodeIds().isEmpty());
+    }
+
+    @Test
+    void rejectsRetiredConfigBeforeExecutionAndKeepsMarketHttpOnPlatform() {
+        var runner = ReachJvmGraphRunner.builder()
+                .mockHttpHandler((method, url, headers, query, body) -> {
+                    throw new AssertionError("Unexpected HTTP mock");
+                }).build();
+        var graph = ReachGraph.workflow("config-check")
+                .httpRequest("first", "GET", "https://example.invalid")
+                .answer("last", "current").config("answerConfig", Map.of("template", "old"))
+                .edge("first", "last").build();
+        var invalid = runner.run(graph, Map.of());
+        assertEquals("JVM_GRAPH_INVALID", invalid.code());
+        assertTrue(invalid.visitedNodeIds().isEmpty());
+        assertTrue(invalid.errorMessage().contains("answerConfig"));
+
+        var http = graph.getGraphSpec().getNodes().get(0);
+        graph.getGraphSpec().getNodes().get(1).setConfig(Map.of("template", "current"));
+        http.setConfig(Map.of("httpConfig", Map.of("url", "https://example.invalid")));
+        assertEquals("JVM_GRAPH_INVALID", runner.run(graph, Map.of()).code());
+        http.setConfig(Map.of("httpConfig", Map.of("marketBinding", Map.of(
+                "connectionId", 1, "connectionRevision", 2, "operationId", 3, "sourceRevision", "a".repeat(64)))));
+        assertEquals("JVM_GRAPH_PLATFORM_GOVERNANCE_REQUIRED", runner.run(graph, Map.of()).code());
+    }
+
+    @Test
+    void rejectsUnsupportedNodeFieldsOnRunResumeAndReplay() {
+        var runner = ReachJvmGraphRunner.builder().build();
+        var graph = ReachGraph.workflow("alias-check").answer("one", "current").build();
+        var paused = runner.run(graph, Map.of(), ReachJvmGraphRunner.LocalRunOptions.interruptBefore("one"));
+        var spec = paused.checkpoint().spec();
+        var node = spec.getNodes().get(0);
+        Map.of("TEMPLATE", List.of("content"), "VARIABLE_AGGREGATOR", List.of("mode"),
+                "PARAMETER_EXTRACT", List.of("parameters", "mode", "input", "extractMode"),
+                "INTENT_CLASSIFIER", List.of("categories", "input"),
+                "KNOWLEDGE_WRITE", List.of("mode", "tags")).forEach((type, fields) -> {
+            node.setType(type);
+            for (String field : fields) {
+                var config = new java.util.HashMap<String, Object>();
+                if ("PARAMETER_EXTRACT".equals(type)) config.put("extractMode", "expression");
+                if ("INTENT_CLASSIFIER".equals(type)) {
+                    config.put("classes", List.of());
+                    config.put("inputExpression", "params.question");
+                }
+                config.put(field, "old");
+                node.setConfig(config);
+                for (var result : List.of(runner.run(spec, Map.of()), runner.resume(paused, "submit", Map.of()),
+                        runner.forkAndReplay(spec, paused.stepCheckpoints().get(0), Map.of(), null, null))) {
+                    assertEquals("JVM_GRAPH_INVALID", result.code());
+                    assertTrue(result.errorMessage().contains("config." + field), result.errorMessage());
+                }
+            }
+        });
+        node.setType("PARAMETER_EXTRACT");
+        node.setConfig(Map.of("instruction", "do not infer", "modelInstanceId", "model", "fields", List.of()));
+        assertEquals("JVM_GRAPH_INVALID", runner.run(spec, Map.of()).code());
+        node.setType("KNOWLEDGE_RETRIEVAL");
+        node.setConfig(Map.of("knowledgeBaseCodes", List.of("faq"), "similarityThreshold", 2));
+        assertEquals("JVM_GRAPH_INVALID", runner.run(spec, Map.of()).code());
+        Map.of("LOOP", List.of("itemExpression", "loopKey", "errorMode"),
+                "DOCUMENT_EXTRACT", List.of("source"),
+                "IF_ELSE", List.of("conditions", "groups", "cases"),
+                "MCP_CALL", List.of("args", "arguments"),
+                "SUB_WORKFLOW", List.of("workflowCode", "inputMapping"),
+                "KNOWLEDGE_RETRIEVAL", List.of("knowledgeBaseId", "knowledgeBaseGroupId", "knowledgeBaseCodes", "knowledgeBaseCode", "minScore"),
+                "INTERACTION", List.of("type", "mode", "renderer", "actionKey"),
+                "TOOL", List.of("qualifiedName", "ref", "toolName", "arguments"),
+                "PAGE_ACTION", List.of("route", "confirmRequired", "confirm", "inputMapping", "args"),
+                "HUMAN_APPROVAL", List.of("assigneeMode", "approvers", "approverUserIds", "approverRoleCodes", "timeoutAction"))
+                .forEach((type, fields) -> {
+                    node.setType(type);
+                    for (String field : fields) {
+                        node.setConfig(Map.of(field, "old"));
+                        for (var result : List.of(runner.run(spec, Map.of()), runner.resume(paused, "submit", Map.of()),
+                                runner.forkAndReplay(spec, paused.stepCheckpoints().get(0), Map.of(), null, null))) {
+                            assertEquals("JVM_GRAPH_INVALID", result.code(), field);
+                            assertTrue(result.errorMessage().contains("config." + field));
+                            assertTrue(result.visitedNodeIds().isEmpty());
+                        }
+                    }
+                });
+    }
+
+    @Test
+    void usesOnlyDeclaredToolRefAndASingleArgumentSource() {
+        List<Map<String, Object>> calls = new ArrayList<>();
+        var runner = ReachJvmGraphRunner.builder().readOnlyTool("query", calls::add).build();
+        var graph = ReachGraph.workflow("binding").tool("one").qualifiedName("erp:query")
+                .input("n", "params.n").config("args", Map.of("extra", true)).build();
+        var node = graph.getGraphSpec().getNodes().get(0);
+        node.getRef().setName("query");
+        assertFalse(runner.run(graph, Map.of()).success());
+        assertTrue(calls.isEmpty());
+        node.getRef().setQualifiedName(null);
+        assertTrue(runner.run(graph, Map.of("n", 0)).success());
+        node.setConfig(Map.of("inputMapping", Map.of(), "args", Map.of("extra", true)));
+        assertTrue(runner.run(graph, Map.of()).success());
+        assertEquals(List.of(Map.of("n", 0), Map.of("extra", true)), calls);
+    }
 
     @Test
     void runsReachGraphBranchingExtractReadOnlyToolAndBridgedLlmLocally() {
@@ -63,7 +216,6 @@ class ReachJvmGraphRunnerTest {
                 .retrieve("kb_lookup", "kb_orders", "params.question")
                 .knowledgeBase("kb_policy")
                 .topK(3)
-                .evidencePolicy("REQUIRED")
                 .answer("with_ev", "HITS={{ nodeOutput.kb_lookup }}")
                 .answer("no_ev", "NO_EVIDENCE")
                 .routeEdge("kb_lookup", "evidence", "with_ev")
@@ -73,7 +225,8 @@ class ReachJvmGraphRunnerTest {
 
         List<String> queriedKbs = new ArrayList<>();
         ReachJvmGraphRunner runner = ReachJvmGraphRunner.builder()
-                .knowledgeBridge((kbId, query, topK) -> {
+                .knowledgeBridge((kbId, query, topK, threshold) -> {
+                    assertNull(threshold);
                     queriedKbs.add(kbId + ":" + query + ":" + topK);
                     return "miss".equals(query) ? List.of() : List.of(kbId + "-hit");
                 })
@@ -87,6 +240,10 @@ class ReachJvmGraphRunnerTest {
         ReachJvmGraphRunner.GraphRunResult miss = runner.run(graph, Map.of("question", "miss"));
         assertTrue(miss.success(), miss.errorMessage());
         assertEquals("NO_EVIDENCE", miss.answer());
+        ReachAgentGraph incomplete = ReachGraph.workflow("incomplete")
+                .retrieve("kb", "kb_orders", "params.question").answer("answer", "fallback")
+                .edge("kb", "answer").build();
+        assertFalse(runner.run(incomplete, Map.of("question", "miss")).success());
     }
 
     @Test
@@ -287,7 +444,7 @@ class ReachJvmGraphRunnerTest {
         ReachJvmGraphRunner runner = ReachJvmGraphRunner.builder()
                 .mockHttpHandler((method, url, headers, query, body) -> Map.of("rate", "USD".equals(query.get("currency")) ? 7.2 : 1.0))
                 .mockMcpHandler((server, tool, args) -> Map.of("reserved", true, "sku", args.get("sku")))
-                .mockSubWorkflow("tax-child", childGraph)
+                .mockSubWorkflow("tax-child", 1L, childGraph)
                 .codeRunner((lang, code, inputs) -> {
                     double amt = ((Number) inputs.get("amount")).doubleValue();
                     return Map.of("tax", amt * 0.1, "__progress", List.of("tax_computed"));

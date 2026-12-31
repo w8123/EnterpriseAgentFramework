@@ -1,6 +1,7 @@
 package com.enterprise.ai.reach.jvm;
 
 import com.enterprise.ai.reach.sdk.graph.ReachAgentGraph;
+import com.enterprise.ai.reach.sdk.graph.ReachGraph;
 import com.enterprise.ai.reach.sdk.graph.ReachGraphSpec;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -82,7 +83,7 @@ public final class ReachJvmGraphRunner {
 
     @FunctionalInterface
     public interface KnowledgeBridge {
-        Object retrieve(String knowledgeBaseId, String query, int topK) throws Exception;
+        Object retrieve(String knowledgeBaseCode, String query, int topK, Double similarityThreshold) throws Exception;
     }
 
     public record LocalToolCall(String id, String name, Map<String, Object> arguments) {
@@ -161,6 +162,8 @@ public final class ReachJvmGraphRunner {
         }
     }
 
+    private record LocalChild(Long versionId, ReachGraphSpec spec) { }
+
     public record SuspendedCheckpoint(ReachGraphSpec spec,
                                       String waitingNodeId,
                                       String interactionId,
@@ -169,13 +172,6 @@ public final class ReachJvmGraphRunner {
                                       String breakpointPhase,
                                       String nextNodeId,
                                       List<StepCheckpoint> stepCheckpoints) {
-        public SuspendedCheckpoint(ReachGraphSpec spec,
-                                   String waitingNodeId,
-                                   String interactionId,
-                                   Map<String, Object> context,
-                                   List<String> visitedNodeIds) {
-            this(spec, waitingNodeId, interactionId, context, visitedNodeIds, null, null, List.of());
-        }
     }
 
     public record GraphRunResult(UUID runId,
@@ -193,22 +189,6 @@ public final class ReachJvmGraphRunner {
                                  List<StepCheckpoint> stepCheckpoints) {
         public GraphRunResult(UUID runId,
                               boolean success,
-                              boolean waiting,
-                              String code,
-                              String answer,
-                              String waitingNodeId,
-                              String interactionId,
-                              Map<String, Object> uiRequest,
-                              Map<String, Object> nodeOutputs,
-                              List<String> visitedNodeIds,
-                              String errorMessage,
-                              SuspendedCheckpoint checkpoint) {
-            this(runId, success, waiting, code, answer, waitingNodeId, interactionId, uiRequest,
-                    nodeOutputs, visitedNodeIds, errorMessage, checkpoint, List.of());
-        }
-
-        public GraphRunResult(UUID runId,
-                              boolean success,
                               String code,
                               String answer,
                               Map<String, Object> nodeOutputs,
@@ -220,7 +200,7 @@ public final class ReachJvmGraphRunner {
 
     public static final class Builder {
         private final Map<String, ReadOnlyToolHandler> readOnlyTools = new LinkedHashMap<>();
-        private final Map<String, ReachGraphSpec> subWorkflowSpecs = new LinkedHashMap<>();
+        private final Map<String, LocalChild> subWorkflowSpecs = new LinkedHashMap<>();
         private LlmBridge llmBridge;
         private ToolAwareLlmBridge toolAwareLlmBridge;
         private KnowledgeBridge knowledgeBridge;
@@ -266,16 +246,17 @@ public final class ReachJvmGraphRunner {
         }
 
         /** Opt-in unit-test child graph registration for {@code SUB_WORKFLOW} nodes. */
-        public Builder mockSubWorkflow(String workflowId, ReachGraphSpec childSpec) {
+        public Builder mockSubWorkflow(String workflowId, Long versionId, ReachGraphSpec childSpec) {
+            if (versionId != null && versionId <= 0) throw new IllegalArgumentException("Invalid versionId");
             Objects.requireNonNull(workflowId, "workflowId");
             Objects.requireNonNull(childSpec, "childSpec");
-            this.subWorkflowSpecs.put(workflowId.trim(), childSpec);
+            this.subWorkflowSpecs.put(workflowId.trim(), new LocalChild(versionId, childSpec));
             return this;
         }
 
-        public Builder mockSubWorkflow(String workflowId, ReachAgentGraph childDefinition) {
+        public Builder mockSubWorkflow(String workflowId, Long versionId, ReachAgentGraph childDefinition) {
             Objects.requireNonNull(childDefinition, "childDefinition");
-            return mockSubWorkflow(workflowId, childDefinition.getGraphSpec());
+            return mockSubWorkflow(workflowId, versionId, childDefinition.getGraphSpec());
         }
 
         /** Opt-in unit-test mock handler for {@code SUB_WORKFLOW} nodes. */
@@ -319,7 +300,7 @@ public final class ReachJvmGraphRunner {
     }
 
     private final Map<String, ReadOnlyToolHandler> readOnlyTools;
-    private final Map<String, ReachGraphSpec> subWorkflowSpecs;
+    private final Map<String, LocalChild> subWorkflowSpecs;
     private final LlmBridge llmBridge;
     private final ToolAwareLlmBridge toolAwareLlmBridge;
     private final KnowledgeBridge knowledgeBridge;
@@ -330,7 +311,7 @@ public final class ReachJvmGraphRunner {
     private final boolean interactiveTestingEnabled;
 
     private ReachJvmGraphRunner(Map<String, ReadOnlyToolHandler> readOnlyTools,
-                                Map<String, ReachGraphSpec> subWorkflowSpecs,
+                                Map<String, LocalChild> subWorkflowSpecs,
                                 LlmBridge llmBridge,
                                 ToolAwareLlmBridge toolAwareLlmBridge,
                                 KnowledgeBridge knowledgeBridge,
@@ -373,6 +354,8 @@ public final class ReachJvmGraphRunner {
             return new GraphRunResult(runId, false, "JVM_GRAPH_INVALID", null, Map.of(), List.of(),
                     "GraphSpec requires nodes and entryNodeId");
         }
+        GraphRunResult invalid = validateNodeConfigs(runId, spec);
+        if (invalid != null) return invalid;
         Map<String, ReachGraphSpec.Node> byId = new LinkedHashMap<>();
         for (ReachGraphSpec.Node node : spec.getNodes()) {
             if (node != null && hasText(node.getId())) {
@@ -457,6 +440,8 @@ public final class ReachJvmGraphRunner {
         LocalRunOptions effectiveOpts = options == null ? LocalRunOptions.defaults() : options;
         SuspendedCheckpoint cp = waitingResult.checkpoint();
         ReachGraphSpec spec = cp.spec();
+        GraphRunResult invalid = validateNodeConfigs(waitingResult.runId(), spec);
+        if (invalid != null) return invalid;
         Map<String, ReachGraphSpec.Node> byId = new LinkedHashMap<>();
         for (ReachGraphSpec.Node node : spec.getNodes()) {
             if (node != null && hasText(node.getId())) {
@@ -514,6 +499,8 @@ public final class ReachJvmGraphRunner {
         Objects.requireNonNull(checkpoint, "checkpoint");
         LocalRunOptions effectiveOpts = options == null ? LocalRunOptions.defaults() : options;
         UUID forkRunId = UUID.randomUUID();
+        GraphRunResult invalid = validateNodeConfigs(forkRunId, spec);
+        if (invalid != null) return invalid;
         Map<String, ReachGraphSpec.Node> byId = new LinkedHashMap<>();
         for (ReachGraphSpec.Node node : spec.getNodes()) {
             if (node != null && hasText(node.getId())) byId.put(node.getId().trim(), node);
@@ -653,7 +640,10 @@ public final class ReachJvmGraphRunner {
                 return SubpathResult.fail("JVM_GRAPH_NODE_MISSING", "Node not found: " + currentId);
             }
             String type = node.getType() == null ? "" : node.getType().trim().toUpperCase(Locale.ROOT);
-            if (PLATFORM_ONLY_TYPES.contains(type) && !isMockEnabledForPlatformType(type)) {
+            Map<String, Object> cfg = node.getConfig() == null ? Map.of() : node.getConfig();
+            // Market HTTP is resolved by the platform. Never send it to the generic HTTP mock.
+            if (("HTTP_REQUEST".equals(type) && cfg.containsKey("httpConfig"))
+                    || (PLATFORM_ONLY_TYPES.contains(type) && !isMockEnabledForPlatformType(type))) {
                 return SubpathResult.fail("JVM_GRAPH_PLATFORM_GOVERNANCE_REQUIRED",
                         "Node '" + node.getId() + "' (" + type + ") requires platform execution governance");
             }
@@ -670,7 +660,6 @@ public final class ReachJvmGraphRunner {
                 return SubpathResult.breakpoint("BEFORE", node.getId(), node.getId());
             }
             visited.add(node.getId());
-            Map<String, Object> rawCfg = node.getConfig() == null ? Map.of() : node.getConfig();
             String route = null;
             String forcedNextId = null;
             Object output;
@@ -678,41 +667,39 @@ public final class ReachJvmGraphRunner {
 
             try {
                 switch (type) {
-                    case "USER_INPUT" -> output = execUserInput(mergedConfig(rawCfg, "userInputConfig"), context);
-                    case "VARIABLE_ASSIGN" -> output = execVariableAssign(rawCfg, context);
-                    case "VARIABLE_AGGREGATOR" -> output = execVariableAggregator(mergedConfig(rawCfg, "aggregateConfig"), context);
+                    case "USER_INPUT" -> output = execUserInput(cfg, context);
+                    case "VARIABLE_ASSIGN" -> output = execVariableAssign(cfg, context);
+                    case "VARIABLE_AGGREGATOR" -> output = execVariableAggregator(cfg, context);
                     case "IF_ELSE" -> {
-                        route = execIfElse(mergedConfig(rawCfg, "conditionConfig"), context);
+                        route = execIfElse(cfg, context);
                         output = Map.of("route", route);
                     }
                     case "TEMPLATE" -> {
-                        String tpl = firstText(text(rawCfg.get("template")), text(rawCfg.get("content")));
+                        String tpl = text(cfg.get("template"));
                         output = render(tpl, context);
                     }
                     case "ANSWER" -> {
-                        Map<String, Object> ansCfg = mergedConfig(rawCfg, "answerConfig");
-                        String tpl = firstText(text(ansCfg.get("template")), text(ansCfg.get("answer")), text(ansCfg.get("content")));
+                        String tpl = firstText(text(cfg.get("template")), text(cfg.get("answer")), text(cfg.get("content")));
                         output = hasText(tpl) ? render(tpl, context) : firstText(text(context.get("input")), "");
                         lastAnswer = String.valueOf(output);
-                        stopAfterAnswer = !Boolean.TRUE.equals(ansCfg.get("continueAfterAnswer"));
+                        stopAfterAnswer = !Boolean.TRUE.equals(cfg.get("continueAfterAnswer"));
                     }
-                    case "LIST_OPERATOR" -> output = execListOperator(mergedConfig(rawCfg, "listConfig"), context);
+                    case "LIST_OPERATOR" -> output = execListOperator(cfg, context);
                     case "CODE" -> {
-                        Map<String, Object> codeCfg = mergedConfig(rawCfg, "codeConfig");
-                        String rawLang = text(codeCfg.get("language"));
+                        String rawLang = text(cfg.get("language"));
                         String lang = hasText(rawLang)
                                 ? rawLang.toLowerCase(Locale.ROOT)
-                                : (hasText(text(codeCfg.get("code"))) ? "javascript" : "expression");
+                                : "expression";
                         if ("expression".equals(lang)) {
-                            output = execCodeExpression(codeCfg, context);
+                            output = execCodeExpression(cfg, context);
                         } else if (codeRunner != null) {
                             Map<String, Object> codeInputs = new LinkedHashMap<>();
-                            if (codeCfg.get("inputs") instanceof Map<?, ?> inMap) {
+                            if (cfg.get("inputs") instanceof Map<?, ?> inMap) {
                                 inMap.forEach((k, v) -> {
                                     if (k != null) codeInputs.put(String.valueOf(k), resolveAssignedValue(v, context));
                                 });
                             }
-                            Map<String, Object> rawCodeOut = codeRunner.run(lang, firstText(text(codeCfg.get("code")), ""), codeInputs);
+                            Map<String, Object> rawCodeOut = codeRunner.run(lang, firstText(text(cfg.get("code")), ""), codeInputs);
                             if (rawCodeOut != null && rawCodeOut.containsKey("__progress")) {
                                 Map<String, Object> cleanedCodeOut = new LinkedHashMap<>(rawCodeOut);
                                 cleanedCodeOut.remove("__progress");
@@ -725,11 +712,11 @@ public final class ReachJvmGraphRunner {
                                     "CODE node '" + node.getId() + "' (" + lang + ") requires platform sandbox execution");
                         }
                     }
-                    case "HTTP_REQUEST" -> output = execMockHttpRequest(mergedConfig(rawCfg, "httpConfig"), context);
-                    case "MCP_CALL" -> output = execMockMcpCall(node, mergedConfig(rawCfg, "mcpConfig"), context);
-                    case "SUB_WORKFLOW" -> output = execMockSubWorkflow(mergedConfig(rawCfg, "subWorkflowConfig"), context);
+                    case "HTTP_REQUEST" -> output = execMockHttpRequest(cfg, context);
+                    case "MCP_CALL" -> output = execMockMcpCall(node, cfg, context);
+                    case "SUB_WORKFLOW" -> output = execMockSubWorkflow(cfg, context);
                     case "INTERACTION" -> {
-                        SubpathResult ixRes = execLocalInteraction(node, mergedConfig(rawCfg, "interactionConfig"), context);
+                        SubpathResult ixRes = execLocalInteraction(node, cfg, context);
                         if (ixRes.waiting || !ixRes.success) return ixRes;
                         output = ixRes.output;
                         if (output instanceof Map<?, ?> outMap && hasText(text(outMap.get("route")))) {
@@ -737,7 +724,7 @@ public final class ReachJvmGraphRunner {
                         }
                     }
                     case "HUMAN_APPROVAL" -> {
-                        SubpathResult apRes = execLocalHumanApproval(node, mergedConfig(rawCfg, "approvalConfig"), context);
+                        SubpathResult apRes = execLocalHumanApproval(node, cfg, context);
                         if (apRes.waiting || !apRes.success) return apRes;
                         output = apRes.output;
                         if (output instanceof Map<?, ?> outMap && hasText(text(outMap.get("route")))) {
@@ -745,48 +732,44 @@ public final class ReachJvmGraphRunner {
                         }
                     }
                     case "DOCUMENT_EXTRACT" -> {
-                        Map<String, Object> docCfg = mergedConfig(rawCfg, "documentExtractConfig");
-                        String srcExpr = firstText(text(docCfg.get("sourceExpression")), text(docCfg.get("source")), "lastOutput");
+                        String srcExpr = text(cfg.get("sourceExpression"));
                         Object rawDoc = resolveInputValue(srcExpr, context);
                         if (isPlatformFileRef(rawDoc)) {
                             return SubpathResult.fail("JVM_GRAPH_PLATFORM_GOVERNANCE_REQUIRED",
                                     "DOCUMENT_EXTRACT node '" + node.getId() + "' references a platform-managed file");
                         }
-                        output = execDocumentExtract(docCfg, rawDoc);
+                        output = execDocumentExtract(cfg, rawDoc);
                     }
                     case "PARAMETER_EXTRACT" -> {
-                        Map<String, Object> paramCfg = mergedConfig(rawCfg, "parameterConfig");
-                        String mode = firstText(text(paramCfg.get("extractMode")), text(paramCfg.get("mode")), "expression")
-                                .toLowerCase(Locale.ROOT);
+                        String mode = text(cfg.get("extractMode"));
                         if ("llm".equals(mode)) {
                             if (llmBridge == null) {
                                 return SubpathResult.fail("JVM_GRAPH_LLM_BRIDGE_REQUIRED",
                                         "PARAMETER_EXTRACT node '" + node.getId() + "' (llm) requires a local LlmBridge or platform execution");
                             }
-                            String modelId = text(paramCfg.get("modelInstanceId"));
-                            String sysPrompt = render(text(paramCfg.get("systemPrompt")), context);
-                            String userPrompt = render(firstText(text(paramCfg.get("userPrompt")),
-                                    "{{" + firstText(text(paramCfg.get("inputExpression")), "input") + "}}"), context);
+                            String modelId = text(cfg.get("modelInstanceId"));
+                            String sysPrompt = render(text(cfg.get("systemPrompt")), context);
+                            String userPrompt = render(firstText(text(cfg.get("userPrompt")),
+                                    "{{" + firstText(text(cfg.get("inputExpression")), "input") + "}}"), context);
                             String rawJson = llmBridge.generate(modelId, sysPrompt, userPrompt, deepCopyMap(context));
                             output = parseJsonObjectOrRaw(rawJson);
                         } else {
-                            output = execParameterExtract(paramCfg, context);
+                            output = execParameterExtract(cfg, context);
                         }
                     }
                     case "INTENT_CLASSIFIER" -> {
-                        Map<String, Object> clsCfg = mergedConfig(rawCfg, "classifierConfig");
-                        String strategy = firstText(text(clsCfg.get("strategy")), "KEYWORD").toUpperCase(Locale.ROOT);
+                        String strategy = firstText(text(cfg.get("strategy")), "KEYWORD").toUpperCase(Locale.ROOT);
                         if ("LLM".equals(strategy) && llmBridge == null) {
                             return SubpathResult.fail("JVM_GRAPH_LLM_BRIDGE_REQUIRED",
                                     "INTENT_CLASSIFIER node '" + node.getId() + "' (LLM) requires a local LlmBridge or platform execution");
                         }
-                        IntentOutcome intent = execIntentClassifier(clsCfg, strategy, context);
+                        IntentOutcome intent = execIntentClassifier(cfg, strategy, context);
                         route = intent.route();
                         output = intent.output();
                     }
                     case "LOOP" -> {
                         SubpathResult loopRes = execLoop(runId, spec, byId, globalExits, node,
-                                mergedConfig(rawCfg, "loopConfig"), context, visited);
+                                cfg, context, visited);
                         if (!loopRes.success) {
                             return loopRes;
                         }
@@ -794,46 +777,59 @@ public final class ReachJvmGraphRunner {
                     }
                     case "PARALLEL" -> {
                         ParallelOutcome parOutcome = execParallel(runId, spec, byId, globalExits, node,
-                                mergedConfig(rawCfg, "parallelConfig"), context, visited);
+                                cfg, context, visited);
                         if (!parOutcome.result().success) {
                             return parOutcome.result();
                         }
                         output = parOutcome.result().output;
                         forcedNextId = parOutcome.joinNodeId();
                     }
-                    case "TOOL" -> output = execReadOnlyTool(node, mergedConfig(rawCfg, "toolConfig"), context);
+                    case "TOOL" -> output = execReadOnlyTool(node, cfg, context);
                     case "LLM" -> {
-                        Map<String, Object> llmCfg = mergedConfig(rawCfg, "llmConfig");
-                        output = execLocalLlm(node, llmCfg, context);
+                        output = execLocalLlm(node, cfg, context);
                         if (output == null && llmBridge == null && toolAwareLlmBridge == null) {
                             return SubpathResult.fail("JVM_GRAPH_LLM_BRIDGE_REQUIRED",
                                     "LLM node '" + node.getId() + "' requires a local LlmBridge or platform execution");
                         }
                     }
                     case "KNOWLEDGE_RETRIEVAL" -> {
+                        Object policy = cfg.get("evidencePolicy");
+                        if (!"OPTIONAL".equals(policy) && !"REQUIRED".equals(policy)) {
+                            return SubpathResult.fail("JVM_GRAPH_INVALID", "Invalid evidencePolicy for " + node.getId());
+                        }
+                        if ("REQUIRED".equals(policy)) {
+                            for (String branch : List.of("evidence", "no_evidence")) {
+                                if (resolveNextEdge(spec.getEdges(), node.getId(), branch, true) == null) {
+                                    return SubpathResult.fail("JVM_GRAPH_INVALID", "Missing route:" + branch + " for " + node.getId());
+                                }
+                            }
+                        }
                         if (knowledgeBridge == null) {
                             return SubpathResult.fail("JVM_GRAPH_KNOWLEDGE_BRIDGE_REQUIRED",
                                     "KNOWLEDGE_RETRIEVAL node '" + node.getId() + "' requires a local KnowledgeBridge or platform execution");
                         }
-                        Map<String, Object> kbCfg = mergedConfig(rawCfg, "knowledgeConfig");
-                        List<String> kbCodes = resolveKnowledgeBaseCodes(kbCfg);
-                        String rawQuery = firstText(text(kbCfg.get("query")), "{{ input }}");
+                        List<String> kbCodes = resolveKnowledgeBaseCodes(cfg);
+                        String rawQuery = firstText(text(cfg.get("query")), "{{ input }}");
                         String query = resolveInputString(rawQuery, context);
-                        int topK = kbCfg.get("topK") instanceof Number n ? n.intValue() : 5;
-                        if (kbCodes.size() <= 1) {
-                            String kbId = kbCodes.isEmpty() ? "" : kbCodes.get(0);
-                            output = knowledgeBridge.retrieve(kbId, query, topK);
+                        int topK = cfg.get("topK") instanceof Number n ? n.intValue() : 5;
+                        Double threshold = cfg.get("similarityThreshold") instanceof Number n ? n.doubleValue() : null;
+                        boolean hasEvidence;
+                        if (kbCodes.size() == 1) {
+                            output = knowledgeBridge.retrieve(kbCodes.get(0), query, topK, threshold);
+                            hasEvidence = !isEmptyValue(output);
                         } else {
                             List<Object> combined = new ArrayList<>();
                             boolean allCollections = true;
                             List<Object> perKb = new ArrayList<>(kbCodes.size());
                             for (String code : kbCodes) {
-                                Object part = knowledgeBridge.retrieve(code, query, topK);
+                                Object part = knowledgeBridge.retrieve(code, query, topK, threshold);
                                 perKb.add(part);
                                 if (!(part instanceof Collection<?>)) {
                                     allCollections = false;
                                 }
                             }
+                            // The list of responses is nonempty even if every returned hits collection is empty.
+                            hasEvidence = perKb.stream().anyMatch(part -> !isEmptyValue(part));
                             if (allCollections) {
                                 for (Object part : perKb) {
                                     combined.addAll((Collection<?>) part);
@@ -843,8 +839,8 @@ public final class ReachJvmGraphRunner {
                                 output = perKb;
                             }
                         }
-                        if ("REQUIRED".equalsIgnoreCase(text(kbCfg.get("evidencePolicy")))) {
-                            route = isEmptyValue(output) ? "no_evidence" : "evidence";
+                        if ("REQUIRED".equals(policy)) {
+                            route = hasEvidence ? "evidence" : "no_evidence";
                         }
                     }
                     default -> {
@@ -859,7 +855,7 @@ public final class ReachJvmGraphRunner {
 
             nodeOutputs(context).put(node.getId(), output);
             lastNodeOutput = output;
-            String alias = text(rawCfg.get("outputAlias"));
+            String alias = text(cfg.get("outputAlias"));
             if (hasText(alias) && !("USER_INPUT".equals(type) && "params".equals(alias))) {
                 varMap(context).put(alias, output);
             }
@@ -886,7 +882,7 @@ public final class ReachJvmGraphRunner {
             if (forcedNextId != null) {
                 nextId = forcedNextId;
             } else {
-                ReachGraphSpec.Edge matchedEdge = resolveNextEdge(spec.getEdges(), node.getId(), route);
+                ReachGraphSpec.Edge matchedEdge = resolveNextEdge(spec.getEdges(), node.getId(), route, false);
                 if (matchedEdge != null && Boolean.TRUE.equals(matchedEdge.getAllowLoop())) {
                     int maxTraversals = matchedEdge.getMaxTraversals() == null
                             ? 5
@@ -971,74 +967,75 @@ public final class ReachJvmGraphRunner {
     }
 
     private Map<String, Object> execVariableAssign(Map<String, Object> cfg, Map<String, Object> context) {
-        Map<String, Object> vars = varMap(context);
-        if (cfg.get("assignments") instanceof Map<?, ?> assigns) {
-            for (Map.Entry<?, ?> entry : assigns.entrySet()) {
-                if (entry.getKey() == null) continue;
-                String rawTarget = String.valueOf(entry.getKey()).trim();
-                Object val = resolveAssignedValue(entry.getValue(), context);
-                writeTargetVariable(context, rawTarget, val);
-            }
-        }
-        if (cfg.get("operations") instanceof List<?> ops) {
+        // Publish only after every expression succeeds. Plain writes read the original snapshot.
+        Map<String, Object> working = new LinkedHashMap<>(context);
+        working.put("var", new LinkedHashMap<>(varMap(context)));
+        working.put("conversation", new LinkedHashMap<>(conversationMap(context)));
+        if (cfg.get("operations") instanceof List<?> ops && !ops.isEmpty()) {
             for (Object item : ops) {
-                if (!(item instanceof Map<?, ?> op)) continue;
-                String rawTarget = text(op.get("target"));
+                Map<?, ?> op = (Map<?, ?>) item;
+                String target = ReachGraph.variableTarget(op.get("target"));
                 String operator = firstText(text(op.get("operator")), "set").toLowerCase(Locale.ROOT);
-                if (!hasText(rawTarget)) continue;
-                Object curObj = readTargetVariable(context, rawTarget);
-                Object rawVal = "clear".equals(operator) ? null : resolveAssignedValue(op.get("value"), context);
-                switch (operator) {
-                    case "clear" -> clearTargetVariable(context, rawTarget, curObj);
-                    case "append" -> {
-                        List<Object> list = curObj instanceof Collection<?> existing
-                                ? new ArrayList<>(existing) : new ArrayList<>();
-                        list.add(rawVal);
-                        writeTargetVariable(context, rawTarget, list);
-                    }
-                    case "extend" -> {
-                        List<Object> list = curObj instanceof Collection<?> existing
-                                ? new ArrayList<>(existing) : new ArrayList<>();
-                        if (rawVal instanceof Collection<?> additions) {
-                            list.addAll(additions);
-                        } else if (rawVal != null) {
-                            list.add(rawVal);
-                        }
-                        writeTargetVariable(context, rawTarget, list);
-                    }
-                    case "increment", "add", "decrement", "subtract", "multiply", "divide" -> {
-                        double cur = toDouble(curObj, 0.0);
-                        double delta = toDouble(rawVal, ("increment".equals(operator) || "decrement".equals(operator)
-                                || "add".equals(operator) || "subtract".equals(operator)) ? 1.0 : 0.0);
-                        double next = switch (operator) {
-                            case "increment", "add" -> cur + delta;
-                            case "decrement", "subtract" -> cur - delta;
-                            case "multiply" -> cur * delta;
-                            case "divide" -> {
-                                if (Double.compare(delta, 0.0) == 0) {
-                                    throw new IllegalArgumentException("Division by zero in VARIABLE_ASSIGN");
-                                }
-                                yield cur / delta;
-                            }
-                            default -> cur;
-                        };
-                        Object numOut;
-                        if (!"divide".equals(operator) && Double.isFinite(next) && next == Math.rint(next)) {
-                            numOut = Long.valueOf((long) next);
-                        } else {
-                            numOut = Double.valueOf(next);
-                        }
-                        writeTargetVariable(context, rawTarget, numOut);
-                    }
-                    default -> writeTargetVariable(context, rawTarget, rawVal);
-                }
+                Object current = resolvePath(target, working);
+                Object value = "clear".equals(operator) ? null : resolveAssignedValue(op.get("value"), working);
+                writeAssignment(working, target, applyAssignment(operator, current, value));
+            }
+        } else if (cfg.get("assignments") instanceof Map<?, ?> assigns) {
+            for (Map.Entry<?, ?> entry : assigns.entrySet()) {
+                writeAssignment(working, ReachGraph.variableTarget(entry.getKey()),
+                        resolveAssignedValue(entry.getValue(), context));
             }
         }
-        return immutableMap(vars);
+        context.put("var", working.get("var"));
+        context.put("conversation", working.get("conversation"));
+        return immutableMap(varMap(context));
+    }
+
+    private static Object applyAssignment(String operator, Object current, Object value) {
+        switch (operator) {
+            case "set" -> { return value; }
+            case "clear" -> {
+                if (current instanceof List<?>) return new ArrayList<>();
+                if (current instanceof Map<?, ?>) return new LinkedHashMap<>();
+                if (current instanceof CharSequence) return "";
+                return null;
+            }
+            case "append", "extend" -> {
+                List<Object> list = new ArrayList<>();
+                if (current instanceof Collection<?> existing) list.addAll(existing);
+                else if (current != null) list.add(current);
+                if ("append".equals(operator)) list.add(value);
+                else if (value instanceof Collection<?> additions) list.addAll(additions);
+                else if (value != null) list.add(value);
+                return list;
+            }
+            default -> {
+                double left = current == null ? 0 : toDouble(current, Double.NaN);
+                boolean unitDefault = !"multiply".equals(operator) && !"divide".equals(operator);
+                double right = value == null && unitDefault ? 1 : toDouble(value, Double.NaN);
+                if (!Double.isFinite(left) || !Double.isFinite(right)) {
+                    throw new IllegalArgumentException("VARIABLE_ASSIGN requires numeric values");
+                }
+                double next = switch (operator) {
+                    case "increment" -> left + right;
+                    case "decrement" -> left - right;
+                    case "multiply" -> left * right;
+                    case "divide" -> {
+                        if (right == 0) throw new IllegalArgumentException("Division by zero in VARIABLE_ASSIGN");
+                        yield left / right;
+                    }
+                    default -> throw new IllegalArgumentException("Invalid VARIABLE_ASSIGN operator: " + operator);
+                };
+                if (!Double.isFinite(next)) throw new IllegalArgumentException("VARIABLE_ASSIGN result must be finite");
+                if (!"divide".equals(operator) && next == Math.rint(next)
+                        && next >= Long.MIN_VALUE && next <= Long.MAX_VALUE) return (long) next;
+                return next;
+            }
+        }
     }
 
     private Object execVariableAggregator(Map<String, Object> cfg, Map<String, Object> context) {
-        String mode = firstText(text(cfg.get("aggregateMode")), text(cfg.get("mode")), "object").toLowerCase(Locale.ROOT);
+        String mode = firstText(text(cfg.get("aggregateMode")), "object").toLowerCase(Locale.ROOT);
         if (!(cfg.get("items") instanceof List<?> rawItems) || rawItems.isEmpty()) {
             throw new IllegalArgumentException("VARIABLE_AGGREGATOR requires non-empty items");
         }
@@ -1353,7 +1350,7 @@ public final class ReachJvmGraphRunner {
             return SubpathResult.ok(String.valueOf(collected.size()), collected);
         }
 
-        String collectionExpr = firstText(text(cfg.get("collection")), text(cfg.get("itemExpression")));
+        String collectionExpr = text(cfg.get("collection"));
         Object rawCol = resolveInputValue(collectionExpr, context);
         if (rawCol instanceof String jsonStr && jsonStr.trim().startsWith("[")) {
             try {
@@ -1400,7 +1397,7 @@ public final class ReachJvmGraphRunner {
                     Map<String, Object> errEntry = new LinkedHashMap<>();
                     errEntry.put("index", index);
                     errEntry.put("error", bodyRes.code);
-                    errEntry.put("message", bodyRes.errorMessage);
+                    errEntry.put("message", "Loop item failed");
                     collected.add(errEntry);
                 }
                 continue;
@@ -1512,7 +1509,6 @@ public final class ReachJvmGraphRunner {
 
         Map<String, Object> baseline = deepCopyMap(context);
         List<Map<String, Object>> branchSummaries = new ArrayList<>(entries.size());
-        SubpathResult firstFailure = null;
         int succeeded = 0;
 
         for (int i = 0; i < entries.size(); i++) {
@@ -1535,9 +1531,6 @@ public final class ReachJvmGraphRunner {
                 summary.put("code", branchRes.code);
                 summary.put("message", branchRes.errorMessage);
                 summary.put("output", null);
-                if (firstFailure == null) {
-                    firstFailure = branchRes;
-                }
                 if ("FAIL_FAST".equals(failureMode)) {
                     return new ParallelOutcome(branchRes, joinNodeId);
                 }
@@ -1545,9 +1538,6 @@ public final class ReachJvmGraphRunner {
             branchSummaries.add(summary);
         }
 
-        if (firstFailure != null && "FAIL_FAST".equals(failureMode)) {
-            return new ParallelOutcome(firstFailure, joinNodeId);
-        }
         Map<String, Object> structured = new LinkedHashMap<>();
         structured.put("branches", branchSummaries);
         structured.put("succeeded", succeeded);
@@ -1619,7 +1609,6 @@ public final class ReachJvmGraphRunner {
 
         Map<String, Object> baseline = deepCopyMap(context);
         List<Map<String, Object>> itemSummaries = new ArrayList<>(items.size());
-        SubpathResult firstFailure = null;
         int succeeded = 0;
 
         for (int i = 0; i < items.size(); i++) {
@@ -1646,15 +1635,11 @@ public final class ReachJvmGraphRunner {
                 summary.put("code", branchRes.code);
                 summary.put("message", branchRes.errorMessage);
                 summary.put("output", null);
-                if (firstFailure == null) firstFailure = branchRes;
                 if ("FAIL_FAST".equals(failureMode)) {
                     return new ParallelOutcome(branchRes, joinNodeId);
                 }
             }
             itemSummaries.add(summary);
-        }
-        if (firstFailure != null && "FAIL_FAST".equals(failureMode)) {
-            return new ParallelOutcome(firstFailure, joinNodeId);
         }
         Map<String, Object> structured = new LinkedHashMap<>();
         structured.put("mode", "DYNAMIC_MAP");
@@ -1667,8 +1652,7 @@ public final class ReachJvmGraphRunner {
 
     private String execIfElse(Map<String, Object> cfg, Map<String, Object> context) {
         String defaultRoute = firstText(text(cfg.get("defaultRoute")), "else");
-        Object groupsRaw = cfg.get("conditionGroups") != null ? cfg.get("conditionGroups") : cfg.get("groups");
-        if (groupsRaw instanceof List<?> groups) {
+        if (cfg.get("conditionGroups") instanceof List<?> groups) {
             for (Object item : groups) {
                 if (!(item instanceof Map<?, ?> group)) continue;
                 String groupId = firstText(text(group.get("id")), "true");
@@ -1676,15 +1660,6 @@ public final class ReachJvmGraphRunner {
                 if (!(group.get("conditions") instanceof List<?> conds) || conds.isEmpty()) continue;
                 if (evalConditionList(conds, logic, context, false)) {
                     return groupId;
-                }
-            }
-            return defaultRoute;
-        }
-        if (cfg.get("conditions") instanceof List<?> conditions) {
-            for (Object item : conditions) {
-                if (!(item instanceof Map<?, ?> cond)) continue;
-                if (evalSingleCondition(cond, context, false)) {
-                    return firstText(text(cond.get("route")), "true");
                 }
             }
         }
@@ -1857,38 +1832,22 @@ public final class ReachJvmGraphRunner {
     }
 
     private Object execReadOnlyTool(ReachGraphSpec.Node node, Map<String, Object> cfg, Map<String, Object> context) throws Exception {
-        String qn = node.getRef() == null
-                ? firstText(text(cfg.get("qualifiedName")), text(cfg.get("ref")))
-                : firstText(node.getRef().getQualifiedName(), node.getRef().getName(), text(cfg.get("qualifiedName")));
-        String shortName = node.getRef() == null ? null : node.getRef().getName();
+        String qn = node.getRef() == null ? null : firstText(node.getRef().getQualifiedName(), node.getRef().getName());
         ReadOnlyToolHandler handler = hasText(qn) ? readOnlyTools.get(qn) : null;
-        if (handler == null && hasText(shortName)) {
-            handler = readOnlyTools.get(shortName);
-        }
         if (handler == null) {
             throw new IllegalArgumentException("Unbound or non-read-only TOOL '" + firstText(qn, node.getId())
                     + "' requires explicit local readOnlyTool binding or platform execution");
         }
         Map<String, Object> resolvedArgs = new LinkedHashMap<>();
-        if (node.getInputs() != null) {
-            for (ReachGraphSpec.Port port : node.getInputs()) {
-                if (port == null || !hasText(port.getName())) continue;
-                String src = text(port.getSource());
-                if (hasText(src)) {
-                    Object val = src.contains("{{") ? render(src, context) : resolvePath(src, context);
-                    resolvedArgs.put(port.getName().trim(), val != null ? val : render(src, context));
-                }
-            }
-        }
-        for (String mapKey : List.of("inputMapping", "arguments", "args")) {
-            if (cfg.get(mapKey) instanceof Map<?, ?> args) {
-                for (Map.Entry<?, ?> entry : args.entrySet()) {
-                    if (entry.getKey() == null) continue;
-                    Object val = entry.getValue() instanceof String s
-                            ? (s.contains("{{") ? render(s, context) : firstPresent(resolvePath(s, context), s))
-                            : entry.getValue();
-                    resolvedArgs.put(String.valueOf(entry.getKey()), val);
-                }
+        Object source = cfg.get("inputMapping") instanceof Map<?, ?> mapping && !mapping.isEmpty()
+                ? mapping : cfg.get("args");
+        if (source instanceof Map<?, ?> args) {
+            for (Map.Entry<?, ?> entry : args.entrySet()) {
+                if (entry.getKey() == null) continue;
+                Object val = entry.getValue() instanceof String s
+                        ? (s.contains("{{") ? render(s, context) : firstPresent(resolvePath(s, context), s))
+                        : entry.getValue();
+                resolvedArgs.put(String.valueOf(entry.getKey()), val);
             }
         }
         return handler.invoke(resolvedArgs);
@@ -1944,34 +1903,25 @@ public final class ReachJvmGraphRunner {
                 node.getRef() == null ? null : node.getRef().getName(),
                 "");
         Map<String, Object> arguments = new LinkedHashMap<>();
-        for (String key : List.of("inputMapping", "arguments", "args")) {
-            if (cfg.get(key) instanceof Map<?, ?> rawArgs) {
-                rawArgs.forEach((k, v) -> {
-                    if (k != null) {
-                        arguments.put(String.valueOf(k), resolveAssignedValue(v, context));
-                    }
-                });
-            }
+        if (cfg.get("inputMapping") instanceof Map<?, ?> mapping) {
+            mapping.forEach((k, v) -> arguments.put(String.valueOf(k), resolveAssignedValue(v, context)));
         }
         return mockMcpHandler.handle(server, toolName, arguments);
     }
 
     private Object execMockSubWorkflow(Map<String, Object> cfg, Map<String, Object> context) throws Exception {
-        String workflowId = firstText(text(cfg.get("workflowId")), text(cfg.get("workflowCode")), "");
+        String workflowId = text(cfg.get("workflowId"));
         Long versionId = cfg.get("versionId") instanceof Number n ? Long.valueOf(n.longValue()) : null;
         Map<String, Object> inputs = new LinkedHashMap<>();
-        for (String key : List.of("inputs", "inputMapping")) {
-            if (cfg.get(key) instanceof Map<?, ?> rawInputs) {
-                rawInputs.forEach((k, v) -> {
-                    if (k != null) {
-                        inputs.put(String.valueOf(k), resolveAssignedValue(v, context));
-                    }
-                });
-            }
+        if (cfg.get("inputs") instanceof Map<?, ?> mapping) {
+            mapping.forEach((k, v) -> inputs.put(String.valueOf(k), resolveAssignedValue(v, context)));
         }
-        ReachGraphSpec childSpec = subWorkflowSpecs.get(workflowId);
-        if (childSpec != null) {
-            GraphRunResult childRes = this.run(childSpec, inputs);
+        LocalChild child = subWorkflowSpecs.get(workflowId);
+        if (child != null) {
+            if (versionId != null && !versionId.equals(child.versionId())) {
+                throw new IllegalStateException("SUB_WORKFLOW versionId mismatch");
+            }
+            GraphRunResult childRes = this.run(child.spec(), inputs);
             if (!childRes.success()) {
                 throw new IllegalStateException("Mock SUB_WORKFLOW '" + workflowId + "' failed: "
                         + firstText(childRes.errorMessage(), childRes.code()));
@@ -1990,9 +1940,10 @@ public final class ReachJvmGraphRunner {
     private SubpathResult execLocalInteraction(ReachGraphSpec.Node node,
                                                Map<String, Object> cfg,
                                                Map<String, Object> context) {
-        String interactionType = firstText(text(cfg.get("interactionType")), "COLLECT_INPUT").toUpperCase(Locale.ROOT);
-        if ("CUSTOM".equals(interactionType)) {
-            return SubpathResult.fail("JVM_GRAPH_NODE_FAILED", "CUSTOM interaction variant is not enabled");
+        String interactionType = firstText(text(cfg.get("interactionType")), "COLLECT_INPUT")
+                .replace('-', '_').toUpperCase(Locale.ROOT);
+        if (!Set.of("COLLECT_INPUT", "CONFIRM_ACTION", "USER_CHOICE", "REVIEW_EDIT", "PRESENT_OUTPUT").contains(interactionType)) {
+            return SubpathResult.fail("JVM_GRAPH_NODE_FAILED", "Unsupported interaction type: " + interactionType);
         }
         String dataExpr = text(cfg.get("dataExpression"));
         Object dataObj = hasText(dataExpr) ? resolveInteractionData(dataExpr, context) : context.get("lastOutput");
@@ -2192,6 +2143,10 @@ public final class ReachJvmGraphRunner {
                 route = "approved";
                 approved = true;
             } else if ("timeout".equals(rawAction)) {
+                if (!"route_timeout".equals(cfg.get("onTimeout"))) {
+                    return SubpathResult.fail("JVM_GRAPH_INTERACTION_EXPIRED",
+                            "Approval expired at node '" + node.getId() + "'");
+                }
                 route = "timeout";
                 approved = false;
             } else {
@@ -2224,8 +2179,21 @@ public final class ReachJvmGraphRunner {
             return null;
         }
         String modelId = text(llmCfg.get("modelInstanceId"));
-        String sysPrompt = render(text(llmCfg.get("systemPrompt")), context);
-        String userPrompt = render(firstText(text(llmCfg.get("userPrompt")), text(llmCfg.get("prompt")), "{{ input }}"), context);
+        List<Map<String, Object>> messages = new ArrayList<>();
+        if (llmCfg.get("messages") instanceof List<?> rows) {
+            for (Object row : rows) {
+                if (!(row instanceof Map<?,?> message) || Boolean.FALSE.equals(message.get("enabled"))) continue;
+                String content = render(text(message.get("content")), context);
+                if (hasText(content)) messages.add(Map.of("role", firstText(text(message.get("role")), "user"), "content", content));
+            }
+        }
+        if (messages.stream().noneMatch(m -> "user".equals(m.get("role")))) {
+            messages.add(Map.of("role", "user", "content", render("{{ input }}", context)));
+        }
+        String sysPrompt = messages.stream().filter(m -> "system".equals(m.get("role")))
+                .map(m -> text(m.get("content"))).collect(java.util.stream.Collectors.joining("\n"));
+        String userPrompt = messages.stream().filter(m -> "user".equals(m.get("role")))
+                .map(m -> text(m.get("content"))).collect(java.util.stream.Collectors.joining("\n"));
 
         List<String> allowedTools = new ArrayList<>();
         if (llmCfg.get("agentTools") instanceof Collection<?> rawTools) {
@@ -2238,12 +2206,6 @@ public final class ReachJvmGraphRunner {
                 }
             }
         }
-
-        List<Map<String, Object>> messages = new ArrayList<>();
-        if (hasText(sysPrompt)) {
-            messages.add(Map.of("role", "system", "content", sysPrompt));
-        }
-        messages.add(Map.of("role", "user", "content", userPrompt));
 
         String rawReply = runLocalLlmConversation(modelId, sysPrompt, userPrompt, messages, allowedTools, llmCfg, context);
 
@@ -2344,19 +2306,14 @@ public final class ReachJvmGraphRunner {
 
     private ReadOnlyToolHandler resolveAgentToolHandler(String requestedName, List<String> allowedTools) {
         if (!hasText(requestedName)) return null;
-        String reqNorm = normalizeToolFunctionName(requestedName);
+        String match = null;
         for (String allowed : allowedTools) {
-            if (allowed.equals(requestedName) || normalizeToolFunctionName(allowed).equals(reqNorm)) {
-                ReadOnlyToolHandler direct = readOnlyTools.get(allowed);
-                if (direct != null) return direct;
-                int colon = allowed.indexOf(':');
-                if (colon >= 0 && colon + 1 < allowed.length()) {
-                    ReadOnlyToolHandler shortHandler = readOnlyTools.get(allowed.substring(colon + 1));
-                    if (shortHandler != null) return shortHandler;
-                }
+            if (allowed.equals(requestedName) || normalizeToolFunctionName(allowed).equals(requestedName)) {
+                if (match != null) return null;
+                match = allowed;
             }
         }
-        return null;
+        return match == null ? null : readOnlyTools.get(match);
     }
 
     private static String normalizeToolFunctionName(String name) {
@@ -2393,23 +2350,11 @@ public final class ReachJvmGraphRunner {
     }
 
     private static List<String> resolveKnowledgeBaseCodes(Map<String, Object> cfg) {
+        if (!(cfg.get("knowledgeBaseCodes") instanceof List<?> rawCodes)) return List.of();
         List<String> codes = new ArrayList<>();
-        if (cfg.get("knowledgeBaseCodes") instanceof Collection<?> rawCodes) {
-            for (Object item : rawCodes) {
-                String code = text(item);
-                if (hasText(code) && !codes.contains(code)) {
-                    codes.add(code);
-                }
-            }
-        }
-        if (codes.isEmpty()) {
-            String legacy = firstText(
-                    text(cfg.get("knowledgeBaseCode")),
-                    text(cfg.get("knowledgeBaseGroupId")),
-                    text(cfg.get("knowledgeBaseId")));
-            if (hasText(legacy)) {
-                codes.add(legacy);
-            }
+        for (Object item : rawCodes) {
+            if (!(item instanceof String code) || !hasText(code)) return List.of();
+            if (!codes.contains(code.trim())) codes.add(code.trim());
         }
         return codes;
     }
@@ -2468,7 +2413,7 @@ public final class ReachJvmGraphRunner {
         Set<String> loopBodies = new LinkedHashSet<>();
         for (ReachGraphSpec.Node n : byId.values()) {
             if (n != null && "LOOP".equalsIgnoreCase(text(n.getType()))) {
-                Map<String, Object> lc = mergedConfig(n.getConfig() == null ? Map.of() : n.getConfig(), "loopConfig");
+                Map<String, Object> lc = n.getConfig() == null ? Map.of() : n.getConfig();
                 String entry = text(lc.get("bodyEntry"));
                 String exit = firstText(text(lc.get("bodyExit")), entry);
                 loopBodies.addAll(collectBodyNodeIds(lc, entry, exit));
@@ -2698,12 +2643,18 @@ public final class ReachJvmGraphRunner {
         return s;
     }
 
-    private static Object readTargetVariable(Map<String, Object> context, String rawTarget) {
-        if (rawTarget.startsWith("conversation.")) {
-            return conversationMap(context).get(rawTarget.substring("conversation.".length()));
+    private static void writeAssignment(Map<String, Object> context, String target, Object value) {
+        String[] path = target.split("\\.");
+        Map<String, Object> cursor = "var".equals(path[0]) ? varMap(context) : conversationMap(context);
+        for (int i = 1; i < path.length - 1; i++) {
+            Map<String, Object> next = new LinkedHashMap<>();
+            if (cursor.get(path[i]) instanceof Map<?, ?> previous) {
+                previous.forEach((key, item) -> next.put(String.valueOf(key), item));
+            }
+            cursor.put(path[i], next);
+            cursor = next;
         }
-        String key = rawTarget.startsWith("var.") ? rawTarget.substring(4) : rawTarget;
-        return varMap(context).get(key);
+        cursor.put(path[path.length - 1], value);
     }
 
     private static void writeTargetVariable(Map<String, Object> context, String rawTarget, Object value) {
@@ -2713,23 +2664,6 @@ public final class ReachJvmGraphRunner {
         }
         String key = rawTarget.startsWith("var.") ? rawTarget.substring(4) : rawTarget;
         varMap(context).put(key, value);
-    }
-
-    private static void clearTargetVariable(Map<String, Object> context, String rawTarget, Object current) {
-        Object cleared = null;
-        if (current instanceof List<?>) cleared = new ArrayList<>();
-        else if (current instanceof Map<?, ?>) cleared = new LinkedHashMap<>();
-        else if (current instanceof CharSequence) cleared = "";
-        if (cleared == null) {
-            if (rawTarget.startsWith("conversation.")) {
-                conversationMap(context).remove(rawTarget.substring("conversation.".length()));
-            } else {
-                String key = rawTarget.startsWith("var.") ? rawTarget.substring(4) : rawTarget;
-                varMap(context).remove(key);
-            }
-        } else {
-            writeTargetVariable(context, rawTarget, cleared);
-        }
     }
 
     private static Object resolveInputValue(Object raw, Map<String, Object> context) {
@@ -2823,26 +2757,111 @@ public final class ReachJvmGraphRunner {
         return false;
     }
 
-    private static Map<String, Object> mergedConfig(Map<String, Object> raw, String nestedKey) {
-        if (raw == null || raw.isEmpty()) return Map.of();
-        if (!(raw.get(nestedKey) instanceof Map<?, ?> nested) || nested.isEmpty()) {
-            return raw;
+    private static GraphRunResult validateNodeConfigs(UUID runId, ReachGraphSpec spec) {
+        for (ReachGraphSpec.Node node : spec.getNodes()) {
+            if (node == null) continue;
+            Map<String, Object> cfg = node.getConfig() == null ? Map.of() : node.getConfig();
+            String type = node.getType() == null ? "" : node.getType().trim().toUpperCase(Locale.ROOT);
+            if ("VARIABLE_ASSIGN".equals(type)) {
+                try {
+                    ReachGraph.validateVariableAssign(cfg);
+                } catch (IllegalArgumentException invalid) {
+                    return new GraphRunResult(runId, false, "JVM_GRAPH_INVALID", null, Map.of(), List.of(),
+                            "Node '" + node.getId() + "': " + invalid.getMessage());
+                }
+            }
+            String field = switch (type) {
+                case "USER_INPUT" -> "userInputConfig";
+                case "VARIABLE_AGGREGATOR" -> "aggregateConfig";
+                case "IF_ELSE" -> "conditionConfig";
+                case "ANSWER" -> "answerConfig";
+                case "LIST_OPERATOR" -> "listConfig";
+                case "CODE" -> "codeConfig";
+                case "MCP_CALL" -> List.of("mcpConfig", "arguments", "args").stream()
+                        .filter(cfg::containsKey).findFirst().orElse(null);
+                case "SUB_WORKFLOW" -> List.of("subWorkflowConfig", "workflowCode", "inputMapping").stream()
+                        .filter(cfg::containsKey).findFirst().orElse(null);
+                case "INTERACTION" -> List.of("mode", "type", "renderer", "actionKey", "interactionConfig").stream()
+                        .filter(cfg::containsKey).findFirst().orElse(null);
+                case "HUMAN_APPROVAL" -> "approvalConfig";
+                case "DOCUMENT_EXTRACT" -> "documentExtractConfig";
+                case "PARAMETER_EXTRACT" -> "parameterConfig";
+                case "INTENT_CLASSIFIER" -> "classifierConfig";
+                case "LOOP" -> List.of("itemExpression", "loopKey", "loopConfig").stream()
+                        .filter(cfg::containsKey).findFirst().orElse(null);
+                case "PARALLEL" -> "parallelConfig";
+                case "TOOL" -> List.of("qualifiedName", "ref", "toolName", "arguments", "toolConfig").stream()
+                        .filter(cfg::containsKey).findFirst().orElse(null);
+                case "LLM" -> List.of("llmConfig", "systemPrompt", "userPrompt", "prompt",
+                        "options", "temperature", "maxTokens", "topP").stream().filter(cfg::containsKey).findFirst().orElse(null);
+                case "KNOWLEDGE_RETRIEVAL" -> List.of("knowledgeConfig", "knowledgeBaseGroupId", "knowledgeBaseId").stream()
+                        .filter(cfg::containsKey).findFirst().orElse(null);
+                case "SKILL" -> "skillConfig";
+                case "PAGE_ACTION" -> List.of("route", "confirmRequired", "pageActionConfig").stream()
+                        .filter(cfg::containsKey).findFirst().orElse(null);
+                case "FILE_INPUT", "FILE_OUTPUT" -> "fileConfig";
+                case "KNOWLEDGE_WRITE" -> "knowledgeWriteConfig";
+                case "HTTP_REQUEST" -> {
+                    if (cfg.containsKey("marketRef")) yield "marketRef";
+                    if (cfg.containsKey("marketBinding")) yield "marketBinding";
+                    if (cfg.get("httpConfig") instanceof Map<?, ?> http && http.containsKey("marketBinding")) yield null;
+                    yield "httpConfig";
+                }
+                default -> null;
+            };
+            if ("HUMAN_APPROVAL".equals(type) && cfg.containsKey("onTimeout")) {
+                if ("route_timeout".equals(cfg.get("onTimeout"))) {
+                    if (resolveNextEdge(spec.getEdges(), node.getId(), "timeout", true) == null) {
+                        return new GraphRunResult(runId, false, "JVM_GRAPH_INVALID", null, Map.of(), List.of(),
+                                "Missing route:timeout for " + node.getId());
+                    }
+                } else if (!"fail".equals(cfg.get("onTimeout"))) {
+                    field = "onTimeout";
+                }
+            }
+            if ("PAGE_ACTION".equals(type)) {
+                if (cfg.containsKey("confirm") && !(cfg.get("confirm") instanceof Boolean)) field = "confirm";
+                if (cfg.containsKey("routePattern") && !(cfg.get("routePattern") instanceof String)) field = "routePattern";
+            }
+            if ("INTERACTION".equals(type) && cfg.containsKey("interactionType")
+                    && !(cfg.get("interactionType") instanceof String)) field = "interactionType";
+            if ("TOOL".equals(type) || "PAGE_ACTION".equals(type)) {
+                if (cfg.containsKey("inputMapping") && !(cfg.get("inputMapping") instanceof Map<?, ?>)) field = "inputMapping";
+                if (cfg.containsKey("args") && !(cfg.get("args") instanceof Map<?, ?>)) field = "args";
+            }
+            if (field != null && !cfg.containsKey(field)) field = null;
+            if (field == null) field = ReachGraph.invalidNodeField(type, cfg);
+            if (field == null) {
+                switch (type) {
+                    case "LOOP" -> {
+                        String mode = firstText(text(cfg.get("errorMode")), "TERMINATE").toUpperCase(Locale.ROOT);
+                        if (!Set.of("SKIP", "KEEP", "TERMINATE").contains(mode)) field = "errorMode";
+                    }
+                    case "MCP_CALL" -> {
+                        if (cfg.containsKey("inputMapping") && !(cfg.get("inputMapping") instanceof Map<?, ?>)) field = "inputMapping";
+                    }
+                    case "SUB_WORKFLOW" -> {
+                        Object version = cfg.get("versionId");
+                        if (!(cfg.get("workflowId") instanceof String id) || !hasText(id)) field = "workflowId";
+                        else if (version != null && (!(version instanceof Long || version instanceof Integer)
+                                || ((Number) version).longValue() <= 0)) field = "versionId";
+                        else if (cfg.containsKey("inputs") && !(cfg.get("inputs") instanceof Map<?, ?>)) field = "inputs";
+                    }
+                }
+            }
+            if (field != null) {
+                return new GraphRunResult(runId, false, "JVM_GRAPH_INVALID", null, Map.of(), List.of(),
+                        "Node '" + node.getId() + "' uses unsupported config." + field);
+            }
         }
-        Map<String, Object> merged = new LinkedHashMap<>();
-        nested.forEach((k, v) -> {
-            if (k != null) merged.put(String.valueOf(k), v);
-        });
-        raw.forEach((k, v) -> {
-            if (!nestedKey.equals(k) && v != null) merged.put(k, v);
-        });
-        return merged;
+        return null;
     }
 
     private static Object firstPresent(Object first, Object fallback) {
         return first != null ? first : fallback;
     }
 
-    private static ReachGraphSpec.Edge resolveNextEdge(List<ReachGraphSpec.Edge> edges, String fromId, String route) {
+    private static ReachGraphSpec.Edge resolveNextEdge(List<ReachGraphSpec.Edge> edges, String fromId, String route, boolean requireMatch) {
         if (edges == null || edges.isEmpty()) return null;
         List<ReachGraphSpec.Edge> outgoing = edges.stream()
                 .filter(e -> e != null && fromId.equals(text(e.getFrom())) && hasText(e.getTo()))
@@ -2857,7 +2876,7 @@ public final class ReachJvmGraphRunner {
                     return e;
                 }
             }
-            if (Set.of("reject", "rejected", "deny", "timeout", "cancel")
+            if (requireMatch || Set.of("reject", "rejected", "deny", "timeout", "cancel")
                     .contains(route.trim().toLowerCase(Locale.ROOT))) {
                 return null;
             }
@@ -2932,9 +2951,6 @@ public final class ReachJvmGraphRunner {
         String clean = expr.trim().replaceAll("\\[(\\d+)]", ".$1");
         if (clean.startsWith("{{") && clean.endsWith("}}")) {
             clean = clean.substring(2, clean.length() - 2).trim();
-        }
-        if (clean.startsWith("${") && clean.endsWith("}")) {
-            clean = clean.substring(2, clean.length() - 1).trim();
         }
         Object current = context;
         for (String seg : clean.split("\\.")) {

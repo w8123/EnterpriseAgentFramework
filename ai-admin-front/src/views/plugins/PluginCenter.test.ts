@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
-import { platformSessionId } from '@/auth/platformSession'
+import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import { listPlugins, loadContribution, updatePlugin, listPluginMarket, previewMarketPlugin, installMarketPlugin,
   runPluginTool, type Installation } from '@/api/plugins'
 import PluginCenter from './PluginCenter.vue'
@@ -29,6 +29,7 @@ const item: Installation = { enabled: true, revision: 'v-one',
   manifest: { name: '库存助手', id: 'example.inventory', version: '1.0.0', description: '测试', sha256: 'sha',
     extensions: [entry, { ...entry, id: 'other', kind: 'skill', title: '指南' }] } }
 const global = { plugins: [ElementPlus], stubs: {
+  RouterLink: { template: '<a><slot/></a>' },
   AppDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot/><slot name="footer"/></div>' },
   PageHeader: { template: '<div><slot name="actions"/></div>' }, LiquidGlassLayer: true,
 } }
@@ -37,6 +38,7 @@ const button = (text: string) => wrapper.findAll('button').find(b => b.text().in
 const reply = (data: unknown) => ({ data }) as never
 beforeEach(() => {
   vi.resetAllMocks()
+  platformSessionUser.value!.permissionGrants = [{ permissionCode: 'platform:read', scopeType: 'GLOBAL', scopeValue: '*' }]
   vi.mocked(listPlugins).mockResolvedValue(reply({ canManage: true, items: [item] }))
 })
 afterEach(() => wrapper.unmount())
@@ -68,6 +70,12 @@ describe('plugin management and selection', () => {
     expect(bindings.get('input').attributes('disabled')).toBeDefined()
     await button('移除旧绑定').trigger('click')
     expect(JSON.parse(bindings.emitted('update:modelValue')![1][0] as string)).toEqual({ policy: { permissionRoles: ['p'] } })
+
+    vi.mocked(listPlugins).mockRejectedValueOnce({ response: { status: 403 } })
+    await button('刷新目录').trigger('click')
+    await flushPromises()
+    expect(bindings.find('[role=alert]').exists()).toBe(false)
+    expect(bindings.text()).toContain('暂无插件目录读取权限')
   })
   it('inserts an editable LIGHT node directly without creating a workflow file', async () => {
     const ext = { id: 'count', title: '件数', kind: 'tool', scripts: true }
@@ -86,11 +94,29 @@ describe('plugin management and selection', () => {
       codeConfig: { inputs: { n: '{{ params.n }}' }, executionMode: 'LIGHT', pluginProcess: true, timeoutMs: 1000, outputs: { result: 'number' } } })
     expect(runPluginTool).not.toHaveBeenCalled()
   })
-  it('renders a typed page, requires review, clears results on edit and refuses stale links', async () => {
+  it('limits project readers to the catalog and clears content when the grant changes', async () => {
+    const page = { id: 'desk', kind: 'page', title: '出库核对', scripts: true }
+    vi.mocked(listPlugins).mockResolvedValue(reply({ canManage: false,
+      items: [{ ...item, manifest: { ...item.manifest, extensions: [page] } }] }))
+    wrapper = mount(PluginCenter, { global })
+    await flushPromises()
+    expect(wrapper.text()).toContain('打开页面')
+    platformSessionUser.value!.permissionGrants = [{ permissionCode: 'platform:read', scopeType: 'PROJECT', scopeValue: 'erp' }]
+    await flushPromises()
+    expect(wrapper.text()).toContain('出库核对')
+    for (const label of ['插件市场', '企业发布', '开发插件', '打开页面']) expect(wrapper.text()).not.toContain(label)
+    wrapper.unmount()
+    wrapper = mount(PluginPage, { global })
+    await flushPromises()
+    expect(wrapper.text()).toContain('插件页面需要全局平台读取权限')
+    expect(loadContribution).not.toHaveBeenCalled()
+  })
+
+  it('renders a typed page for platform:read users without repetitive review gate, clears results on edit and refuses stale links', async () => {
     const page = { id: 'desk', kind: 'page', title: '出库核对', scripts: true }
     const tool = { id: 'count', kind: 'tool', title: '计数', scripts: true }
     const pkg = { ...item, manifest: { ...item.manifest, extensions: [page, tool] } }
-    vi.mocked(listPlugins).mockResolvedValue(reply({ canManage: true, items: [pkg] }))
+    vi.mocked(listPlugins).mockResolvedValue(reply({ canManage: false, items: [pkg] }))
     vi.mocked(loadContribution).mockResolvedValueOnce(reply({ extension: page, content: {
       tool: 'count', description: '核对件数', resultLabel: '件数', fields: { n: '数量' } } }))
       .mockResolvedValueOnce(reply({ extension: tool, content: { code: 'function main(x){return {result:x.n}}',
@@ -98,9 +124,9 @@ describe('plugin management and selection', () => {
     vi.mocked(runPluginPage).mockResolvedValue(reply({ result: 12 }))
     wrapper = mount(PluginPage, { global })
     await flushPromises()
-    expect(button('计算结果').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('input[type=checkbox]').exists()).toBe(false)
+    expect(button('计算结果').attributes('disabled')).toBeUndefined()
     await wrapper.get('input[type=number]').setValue('12')
-    await wrapper.get('input[type=checkbox]').setValue(true)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(runPluginPage).toHaveBeenCalledWith(pkg, 'desk', { n: 12 })

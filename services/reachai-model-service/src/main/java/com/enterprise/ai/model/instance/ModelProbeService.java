@@ -3,7 +3,6 @@ package com.enterprise.ai.model.instance;
 import com.enterprise.ai.common.exception.BizException;
 import com.enterprise.ai.model.runtime.*;
 import com.enterprise.ai.model.service.*;
-import com.fasterxml.jackson.databind.ObjectMapper;
 
 import lombok.RequiredArgsConstructor;
 
@@ -22,7 +21,6 @@ public class ModelProbeService {
     private final ModelInstanceService instances;
     private final OpenAiCompatibleRuntimeClient client;
     private final MediaAdapter media;
-    private final ObjectMapper json;
 
     public record Probe(
             String modelInstanceId,
@@ -54,7 +52,18 @@ public class ModelProbeService {
                 throw error;
             }
         }
-        if (type == ModelType.LLM && op.equals("vision")) return vision(model);
+        if (type == ModelType.LLM && (op.equals("vision") || op.startsWith("verify-"))) {
+            String key = op.equals("vision") ? "vision" : op.substring(7);
+            if (!ModelFeatures.PROBES.contains(key) || key.equals("vision") && !op.equals("vision")) {
+                throw new BizException(400, "未知的验证项目");
+            }
+            try {
+                if (key.equals("vision")) return vision(model);
+                return client.verifyCapability(model, key);
+            } finally {
+                instances.invalidateRuntime(model.getId());
+            }
+        }
         if (type == ModelType.LLM
                 && op.equals("chat")
                 && valid(probe.query())
@@ -131,10 +140,6 @@ public class ModelProbeService {
                                                                         + sample(digits)))
                                                 .build()))
                         .build();
-        try {
-            return client.verifyImage(model, request, digits);
-        } finally {
-            instances.invalidateRuntime(model.getId());
-        }
+        return client.verifyImage(model, request, digits);
     }
 }

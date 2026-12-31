@@ -78,6 +78,7 @@ public class RuntimeAgentDraftEditController {
         String message = failure.getMessage();
         String code = message != null && message.startsWith("BUSINESS_METHOD_WORKFLOW_RISK_DOWNGRADE:")
                 ? "BUSINESS_METHOD_WORKFLOW_RISK_DOWNGRADE" : "AGENT_DRAFT_INVALID";
+        if ("AGENT_PLANNER_INVALID".equals(message) || "AGENT_PLANNER_UNAVAILABLE".equals(message)) code = message;
         return ResponseEntity.badRequest().body(Map.of("code", code));
     }
 

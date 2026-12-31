@@ -14,21 +14,13 @@ public final class GraphSpecUserInputContract {
     private GraphSpecUserInputContract() {
     }
 
-    /** Returns a flat USER_INPUT configuration regardless of the nested editor shape. */
-    public static Map<String, Object> config(GraphSpec.Node node) {
-        Map<String, Object> config = mutableMap(node == null ? null : node.getConfig());
-        Map<String, Object> nested = mutableMap(config.get("userInputConfig"));
-        config.putAll(nested);
-        return config;
-    }
-
     public static String outputAlias(GraphSpec.Node node) {
-        Object alias = config(node).get("outputAlias");
+        Object alias = node == null ? null : node.configOrEmpty().get("outputAlias");
         return alias == null ? "" : String.valueOf(alias).trim();
     }
 
     public static List<InputField> inputFields(GraphSpec.Node node) {
-        Object rawFields = config(node).get("fields");
+        Object rawFields = node == null ? null : node.configOrEmpty().get("fields");
         if (!(rawFields instanceof List<?> list)) {
             return List.of();
         }
@@ -39,7 +31,7 @@ public final class GraphSpecUserInputContract {
                 fields.add(new InputField("", "", false, "", null));
                 continue;
             }
-            String name = firstText(field.get("name"), field.get("key"));
+            String name = text(field.get("name"));
             String type = firstText(field.get("type"), "string");
             String source = firstText(field.get("source"), "");
             fields.add(new InputField(name, type, Boolean.TRUE.equals(field.get("required")), source,
@@ -77,12 +69,7 @@ public final class GraphSpecUserInputContract {
 
     public static String jsonSchemaType(String type) {
         String normalized = normalizeType(type);
-        return switch (normalized) {
-            case "text" -> "string";
-            case "bool" -> "boolean";
-            case "file" -> "string";
-            default -> normalized;
-        };
+        return "file".equals(normalized) ? "string" : normalized;
     }
 
     public static String normalizeType(String type) {

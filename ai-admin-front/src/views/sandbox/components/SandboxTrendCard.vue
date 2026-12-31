@@ -7,7 +7,6 @@ import type { SandboxTrendPeriod, SandboxTrendSummary } from '../sandboxModel'
 const props = defineProps<{
   trend: SandboxTrendSummary
   period: SandboxTrendPeriod
-  unavailable?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -23,7 +22,7 @@ const periods: ReadonlyArray<{ value: SandboxTrendPeriod; label: string }> = [
 ]
 
 function formatMetricDisplay(raw: string): { text: string; muted: boolean; title?: string } {
-  if (props.unavailable || raw === '不可用') {
+  if (raw === '不可用') {
     return { text: '—', muted: true, title: '执行记录暂不可用' }
   }
   if (raw === '待验证') {
@@ -36,17 +35,17 @@ const stats = computed(() => [
   {
     key: 'count',
     label: '执行次数',
-    ...formatMetricDisplay(props.unavailable ? '不可用' : props.trend.totalText),
+    ...formatMetricDisplay(props.trend.totalText),
   },
   {
     key: 'rate',
     label: '成功率',
-    ...formatMetricDisplay(props.unavailable ? '不可用' : props.trend.successRateText),
+    ...formatMetricDisplay(props.trend.successRateText),
   },
   {
     key: 'avg',
     label: '平均耗时',
-    ...formatMetricDisplay(props.unavailable ? '不可用' : props.trend.avgDurationText),
+    ...formatMetricDisplay(props.trend.avgDurationText),
   },
 ])
 
@@ -93,7 +92,7 @@ function selectPeriod(next: SandboxTrendPeriod) {
     </div>
 
     <div
-      v-if="!props.unavailable && props.trend.periodTaskCount > 0"
+      v-if="props.trend.periodTaskCount > 0"
       class="sandbox-chart__plot-wrap"
       @mouseleave="hoverIndex = -1"
     >
@@ -151,10 +150,7 @@ function selectPeriod(next: SandboxTrendPeriod) {
         <el-icon><DataLine /></el-icon>
       </span>
       <p>
-        <template v-if="props.unavailable">
-          执行记录暂不可用，待服务恢复后展示趋势
-        </template>
-        <template v-else-if="props.trend.hasRecordedTasks">
+        <template v-if="props.trend.hasRecordedTasks">
           所选时段内暂无执行记录
         </template>
         <template v-else>

@@ -106,6 +106,24 @@ class RegistryInstanceConcurrencyTest {
         assertEquals("new", current().getAppVersion());
     }
 
+    @Test void pausedMicroserviceHeartbeatPreservesACommittedDisableAndUpdatesItsObservation() throws Exception {
+        project.setSdkPartitioned(true);
+        var initial = new InstanceHeartbeatRequest("worker", "https://first.test", "host", 8080, "initial",
+                "sdk", Map.of("serviceCode", "quality"));
+        var next = new InstanceHeartbeatRequest("worker", "https://second.test", "host", 8080, "new",
+                "sdk", Map.of("serviceCode", "quality", "methodRevisions", Map.of("lookup", "v2")));
+        tx.executeWithoutResult(s -> lifecycle.heartbeat(project, initial));
+
+        race(() -> lifecycle.heartbeat(project, next), () -> status("DISABLED"));
+
+        var instance = current();
+        assertEquals("DISABLED", instance.getStatus());
+        assertEquals("https://second.test", instance.getBaseUrl());
+        assertEquals("quality", ServicePartitionSupport.instanceServiceCode(instance.getMetadataJson()));
+        assertEquals("v2", new ObjectMapper().readTree(instance.getMetadataJson()).at("/methodRevisions/lookup").textValue());
+        assertTrue(lifecycle.listInstances(project, true).isEmpty());
+    }
+
     @Test void pausedShutdownCannotOverwriteCommittedDisable() throws Exception {
         heartbeat("initial");
         race(() -> lifecycle.offline(project, "worker"), () -> status("DISABLED"));

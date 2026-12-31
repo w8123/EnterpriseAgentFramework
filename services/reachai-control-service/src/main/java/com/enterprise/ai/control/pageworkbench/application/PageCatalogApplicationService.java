@@ -1,8 +1,9 @@
 package com.enterprise.ai.control.pageworkbench.application;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService;
-import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService.CatalogPageSyncItem;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingPageCatalogPort.CatalogPageChanged;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingPageCatalogPort.CatalogPageSyncItem;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingPageCatalogPort;
 import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingPageCatalogPort.ActionSyncSpec;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionInput;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView;
@@ -11,6 +12,7 @@ import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ResourceInput;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ResourceView;
+import com.enterprise.ai.control.pageworkbench.domain.PageWorkbenchValues;
 import com.enterprise.ai.control.pageworkbench.domain.PageWorkbenchValues.PageLifecycle;
 import com.enterprise.ai.control.pageworkbench.domain.PageWorkbenchValues.PageSource;
 import com.enterprise.ai.control.pageworkbench.domain.PageWorkbenchValues.ResourceAccess;
@@ -22,12 +24,11 @@ import com.enterprise.ai.control.pageworkbench.persistence.PageResourceMapper;
 import com.enterprise.ai.control.pageworkbench.persistence.ProjectPageEntity;
 import com.enterprise.ai.control.pageworkbench.persistence.ProjectPageMapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.util.StringUtils;
 
 import java.net.URI;
@@ -40,21 +41,43 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.firstText;
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.readNode;
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.readStringList;
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.requireText;
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.textOrNull;
+
 @Service
 @RequiredArgsConstructor
-public class PageCatalogApplicationService {
+public class PageCatalogApplicationService implements ProjectOnboardingPageCatalogPort {
 
     private com.enterprise.ai.control.pageworkbench.persistence.PageActionEffectGenerationMapper effectGenerations;
-    private ProjectOnboardingCheckpointService onboardingCheckpointService;
+    private org.springframework.context.ApplicationEventPublisher events;
+    private InitialPageModulePort initialPageModules;
+    private TransactionOperations transactions;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setTransactions(TransactionOperations transactions) {
+        this.transactions = transactions;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setInitialPageModules(InitialPageModulePort initialPageModules) {
+        this.initialPageModules = initialPageModules;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     void setEffectGenerations(com.enterprise.ai.control.pageworkbench.persistence.PageActionEffectGenerationMapper mapper) {
         this.effectGenerations = mapper;
     }
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setOnboardingCheckpointService(ProjectOnboardingCheckpointService onboardingCheckpointService) {
-        this.onboardingCheckpointService = onboardingCheckpointService;
+    @org.springframework.beans.factory.annotation.Autowired
+    void setEventPublisher(org.springframework.context.ApplicationEventPublisher events) {
+        this.events = events;
+    }
+
+    private void catalogChanged(String projectCode, String pageKey) {
+        if (events != null) events.publishEvent(new CatalogPageChanged(projectCode, pageKey));
     }
 
     private void invalidatePageEffectReviews(Long pageId) {
@@ -72,9 +95,6 @@ public class PageCatalogApplicationService {
     private final PageWorkbenchProjectPort capabilityClient;
 
     public List<PageView> listPages(String projectCode, boolean includeArchived) {
-        if (StringUtils.hasText(projectCode) && onboardingCheckpointService != null) {
-            onboardingCheckpointService.ensureCatalogSynced(projectCode.trim());
-        }
         var query = Wrappers.<ProjectPageEntity>lambdaQuery()
                 .eq(StringUtils.hasText(projectCode), ProjectPageEntity::getProjectCode,
                         StringUtils.hasText(projectCode) ? projectCode.trim() : null)
@@ -130,7 +150,6 @@ public class PageCatalogApplicationService {
         return map;
     }
 
-    @Transactional
     public PageView createManualPage(String projectCode, ManualPageCommand command) {
         if (command == null || command.projectId() == null) {
             throw new IllegalArgumentException("projectId is required");
@@ -148,21 +167,43 @@ public class PageCatalogApplicationService {
                 command.componentPath(),
                 command.resources(),
                 command.actions());
-        ProjectPageEntity page = upsertPage(
-                command.projectId(),
-                normalizedProjectCode,
-                report,
-                PageSource.MANUAL,
-                LocalDateTime.now());
-        if (report.resources() != null) {
-            replaceResources(page, report.resources());
+        if (command.expectedPageId() != null && StringUtils.hasText(command.primaryModuleKey())) {
+            throw new IllegalArgumentException("已有页面请通过调整归属修改正式模块");
         }
-        if (report.actions() != null) {
-            synchronizeActions(page, report.actions(), PageSource.MANUAL);
+        var prepared = StringUtils.hasText(command.primaryModuleKey())
+                ? initialPageModules.prepare(command.projectId(), normalizedProjectCode, command.primaryModuleKey().trim())
+                : null;
+        return transactions.execute(status -> {
+            if (prepared != null) prepared.lock().run();
+            ProjectPageEntity page = upsertPage(command.projectId(), normalizedProjectCode, report,
+                    PageSource.MANUAL, LocalDateTime.now(), command, false);
+            writePageContent(page, report, PageSource.MANUAL, report.actions() != null && !command.retainUnlistedActions());
+            if (prepared != null) prepared.assign().accept(page.getId());
+            return savedPage(normalizedProjectCode, page);
+        });
+    }
+
+    /** A checkpoint describes a subset. Never replay it as a complete SDK or manual snapshot. */
+    @Override
+    @Transactional
+    public void syncSelectedModulePages(long projectId, String projectCode, String businessPageUrl,
+                                        List<PageSyncSpec> pages, LocalDateTime now) {
+        if (pages == null || pages.isEmpty()) return;
+        String code = requireText(projectCode, "projectCode");
+        for (PageSyncSpec spec : pages) {
+            if (spec == null || !StringUtils.hasText(spec.pageKey()) || !StringUtils.hasText(spec.title())) continue;
+            PageSource source = spec.onboarded() ? PageSource.AI_ONBOARDING : PageSource.AI_SCAN;
+            var report = new PageReport(spec.pageKey(), spec.moduleKey(), spec.moduleName(), spec.title(),
+                    null, spec.routePattern(), businessPageUrl, spec.componentPath(), null, null);
+            var page = upsertPage(projectId, code, report, source, now, null, false);
+            if (!spec.onboarded() || spec.actions() == null || !active(page)) continue;
+            for (ActionSyncSpec specAction : spec.actions()) {
+                if (specAction == null || !StringUtils.hasText(specAction.actionKey())) continue;
+                var input = new ActionInput(specAction.actionKey(), specAction.title(), null, "PAGE_ACTION",
+                        specAction.riskLevel(), specAction.confirmRequired(), null, null, null, null, null, null, null);
+                upsertAction(page, input, source, specAction);
+            }
         }
-        PageView saved = findPage(projectCode, page.getId()).orElseThrow();
-        reverseSyncPageToOnboarding(saved);
-        return saved;
     }
 
     @Transactional
@@ -191,23 +232,25 @@ public class PageCatalogApplicationService {
                     normalizedProjectCode,
                     report,
                     PageSource.AI_SCAN,
-                    discoveryTime);
-            replaceResources(page, report.resources());
-            synchronizeActions(page, report.actions(), PageSource.AI_SCAN);
-            findPage(normalizedProjectCode, page.getId()).ifPresent(this::reverseSyncPageToOnboarding);
+                    discoveryTime, null, true);
+            writePageContent(page, report, PageSource.AI_SCAN, true);
+            catalogChanged(normalizedProjectCode, page.getPageKey());
         }
 
         if ("FULL".equalsIgnoreCase(scanMode)) {
             List<ProjectPageEntity> currentPages = pageMapper.selectList(Wrappers.<ProjectPageEntity>lambdaQuery()
                     .eq(ProjectPageEntity::getProjectCode, normalizedProjectCode)
                     .eq(ProjectPageEntity::getSourceType, PageSource.AI_SCAN.name())
-                    .eq(ProjectPageEntity::getLifecycleStatus, PageLifecycle.ACTIVE.name()));
+                    .eq(ProjectPageEntity::getProjectId, projectId)
+                    .eq(ProjectPageEntity::getLifecycleStatus, PageLifecycle.ACTIVE.name())
+                    .last("FOR UPDATE"));
             for (ProjectPageEntity current : currentPages) {
                 if (!reportKeys.contains(current.getPageKey())) {
                     invalidatePageEffectReviews(current.getId());
                     current.setLifecycleStatus(PageLifecycle.ARCHIVED.name());
                     current.setUpdatedAt(LocalDateTime.now());
                     pageMapper.updateById(current);
+                    catalogChanged(normalizedProjectCode, current.getPageKey());
                 }
             }
         }
@@ -229,11 +272,6 @@ public class PageCatalogApplicationService {
         return owner == null || !Objects.equals(owner.getId(), action.getPageId())
                 || !project.equals(owner.getProjectCode()) || !page.equals(owner.getPageKey())
                 ? Optional.empty() : Optional.of(toActionView(action));
-    }
-
-    /** Caller must hold a transaction until its action claim has been persisted. */
-    public Optional<ActionView> findActiveActionForUpdate(String projectCode, String pageKey, String actionKey) {
-        return findActiveActionAndPageForUpdate(projectCode, pageKey, actionKey).map(LockedPageAction::action);
     }
 
     /** Both views come from locking reads in the caller's transaction, never an older consistent-read snapshot. */
@@ -300,6 +338,9 @@ public class PageCatalogApplicationService {
             PageReport report,
             PageSource source,
             boolean replaceActions) {
+        if (source == PageSource.MANUAL) {
+            throw new IllegalArgumentException("manual registration requires an explicit page edit command");
+        }
         if (projectId == null) {
             throw new IllegalArgumentException("projectId is required");
         }
@@ -307,20 +348,29 @@ public class PageCatalogApplicationService {
                 projectId,
                 requireText(projectCode, "projectCode"),
                 report,
-                source,
-                LocalDateTime.now());
-        if (report.resources() != null) {
+                source, LocalDateTime.now(), null, false);
+        writePageContent(page, report, source, replaceActions);
+        return savedPage(projectCode, page);
+    }
+
+    private void writePageContent(ProjectPageEntity page, PageReport report, PageSource source, boolean replaceActions) {
+        if (!active(page)) return;
+        // Resources have no source column. Supplemental actions never replace them.
+        if ((report.resources() != null || source == PageSource.AI_SCAN)
+                && (source.name().equals(page.getSourceType())
+                || source == PageSource.AI_SCAN && !PageSource.MANUAL.name().equals(page.getSourceType()))) {
             replaceResources(page, report.resources());
         }
         if (replaceActions) {
             synchronizeActions(page, report.actions(), source);
-        } else {
-            for (ActionInput action : report.actions() == null ? List.<ActionInput>of() : report.actions()) {
-                upsertAction(page, action, source);
-            }
+        } else if (report.actions() != null) {
+            for (ActionInput action : report.actions()) upsertAction(page, action, source, null);
         }
+    }
+
+    private PageView savedPage(String projectCode, ProjectPageEntity page) {
         PageView saved = findPage(projectCode, page.getId()).orElseThrow();
-        reverseSyncPageToOnboarding(saved);
+        catalogChanged(projectCode, page.getPageKey());
         return saved;
     }
 
@@ -339,12 +389,7 @@ public class PageCatalogApplicationService {
         actionMapper.delete(Wrappers.<PageActionEntity>lambdaQuery()
                 .eq(PageActionEntity::getPageId, pageId));
         boolean deleted = pageMapper.deleteById(pageId) > 0;
-        if (deleted && onboardingCheckpointService != null && StringUtils.hasText(page.getPageKey())) {
-            try {
-                onboardingCheckpointService.recordCatalogPageDeleted(page.getProjectCode(), page.getPageKey());
-            } catch (RuntimeException ignored) {
-            }
-        }
+        if (deleted) catalogChanged(page.getProjectCode(), page.getPageKey());
         return deleted;
     }
 
@@ -359,7 +404,9 @@ public class PageCatalogApplicationService {
             String projectCode,
             PageReport report,
             PageSource source,
-            LocalDateTime discoveredAt) {
+            LocalDateTime discoveredAt,
+            ManualPageCommand manual,
+            boolean freshScan) {
         if (report == null) {
             throw new IllegalArgumentException("page report is required");
         }
@@ -371,20 +418,28 @@ public class PageCatalogApplicationService {
         LocalDateTime now = LocalDateTime.now();
         boolean create = page == null;
         var previousContract = create ? null : pageContractFields(page);
+        if (manual != null && !Objects.equals(manual.expectedPageId(), create ? null : page.getId())) {
+            throw new IllegalArgumentException(manual.expectedPageId() == null
+                    ? "页面键已登记，请从现有页面维护手动动作" : "页面标识已变化，请刷新后重新选择");
+        }
         if (create) {
             page = new ProjectPageEntity();
             page.setProjectId(projectId);
             page.setProjectCode(projectCode);
             page.setPageKey(pageKey);
             page.setCreatedAt(now);
-        } else if (!Objects.equals(page.getProjectId(), projectId)) {
+        } else if (!Objects.equals(page.getProjectId(), projectId)
+                || !projectCode.equals(page.getProjectCode()) || !pageKey.equals(page.getPageKey())) {
             throw new IllegalArgumentException("page project ownership mismatch: " + pageKey);
+        } else if (!active(page)) {
+            if (source == PageSource.MANUAL) throw new IllegalArgumentException("已归档页面不能维护手动操作");
+            if (!freshScan || !source.name().equals(page.getSourceType())) return page;
+        } else if (source == PageSource.MANUAL && !source.name().equals(page.getSourceType())) {
+            return page;
         }
         int incomingPriority = sourcePriority(source);
         int currentPriority = sourcePriority(page.getSourceType());
-        boolean completeSnapshot = create
-                || (source == PageSource.AI_SCAN
-                && incomingPriority == currentPriority);
+        boolean completeSnapshot = create || (freshScan && incomingPriority == currentPriority);
         if (completeSnapshot) {
             page.setModuleKey(textOrNull(report.moduleKey()));
             page.setModuleName(textOrNull(report.moduleName()));
@@ -420,29 +475,15 @@ public class PageCatalogApplicationService {
         } else {
             page.setModuleKey(firstText(page.getModuleKey(), textOrNull(report.moduleKey())));
             page.setModuleName(firstText(page.getModuleName(), textOrNull(report.moduleName())));
-            page.setName(firstText(page.getName(), firstText(report.name(), pageKey)));
-            page.setDescription(firstText(
-                    page.getDescription(),
-                    textOrNull(report.description())));
-            page.setRoutePattern(firstText(
-                    page.getRoutePattern(),
-                    textOrNull(report.routePattern())));
-            page.setBusinessPageUrl(firstText(
-                    page.getBusinessPageUrl(),
-                    normalizeBusinessPageUrl(report.businessPageUrl())));
-            page.setComponentPath(firstText(
-                    page.getComponentPath(),
-                    textOrNull(report.componentPath())));
         }
-        if (create || source != PageSource.SDK || PageLifecycle.ACTIVE.name().equalsIgnoreCase(page.getLifecycleStatus())) {
-            page.setLifecycleStatus(PageLifecycle.ACTIVE.name());
-        }
+        page.setLifecycleStatus(PageLifecycle.ACTIVE.name());
         if (!create && !Objects.equals(previousContract, pageContractFields(page))) {
             invalidatePageEffectReviews(page.getId());
         }
-        if (source == PageSource.AI_SCAN) {
-            page.setLastDiscoveredAt(discoveredAt);
-        } else {
+        if (source == PageSource.AI_SCAN || source == PageSource.AI_ONBOARDING) {
+            page.setLastDiscoveredAt(discoveredAt == null ? now : discoveredAt);
+        }
+        if (source != PageSource.AI_SCAN && incomingPriority >= currentPriority) {
             page.setLastVerifiedAt(now);
         }
         page.setUpdatedAt(now);
@@ -452,6 +493,10 @@ public class PageCatalogApplicationService {
             pageMapper.updateById(page);
         }
         return page;
+    }
+
+    private static boolean active(ProjectPageEntity page) {
+        return PageLifecycle.ACTIVE.name().equalsIgnoreCase(page.getLifecycleStatus());
     }
 
     private ProjectPageEntity findEntityByKey(String projectCode, String pageKey) {
@@ -533,11 +578,11 @@ public class PageCatalogApplicationService {
             if (input == null) {
                 continue;
             }
-            upsertAction(page, input, source);
+            upsertAction(page, input, source, null);
         }
     }
 
-    private void upsertAction(ProjectPageEntity page, ActionInput input, PageSource source) {
+    private void upsertAction(ProjectPageEntity page, ActionInput input, PageSource source, ActionSyncSpec onboarding) {
         if (input == null) {
             throw new IllegalArgumentException("page action is required");
         }
@@ -546,50 +591,43 @@ public class PageCatalogApplicationService {
                 .eq(PageActionEntity::getPageId, page.getId())
                 .eq(PageActionEntity::getActionKey, actionKey)
                 .last("LIMIT 1 FOR UPDATE"));
-        if (existing != null
-                && sourcePriority(source) < sourcePriority(existing.getSourceType())) {
-            return;
+        if (existing != null) {
+            if (!Objects.equals(page.getId(), existing.getPageId()) || !actionKey.equals(existing.getActionKey())) {
+                throw new IllegalArgumentException("页面动作标识不匹配，请核对大小写");
+            }
+            if (source == PageSource.MANUAL && !source.name().equals(existing.getSourceType())) {
+                throw new IllegalArgumentException("动作键已由其他来源登记，不能以手动动作覆盖：" + actionKey);
+            }
+            if (sourcePriority(source) < sourcePriority(existing.getSourceType())) {
+                if (onboarding != null && onboarding.confirmedPolicy()) {
+                    updateConfirmedPolicy(existing, onboarding.submitPolicy());
+                }
+                return;
+            }
         }
-        insertAction(page, input, source, existing);
+        insertAction(page, input, source, existing, onboarding);
     }
 
     private int sourcePriority(PageSource source) {
         return switch (source) {
             case AI_SCAN -> 1;
-            case AI_ONBOARDING, SDK -> 2;
-            case MANUAL -> 3;
+            case AI_ONBOARDING -> 2;
+            case SDK -> 3;
+            case MANUAL -> 4;
         };
     }
 
-    private void reverseSyncPageToOnboarding(PageView saved) {
-        if (onboardingCheckpointService == null || saved == null || !StringUtils.hasText(saved.projectCode())
-                || !StringUtils.hasText(saved.pageKey())) {
-            return;
-        }
-        List<ActionSyncSpec> actionSpecs = saved.actions() == null ? List.of() : saved.actions().stream()
-                .filter(action -> action != null && "ACTIVE".equalsIgnoreCase(action.status()))
-                .map(action -> new ActionSyncSpec(
-                        action.actionKey(),
-                        action.title(),
-                        action.riskLevel(),
-                        action.confirmRequired(),
-                        null))
-                .toList();
-        boolean onboarded = !"AI_SCAN".equalsIgnoreCase(saved.sourceType()) && !actionSpecs.isEmpty();
-        try {
-            onboardingCheckpointService.recordCatalogPageUpsert(
-                    saved.projectCode(),
-                    new CatalogPageSyncItem(
-                            saved.pageKey(),
-                            saved.moduleKey(),
-                            saved.moduleName(),
-                            saved.name(),
-                            saved.routePattern(),
-                            saved.componentPath(),
-                            onboarded,
-                            actionSpecs));
-        } catch (RuntimeException ignored) {
-        }
+    @Override
+    public Optional<CatalogPageSyncItem> currentCatalogPage(String projectCode, String pageKey) {
+        return findPageByKey(projectCode, pageKey)
+                .filter(page -> projectCode.equals(page.projectCode()) && pageKey.equals(page.pageKey())
+                        && PageLifecycle.ACTIVE.name().equals(page.lifecycleStatus()))
+                .map(page -> new CatalogPageSyncItem(page.pageKey(), page.moduleKey(), page.moduleName(),
+                        page.name(), page.routePattern(), page.componentPath(), page.actions().stream()
+                        .filter(action -> "ACTIVE".equalsIgnoreCase(action.status()))
+                        .map(action -> new ActionSyncSpec(action.actionKey(), action.title(), action.riskLevel(),
+                                action.confirmRequired(), action.submitPolicy()))
+                        .toList()));
     }
 
     private int sourcePriority(String source) {
@@ -603,48 +641,85 @@ public class PageCatalogApplicationService {
         }
     }
 
+    /** A human choice can tighten an external action's policy, never replace its declaration. */
+    private void updateConfirmedPolicy(PageActionEntity action, String policy) {
+        if (!"ACTIVE".equalsIgnoreCase(action.getStatus()) || !StringUtils.hasText(policy)) return;
+        if ("AUTO".equalsIgnoreCase(policy) && Boolean.TRUE.equals(action.getConfirmRequired())) {
+            throw new IllegalArgumentException("请先在动作来源核对强制确认要求：" + action.getActionKey());
+        }
+        var previousContract = actionContractFields(action);
+        action.setSubmitPolicy(policy);
+        action.setConfirmRequired(!"AUTO".equalsIgnoreCase(policy));
+        if (!Objects.equals(previousContract, actionContractFields(action))) {
+            invalidateActionEffectReview(action.getId());
+            action.setUpdatedAt(LocalDateTime.now());
+            actionMapper.updateById(action);
+        }
+    }
+
     private void insertAction(
             ProjectPageEntity page,
             ActionInput input,
             PageSource source,
-            PageActionEntity existing) {
+            PageActionEntity existing,
+            ActionSyncSpec onboarding) {
         LocalDateTime now = LocalDateTime.now();
         boolean create = existing == null;
         PageActionEntity entity = create ? new PageActionEntity() : existing;
         var previousContract = create ? null : actionContractFields(entity);
-        boolean sdkPriorInactive = source == PageSource.SDK && !create
-                && !"ACTIVE".equalsIgnoreCase(entity.getStatus());
-        List<String> priorAllowedAgents = !create && source == PageSource.SDK
-                ? readStringList(entity.getAllowedAgentIdsJson()) : List.of();
+        boolean automatedUpdate = !create && source != PageSource.MANUAL;
+        boolean partial = onboarding != null && !create;
+        List<String> priorAllowedAgents = automatedUpdate || input.allowedAgentIds() == null
+                ? readStringList(objectMapper, entity.getAllowedAgentIdsJson()) : List.of();
         entity.setPageId(page.getId());
         entity.setProjectId(page.getProjectId());
         entity.setProjectCode(page.getProjectCode());
         entity.setPageKey(page.getPageKey());
         entity.setActionKey(requireText(input.actionKey(), "actionKey"));
         entity.setTitle(firstText(input.title(), entity.getActionKey()));
-        entity.setDescription(textOrNull(input.description()));
-        entity.setActionType(firstText(input.actionType(), "PAGE_ACTION"));
-        String reportedRisk = firstText(input.riskLevel(), "READ").toUpperCase();
+        if (!partial) {
+            entity.setDescription(textOrNull(input.description()));
+            entity.setActionType(firstText(input.actionType(), "PAGE_ACTION"));
+            if (!automatedUpdate || StringUtils.hasText(input.permissionKey())) {
+                entity.setPermissionKey(textOrNull(input.permissionKey()));
+            }
+            entity.setInputSchemaJson(writeJson(onboarding == null ? input.inputSchema() : Map.of("type", "object")));
+            entity.setOutputSchemaJson(writeJson(input.outputSchema()));
+            entity.setSampleArgsJson(writeJson(input.sampleArgs()));
+            entity.setAllowedAgentIdsJson(writeJson(!priorAllowedAgents.isEmpty() ? priorAllowedAgents
+                    : input.allowedAgentIds() == null ? List.of() : input.allowedAgentIds()));
+            entity.setImplementationRef(textOrNull(input.implementationRef()));
+            if (source != PageSource.MANUAL || create || input.metadata() != null) {
+                entity.setMetadataJson(writeJsonOrNull(input.metadata()));
+            }
+        }
+        String reportedRisk = firstText(input.riskLevel(), "READ").toUpperCase(java.util.Locale.ROOT);
         String previousRisk = entity.getRiskLevel();
-        if (source == PageSource.SDK && !create && ("IRREVERSIBLE".equalsIgnoreCase(previousRisk)
-                || ("WRITE".equalsIgnoreCase(previousRisk) && "READ".equalsIgnoreCase(reportedRisk)))) {
+        if (automatedUpdate && ("IRREVERSIBLE".equalsIgnoreCase(previousRisk)
+                || ("WRITE".equalsIgnoreCase(previousRisk) && !"IRREVERSIBLE".equals(reportedRisk)))) {
             reportedRisk = previousRisk;
         }
         entity.setRiskLevel(reportedRisk);
-        boolean previousConfirmationRequired = !create && Boolean.TRUE.equals(entity.getConfirmRequired());
-        entity.setConfirmRequired(Boolean.TRUE.equals(input.confirmRequired())
-                || (source == PageSource.SDK && previousConfirmationRequired));
-        entity.setPermissionKey(textOrNull(input.permissionKey()));
-        entity.setInputSchemaJson(writeJson(input.inputSchema()));
-        entity.setOutputSchemaJson(writeJson(input.outputSchema()));
-        entity.setSampleArgsJson(writeJson(input.sampleArgs()));
-        entity.setAllowedAgentIdsJson(writeJson(!priorAllowedAgents.isEmpty() ? priorAllowedAgents
-                : input.allowedAgentIds() == null ? List.of() : input.allowedAgentIds()));
-        entity.setImplementationRef(textOrNull(input.implementationRef()));
+        boolean confirmedPolicy = onboarding != null && onboarding.confirmedPolicy();
+        if (onboarding != null && (confirmedPolicy || !StringUtils.hasText(entity.getSubmitPolicy()))
+                && StringUtils.hasText(onboarding.submitPolicy())) {
+            entity.setSubmitPolicy(onboarding.submitPolicy());
+        }
+        boolean confirm = Boolean.TRUE.equals(input.confirmRequired())
+                || (automatedUpdate && Boolean.TRUE.equals(entity.getConfirmRequired()));
+        if (StringUtils.hasText(entity.getSubmitPolicy())) {
+            // Preserve a human choice across repeated checkpoint reports. A stronger SDK
+            // declaration still takes precedence over a previously automatic action.
+            boolean riskIncreased = !create && !"READ".equals(reportedRisk) && !reportedRisk.equalsIgnoreCase(previousRisk);
+            if ("AUTO".equalsIgnoreCase(entity.getSubmitPolicy()) && !confirmedPolicy
+                    && (riskIncreased || onboarding == null && confirm)) {
+                entity.setSubmitPolicy("PAGE_CONFIRM");
+            }
+            confirm = !"AUTO".equalsIgnoreCase(entity.getSubmitPolicy());
+        }
+        entity.setConfirmRequired(confirm);
         entity.setSourceType(source.name());
-        // Only an authorized management edit may reactivate a previously inactive action.
-        entity.setStatus(sdkPriorInactive ? entity.getStatus() : "ACTIVE");
-        entity.setMetadataJson(writeJsonOrNull(input.metadata()));
+        if (!automatedUpdate) entity.setStatus("ACTIVE");
         if (!create && !Objects.equals(previousContract, actionContractFields(entity))) {
             invalidateActionEffectReview(entity.getId());
         }
@@ -670,7 +745,7 @@ public class PageCatalogApplicationService {
                 action.pageKey(), action.actionKey(), action.title(), action.description(), action.actionType(),
                 action.riskLevel(), action.confirmRequired(), action.permissionKey(), action.inputSchema(),
                 action.outputSchema(), action.sampleArgs(), action.allowedAgentIds(), action.implementationRef(),
-                action.sourceType(), action.status(), action.metadata());
+                action.sourceType(), action.status(), action.metadata(), action.submitPolicy());
     }
 
     private List<PageView> hydrate(List<ProjectPageEntity> pages) {
@@ -756,7 +831,7 @@ public class PageCatalogApplicationService {
                 entity.getLocation(),
                 entity.getHttpMethod(),
                 entity.getAccessMode(),
-                readNode(entity.getMetadataJson()));
+                readNode(objectMapper, entity.getMetadataJson()));
     }
 
     private ActionView toActionView(PageActionEntity entity) {
@@ -773,24 +848,25 @@ public class PageCatalogApplicationService {
                 entity.getRiskLevel(),
                 Boolean.TRUE.equals(entity.getConfirmRequired()),
                 entity.getPermissionKey(),
-                readNode(entity.getInputSchemaJson()),
-                readNode(entity.getOutputSchemaJson()),
-                readNode(entity.getSampleArgsJson()),
-                readStringList(entity.getAllowedAgentIdsJson()),
+                readNode(objectMapper, entity.getInputSchemaJson()),
+                readNode(objectMapper, entity.getOutputSchemaJson()),
+                readNode(objectMapper, entity.getSampleArgsJson()),
+                readStringList(objectMapper, entity.getAllowedAgentIdsJson()),
                 entity.getImplementationRef(),
                 entity.getSourceType(),
                 entity.getStatus(),
-                readNode(entity.getMetadataJson()),
-                entity.getLastVerifiedAt());
+                readNode(objectMapper, entity.getMetadataJson()),
+                entity.getLastVerifiedAt(),
+                entity.getSubmitPolicy());
     }
 
     private ResourceType requiredResourceType(String value) {
-        return PageWorkbenchValuesAdapter.requiredEnum(ResourceType.class, value, "resourceType");
+        return PageWorkbenchValues.requiredEnum(ResourceType.class, value, "resourceType");
     }
 
     private ResourceAccess resourceAccess(String value) {
         return StringUtils.hasText(value)
-                ? PageWorkbenchValuesAdapter.requiredEnum(ResourceAccess.class, value, "accessMode")
+                ? PageWorkbenchValues.requiredEnum(ResourceAccess.class, value, "accessMode")
                 : ResourceAccess.READ_ONLY;
     }
 
@@ -804,57 +880,5 @@ public class PageCatalogApplicationService {
 
     private String writeJsonOrNull(Object value) {
         return value == null ? null : writeJson(value);
-    }
-
-    private JsonNode readNode(String json) {
-        if (!StringUtils.hasText(json)) {
-            return objectMapper.createObjectNode();
-        }
-        try {
-            return objectMapper.readTree(json);
-        } catch (JsonProcessingException ex) {
-            return objectMapper.createObjectNode();
-        }
-    }
-
-    private List<String> readStringList(String json) {
-        if (!StringUtils.hasText(json)) {
-            return List.of();
-        }
-        try {
-            return objectMapper.readValue(json, new TypeReference<>() {
-            });
-        } catch (JsonProcessingException ex) {
-            return List.of();
-        }
-    }
-
-    private static String requireText(String value, String field) {
-        if (!StringUtils.hasText(value)) {
-            throw new IllegalArgumentException(field + " is required");
-        }
-        return value.trim();
-    }
-
-    private static String firstText(String value, String fallback) {
-        return StringUtils.hasText(value) ? value.trim() : fallback;
-    }
-
-    private static String textOrNull(String value) {
-        return StringUtils.hasText(value) ? value.trim() : null;
-    }
-
-    /**
-     * Keeps enum parsing in one obvious place without leaking controller string handling
-     * through the catalog methods.
-     */
-    private static final class PageWorkbenchValuesAdapter {
-        private PageWorkbenchValuesAdapter() {
-        }
-
-        private static <E extends Enum<E>> E requiredEnum(Class<E> type, String value, String field) {
-            return com.enterprise.ai.control.pageworkbench.domain.PageWorkbenchValues.requiredEnum(
-                    type, value, field);
-        }
     }
 }

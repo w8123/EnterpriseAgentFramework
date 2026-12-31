@@ -11,7 +11,7 @@ import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standal
 class ControlRuntimePublicControllerRemovedRoutesTest {
     @Test void obsoleteWriteRoutesAreAbsent() throws Exception {
         var service = mock(RuntimeProxyClient.class);
-        var mvc = standaloneSetup(new ControlRuntimePublicController(service)).build();
+        var mvc = standaloneSetup(new RuntimeControllerFixture(service).build()).build();
         String path = "/api/agents/agent-1/config-versions/";
         // GET /{versionId} matches this path, but the obsolete PUT must never dispatch.
         mvc.perform(put(path + "draft")).andExpect(status().isMethodNotAllowed());

@@ -59,22 +59,32 @@ public class RuntimeAgentService {
     public record EmbedIdentityView(String id, String projectCode, String keySlug, Boolean enabled) { }
 
     /** Lightweight Agent projection for Flow Evolution (1 SQL query, zero per-agent config/freshness N+1). */
-    public List<EvolutionAgentSummary> listEvolutionAgents(String projectCode) {
+    public List<EvolutionAgentSummary> listEvolutionAgents(List<String> projectCodes) {
+        if (projectCodes != null && projectCodes.isEmpty()) return List.of();
         var query = Wrappers.<RuntimeAgentEntity>lambdaQuery()
                 .select(RuntimeAgentEntity::getId, RuntimeAgentEntity::getProjectId,
                         RuntimeAgentEntity::getProjectCode, RuntimeAgentEntity::getName,
-                        RuntimeAgentEntity::getActiveConfigVersionId);
-        if (StringUtils.hasText(projectCode)) {
-            query.eq(RuntimeAgentEntity::getProjectCode, projectCode.trim());
+                        RuntimeAgentEntity::getActiveConfigVersionId, RuntimeAgentEntity::getEnabled);
+        if (projectCodes != null) {
+            query.in(RuntimeAgentEntity::getProjectCode, projectCodes);
         }
         return mapper.selectList(query).stream()
                 .map(a -> new EvolutionAgentSummary(
-                        a.getId(), a.getProjectId(), a.getProjectCode(), a.getName(), a.getActiveConfigVersionId()))
+                        a.getId(), a.getProjectId(), a.getProjectCode(), a.getName(), a.getActiveConfigVersionId(),
+                        Boolean.TRUE.equals(a.getEnabled())))
                 .toList();
     }
 
     public record EvolutionAgentSummary(String id, Long projectId, String projectCode, String name,
-                                        Long activeConfigVersionId) { }
+                                        Long activeConfigVersionId, boolean enabled) {
+    }
+
+    /** Serialize the draft's source check with Agent publication, disablement and transfers. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Optional<RuntimeAgentView> lockForFlowDraft(String id) {
+        if (!StringUtils.hasText(id) || mapper.lockById(id.trim()) == null) return Optional.empty();
+        return findById(id);
+    }
 
     public Optional<RuntimeAgentView> findById(String id) {
         if (!StringUtils.hasText(id)) {
@@ -110,7 +120,10 @@ public class RuntimeAgentService {
                 .orElseThrow(() -> new IllegalArgumentException("agent not found: " + id));
         if (update != null) {
             if (!update.changesOnlyEnabled()) current.requireStudioWrite();
+            var before = writeIdentity(current);
+            boolean disabling = Boolean.TRUE.equals(current.getEnabled()) && Boolean.FALSE.equals(update.enabled());
             merge(current, update);
+            if (disabling || !before.equals(writeIdentity(current))) configService.invalidateWriteGrants(current.getId());
             current.setUpdatedAt(LocalDateTime.now());
             mapper.update(null, Wrappers.<RuntimeAgentEntity>lambdaUpdate()
                     .eq(RuntimeAgentEntity::getId, current.getId())
@@ -170,6 +183,13 @@ public class RuntimeAgentService {
         LocalDateTime now = LocalDateTime.now();
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
+    }
+
+    private record WriteIdentity(Long projectId, String projectCode, String keySlug, String visibility, String roles) {}
+
+    private static WriteIdentity writeIdentity(RuntimeAgentEntity agent) {
+        return new WriteIdentity(agent.getProjectId(), agent.getProjectCode(), agent.getKeySlug(),
+                agent.getVisibility(), agent.getAllowedRolesJson());
     }
 
     private void merge(RuntimeAgentEntity current, RuntimeAgentIdentityRequest update) {
@@ -232,7 +252,8 @@ public class RuntimeAgentService {
                 entity.getUpdatedAt(),
                 staleCounts == null ? null : staleCounts.getOrDefault(entity.getId(), 0),
                 entity.getDefinitionAuthority() == null ? "STUDIO" : entity.getDefinitionAuthority(),
-                entity.getSourceCode(), entity.getSourceRevision(), entity.getSourceDigest());
+                entity.getSourceCode(), entity.getSourceRevision(), entity.getSourceDigest(),
+                RuntimeAgentBusinessSystems.summary(config));
     }
 
     private void requireValidKeySlug(String keySlug) {

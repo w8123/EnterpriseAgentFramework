@@ -1,6 +1,7 @@
 package com.enterprise.ai.document;
 
 import com.enterprise.ai.common.internalauth.JdbcReplayNonceStore;
+import com.enterprise.ai.database.SqlScriptSplitter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -10,18 +11,16 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
-import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.web.server.ResponseStatusException;
 
-import javax.sql.DataSource;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -53,6 +52,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         webEnvironment = SpringBootTest.WebEnvironment.NONE,
         properties = {
                 "reachai.bootstrap.enabled=false",
+                "reachai.internal.service-secret=" + DocumentWorkspaceServiceIntegrationTest.DOCUMENT_TEST_SECRET,
+                "reachai.internal.accepted-service-secrets=",
                 "spring.datasource.driver-class-name=org.h2.Driver",
                 "spring.datasource.url=jdbc:h2:mem:reachai_document_it;MODE=MySQL;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=5000;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE",
                 "spring.datasource.username=sa",
@@ -62,8 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 )
 class DocumentWorkspaceServiceIntegrationTest {
 
-    @Autowired
-    private DataSource dataSource;
+    static final String DOCUMENT_TEST_SECRET = "isolated-document-workspace-integration-fixture";
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -78,14 +78,15 @@ class DocumentWorkspaceServiceIntegrationTest {
     private Environment environment;
 
     @BeforeEach
-    void setUpSchema() {
-        Path upgradeSql = resolveUpgradeSqlPath();
-        ResourceDatabasePopulator populator = new ResourceDatabasePopulator();
-        populator.setSqlScriptEncoding(StandardCharsets.UTF_8.name());
-        populator.addScript(new FileSystemResource(upgradeSql));
+    void setUpSchema() throws IOException {
+        String baseline = new ClassPathResource("reachai/schema/initV2.sql").getContentAsString(StandardCharsets.UTF_8);
+        var tables = SqlScriptSplitter.split(baseline).stream()
+                .filter(sql -> sql.startsWith("CREATE TABLE IF NOT EXISTS `document_"))
+                .toList();
+        assertEquals(3, tables.size());
         // Execute twice to verify CREATE TABLE IF NOT EXISTS idempotency.
-        populator.execute(dataSource);
-        populator.execute(dataSource);
+        tables.forEach(jdbcTemplate::execute);
+        tables.forEach(jdbcTemplate::execute);
 
         jdbcTemplate.execute("DELETE FROM document_workspace_version");
         jdbcTemplate.execute("DELETE FROM document_workspace_doc");
@@ -96,8 +97,8 @@ class DocumentWorkspaceServiceIntegrationTest {
     void loadsServiceConfigurationAndSupportsInternalReplayNonceTable() {
         assertEquals("reachai-document-service", environment.getProperty("spring.application.name"));
         assertEquals("18609", environment.getProperty("server.port"));
-        assertNotNull(environment.getProperty("reachai.internal.service-secret"));
-        assertFalse(environment.getProperty("reachai.internal.service-secret", "").isBlank());
+        assertEquals(DOCUMENT_TEST_SECRET, environment.getProperty("reachai.internal.service-secret"));
+        assertEquals("", environment.getProperty("reachai.internal.accepted-service-secrets"));
 
         JdbcReplayNonceStore nonceStore = new JdbcReplayNonceStore(jdbcTemplate, "document_internal_auth_nonce");
         long now = 1_765_000_000_000L;
@@ -414,17 +415,12 @@ class DocumentWorkspaceServiceIntegrationTest {
     }
 
     @Test
-    void supportsDocxBase64MetadataAndEnforces12MiBLimitAndSecurityValidation() throws Exception {
+    void supportsOriginalDocxAndEnforces12MiBLimitAndSecurityValidation() throws Exception {
         byte[] originalDocxBytes = buildSampleDocxBytes("年度经营分析报告：收入同比增长 28.6%", 512 * 1024);
         String docxBase64 = Base64.getEncoder().encodeToString(originalDocxBytes);
 
         ObjectNode docxContent = singleParagraph("docx-b1", "年度经营分析报告：收入同比增长 28.6%");
-        docxContent.putObject("metadata")
-                .put("sourceFormat", "DOCX")
-                .put("fileName", "2026年度经营分析报告.docx")
-                .put("mimeType", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                .put("originalByteLength", originalDocxBytes.length)
-                .put("originalDocxBase64", docxBase64);
+        docxContent.put("originalDocx", docxBase64);
 
         JsonNode created = execJson("PLATFORM", "default", "analyst-1", "_personal",
                 createCommand("2026年度经营分析报告", docxContent, "report-2026.docx"));
@@ -432,8 +428,17 @@ class DocumentWorkspaceServiceIntegrationTest {
 
         JsonNode readBack = execJson("PLATFORM", "default", "analyst-1", "_personal", getCommand(docId));
         byte[] decodedBytes = Base64.getDecoder().decode(
-                readBack.at("/content/metadata/originalDocxBase64").asText());
+                readBack.at("/content/originalDocx").asText());
         assertArrayEquals(originalDocxBytes, decodedBytes);
+        for (String invalid : List.of("not-base64!", "", "data:application/octet-stream;base64,AAAA", "AA===")) {
+            ObjectNode invalidContent = docxContent.deepCopy().put("originalDocx", invalid);
+            assertStatus(HttpStatus.BAD_REQUEST, () ->
+                    workspaceService.execute("PLATFORM", "default", "analyst-1", "_personal",
+                            saveCommand(docId, 1, invalidContent, null, null)));
+        }
+        assertStatus(HttpStatus.BAD_REQUEST, () ->
+                workspaceService.execute("PLATFORM", "default", "analyst-1", "_personal",
+                        createCommand("无效原件", docxContent.deepCopy().put("originalDocx", 42), null)));
 
         // Exceeding 12 MiB content limit must fail with 413 PAYLOAD_TOO_LARGE on both CREATE and SAVE.
         byte[] ninehalfMiBRaw = new byte[9_600_000];
@@ -441,7 +446,7 @@ class DocumentWorkspaceServiceIntegrationTest {
         // Base64 expansion of 9.6 MB is ~12.8 MB (> 12 MiB = 12,582,912 bytes).
         String oversizedBase64 = Base64.getEncoder().encodeToString(ninehalfMiBRaw);
         ObjectNode oversizedContent = singleParagraph("b1", "超大附件文档");
-        oversizedContent.putObject("metadata").put("originalDocxBase64", oversizedBase64);
+        oversizedContent.put("originalDocx", oversizedBase64);
 
         assertStatus(HttpStatus.PAYLOAD_TOO_LARGE, () ->
                 workspaceService.execute("PLATFORM", "default", "analyst-1", "_personal",
@@ -679,18 +684,5 @@ class DocumentWorkspaceServiceIntegrationTest {
             zip.closeEntry();
         }
         return out.toByteArray();
-    }
-
-    private static Path resolveUpgradeSqlPath() {
-        Path[] candidates = {
-                Paths.get("sql/upgrade-20261215-document.sql"),
-                Paths.get("../../sql/upgrade-20261215-document.sql")
-        };
-        for (Path candidate : candidates) {
-            if (Files.isRegularFile(candidate)) {
-                return candidate.toAbsolutePath().normalize();
-            }
-        }
-        throw new IllegalStateException("未找到 sql/upgrade-20261215-document.sql");
     }
 }

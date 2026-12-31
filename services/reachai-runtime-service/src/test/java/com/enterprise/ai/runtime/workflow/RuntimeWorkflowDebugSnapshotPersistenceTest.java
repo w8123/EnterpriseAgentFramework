@@ -65,17 +65,19 @@ class RuntimeWorkflowDebugSnapshotPersistenceTest {
                 mock(RuntimeWorkflowDeletionReferences.class), canonicalizer,
                 mock(RuntimeWorkflowResourceBindingService.class), mock(RuntimeWorkflowReferenceIndex.class)));
         executor = spy(new RuntimeGraphSpecExecutor(json, mock(RuntimeModelServiceClient.class),
-                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class)));
+                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class), null, null, null));
         var spans = database.mapper(RuntimeTraceSpanMapper.class);
         debug = new RuntimeWorkflowDebugService(definitions, executor,
                 new RuntimeRunLifecycleService(database.mapper(RuntimeRunMapper.class), json),
                 new RuntimeTraceEvidenceWriter(spans, database.mapper(RuntimeToolCallLogMapper.class)),
                 json, canonicalizer, new RuntimeTraceRootService(spans, json), new RuntimeTraceSpanTerminationService(spans));
-        sessions = new RuntimeExecutableDebugSessionService(
-                database.mapper(RuntimeExecutableDebugSessionMapper.class), debug, json,
-                new com.enterprise.ai.runtime.debug.RuntimeDebugExecutionLifecycle(
-                        new RuntimeRunLifecycleService(database.mapper(RuntimeRunMapper.class), json),
-                        new RuntimeTraceSpanTerminationService(spans)));
+        var lifecycle = new com.enterprise.ai.runtime.debug.RuntimeDebugExecutionLifecycle(
+                new RuntimeRunLifecycleService(database.mapper(RuntimeRunMapper.class), json),
+                new RuntimeTraceSpanTerminationService(spans));
+        var store = new com.enterprise.ai.runtime.debug.RuntimeDebugSessionStore(
+                database.mapper(RuntimeExecutableDebugSessionMapper.class), json, lifecycle, 900);
+        sessions = new RuntimeExecutableDebugSessionService(store, debug, json,
+                new com.enterprise.ai.runtime.api.SseHeartbeatSupport(), 8000);
     }
 
     @AfterEach
@@ -156,7 +158,7 @@ class RuntimeWorkflowDebugSnapshotPersistenceTest {
         workingCopy.put("projectId", 999L);
         if (candidateGraph) workingCopy.put("graphSpecJson", WAIT);
         var started = sessions.create(OWNER, new RuntimeExecutableDebugSessionService.CreateRequest(
-                "WORKFLOW_WORKING_COPY", workingCopy, "hello", forgedInput(), Map.of()));
+                "WORKFLOW_WORKING_COPY", workingCopy, "hello", forgedInput(), Map.of(), "snapshot-create"));
         assertEquals("SUSPENDED", started.status());
         var stored = database.mapper(RuntimeExecutableDebugSessionMapper.class).selectById(started.sessionId());
         var snapshot = json.readTree(stored.getWorkingCopyDefinitionJson());
@@ -169,7 +171,7 @@ class RuntimeWorkflowDebugSnapshotPersistenceTest {
         workingCopy.put("graphSpecJson", ANSWER);
         var resumed = sessions.submit(OWNER, started.sessionId(), new RuntimeExecutableDebugSessionService.SubmitRequest(
                 "submit", Map.of("q", "accepted", "projectCode", "resume-body-project", "tenantId", "body-tenant"),
-                null));
+                null, ((Map<?, ?>) started.uiRequest()).get("interactionId").toString(), "snapshot-submit"));
         assertEquals("COMPLETED", resumed.status());
         assertEquals("frozen answer", resumed.answer());
         assertAttribution(started.traceId(), 7L, "orders", "订单流程", 4);
@@ -182,7 +184,7 @@ class RuntimeWorkflowDebugSnapshotPersistenceTest {
     void unsupportedSessionTargetIsRejectedBeforeAnyExecutionOrAuditWrite() {
         assertThrows(IllegalArgumentException.class, () -> sessions.create(OWNER,
                 new RuntimeExecutableDebugSessionService.CreateRequest("UNSUPPORTED",
-                        Map.of("graphSpecJson", ANSWER), "hello", Map.of(), Map.of())));
+                        Map.of("graphSpecJson", ANSWER), "hello", Map.of(), Map.of(), null)));
         verifyNoInteractions(executor);
         assertEquals(0, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_run", Integer.class));
         assertEquals(0, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_executable_debug_session", Integer.class));
@@ -251,7 +253,7 @@ class RuntimeWorkflowDebugSnapshotPersistenceTest {
     @Test
     void malformedSessionCandidateStillReturnsAFailedSession() {
         var result = sessions.create(OWNER, new RuntimeExecutableDebugSessionService.CreateRequest(
-                "WORKFLOW_WORKING_COPY", Map.of("graphSpecJson", "{broken"), "hello", Map.of(), Map.of()));
+                "WORKFLOW_WORKING_COPY", Map.of("graphSpecJson", "{broken"), "hello", Map.of(), Map.of(), null));
         assertEquals("FAILED", result.status());
         assertEquals("FAILED", run(result.traceId()).getStatus());
         verifyNoInteractions(executor);
@@ -278,7 +280,7 @@ class RuntimeWorkflowDebugSnapshotPersistenceTest {
         saved(7L, "orders", WAIT);
         saveDefinition("wf-other", 8L, "billing", ANSWER);
         var session = sessions.create(OWNER, new RuntimeExecutableDebugSessionService.CreateRequest(
-                "WORKFLOW_WORKING_COPY", Map.of("workflowId", "wf-1"), "hello", Map.of(), Map.of()));
+                "WORKFLOW_WORKING_COPY", Map.of("workflowId", "wf-1"), "hello", Map.of(), Map.of(), null));
         assertEquals("SUSPENDED", session.status());
         database.jdbc().update("UPDATE runtime_trace_span SET status = ? WHERE trace_id = ? AND parent_span_id IS NULL",
                 rootStatus, session.traceId());
@@ -323,12 +325,13 @@ class RuntimeWorkflowDebugSnapshotPersistenceTest {
         saved(7L, "orders", WAIT);
         var result = sessions.create(OWNER, new RuntimeExecutableDebugSessionService.CreateRequest(
                 "WORKFLOW_WORKING_COPY", Map.of("workflowId", "wf-1"), "hello", Map.of(),
-                Map.of("traceId", "caller-trace", "runId", "caller-run", "entryNodeId", "answer")));
+                Map.of("traceId", "caller-trace", "runId", "caller-run", "entryNodeId", "answer"), "entry-create"));
         assertEquals("SUSPENDED", result.status());
         assertEquals("ask", result.currentNodeId());
         assertNotEquals("caller-trace", result.traceId());
         var resumed = sessions.submit(OWNER, result.sessionId(), new RuntimeExecutableDebugSessionService.SubmitRequest(
-                "submit", Map.of("q", "accepted"), null));
+                "submit", Map.of("q", "accepted"), null,
+                ((Map<?, ?>) result.uiRequest()).get("interactionId").toString(), "entry-submit"));
         assertEquals("COMPLETED", resumed.status());
         assertEquals(result.runId(), resumed.runId());
         assertEquals(result.traceId(), resumed.traceId());
@@ -373,6 +376,8 @@ class RuntimeWorkflowDebugSnapshotPersistenceTest {
         assertEquals("wf-1", run.getWorkflowId());
         assertNull(run.getTenantId());
         assertNull(run.getUserId());
+        assertNull(run.getExternalUserId());
+        assertNull(run.getGlobalUserId());
         var spans = database.mapper(RuntimeTraceSpanMapper.class).selectList(
                 com.baomidou.mybatisplus.core.toolkit.Wrappers.<RuntimeTraceSpanEntity>lambdaQuery()
                         .eq(RuntimeTraceSpanEntity::getTraceId, traceId));
@@ -383,7 +388,7 @@ class RuntimeWorkflowDebugSnapshotPersistenceTest {
             assertEquals("wf-1", span.getAgentId());
             assertEquals(name, span.getAgentName());
             assertNull(span.getTenantId());
-            assertNull(span.getExternalUserId());
+            assertEquals(run.getTraceId(), span.getTraceId());
         }
     }
 

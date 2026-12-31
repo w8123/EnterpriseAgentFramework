@@ -2,8 +2,8 @@ package com.enterprise.ai.control.compliance;
 
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
-import com.enterprise.ai.control.identity.PlatformAuthorizationService;
-import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
+import com.enterprise.ai.control.identity.PlatformRequestAuthorization;
+import com.enterprise.ai.control.identity.PlatformPermissions;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -12,10 +12,11 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Least-privilege administration API for durable cross-domain memory erasure. */
@@ -23,14 +24,12 @@ import java.util.Map;
 @RequestMapping("/api/compliance/erasure-requests")
 public class MemoryErasureController {
 
-    public static final String MANAGE_PERMISSION = "context:memory:erasure:manage";
-
     private final MemoryErasureOrchestrationService service;
-    private final PlatformAuthorizationService authorizationService;
+    private final PlatformRequestAuthorization authorizationService;
     private final PlatformAuthAuditService auditService;
 
     public MemoryErasureController(MemoryErasureOrchestrationService service,
-                                   PlatformAuthorizationService authorizationService,
+                                   PlatformRequestAuthorization authorizationService,
                                    PlatformAuthAuditService auditService) {
         this.service = service;
         this.authorizationService = authorizationService;
@@ -56,6 +55,18 @@ public class MemoryErasureController {
                         "referenceId", result.referenceId()));
         return ResponseEntity.status(result.created() ? HttpStatus.ACCEPTED : HttpStatus.OK)
                 .body(result);
+    }
+
+    @GetMapping
+    public ResponseEntity<List<MemoryErasureOrchestrationService.RequestView>> list(
+            HttpServletRequest request,
+            @RequestParam(defaultValue = "20") int limit) {
+        PlatformAuthenticatedSession actor = requireAdministrator(request);
+        List<MemoryErasureOrchestrationService.RequestView> results = service.listRecent(limit);
+        auditService.record(actor, "MEMORY_ERASURE_REQUESTS_LISTED",
+                "MEMORY_ERASURE_REQUEST", "RECENT",
+                Map.of("count", results.size()));
+        return ResponseEntity.ok(results);
     }
 
     @GetMapping("/{requestId}")
@@ -104,14 +115,7 @@ public class MemoryErasureController {
     }
 
     private PlatformAuthenticatedSession requireAdministrator(HttpServletRequest request) {
-        Object candidate = request == null ? null
-                : request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
-        if (!(candidate instanceof PlatformAuthenticatedSession session)) {
-            throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "live ReachAI platform login is required");
-        }
-        authorizationService.requireGlobalPermission(session, MANAGE_PERMISSION);
-        return session;
+        return authorizationService.requireGlobalPermission(request, PlatformPermissions.MEMORY_ERASURE_MANAGE);
     }
 
     private static String actorId(PlatformAuthenticatedSession actor) {

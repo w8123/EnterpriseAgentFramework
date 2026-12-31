@@ -61,9 +61,9 @@ class PlatformPageBridgeCommandServiceTest {
                 "embed-1", "erp", "bot", "orders", "products", "/products", "change", Map.of(), false,
                 2_000, 30_000, "EMBED_SESSION", "tenant-a", "user-a", null, navigation.getRequestId(), "wfi_" + "c".repeat(32));
         assertEquals("PAGE_BRIDGE_DOCUMENT_NAVIGATION_INVALID", service.execute(wrongInteraction).code());
-        navigation.setRequestedAt(java.time.LocalDateTime.now().minusSeconds(121));
+        navigation.setRequestedAt(java.time.LocalDateTime.now().minusMinutes(30).minusSeconds(1));
         assertEquals("PAGE_BRIDGE_DOCUMENT_NAVIGATION_INVALID", service.execute(resume).code());
-        navigation.setRequestedAt(java.time.LocalDateTime.now());
+        navigation.setRequestedAt(java.time.LocalDateTime.now().minusMinutes(29));
         var declaration = catalog.findAction("erp", "products", "change").orElseThrow();
         when(declaration.implementationRef()).thenReturn("different-build");
         assertEquals("PAGE_BRIDGE_DOCUMENT_NAVIGATION_INVALID", service.execute(resume).code());
@@ -80,7 +80,7 @@ class PlatformPageBridgeCommandServiceTest {
     }
 
     @Test
-    void legacyRuntimeRequestWithoutTraceRemainsReadable() throws Exception {
+    void employeeBridgeRequestDoesNotRequireASupervisorTrace() throws Exception {
         var request = new ObjectMapper().readValue("""
                 {"sessionId":"s1","projectCode":"erp","agentId":"bot","targetPageKey":"orders",
                  "actionKey":"orders.open","args":{},"confirmRequired":true,
@@ -383,7 +383,7 @@ class PlatformPageBridgeCommandServiceTest {
         PlatformPageActionEventMapper events = mock(PlatformPageActionEventMapper.class);
         PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
         session.setSessionId("embed-global"); session.setTenantId("default"); session.setExternalUserId("user-1");
-        session.setProjectCode("qmssmp");
+        session.setProjectCode("demoqa");
         session.setAgentId("team-agent");
         session.setPageInstanceId("chat-only");
         session.setRoute("/");
@@ -393,7 +393,7 @@ class PlatformPageBridgeCommandServiceTest {
         for (String pageKey : new String[]{null, "", "  "}) {
             session.setPageKey(pageKey);
             var result = service.execute(new PlatformPageBridgeCommandService.PageBridgeExecutionRequest(
-                    "embed-global", "qmssmp", "team-agent", null, "teamArchive.list",
+                    "embed-global", "demoqa", "team-agent", null, "teamArchive.list",
                     "/team-build/depart-management", "dictionary.showChildren", Map.of("parentId", "DT0000000008"),
                     false, 2_000, 30_000, "EMBED_SESSION", "default", "user-1"));
             assertTrue(!result.success());
@@ -409,7 +409,7 @@ class PlatformPageBridgeCommandServiceTest {
         PlatformEmbedSessionMapper sessionMapper = mock(PlatformEmbedSessionMapper.class);
         PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
         session.setSessionId("embed-1"); session.setTenantId("default"); session.setExternalUserId("user-1");
-        session.setProjectCode("qmssmp");
+        session.setProjectCode("demoqa");
         session.setAgentId("team-agent");
         session.setPageKey("teamArchive.list");
         session.setPageInstanceId("team-page-1");
@@ -423,7 +423,7 @@ class PlatformPageBridgeCommandServiceTest {
                 new ObjectMapper(), activeCatalog());
 
         PlatformPageBridgeCommandService.PageBridgeContextResolution resolved = service.resolveContext(
-                new PlatformPageBridgeCommandService.PageBridgeContextResolutionRequest("embed-1", "qmssmp"));
+                new PlatformPageBridgeCommandService.PageBridgeContextResolutionRequest("embed-1", "demoqa"));
         PlatformPageBridgeCommandService.PageBridgeContextResolution mismatched = service.resolveContext(
                 new PlatformPageBridgeCommandService.PageBridgeContextResolutionRequest("embed-1", "other-project"));
 
@@ -440,9 +440,9 @@ class PlatformPageBridgeCommandServiceTest {
         PlatformPageActionEventMapper eventMapper = mock(PlatformPageActionEventMapper.class);
         PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
         session.setSessionId("embed-1"); session.setTenantId("default"); session.setExternalUserId("user-1");
-        session.setProjectCode("qmssmp");
+        session.setProjectCode("demoqa");
         session.setAgentId("team-agent");
-        session.setPageKey("qmssmp.global");
+        session.setPageKey("demoqa.global");
         session.setPageInstanceId("global-page-1");
         session.setRoute("/home");
         session.setStatus("ACTIVE");
@@ -475,12 +475,12 @@ class PlatformPageBridgeCommandServiceTest {
         PlatformPageBridgeCommandService.PageBridgeExecutionResponse result = service.execute(
                 new PlatformPageBridgeCommandService.PageBridgeExecutionRequest(
                         "embed-1",
-                        "qmssmp",
+                        "demoqa",
                         "team-agent",
-                        "qmssmp.global",
+                        "demoqa.global",
                         "teamArchive.list",
                         "/team-build/depart-management",
-                        "qmssmp.teamArchive.queryFirst",
+                        "demoqa.teamArchive.queryFirst",
                         Map.of("pageIndex", 1, "pageSize", 10),
                         false,
                         2_000,
@@ -496,12 +496,13 @@ class PlatformPageBridgeCommandServiceTest {
 
     @Test
     void distinguishesUnconfirmedPageActionFromAnUnavailableAction() {
-        for (String status : List.of("TIMEOUT", "FAILED", "ACTION_NOT_FOUND", "TIMEOUT_BEFORE_CLAIM")) {
+        for (String status : List.of("TIMEOUT", "FAILED", "ACTION_NOT_FOUND", "TIMEOUT_BEFORE_CLAIM",
+                "WARN", "ERROR", "CANCELLED", "UNKNOWN")) {
             PlatformEmbedSessionMapper sessions = mock(PlatformEmbedSessionMapper.class);
             PlatformPageActionEventMapper events = mock(PlatformPageActionEventMapper.class);
             PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
             session.setSessionId("embed-1"); session.setTenantId("default"); session.setExternalUserId("user-1");
-            session.setProjectCode("qmssmp"); session.setAgentId("team-agent");
+            session.setProjectCode("demoqa"); session.setAgentId("team-agent");
             session.setPageKey("teamArchive.list"); session.setPageInstanceId("page-1"); session.setStatus("ACTIVE");
             when(sessions.selectOne(any())).thenReturn(session);
             when(events.insert(any())).thenAnswer(invocation -> {
@@ -517,7 +518,7 @@ class PlatformPageBridgeCommandServiceTest {
             when(events.selectById(1L)).thenReturn(completed);
             var result = new PlatformPageBridgeCommandService(sessions, events, new ObjectMapper(), activeCatalog()).execute(
                     new PlatformPageBridgeCommandService.PageBridgeExecutionRequest(
-                            "embed-1", "qmssmp", "team-agent", "teamArchive.list", "teamArchive.list",
+                            "embed-1", "demoqa", "team-agent", "teamArchive.list", "teamArchive.list",
                             null, "setEnabled", Map.of(), false, 2_000, 2_000,
                             "EMBED_SESSION", "default", "user-1"));
             assertFalse(result.success());
@@ -532,7 +533,7 @@ class PlatformPageBridgeCommandServiceTest {
         PlatformPageActionEventMapper eventMapper = mock(PlatformPageActionEventMapper.class);
         PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
         session.setSessionId("embed-1"); session.setTenantId("default"); session.setExternalUserId("user-1");
-        session.setProjectCode("qmssmp");
+        session.setProjectCode("demoqa");
         session.setAgentId("team-agent");
         session.setPageKey("teamArchive.list");
         session.setPageInstanceId("team-page-1");
@@ -560,8 +561,8 @@ class PlatformPageBridgeCommandServiceTest {
 
         PlatformPageBridgeCommandService.PageBridgeExecutionResponse result = service.execute(
                 new PlatformPageBridgeCommandService.PageBridgeExecutionRequest(
-                        "embed-1", "qmssmp", "team-agent", "teamArchive.list",
-                        "teamArchive.list", null, "qmssmp.teamArchive.open", Map.of(), false,
+                        "embed-1", "demoqa", "team-agent", "teamArchive.list",
+                        "teamArchive.list", null, "demoqa.teamArchive.open", Map.of(), false,
                         2_000, 2_000, "EMBED_SESSION", "default", "user-1"));
 
         assertTrue(result.success());
@@ -579,7 +580,7 @@ class PlatformPageBridgeCommandServiceTest {
         PlatformPageActionEventMapper eventMapper = mock(PlatformPageActionEventMapper.class);
         PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
         session.setSessionId("embed-confirm"); session.setTenantId("default"); session.setExternalUserId("user-1");
-        session.setProjectCode("qmssmp");
+        session.setProjectCode("demoqa");
         session.setAgentId("team-agent");
         session.setPageKey("teamArchive.list");
         session.setPageInstanceId("team-page-1");
@@ -605,7 +606,7 @@ class PlatformPageBridgeCommandServiceTest {
 
         PlatformPageBridgeCommandService.PageBridgeExecutionResponse result = service.execute(
                 new PlatformPageBridgeCommandService.PageBridgeExecutionRequest(
-                        "embed-confirm", "qmssmp", "team-agent", "teamArchive.list",
+                        "embed-confirm", "demoqa", "team-agent", "teamArchive.list",
                         "teamArchive.list", null, "setEnabled", Map.of("enabled", true), true,
                         2_000, 2_000, "EMBED_SESSION", "default", "user-1"));
 
@@ -624,7 +625,7 @@ class PlatformPageBridgeCommandServiceTest {
         PlatformPageActionEventMapper eventMapper = mock(PlatformPageActionEventMapper.class);
         PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
         session.setSessionId("embed-phased-timeout"); session.setTenantId("default"); session.setExternalUserId("user-1");
-        session.setProjectCode("qmssmp");
+        session.setProjectCode("demoqa");
         session.setAgentId("team-agent");
         session.setPageKey("teamArchive.list");
         session.setPageInstanceId("team-page-1");
@@ -662,7 +663,7 @@ class PlatformPageBridgeCommandServiceTest {
         long startedAt = System.nanoTime();
         PlatformPageBridgeCommandService.PageBridgeExecutionResponse result = service.execute(
                 new PlatformPageBridgeCommandService.PageBridgeExecutionRequest(
-                        "embed-phased-timeout", "qmssmp", "team-agent", "teamArchive.list",
+                        "embed-phased-timeout", "demoqa", "team-agent", "teamArchive.list",
                         "teamArchive.list", null, "setEnabled", Map.of("enabled", true), true,
                         1_000, 1_000, "EMBED_SESSION", "default", "user-1"));
         long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;

@@ -44,7 +44,6 @@ const templateText = computed({
   get: () => props.data.template || '',
   set: (value: string) => {
     props.data.template = value
-    props.data.writeToAnswer = false
   },
 })
 
@@ -54,7 +53,6 @@ async function insertVariable(token: string) {
   const start = el?.selectionStart ?? current.length
   const end = el?.selectionEnd ?? current.length
   props.data.template = current.slice(0, start) + token + current.slice(end)
-  props.data.writeToAnswer = false
   await nextTick()
   el?.focus()
   el?.setSelectionRange(start + token.length, start + token.length)

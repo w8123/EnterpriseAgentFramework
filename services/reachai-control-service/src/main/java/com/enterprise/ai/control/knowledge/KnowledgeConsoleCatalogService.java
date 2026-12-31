@@ -21,6 +21,9 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class KnowledgeConsoleCatalogService implements McpPlatformKnowledgeCatalogPort {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.enterprise.ai.control.identity.ResourceAccessService resources;
+
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     private final KnowledgeBizIndexGateway gateway;
     private final ObjectMapper json;
@@ -48,7 +51,13 @@ public class KnowledgeConsoleCatalogService implements McpPlatformKnowledgeCatal
                 if (!data.isArray()) return unavailable();
                 var visible = json.createArrayNode();
                 for (JsonNode item : data) {
-                    if (canRead(actor, item)) visible.add(item);
+                    if ("RESOURCE".equals(item.path("scope").asText())) {
+                        var actions = resources.actions(actor, "KNOWLEDGE", item.path("id").asText());
+                        if (actions.contains("READ") && item instanceof com.fasterxml.jackson.databind.node.ObjectNode base) {
+                            base.set("resourceActions", json.valueToTree(actions));
+                            visible.add(base);
+                        }
+                    } else if (canRead(actor, item)) visible.add(item);
                 }
                 return ResponseEntity.ok(visible);
             }
@@ -63,6 +72,12 @@ public class KnowledgeConsoleCatalogService implements McpPlatformKnowledgeCatal
             if ((operation == Operation.BASE_DETAIL || operation == Operation.STATS
                     || operation == Operation.DASHBOARD || operation == Operation.DEPENDENCIES) && !data.isObject()) {
                 return unavailable();
+            }
+            if (operation == Operation.BASE_DETAIL && data instanceof com.fasterxml.jackson.databind.node.ObjectNode base
+                    && "RESOURCE".equals(payload.path("resource").path("scope").asText())) {
+                String id = payload.path("resource").path("id").asText();
+                if (!id.equals(base.path("id").asText())) return unavailable();
+                base.set("resourceActions", json.valueToTree(resources.actions(actor, "KNOWLEDGE", id)));
             }
             return ResponseEntity.ok(data);
         } catch (ResponseStatusException denied) {
@@ -107,7 +122,9 @@ public class KnowledgeConsoleCatalogService implements McpPlatformKnowledgeCatal
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "knowledge resource is outside the authorized scope");
             }
             String scope = required(resource, "scope");
-            if (!actor.hasResourcePermission(PlatformPermissions.KNOWLEDGE_WRITE, scope, required(resource, "workspaceId"),
+            if ("RESOURCE".equals(scope)
+                    ? !resources.allows(actor, "KNOWLEDGE", resource.path("id").asText(), "WRITE")
+                    : !actor.hasResourcePermission(PlatformPermissions.KNOWLEDGE_WRITE, scope, required(resource, "workspaceId"),
                     scope.equals("PROJECT") ? required(resource, "projectCode") : null)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "knowledge write permission is required for this resource");
             }
@@ -157,6 +174,7 @@ public class KnowledgeConsoleCatalogService implements McpPlatformKnowledgeCatal
     private boolean canRead(PlatformAuthenticatedSession actor, JsonNode resource) {
         if (!resource.isObject()) throw new IllegalArgumentException("missing owner scope");
         String scope = required(resource, "scope");
+        if ("RESOURCE".equals(scope)) return resources.allows(actor, "KNOWLEDGE", resource.path("id").asText(), "READ");
         if (!Set.of("SHARED", "WORKSPACE", "PROJECT").contains(scope)) throw new IllegalArgumentException("invalid owner scope");
         String workspace = required(resource, "workspaceId");
         String project = scope.equals("PROJECT") ? required(resource, "projectCode") : null;

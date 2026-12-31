@@ -26,6 +26,8 @@ class RuntimeCapabilityInvocationControlTest {
     @Test
     void retriesOneLogicalInvocationWithStableIdempotencyDeadlineAndTraceparent() {
         RuntimeCapabilityCatalogClient capability = mock(RuntimeCapabilityCatalogClient.class);
+        when(capability.getToolDefinition("orders:query"))
+                .thenReturn(Map.of("qualifiedName", "orders:query", "sideEffect", "READ_ONLY"));
         List<Map<String, Object>> requests = new ArrayList<>();
         when(capability.invokeTool(eq("orders:query"), any())).thenAnswer(call -> {
             @SuppressWarnings("unchecked")
@@ -44,7 +46,7 @@ class RuntimeCapabilityInvocationControlTest {
                 new ObjectMapper(),
                 mock(RuntimeModelServiceClient.class),
                 capability,
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         RuntimeGraphSpecExecutionResult result = executor.execute("""
                 {
@@ -64,6 +66,7 @@ class RuntimeCapabilityInvocationControlTest {
 
         assertTrue(result.success(), result.code() + " / " + result.answer());
         assertEquals(2, requests.size());
+        org.mockito.Mockito.verify(capability, org.mockito.Mockito.times(2)).getToolDefinition("orders:query");
         assertEquals(requests.get(0).get("invocationId"), requests.get(1).get("invocationId"));
         assertEquals(requests.get(0).get("idempotencyKey"), requests.get(1).get("idempotencyKey"));
         assertEquals(requests.get(0).get("deadlineEpochMs"), requests.get(1).get("deadlineEpochMs"));

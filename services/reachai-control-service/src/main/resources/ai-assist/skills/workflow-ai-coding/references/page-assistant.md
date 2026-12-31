@@ -111,7 +111,7 @@ Important:
 
 - The real smoke-test path can change page state after the business user confirms. Its `RunView` contains status, node outputs, trace/run ids, errors, warnings, and metadata; it does not manufacture page-specific node statuses.
 - A successful debug run does not by itself prove real browser behavior. Run the actual page in a browser, verify the visible result and business request, then report acceptance through the current business-page workbench task.
-- Actions with `confirmRequired=true` cannot be treated as fully executed without explicit confirmation policy.
+- A catalog action with `confirmRequired=true` always needs confirmation. Workflow nodes can additionally request confirmation with `config.confirm=true`. A trusted page draft always requires confirmation.
 - For query flows, real browser execution requires more than queued PAGE_ACTION success. Verify that extracted filter values appear in `PAGE_ACTION(setFilters).args`, are visible in current page filters/state after `setFilters`, are included in the real business query request triggered by `search`, and are reflected by the refreshed table read through `readTable`.
 - For structured output, verify the real assistant SSE contains `ui.requested`, its component matches the declared card, and the browser DOM visibly renders the returned business rows/object. A successful node span without a card DOM is not a passed browser acceptance.
 - If Workflow extraction and `setFilters.args` are correct but the business query request is unfiltered, the defect is in the business page action handler/query-state binding, not in Workflow parameter extraction. Report it as runtime verification `FAIL`.
@@ -124,6 +124,7 @@ Typical config:
 {
   "pageKey": "orders.list",
   "actionKey": "openDetail",
+  "confirm": true,
   "args": {
     "orderId": "{{state.orderId}}"
   },

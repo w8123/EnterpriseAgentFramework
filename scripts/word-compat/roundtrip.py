@@ -161,9 +161,8 @@ def media(path):
         }
 
 
-def compare_case(root, name, case, baseline, edited):
+def compare_case(root, name, case, baseline, edited, stats):
     src, dst = [root / variant / (name + ".docx") for variant in ("input", "edit")]
-    stats = json.loads((root / "edit" / (name + ".stats.json")).read_text("utf8"))
     require(
         stats["id"] == name and stats["step"] == "done" and stats["untouched"],
         "SDK failed",
@@ -277,7 +276,7 @@ def verify(root, manifest):
                 (root / "edit" / (name + ".stats.json")).read_text("utf8")
             )
             require(stats["sdk"] == expected_sdk, "Rebuild or rerun the SDK probe")
-            output[name] = compare_case(root, name, case, before[name], after[name])
+            output[name] = compare_case(root, name, case, before[name], after[name], stats)
         except (KeyError, ValueError, OSError) as err:
             output[name] = {
                 "error": str(err) if isinstance(err, ValueError) else type(err).__name__

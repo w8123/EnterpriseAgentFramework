@@ -1,4 +1,6 @@
 *.patch -whitespace
+# Keep migration scripts and SQL baselines consistent across checkouts.
+sql/** text eol=lf
 ai-admin-front/public/examples/*.plugin.json text eol=lf
 sdks/plugins/examples/*.ts text eol=lf
 docs/guides/yudao/*.patch text eol=lf
@@ -27,7 +29,9 @@ sdks/java/reachai-spring-boot2-starter/src/main/resources/META-INF/spring.factor
 sdks/java/reachai-spring-boot2-starter/src/main/resources/META-INF/spring/*.imports text eol=lf
 sdks/java/reachai-workflow-jvm/LICENSE text eol=lf
 sdks/java/reachai-workflow-jvm/pom.xml text eol=lf
+sdks/releases-1.x.json text eol=lf
 sdks/dotnet/LICENSE text eol=lf
+ai-admin-front/src/sdk/LICENSE text eol=lf
 sdks/python/LICENSE text eol=lf
 sdks/php/LICENSE text eol=lf
 sdks/php/README.md text eol=lf
@@ -37,6 +41,7 @@ sdks/php/bin/reachai text eol=lf
 sdks/php/config/*.php text eol=lf
 sdks/php/src/**/*.php text eol=lf
 sdks/node/**/*.ts text eol=lf
+sdks/node/*.mjs text eol=lf
 sdks/node/*.json text eol=lf
 sdks/node/README.md text eol=lf
 sdks/node/LICENSE text eol=lf

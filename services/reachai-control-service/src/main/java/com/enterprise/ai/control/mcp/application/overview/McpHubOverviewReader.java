@@ -15,7 +15,6 @@ public interface McpHubOverviewReader {
             long expiringCredentials,
             long outboundCalls,
             double outboundSuccessRate,
-            Long outboundP95Ms,
-            long inboundCalls) {
+            Long outboundP95Ms) {
     }
 }

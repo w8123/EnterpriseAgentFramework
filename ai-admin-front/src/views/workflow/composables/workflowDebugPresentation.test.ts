@@ -12,9 +12,14 @@ import {
   resolveWorkflowStatusHint,
   resolveWorkflowThinkingPresentation,
   stepMetricsInfo,
+  workflowThinkingStepState,
 } from './workflowDebugPresentation'
 
 describe('workflowDebugPresentation', () => {
+  it.each(['CANCELLED', 'EXPIRED', 'TIMED_OUT'])('does not present %s as complete', status => {
+    expect(workflowThinkingStepState(status)).toBe('error')
+    expect(debugSessionVisualClass(status)).toBe('is-error')
+  })
   it('formats node types, occurrences, structured outputs, and console logs', () => {
     expect(formatDebugNodeType('llm')).toBe('大模型')
     expect(formatDebugNodeType('CUSTOM_X')).toBe('CUSTOM_X')
@@ -25,16 +30,16 @@ describe('workflowDebugPresentation', () => {
         nodeId: 'loop_body',
         nodeName: '循环体',
         nodeType: 'CODE',
-        status: 'COMPLETED',
+        status: 'SUCCESS',
         elapsedMs: 120,
-        output: { logs: ['line-1', 42], structuredOutput: { ok: true } },
+        output: { logs: ['line-1', 42], nodeOutput: { ok: true } },
       },
       {
         index: 1,
         nodeId: 'loop_body',
         nodeName: '循环体',
-        nodeType: 'CODE',
-        status: 'FAILED',
+        nodeType: 'LLM',
+        status: 'ERROR',
         elapsedMs: 80,
         rawOutput: { usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30 }, model: 'gpt-4o' },
       },

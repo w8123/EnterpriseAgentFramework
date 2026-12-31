@@ -3,7 +3,6 @@ package com.enterprise.ai.control.internal;
 import com.enterprise.ai.common.bootstrap.ReachAiBootstrapEnvironmentPostProcessor;
 import com.enterprise.ai.database.SchemaManager;
 import java.sql.SQLException;
-import com.enterprise.ai.common.config.ReachAiLocalDevelopmentDefaultsEnvironmentPostProcessor;
 import com.enterprise.ai.control.client.knowledge.KnowledgeHealthClient;
 import com.enterprise.ai.control.identity.PlatformAuthProperties;
 import com.enterprise.ai.control.identity.PlatformDefaultAdminPasswordCheck;
@@ -11,7 +10,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.ConfigurableEnvironment;
-import org.springframework.core.env.PropertySource;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -52,13 +50,6 @@ public class PlatformSystemCheckController {
     private final PlatformDefaultAdminPasswordCheck adminPasswordCheck;
     private final PlatformDatabaseSchemaCheck schemaCheck;
 
-    public PlatformSystemCheckController(InternalServicesHealthController servicesHealth,
-                                         KnowledgeHealthClient knowledgeHealthClient,
-                                         ConfigurableEnvironment environment,
-                                         PlatformDefaultAdminPasswordCheck adminPasswordCheck) {
-        this(servicesHealth, knowledgeHealthClient, environment, adminPasswordCheck, null);
-    }
-
     @Autowired
     public PlatformSystemCheckController(InternalServicesHealthController servicesHealth,
                                          KnowledgeHealthClient knowledgeHealthClient,
@@ -78,10 +69,8 @@ public class PlatformSystemCheckController {
         if (schemaCheck == null) {
             items.add(item("database", "services", "数据库", WARN, "无法读取数据库状态", "请核对数据源配置。", null));
         } else {
-            var database = databaseVersionItem();
-            items.add(database);
-            items.add(databaseSchemaItem(database.get("database") instanceof SchemaManager.Report version
-                    && "dm".equals(version.vendor())));
+            items.add(databaseVersionItem());
+            items.add(databaseSchemaItem());
         }
         items.add(item("control", "services", "管理服务", OK, "正在为你提供这个页面", null, null));
         Boolean knowledgeUp = serviceItems(items);
@@ -125,7 +114,7 @@ public class PlatformSystemCheckController {
         return knowledgeUp;
     }
 
-    private Map<String, Object> databaseSchemaItem(boolean dm) {
+    private Map<String, Object> databaseSchemaItem() {
         PlatformDatabaseSchemaCheck.InspectionResult result = schemaCheck.inspect();
         if (result.ready()) {
             return item("database-schema", "services", "数据库表结构", OK,
@@ -134,11 +123,9 @@ public class PlatformSystemCheckController {
         }
         if (!result.missingItems().isEmpty()) {
             String preview = previewList(result.missingItems(), 4);
-            String scripts = previewList(result.recommendedScripts(), 3);
             return item("database-schema", "services", "数据库表结构", WARN,
                     "检测到 " + result.missingItems().size() + " 项升级表或字段缺失：" + preview,
-                    dm ? "请备份后按 sql/README.md 核对达梦模式与结构版本，勿在达梦执行 MySQL 历史脚本。"
-                            : "请备份后按 sql/README.md 核对适用的 MySQL 历史升级脚本（" + scripts + "）。",
+                    "请按 sql/README.md 核对连接目标和当前模式，运行 reachai db plan 检查版本。升级前先备份，已有库不要重跑初始化脚本。",
                     null);
         }
         return item("database-schema", "services", "数据库表结构", WARN,
@@ -158,14 +145,15 @@ public class PlatformSystemCheckController {
     }
 
     private Map<String, Object> secretsItem() {
-        PropertySource<?> developmentDefaults = environment.getPropertySources()
-                .get(ReachAiLocalDevelopmentDefaultsEnvironmentPostProcessor.PROPERTY_SOURCE_NAME);
-        if (developmentDefaults != null && developmentDefaults.containsProperty("reachai.internal.service-secret")) {
-            return item("secrets", "security", "加密与签名密钥", WARN,
-                    "正在使用代码里公开的开发密钥（这个数据库是在自动生成密钥之前建的）",
-                    "只在本机试用没关系。要给别人用之前，请为五个服务配置同一组新密钥（见 reachai.env.example 的「一般不用改」部分），"
-                            + "或者换一个空数据库重新启动，让系统自动生成。",
-                    null);
+        String internal = environment.getProperty("reachai.internal.service-secret",
+                environment.getProperty("REACHAI_INTERNAL_SERVICE_SECRET"));
+        if (!StringUtils.hasText(internal)) {
+            return item("secrets", "security", "加密与签名密钥", ERROR, "未配置内部通信密钥",
+                    "请核对密钥文件和服务配置。已有数据库应恢复对应的原密钥。", null);
+        }
+        if (internal.trim().length() < 32) {
+            return item("secrets", "security", "加密与签名密钥", WARN, "内部通信密钥未达到生产环境的长度要求",
+                    "请按密钥轮换流程为各服务配置一致的内部通信密钥，长度至少 32 个字符。", null);
         }
         String generatedFile = environment.getProperty(ReachAiBootstrapEnvironmentPostProcessor.SECRETS_FILE_PROPERTY);
         if (environment.getPropertySources().contains(ReachAiBootstrapEnvironmentPostProcessor.GENERATED_SECRETS_SOURCE)
@@ -182,8 +170,8 @@ public class PlatformSystemCheckController {
         try {
             if (adminPasswordCheck.usesDefaultPassword()) {
                 return item("admin-password", "security", "管理员密码", WARN,
-                        "账号 " + username + " 还在用默认密码 " + PlatformAuthProperties.DEVELOPMENT_ADMIN_PASSWORD,
-                        "让别人访问之前，请在「平台账号」里给它重置一个新密码。", "/settings/platform-users");
+                        "初始管理员账号 " + username + " 仍在使用初始默认密码",
+                        "开放外部访问前，请在「组织与人员」中为该账号重置强密码。", "/settings/platform-users");
             }
         } catch (RuntimeException failure) {
             log.warn("System check could not read the bootstrap administrator: {}", failure.toString());
@@ -239,9 +227,8 @@ public class PlatformSystemCheckController {
             String fix = switch (report.state()) {
                 case READY -> null;
                 case EMPTY -> "当前模式为空，请核对连接目标和初始化设置。";
-                case LEGACY -> "尚未登记版本。请先核对历史脚本和备份，再通过数据库工具登记。";
                 case PENDING -> "请运行数据库工具 plan 核对待升级版本，在维护窗口备份后执行。";
-                case INCOMPLETE, CONFLICT -> "升级记录不完整或与程序不一致。请停止写入并核对脚本摘要和备份。";
+                case INCOMPLETE, CONFLICT -> "数据库未受管、安装不完整或版本与程序不一致。请核对目标与备份，全新安装请选择空库。";
                 case DRIFT -> "结构与基线不一致，请核对 " + previewList(report.missing(), 3) + "。";
             };
             String vendor = "dm".equals(report.vendor()) ? "达梦 DM" : "MySQL";

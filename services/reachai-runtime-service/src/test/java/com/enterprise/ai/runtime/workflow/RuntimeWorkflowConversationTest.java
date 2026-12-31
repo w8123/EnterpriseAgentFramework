@@ -30,6 +30,10 @@ import static org.mockito.Mockito.when;
 
 class RuntimeWorkflowConversationTest {
 
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final WorkflowPersistenceFixture persistence = new WorkflowPersistenceFixture();
+
+
     @Test
     void namespaceAllowsConversationWritesAndProtectsReservedAlias() {
         assertEquals("conversation.turnCount",
@@ -59,8 +63,8 @@ class RuntimeWorkflowConversationTest {
                 objectMapper,
                 modelClient,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
-        RuntimeWorkflowConversationService convService = new RuntimeWorkflowConversationService(objectMapper);
+                mock(RuntimeControlCatalogClient.class), null, null, null);
+        RuntimeWorkflowConversationService convService = persistence.conversations(objectMapper);
 
         String graphJson = """
                 {
@@ -89,8 +93,7 @@ class RuntimeWorkflowConversationTest {
                       "name": "记忆助手",
                       "config": {
                         "modelInstanceId": "mdl_chat_1",
-                        "systemPrompt": "你是多轮助手，当前轮次={{conversation.turnCount}}",
-                        "userPrompt": "{{message}}",
+                        "messages":[{"role":"system","content":"你是多轮助手，当前轮次={{conversation.turnCount}}"},{"role":"user","content":"{{message}}"}],
                         "memoryEnabled": true,
                         "memoryWindowSize": 4
                       }
@@ -143,24 +146,22 @@ class RuntimeWorkflowConversationTest {
     }
 
     @Test
-    void failingDatabaseMapperWarnsOnceAndPreservesMultiTurnFallbackState() {
-        ObjectMapper objectMapper = new ObjectMapper();
-        RuntimeWorkflowConversationMapper failingMapper = mock(RuntimeWorkflowConversationMapper.class);
-        RuntimeException missingTable = new org.springframework.dao.InvalidDataAccessResourceUsageException(
-                "Table 'reach_ai.runtime_workflow_conversation' doesn't exist");
-        when(failingMapper.findByKey(anyString(), anyString(), anyString())).thenThrow(missingTable);
-        when(failingMapper.deleteExpired(any())).thenThrow(missingTable);
-
-        RuntimeWorkflowConversationService convService = new RuntimeWorkflowConversationService(failingMapper, objectMapper);
-        assertFalse(convService.hasLoggedDbFallbackWarning());
-
-        convService.recordTurn("ext:wf_1", "wf_1", "conv_fallback_1", Map.of("step", 1), "你好", "你好，请问需要什么帮助？");
-        assertTrue(convService.hasLoggedDbFallbackWarning());
-        assertEquals(1, convService.fallbackSize());
-
-        RuntimeWorkflowConversationService.ConversationState loaded = convService.load("ext:wf_1", "wf_1", "conv_fallback_1");
-        assertEquals(1, loaded.turnCount());
-        assertEquals(1, loaded.variables().get("step"));
-        assertEquals(2, loaded.messages().size());
+    void conversationFailureCannotCreateOrRecoverAnUnstoredTurn() {
+        var mapper = mock(RuntimeWorkflowConversationMapper.class);
+        var service = new RuntimeWorkflowConversationService(mapper, new ObjectMapper());
+        var failure = new org.springframework.dao.InvalidDataAccessResourceUsageException("missing conversation table");
+        when(mapper.findByKey(anyString(), anyString(), anyString())).thenThrow(failure);
+        assertThrows(org.springframework.dao.InvalidDataAccessResourceUsageException.class,
+                () -> service.recordTurn("external", "wf", "conv", Map.of(), "question", "answer"));
+        assertThrows(org.springframework.dao.InvalidDataAccessResourceUsageException.class,
+                () -> service.load("external", "wf", "conv"));
+        org.mockito.Mockito.reset(mapper);
+        assertThrows(IllegalStateException.class,
+                () -> service.recordTurn("external", "wf", "conv", Map.of(), "question", "answer"));
+        when(mapper.insert(any(RuntimeWorkflowConversationEntity.class)))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("offline"));
+        assertThrows(org.springframework.dao.DataAccessResourceFailureException.class,
+                () -> service.recordTurn("external", "wf", "conv", Map.of(), "question", "answer"));
+        assertEquals(0, service.load("external", "wf", "conv").turnCount());
     }
 }

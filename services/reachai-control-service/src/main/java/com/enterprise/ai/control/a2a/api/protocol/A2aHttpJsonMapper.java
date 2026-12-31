@@ -1,7 +1,8 @@
 package com.enterprise.ai.control.a2a.api.protocol;
 
+import java.util.Map;
+import com.enterprise.ai.control.a2a.application.protocol.A2aProtocolModels;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
-import com.enterprise.ai.control.a2a.infrastructure.A2aHubProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
@@ -37,13 +38,11 @@ import static com.enterprise.ai.control.a2a.application.task.A2aTaskContracts.Ta
 public class A2aHttpJsonMapper {
 
     private final ObjectMapper mapper;
-    private final A2aHubProperties properties;
 
-    public A2aHttpJsonMapper(ObjectMapper objectMapper, A2aHubProperties properties) {
+    public A2aHttpJsonMapper(ObjectMapper objectMapper) {
         this.mapper = objectMapper.copy()
                 .configure(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY, true)
                 .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
-        this.properties = properties;
     }
 
     public SendCommand toCommand(SendMessageRequest request) {
@@ -60,7 +59,7 @@ public class A2aHttpJsonMapper {
         List<String> acceptedModes = normalizeMediaTypes(
                 configuration == null ? null : configuration.acceptedOutputModes());
         byte[] canonical = write(normalized);
-        String classification = classification(normalized);
+        String classification = classification(normalized, request.metadata());
         return new SendCommand(
                 trimToNull(request.tenant()), normalized.messageId(), normalized.contextId(),
                 normalized.taskId(), canonical, sha256(canonical), canonical.length,
@@ -109,14 +108,6 @@ public class A2aHttpJsonMapper {
         } catch (IllegalArgumentException exception) {
             throw invalid("pageToken is invalid");
         }
-    }
-
-    public int historyLength(Integer requested) {
-        if (requested != null && requested < 0) {
-            throw invalid("historyLength must not be negative");
-        }
-        int value = requested == null ? properties.getMaxHistoryMessages() : requested;
-        return Math.max(0, Math.min(value, properties.getMaxHistoryMessages()));
     }
 
     private Message normalizeMessage(Message message) {
@@ -217,15 +208,20 @@ public class A2aHttpJsonMapper {
                 + ", text=" + text + ", data=" + data + ", raw=" + raw + ", url=" + url;
     }
 
-    private String classification(Message message) {
-        JsonNode value = message.metadata() == null ? null : message.metadata().get("dataClassification");
-        if (value == null || !value.isTextual() || value.asText().isBlank()) {
-            return "INTERNAL";
+    private String classification(Message message, Map<String, JsonNode> envelope) {
+        Map<String, JsonNode> metadata = message.metadata() == null ? Map.of() : message.metadata();
+        if (metadata.containsKey("dataClassification") || envelope != null && envelope.containsKey("dataClassification")) {
+            throw invalid("use message.metadata." + A2aProtocolModels.CLASSIFICATION);
         }
+        JsonNode value = metadata.get(A2aProtocolModels.CLASSIFICATION);
+        if (envelope != null && envelope.containsKey(A2aProtocolModels.CLASSIFICATION)
+                && (value == null || !value.equals(envelope.get(A2aProtocolModels.CLASSIFICATION)))) {
+            throw invalid("content classification must match message metadata");
+        }
+        if (!metadata.containsKey(A2aProtocolModels.CLASSIFICATION)) return "INTERNAL";
+        if (value == null || !value.isTextual()) throw invalid("content classification must be text");
         String normalized = value.asText().trim().toUpperCase(Locale.ROOT);
-        if (!normalized.matches("[A-Z][A-Z0-9_-]{1,31}")) {
-            throw invalid("metadata.dataClassification is invalid");
-        }
+        if (!normalized.matches("[A-Z][A-Z0-9_-]{1,31}")) throw invalid("content classification is invalid");
         return normalized;
     }
 

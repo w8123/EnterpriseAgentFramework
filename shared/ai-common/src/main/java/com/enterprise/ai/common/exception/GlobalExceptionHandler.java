@@ -67,9 +67,9 @@ public class GlobalExceptionHandler {
      * Spring 6：未匹配任何 Controller 的请求会落到静态资源处理器；常见于客户端 URL 打错服务（如误用 agent 地址调业务 API）。
      */
     @ExceptionHandler(NoResourceFoundException.class)
-    public ApiResult<Void> handleNoResourceFound(NoResourceFoundException e) {
+    public ResponseEntity<ApiResult<Void>> handleNoResourceFound(NoResourceFoundException e) {
         log.warn("未匹配路径: method={}, resourcePath={}", e.getHttpMethod(), e.getResourcePath());
-        return ApiResult.fail(404, "资源不存在: " + e.getResourcePath());
+        return ResponseEntity.status(e.getStatusCode()).body(ApiResult.fail(404, "资源不存在: " + e.getResourcePath()));
     }
 
     /**

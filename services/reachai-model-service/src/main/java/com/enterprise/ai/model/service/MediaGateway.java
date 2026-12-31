@@ -28,12 +28,15 @@ public class MediaGateway {
             String callSource) {}
 
     public JsonNode execute(Request request) {
-        if (request.projectCode() == null
-                || !request.projectCode().matches("[a-z0-9][a-z0-9_-]{0,95}"))
+        var billing = ModelMeter.Call.current();
+        boolean independent = billing.independent() && billing.project().equals(request.projectCode());
+        if (!independent && (request.projectCode() == null
+                || !request.projectCode().matches("[a-z0-9][a-z0-9_-]{0,95}")))
             throw new BizException(403, "缺少受信任的项目范围");
         if (!Set.of("OCR", "ASR", "TTS").contains(Objects.toString(request.operation(), "")))
             throw new BizException(400, "模型操作无效");
         ModelInstanceRuntime primary = resolve(request.modelInstanceId(), request);
+        if (independent) return adapter.run(primary, request.input());
         Set<String> ids = new LinkedHashSet<>();
         var candidates = new ArrayList<ModelInstanceRuntime>();
         candidates.add(primary);

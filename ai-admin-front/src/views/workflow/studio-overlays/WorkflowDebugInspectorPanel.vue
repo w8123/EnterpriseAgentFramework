@@ -23,7 +23,7 @@
       <div v-if="runSummaryMeta" class="debug-run-summary-bar" :class="runSummaryMeta.statusClass">
         <span class="summary-pill">{{ runSummaryMeta.statusText }}</span>
         <span class="summary-stat">{{ runSummaryMeta.stepCount }} 步</span>
-        <span class="summary-stat">{{ formatElapsed(runSummaryMeta.totalElapsedMs) }}</span>
+        <span class="summary-stat">步骤累计 {{ formatElapsed(runSummaryMeta.totalElapsedMs) }}</span>
         <span v-if="runSummaryMeta.totalTokens > 0" class="summary-stat">
           <template v-if="runSummaryMeta.promptTokens > 0 || runSummaryMeta.completionTokens > 0">
             输入 {{ runSummaryMeta.promptTokens }} / 输出 {{ runSummaryMeta.completionTokens }} · 共 {{ runSummaryMeta.totalTokens }} tok
@@ -53,7 +53,6 @@
         v-if="showWaterfall && steps.length"
         :steps="steps"
         :selected-index="selectedStepIndex"
-        compact
         @select-step="handleSelectWaterfallStep"
       />
       <el-empty v-if="!steps.length" :image-size="72" description="运行一次后，这里按顺序列出每个节点的结果" />
@@ -114,7 +113,7 @@
               合计 {{ stepMetricsFor(step)!.tokens.total }} tok
             </span>
             <span v-if="stepMetricsFor(step)!.sharePct > 0" class="step-metric-chip">
-              耗时占比 {{ stepMetricsFor(step)!.sharePct }}%
+              步骤累计耗时占比 {{ stepMetricsFor(step)!.sharePct }}%
             </span>
           </div>
           <div
@@ -147,21 +146,22 @@
                 </div>
                 <StudioJsonTree :value="extractStructuredOutput(step)" :root-path="`nodeOutput.${step.nodeId}`" compact />
               </div>
-              <div class="debug-payload-wrap">
+              <div v-else-if="debugNodeOutput(step) !== undefined" class="debug-payload-wrap">
                 <el-button
                   class="debug-copy-btn"
                   size="small"
                   text
-                  @click="copyPayload(step.output ?? step.statePatch, '输出')"
+                  @click="copyPayload(debugNodeOutput(step), '输出')"
                 >复制</el-button>
                 <StudioJsonTree
-                  v-if="isStructuredPayload(step.output ?? step.statePatch)"
-                  :value="step.output ?? step.statePatch"
+                  v-if="isStructuredPayload(debugNodeOutput(step))"
+                  :value="debugNodeOutput(step)"
                   :root-path="`nodeOutput.${step.nodeId}`"
                   compact
                 />
-                <pre v-else>{{ stringifyDebugPayload(step.output ?? step.statePatch) }}</pre>
+                <pre v-else>{{ stringifyDebugPayload(debugNodeOutput(step)) }}</pre>
               </div>
+              <p v-else>无完整输出，可在变量中核对节点结果。</p>
               <div v-if="extractStepLogs(step).length" class="debug-console-logs">
                 <strong>控制台日志（console.log）</strong>
                 <pre>{{ extractStepLogs(step).join('\n') }}</pre>
@@ -221,7 +221,7 @@
               v-if="!isStepPinned(step.nodeId)"
               size="small"
               plain
-              :disabled="step.output === undefined && step.rawOutput === undefined && step.statePatch === undefined"
+              :disabled="debugNodeOutput(step) === undefined"
               @click="$emit('pin-step-output', step)"
             >Pin 此步输出</el-button>
             <el-button
@@ -274,19 +274,6 @@
           <strong>{{ recentRunLabel(run) }}</strong>
         </span>
       </button>
-      <div v-if="currentTraceId && nodeTraceList.length" class="node-run-summary">
-        <button
-          v-for="item in nodeTraceList"
-          :key="item.nodeId"
-          class="node-run-item"
-          :class="item.status"
-          type="button"
-          @click="$emit('open-node-trace', item.nodeId)"
-        >
-          <span>{{ item.nodeId }}</span>
-          <em>{{ formatElapsed(item.elapsedMs) }}</em>
-        </button>
-      </div>
       <el-button v-if="currentTraceId" size="small" type="primary" plain @click="$emit('open-runops', currentTraceId)">
         在运行中心查看完整详情
       </el-button>
@@ -309,7 +296,7 @@ import WorkflowTraceWaterfall from '@/views/workflow/studio-canvas/WorkflowTrace
 import {
   formatElapsed,
   stringifyDebugPayload,
-  type WorkflowNodeTraceState,
+  debugNodeOutput,
 } from '@/views/workflow/composables/workflowStudioTrace'
 import {
   PANEL_TABS,
@@ -337,7 +324,6 @@ const props = defineProps<{
   selectedStepIndex: number | null
   currentTraceId: string
   recentRuns: RunSummary[]
-  nodeTraceList: WorkflowNodeTraceState[]
   recentRunsLoading: boolean
   conversationBusy: boolean
   recentRunLabel: (run: RunSummary) => string
@@ -354,7 +340,6 @@ const emit = defineEmits<{
   (event: 'pin-step-output', step: WorkflowDebugStepResult): void
   (event: 'unpin-step-output', nodeId: string): void
   (event: 'recent-trace-change', value: string | number | boolean | undefined): void
-  (event: 'open-node-trace', nodeId: string): void
   (event: 'open-runops', traceId: string): void
 }>()
 
@@ -648,55 +633,6 @@ function copyPayload(value: unknown, label: string) {
   span {
     color: var(--el-text-color-primary);
     font-size: 13px;
-  }
-}
-
-.node-run-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.node-run-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 220px;
-  padding: 6px 9px;
-  border: 1px solid color-mix(in srgb, var(--status-success) 40%, transparent);
-  border-radius: 999px;
-  background: var(--surface-glass-selected);
-  color: var(--status-success);
-  cursor: pointer;
-  font-size: 12px;
-
-  span,
-  em {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  span {
-    font-weight: 700;
-  }
-
-  em {
-    color: var(--text-muted);
-    font-style: normal;
-  }
-
-  &.error {
-    border-color: color-mix(in srgb, var(--status-danger) 40%, transparent);
-    background: var(--surface-glass-selected);
-    color: var(--status-danger);
-  }
-
-  &.waiting {
-    border-color: color-mix(in srgb, var(--status-warning) 40%, transparent);
-    background: var(--status-warning-soft);
-    color: var(--status-warning);
   }
 }
 

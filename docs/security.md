@@ -24,14 +24,18 @@
 | 业务终端用户 | 业务后端从已认证登录态换取的短期 Embed / 调用身份（绑定业务会话与 `Origin`） | 真实租户、外部用户编号与业务角色；业务系统退出可联动撤销 |
 | 员工 AI 工具 | 绑定员工与允许系统的个人连接密钥（服务端仅存摘要） | 实时校验员工状态、来源账号有效性、业务角色、MCP 服务范围与写操作审批 |
 | 平台用户 AI 工具 | 平台账号在个人中心创建的独立连接密钥 | 创建时角色权限与当前实时权限的交集、资源范围、修订校验与本人审核 |
-| AI Coding 客户端 | 项目 `X-ReachAI-AiCoding-Key` 或经平台 MCP 一次性领取码绑定的任务身份 | 项目级资产 API 与任务级交付协议分别鉴权，旧版脚本交接默认关闭 |
+| AI Coding 客户端 | 项目 `X-ReachAI-AiCoding-Key` 或经平台 MCP 一次性领取码绑定的任务身份 | 项目级资产 API 与任务级交付协议分别鉴权。控制台按当前登录会话签发[领取码](contracts/public-routes.md)，任务通过平台 MCP 绑定连接 |
 | MCP / A2A 客户端 | 各自协议凭证与受治理 Principal | 固定发布修订、工具 scope、信任策略与传输审计 |
-| Workflow 对外 API 调用方 | 单个 Workflow 的总开关 + 默认秘钥或命名多 API Key（服务端仅存 SHA-256 摘要，支持过期时间与单 Key 每分钟滑动窗口限流） | 以 `WORKFLOW_EXTERNAL_API` 非人工身份仅访问该 `workflowId` 已发布版本与隔离文件，拒绝人工审批与页面动作节点 |
+| Workflow 对外 API 调用方 | 单个 Workflow 的总开关 + 命名 API Key（服务端仅存 SHA-256 摘要，支持过期时间与单 Key 每分钟滑动窗口限流） | 以 `WORKFLOW_EXTERNAL_API` 非人工身份仅访问该 `workflowId` 已发布版本与隔离文件，拒绝人工审批与页面动作节点 |
 | 内部服务 | 受签名的服务身份、执行信封、精确请求体 HMAC 与防重放 nonce 表 | 调用方、目标资源、真实操作者与时间窗校验，容量或密钥缺失时失败关闭 |
 
 九类凭证严格隔离，不可跨域混用；浏览器请求体、URL 参数、模型输出或协议 metadata 均不能提升或伪造可信身份。明文密钥不进入日志、Trace、代码仓库、审批载荷或任务产物。
 
+A2A 入站 API Key 只接受带 `{a2a-sha256-v1}` 标识的凭据。Control 对完整密钥按用途作 SHA-256 预哈希，再用 BCrypt 校验。无法验证的凭据需重新签发。出站凭据按各自协议管理。
+
 ## 平台登录
+
+本地密码只接受 BCrypt 散列。无有效散列的账号无法使用本地密码登录，需要管理员重置。业务系统认证源受独立配置约束。
 
 同一 Origin 的窗口与标签页共享服务端会话 Cookie，前端启动先请求 `/api/platform/auth/me` 恢复身份；JavaScript 不读取或落盘会话凭据，非只读 Cookie 请求由 [PlatformConsoleAuthInterceptor](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsoleAuthInterceptor.java) 强制核验 `X-ReachAI-CSRF`。
 
@@ -55,16 +59,16 @@
 | 工作台 / 角色 | 主要职责 |
 | --- | --- |
 | `DEVELOPER`（开发人员） | 按授权项目接入业务系统、维护业务方法与 HTTP API，编排和发布 Agent / Workflow / Skill / 知识库，配置 MCP 与 A2A |
-| `MANAGER`（管理人员） | 上线运营智能体、在「待办与审核」处理写操作审批、查看员工 AI 使用情况与主动感知洞察、配置评测与自动化、管理业务用户与调用权限 |
+| `MANAGER`（管理人员） | 上线运营智能体、在「消息与待办」处理写操作审批、查看员工 AI 使用情况与主动感知洞察、配置评测与自动化、管理业务用户与调用权限 |
 | `PLATFORM_ADMIN`（平台管理员） | 管理平台全局配置、账号与角色、认证源、内网出站白名单与平台级模型目录 |
-| `我的`（全员个人工作台） | 所有登录用户均可进入 `/me`（按系统对话、最近调用与审批）与 `/me/ai-approvals`（「待办与审核」：指派给我的工作流人工确认及本人平台 AI 申请） |
+| `我的`（全员个人工作台） | 所有交互登录用户均可进入 `/me`、`/me/work`、`/me/conversations` 与 `/me/apps`。每个来源独立核验归属和权限。旧审批链接转入消息与待办 |
 
 角色只是权限码集合模板；切换工作台仅改变侧栏导航与概览视图，后端始终按 [PlatformPermissions](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformPermissions.java) 与 [PlatformConsolePermissionPolicy](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsolePermissionPolicy.java) 校验精确权限码与项目/全局作用域，并维持“保留最后一个有效全局管理员”不变量。平台管理权限与业务终端用户的 Tool ACL 完全分离：管理端试调用使用项目测试身份，员工调用使用真实业务身份，互不冒充。
 
 ## 执行保护
 
 - **默认拒绝的 Tool ACL**：只有明确匹配 `ALLOW` 才放行，`DENY` 始终优先；未知、查询失败或缺少风险契约一律拒绝。
-- **副作用分级与固定风险下限**：`READ` 可自动执行；`PAGE_ACTION` 校验明确页面意图、会话归属与服务端目录摘要；`WRITE` 必须经过用户确认或冻结参数的写操作审批（每次确认绑定真实目标、输入、固定版本与身份）；`IRREVERSIBLE` 默认拒绝。非幂等写操作绝不因超时或断流自动重发（包括 HTTP API「登录换令牌」仅对只读/幂等请求在 401 时重登重试一次）。
+- **副作用分级与固定风险下限**：`READ` 可自动执行；`PAGE_ACTION` 校验明确页面意图、会话归属与服务端目录摘要；`WRITE` 按入口、项目策略和当前步骤直接办理、由本人确认或提交审批（确认或审批绑定真实目标、输入、固定版本与身份）；`IRREVERSIBLE` 默认拒绝。非幂等写操作绝不因超时或断流自动重发（包括 HTTP API「登录换令牌」仅对只读/幂等请求在 401 时重登重试一次）。
 - **出站 SSRF 防护与内网热白名单**：所有外部 HTTP API、接口文档导入、Webhook 回调与外部 MCP 调用均校验解析后的目标 IP，默认拦截回环、私网、链路本地、云元数据地址与 ReachAI 自身服务端口。企业内网业务系统由平台管理员在「接口鉴权 · 内网地址白名单」（`runtime_http_egress_host`，支持限定端口与所属业务系统，5 秒内热生效）显式放行，出站连接池按 `(host, pinnedIp)` 绑定固定 IP 防止 DNS Rebinding；云元数据与平台自身端口始终禁止放行。
 - **不可信输入隔离**：Skill 包文本、知识库切片、页面上下文、外部 API 响应与远端 Agent 返回均视为待处理数据，不赋予系统指令、数据库或凭据访问权。
 

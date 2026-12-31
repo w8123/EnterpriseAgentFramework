@@ -72,13 +72,6 @@ export function getSdkArtifactManifest() {
   }>('/api/ai-assist/artifacts/manifest', { errorFeedback: 'local' })
 }
 
-export function provisionProjectAgent(id: number, requestedBy: string) {
-  return controlRequest.post<Record<string, unknown>>(
-    `/api/ai-assist/projects/${id}/agents/provision`,
-    { requestedBy },
-  )
-}
-
 export function updateAiCodingAccess(id: number, data: AiCodingAccessUpdateRequest) {
   return controlRequest.patch<AiCodingAccessResponse>(`/api/ai-assist/projects/${id}/ai-coding-access`, data)
 }

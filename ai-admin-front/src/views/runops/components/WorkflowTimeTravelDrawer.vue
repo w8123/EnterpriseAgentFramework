@@ -42,12 +42,12 @@
         </div>
         <div v-if="execution" class="tt-exec-summary">
           <el-tag size="small" :type="statusTagType(execution.status)">
-            {{ execution.status }}
+            {{ execution.status === 'CANCELLING' ? '取消中' : execution.status === 'CANCELLED' ? '已取消' : execution.status }}
           </el-tag>
           <span v-if="execution.workflowCode || execution.workflowId">
             Workflow：<code>{{ execution.workflowCode || execution.workflowId }}</code>
           </span>
-          <span v-if="execution.version">版本：{{ execution.version }}</span>
+          <span v-if="execution.versionId">版本 #{{ execution.versionId }}</span>
           <el-button
             v-if="execution.traceId"
             link
@@ -103,10 +103,11 @@
                   size="small"
                   plain
                   :loading="recovering"
+                  :disabled="!!recoveryBlock"
                   data-testid="tt-recover-btn"
                   @click="handleRecover"
                 >
-                  从所选检查点续跑
+                  {{ recoveryBlock || '从所选检查点续跑' }}
                 </el-button>
               </div>
               <div class="tt-step-list">
@@ -390,7 +391,7 @@
     <WorkflowFeedbackToEvalDialog
       v-model="evalDialogVisible"
       :project-code="resolvedProjectCode"
-      :execution-id="executionIdInput.trim()"
+      :execution-id="execution?.executionId || ''"
       :workflow-target-id="workflowTargetId"
       :trace-id="execution?.traceId || null"
       :initial-input="earliestCheckpointParams"
@@ -463,20 +464,21 @@ const evalDialogVisible = ref(false)
 const evalTargetFeedback = ref<WorkflowExecutionFeedbackItem | null>(null)
 
 const workflowTargetId = computed(() =>
-  String(execution.value?.workflowId || execution.value?.workflowCode || '').trim(),
+  String(execution.value?.workflowId || '').trim(),
 )
 
-const earliestCheckpointParams = computed<Record<string, unknown> | null>(() => {
-  for (const cp of checkpoints.value) {
-    const detail = checkpointDetailMap.value[cp.checkpointId]
-    if (detail?.params && Object.keys(detail.params).length > 0) {
-      return detail.params
-    }
-  }
-  return null
+let executionSequence = 0
+const earliestCheckpointParams = computed(() => {
+  const first = checkpoints.value[0]
+  return first ? checkpointDetailMap.value[first.checkpointId]?.params ?? null : null
 })
 
-function openFeedbackToEval(fb: WorkflowExecutionFeedbackItem) {
+async function openFeedbackToEval(fb: WorkflowExecutionFeedbackItem) {
+  if (!props.canOperate || !workflowTargetId.value || loading.value) return
+  const sequence = executionSequence
+  const first = checkpoints.value[0]
+  if (first) await loadCheckpointDetail(first)
+  if (sequence !== executionSequence || !props.canOperate) return
   evalTargetFeedback.value = fb
   evalDialogVisible.value = true
 }
@@ -540,6 +542,9 @@ async function loadAll() {
   const execId = executionIdInput.value.trim()
   const proj = resolvedProjectCode.value
   if (!execId || !proj) return
+  const sequence = ++executionSequence
+  checkpointDetailMap.value = {}
+  evalDialogVisible.value = false
   loading.value = true
   loadError.value = ''
   try {
@@ -549,6 +554,7 @@ async function loadAll() {
       listConsoleWorkflowFeedback(execId, proj).catch(() => null),
       getConsoleWorkflowExecutionTrace(execId, proj).catch(() => null),
     ])
+    if (sequence !== executionSequence) return
     execution.value = execRes.data || null
     checkpoints.value = Array.isArray(cpRes.data?.items) ? cpRes.data.items : []
     feedbackItems.value = Array.isArray(fbRes?.data?.items) ? fbRes!.data.items : []
@@ -561,6 +567,7 @@ async function loadAll() {
       selectedCheckpointId.value = ''
     }
   } catch (err) {
+    if (sequence !== executionSequence) return
     const message = (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message
       || (err as Error)?.message
       || '无法加载工作流检查点信息'
@@ -569,21 +576,28 @@ async function loadAll() {
     checkpoints.value = []
     selectedCheckpointId.value = ''
   } finally {
-    loading.value = false
+    if (sequence === executionSequence) loading.value = false
   }
 }
 
 async function selectCheckpoint(item: WorkflowCheckpointSummary) {
   selectedCheckpointId.value = item.checkpointId
   patchForm.allowSideEffectReplay = false
+  await loadCheckpointDetail(item)
+}
+
+async function loadCheckpointDetail(item: WorkflowCheckpointSummary) {
   if (checkpointDetailMap.value[item.checkpointId] || !resolvedProjectCode.value) return
+  const sequence = executionSequence
+  const executionId = execution.value?.executionId
+  if (!executionId || item.executionId !== executionId) return
   try {
     const { data } = await getConsoleWorkflowCheckpoint(
-      executionIdInput.value.trim(),
+      executionId,
       item.checkpointId,
       resolvedProjectCode.value,
     )
-    if (data) {
+    if (data && sequence === executionSequence && data.executionId === executionId && data.checkpointId === item.checkpointId) {
       checkpointDetailMap.value = {
         ...checkpointDetailMap.value,
         [item.checkpointId]: data,
@@ -666,8 +680,19 @@ async function submitStateUpdate(forkAndRun: boolean) {
   }
 }
 
+const recoveryBlock = computed(() => {
+  if (execution.value?.status === 'COMPLETED') return '执行已完成'
+  if (['CANCELLING', 'CANCELLED'].includes(execution.value?.status || '')) return '取消后不能续跑'
+  if (execution.value?.status === 'WAITING_INPUT' && execution.value.code !== 'WORKFLOW_BREAKPOINT_PAUSED') {
+    return '请先处理原交互'
+  }
+  const cp = activeCheckpoint.value
+  if (cp && ['AFTER_NODE', 'STATE_PATCH'].includes(cp.phase || '') && !cp.nextNodeId) return '已到终点'
+  return ''
+})
+
 async function handleRecover() {
-  if (!canQuery.value) return
+  if (!canQuery.value || recoveryBlock.value || recovering.value) return
   recovering.value = true
   try {
     const { data } = await recoverConsoleWorkflowExecution(executionIdInput.value.trim(), {
@@ -772,6 +797,7 @@ function phaseLabel(phase?: string) {
 function statusTagType(status?: string): 'success' | 'warning' | 'danger' | 'info' | 'primary' {
   const upper = (status || '').toUpperCase()
   if (upper === 'COMPLETED' || upper === 'SUCCESS') return 'success'
+  if (upper === 'CANCELLING') return 'warning'
   if (upper === 'FAILED' || upper === 'ERROR') return 'danger'
   if (upper.includes('WAIT') || upper.includes('PAUSE') || upper === 'SUSPENDED' || upper === 'PATCHED') return 'warning'
   if (upper === 'RUNNING') return 'primary'

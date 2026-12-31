@@ -42,6 +42,12 @@ final class KnowledgeMcpPlatformAdapter implements McpPlatformKnowledgePort {
     }
 
     @Override
+    public ResponseEntity<?> businessIndexFailures(PlatformAuthenticatedSession actor, String indexCode) {
+        requireGlobalPermission(actor, KnowledgeBizIndexConsoleController.READ_PERMISSION);
+        return scope.run(actor, request -> decode(() -> indexes.failures(request, indexCode)));
+    }
+
+    @Override
     public ResponseEntity<?> searchBusinessIndex(PlatformAuthenticatedSession actor, String indexCode,
                                                   Map<String, Object> body) {
         requireGlobalPermission(actor, KnowledgeBizIndexConsoleController.READ_PERMISSION);
@@ -57,6 +63,7 @@ final class KnowledgeMcpPlatformAdapter implements McpPlatformKnowledgePort {
             case UPDATE -> indexes.update(request, indexCode, json.valueToTree(body));
             case DELETE -> indexes.delete(request, indexCode);
             case REBUILD -> indexes.rebuild(request, indexCode);
+            case RETRY -> indexes.retry(request, indexCode, json.valueToTree(body));
         }));
     }
 

@@ -38,7 +38,7 @@ class SdkAgentReadinessControllerTest {
         when(runtime.getAgent("a1")).thenReturn(ResponseEntity.ok(Map.of("id", "a1", "projectId", 1L,
                 "projectCode", "mall", "definitionAuthority", "SDK")));
         when(drafts.sdkDependencies("a1", 1L, "mall", session)).thenReturn(facts("mall"));
-        when(grants.requireModel(1L, "mall", "customer-service")).thenReturn("m1");
+        when(grants.requireDefinitionModel(1L, "mall", "customer-service")).thenReturn("m1");
     }
 
     SdkAgentDependencies facts(String project) {
@@ -58,13 +58,20 @@ class SdkAgentReadinessControllerTest {
     }
 
     @Test void changedGrantAndWrongProjectCapabilityEvidenceDoNotLookReady() {
-        when(grants.requireModel(1L, "mall", "customer-service")).thenReturn("m2");
+        when(grants.requireDefinitionModel(1L, "mall", "customer-service")).thenReturn("m2");
         when(capabilities.getBusinessMethodStates(1L, List.of("mall:lookup"))).thenReturn(Map.of("projectId", 9,
                 "items", List.of(Map.of("name", "mall:lookup", "state", "NOT_SYNCED"))));
         var result = controller.readiness("a1").getBody();
         assertNotNull(result);
         assertEquals("GRANT_CHANGED", result.model().status());
         assertEquals("UNKNOWN", result.workflows().get(0).methods().get(0).status());
+        verifyNoInteractions(models);
+    }
+
+    @Test void missingDefinitionGrantIsNotReadyEvenForAnUnchangedTarget() {
+        when(grants.requireDefinitionModel(1L, "mall", "customer-service"))
+                .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
+        assertEquals("NOT_GRANTED", controller.readiness("a1").getBody().model().status());
         verifyNoInteractions(models);
     }
 

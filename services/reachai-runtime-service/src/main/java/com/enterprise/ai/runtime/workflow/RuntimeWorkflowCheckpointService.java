@@ -1,6 +1,5 @@
 package com.enterprise.ai.runtime.workflow;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
@@ -19,7 +18,6 @@ import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService.ExecutionView;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -61,17 +59,7 @@ public class RuntimeWorkflowCheckpointService {
     private final ObjectMapper objectMapper;
     private final WorkflowCheckpointCodec checkpointCodec;
     private final Set<String> activeRecoveries = ConcurrentHashMap.newKeySet();
-    private volatile RuntimeProjectWorkflowExecutionMapper executionMapper;
-    private volatile RuntimeWorkflowInteractionSessionService interactionSessionService;
-
-    public RuntimeWorkflowCheckpointService(RuntimeWorkflowCheckpointStore checkpointStore,
-                                            RuntimeProjectWorkflowExecutionStore executionStore,
-                                            RuntimePublishedWorkflowSnapshotQuery snapshotQuery,
-                                            RuntimeWorkflowDefinitionMapper workflowMapper,
-                                            RuntimeGraphSpecExecutor graphSpecExecutor,
-                                            ObjectMapper objectMapper) {
-        this(checkpointStore, executionStore, snapshotQuery, workflowMapper, graphSpecExecutor, objectMapper, null, null);
-    }
+    private final RuntimeWorkflowInteractionSessionService interactionSessionService;
 
     @Autowired
     public RuntimeWorkflowCheckpointService(
@@ -81,7 +69,6 @@ public class RuntimeWorkflowCheckpointService {
             RuntimeWorkflowDefinitionMapper workflowMapper,
             RuntimeGraphSpecExecutor graphSpecExecutor,
             ObjectMapper objectMapper,
-            @Autowired(required = false) RuntimeProjectWorkflowExecutionMapper executionMapper,
             @Autowired(required = false) RuntimeWorkflowInteractionSessionService interactionSessionService) {
         this.checkpointStore = checkpointStore;
         this.executionStore = executionStore;
@@ -90,15 +77,6 @@ public class RuntimeWorkflowCheckpointService {
         this.graphSpecExecutor = graphSpecExecutor;
         this.objectMapper = objectMapper;
         this.checkpointCodec = new WorkflowCheckpointCodec(objectMapper);
-        this.executionMapper = executionMapper;
-        this.interactionSessionService = interactionSessionService;
-    }
-
-    public void setExecutionMapper(RuntimeProjectWorkflowExecutionMapper executionMapper) {
-        this.executionMapper = executionMapper;
-    }
-
-    public void setInteractionSessionService(RuntimeWorkflowInteractionSessionService interactionSessionService) {
         this.interactionSessionService = interactionSessionService;
     }
 
@@ -351,8 +329,7 @@ public class RuntimeWorkflowCheckpointService {
 
         String requestedResume = request == null ? null : text(request.resumeNodeId());
         String asNode = request == null ? null : text(request.asNode());
-        String targetResumeNode = firstNonBlank(requestedResume,
-                firstNonBlank(baseCp.getNextNodeId(), baseCp.getNodeId()));
+        String targetResumeNode = firstNonBlank(requestedResume, resumeTarget(baseCp));
         if (StringUtils.hasText(targetResumeNode) && !graphContainsNode(graph, targetResumeNode)) {
             throw new ExecutionException(400, "WORKFLOW_RESUME_NODE_INVALID",
                     "Target resumeNodeId does not exist in workflow GraphSpec: " + targetResumeNode);
@@ -386,7 +363,7 @@ public class RuntimeWorkflowCheckpointService {
                         "PATCHED",
                         state,
                         request != null ? request.values() : null,
-                        sideEffectCommitted));
+                        sideEffectCommitted || hasLaterCommittedSideEffect));
         CheckpointDetailView patchedView = getCheckpoint(code, execId, patchedCpId);
 
         Map<String, Object> response = new LinkedHashMap<>();
@@ -417,6 +394,14 @@ public class RuntimeWorkflowCheckpointService {
         return response;
     }
 
+    private static String resumeTarget(RuntimeWorkflowCheckpointEntity checkpoint) {
+        if ("AFTER_NODE".equalsIgnoreCase(checkpoint.getPhase())
+                || "STATE_PATCH".equalsIgnoreCase(checkpoint.getPhase())) {
+            return text(checkpoint.getNextNodeId());
+        }
+        return firstNonBlank(checkpoint.getNodeId(), checkpoint.getNextNodeId());
+    }
+
     public ExecutionView recover(String projectCode,
                                  Long projectId,
                                  String executionId,
@@ -435,32 +420,34 @@ public class RuntimeWorkflowCheckpointService {
         }
         try {
             ExecutionView currentExec = requireExecution(code, execId);
-            if ("COMPLETED".equals(currentExec.status()) && !StringUtils.hasText(requestedCpId)) {
+            if ("COMPLETED".equals(currentExec.status())) {
                 return currentExec;
             }
             if ("RUNNING".equalsIgnoreCase(currentExec.status())) {
                 throw new ExecutionException(409, "WORKFLOW_EXECUTION_ALREADY_RUNNING",
                         "Workflow execution is already RUNNING and cannot be concurrently recovered: " + execId);
             }
-            if ("CANCELLED".equalsIgnoreCase(currentExec.status())) {
+            if ("CANCELLED".equalsIgnoreCase(currentExec.status()) || "CANCELLING".equalsIgnoreCase(currentExec.status())) {
                 throw new ExecutionException(409, "WORKFLOW_EXECUTION_CANCELLED",
                         "Cancelled workflow execution cannot be recovered in place; use forkAndRun instead: " + execId);
+            }
+            if ("WAITING_INPUT".equals(currentExec.status()) && !"WORKFLOW_BREAKPOINT_PAUSED".equals(currentExec.code())) {
+                throw new ExecutionException(409, "WORKFLOW_INTERACTION_SIGNAL_REQUIRED",
+                        "A pending interaction must be resumed using its original signal");
             }
             int cpStepIdx = cp.getStepIndex() == null ? 0 : cp.getStepIndex();
             boolean allowReplay = request != null && Boolean.TRUE.equals(request.allowSideEffectReplay());
             boolean hasLaterCommittedSideEffect = hasCommittedSideEffectAfterStep(code, execId, cpStepIdx);
             boolean failedWithSideEffect = Boolean.TRUE.equals(cp.getSideEffectCommitted())
-                    && ("FAILED".equalsIgnoreCase(cp.getStatus()) || "FAILED".equalsIgnoreCase(currentExec.status()));
+                    && ("FAILED".equalsIgnoreCase(cp.getStatus()) || "FAILED".equalsIgnoreCase(currentExec.status())
+                    || "STATE_PATCH".equalsIgnoreCase(cp.getPhase()));
             if ((failedWithSideEffect || hasLaterCommittedSideEffect) && !allowReplay) {
                 throw new ExecutionException(409, "WORKFLOW_RECOVERY_UNSAFE_SIDE_EFFECT",
                         "Execution failed on or after a non-idempotent write; verify upstream state or set allowSideEffectReplay=true");
             }
             String graphJson = resolveGraphJson(currentExec);
             Map<String, Object> state = RuntimeContextCopies.copy(decodeCheckpointState(cp, graphJson));
-            String resumeNodeId = "AFTER_NODE".equalsIgnoreCase(cp.getPhase())
-                    || "STATE_PATCH".equalsIgnoreCase(cp.getPhase())
-                    ? firstNonBlank(cp.getNextNodeId(), cp.getNodeId())
-                    : firstNonBlank(cp.getNodeId(), cp.getNextNodeId());
+            String resumeNodeId = resumeTarget(cp);
             if (!StringUtils.hasText(resumeNodeId)) {
                 throw new ExecutionException(409, "WORKFLOW_RECOVERY_NO_RESUME_NODE",
                         "Latest checkpoint is already at a terminal step and has no next node to resume");
@@ -489,30 +476,6 @@ public class RuntimeWorkflowCheckpointService {
     }
 
     private void claimExecutionForRecovery(String projectCode, Long projectId, ExecutionView currentExec) {
-        RuntimeProjectWorkflowExecutionMapper currentMapper = this.executionMapper;
-        if (currentMapper != null) {
-            try {
-                int updated = currentMapper.update(
-                        null,
-                        Wrappers.<RuntimeProjectWorkflowExecutionEntity>lambdaUpdate()
-                                .eq(RuntimeProjectWorkflowExecutionEntity::getExecutionId, currentExec.executionId())
-                                .eq(RuntimeProjectWorkflowExecutionEntity::getProjectCode, projectCode)
-                                .eq(RuntimeProjectWorkflowExecutionEntity::getStatus, currentExec.status())
-                                .ne(RuntimeProjectWorkflowExecutionEntity::getStatus, "RUNNING")
-                                .set(RuntimeProjectWorkflowExecutionEntity::getStatus, "RUNNING")
-                                .set(RuntimeProjectWorkflowExecutionEntity::getWaiting, false)
-                                .set(RuntimeProjectWorkflowExecutionEntity::getUpdatedAt, LocalDateTime.now(ZoneOffset.UTC)));
-                if (updated != 1) {
-                    RuntimeProjectWorkflowExecutionEntity dbRow = currentMapper.selectById(currentExec.executionId());
-                    if (dbRow != null) {
-                        throw new ExecutionException(409, "WORKFLOW_EXECUTION_ALREADY_RUNNING",
-                                "Workflow execution recovery lost atomic status claim: " + currentExec.executionId());
-                    }
-                }
-            } catch (DataAccessException ignored) {
-                // In-memory store fallback when DB table has not been migrated.
-            }
-        }
         Long resolvedProjectId = resolveProjectId(projectId, currentExec.workflowId());
         ExecutionView running = new ExecutionView(
                 currentExec.executionId(),
@@ -538,7 +501,10 @@ public class RuntimeWorkflowCheckpointService {
                 currentExec.businessKey(),
                 currentExec.conversationId(),
                 currentExec.conversationVariables());
-        executionStore.save(resolvedProjectId, projectCode, running, null, null);
+        if (!executionStore.transition(resolvedProjectId, projectCode, currentExec.status(), running, null)) {
+            throw new ExecutionException(409, "WORKFLOW_EXECUTION_ALREADY_RUNNING",
+                    "Workflow execution recovery lost atomic status claim: " + currentExec.executionId());
+        }
     }
 
     private boolean hasCommittedSideEffectAfterStep(String projectCode, String executionId, int baseStepIdx) {
@@ -569,7 +535,7 @@ public class RuntimeWorkflowCheckpointService {
         executionState.put("projectCode", projectCode);
 
         Long resolvedProjectId = resolveProjectId(projectId, templateExec.workflowId());
-        WorkflowExecutionIdentity identity = projectIdentity(resolvedProjectId, projectCode);
+        WorkflowExecutionIdentity identity = projectIdentity(resolvedProjectId, projectCode).forWorkflow(templateExec.workflowId());
         RuntimeStepExecutionObserver observer = createObserver(
                 projectCode,
                 targetExecutionId,
@@ -586,38 +552,40 @@ public class RuntimeWorkflowCheckpointService {
                 && StringUtils.hasText(templateExec.startedAt())
                 ? templateExec.startedAt()
                 : Instant.now().toString();
-        RuntimeGraphSpecExecutionResult result;
+        if (!targetExecutionId.equals(templateExec.executionId())) {
+            executionStore.save(resolvedProjectId, projectCode, new ExecutionView(targetExecutionId, traceId,
+                    projectCode, templateExec.workflowId(), templateExec.workflowCode(), templateExec.versionId(),
+                    "RUNNING", true, false, "WORKFLOW_EXECUTION_RUNNING", null, null, null, null, null, null,
+                    null, startedAt, startedAt, null, templateExec.businessKey()), null, null);
+        }
+        var cancellation = RuntimeGraphSpecExecutionCancellation.withDispatchGuard(
+                () -> executionStore.stopBeforeDispatch(projectCode, targetExecutionId));
         try {
-            result = graphSpecExecutor.executeFromCheckpoint(
+            RuntimeGraphSpecExecutionResult result = graphSpecExecutor.executeFromCheckpoint(
                     graphJson,
                     executionState,
                     resumeNodeId,
                     WorkflowCheckpointCodec.SCHEMA_VERSION,
                     WorkflowCheckpointCodec.ENGINE_VERSION,
                     identity,
-                    observer);
+                    observer,
+                    cancellation);
+            if (cancellation.stopBeforeDispatch()) {
+                result = new RuntimeGraphSpecExecutionResult(false, "RUNTIME_GRAPH_CANCELLED",
+                        "Workflow execution cancelled", resumeNodeId, null, List.of(), Map.of());
+            }
+            ExecutionView updated = buildAndRegisterExecutionView(targetExecutionId, traceId, projectCode,
+                    templateExec, graphJson, executionState, identity, startedAt, result);
+            return executionStore.finishRunning(resolvedProjectId, projectCode, updated, null, interactionSessionService);
         } catch (RuntimeException ex) {
             ExecutionView failed = new ExecutionView(
                     targetExecutionId, traceId, projectCode, templateExec.workflowId(), templateExec.workflowCode(),
                     templateExec.versionId(), "FAILED", false, false, "WORKFLOW_EXECUTION_FAILED",
                     null, null, resumeNodeId, null, null, null, ex.getMessage(),
                     startedAt, Instant.now().toString(), null, templateExec.businessKey());
-            executionStore.save(resolvedProjectId, projectCode, failed, null, null);
+            executionStore.finishRunning(resolvedProjectId, projectCode, failed, null);
             throw ex;
         }
-
-        ExecutionView updated = buildAndRegisterExecutionView(
-                targetExecutionId,
-                traceId,
-                projectCode,
-                templateExec,
-                graphJson,
-                executionState,
-                identity,
-                startedAt,
-                result);
-        executionStore.save(resolvedProjectId, projectCode, updated, null, null);
-        return updated;
     }
 
     private ExecutionView buildAndRegisterExecutionView(String executionId,

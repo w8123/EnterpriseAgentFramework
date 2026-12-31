@@ -24,7 +24,6 @@ import (
 var capName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,192}$`)
 var projectName = regexp.MustCompile(`^[a-z0-9_]+(?:-[a-z0-9_]+)*$`)
 var indexName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{1,62}$`)
-var indexIdentity = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 
 type registeredCapability struct {
 	definition    Capability
@@ -88,12 +87,14 @@ func New(o Options, d Dependencies) (*Client, error) {
 	if o.AppKey != "" {
 		c.credential = &Credentials{o.AppKey, o.AppSecret}
 	}
+	c.options.AllowedOrigins = make([]string, 0, len(o.AllowedOrigins))
 	for _, value := range o.AllowedOrigins {
 		v, err := normalizeOrigin(value)
 		if err != nil {
 			return nil, err
 		}
 		c.origins[v] = true
+		c.options.AllowedOrigins = append(c.options.AllowedOrigins, v)
 	}
 	if d.NonceStore != nil {
 		c.nonces = d.NonceStore
@@ -127,8 +128,8 @@ func (c *Client) RegisterCapability(def Capability) error {
 			return errors.New("invalid role")
 		}
 	}
-	if (len(def.RequiredRoles) > 0 || def.BusinessIndexResolver) && !def.BusinessIdentityRequired {
-		return errors.New("role and index capabilities require business identity")
+	if len(def.RequiredRoles) > 0 && !def.BusinessIdentityRequired {
+		return errors.New("role-restricted capabilities require business identity")
 	}
 	if def.Handler == nil {
 		return errors.New("capability handler required")
@@ -144,21 +145,12 @@ func (c *Client) RegisterCapability(def Capability) error {
 	if err != nil {
 		return err
 	}
-	if def.BusinessIndexResolver {
-		if err = validateIndexSchema(in); err != nil {
-			return err
-		}
-	}
 	def.RequiredRoles = append([]string(nil), def.RequiredRoles...)
 	def.InputSchema = in.wire
 	def.OutputSchema = out.wire
 	meta := map[string]any{"assetType": "BUSINESS_METHOD", "declared": true, "source": "ReachCapability", "requiredRoles": def.RequiredRoles, "businessIdentityRequired": def.BusinessIdentityRequired, "className": "go", "methodName": def.Name, "invokeProtocol": "REACHAI_CAPABILITY_HTTP", "timeoutMs": 0, "retryLimit": -1, "resultSchema": out.wire}
 	if def.RequiredRoles == nil {
 		meta["requiredRoles"] = []string{}
-	}
-	if def.BusinessIndexResolver {
-		meta["tags"] = []string{"business-index-resolver"}
-		delete(meta, "resultSchema")
 	}
 	registration := map[string]any{"name": def.Name, "title": def.Title, "description": def.Description, "httpMethod": "POST", "baseUrl": c.options.BaseURL, "contextPath": c.options.ContextPath, "endpointPath": "/reachai/capabilities/" + def.Name + "/invoke", "requestBodyType": "object", "responseType": out.kind, "sideEffect": def.SideEffect, "enabled": true, "parameters": in.children(), "metadata": meta}
 	c.capabilities[key] = &registeredCapability{def, in, out, registration}
@@ -243,16 +235,10 @@ func (c *Client) signedPost(ctx context.Context, path string, body any, enrollme
 	if decodeJSON(b, &result) != nil || result == nil {
 		return nil, errors.New("invalid ReachAI response")
 	}
-	if code, exists := result["code"]; exists && fmt.Sprint(code) != "200" {
+	if code, exists := result["code"]; exists && code != json.Number("200") {
 		return nil, errors.New("ReachAI request rejected")
 	}
 	return result, nil
-}
-func dataMap(result map[string]any) map[string]any {
-	if data, ok := result["data"].(map[string]any); ok {
-		return data
-	}
-	return result
 }
 func (c *Client) projectPath(suffix string) string {
 	return "/api/registry/projects/" + url.PathEscape(c.options.ProjectCode) + "/" + suffix
@@ -294,10 +280,6 @@ func (c *Client) register(ctx context.Context) error {
 			return err
 		}
 	}
-	appKey := any(nil)
-	if cred != nil {
-		appKey = cred.AppKey
-	}
 	name := c.options.ProjectName
 	if name == "" {
 		name = c.options.ProjectCode
@@ -306,31 +288,20 @@ func (c *Client) register(ctx context.Context) error {
 	if environment == "" {
 		environment = "default"
 	}
-	registerBody := map[string]any{"projectCode": c.options.ProjectCode, "name": name, "environment": environment, "visibility": "PRIVATE", "baseUrl": c.options.BaseURL, "contextPath": c.options.ContextPath, "appKey": appKey}
+	registerBody := map[string]any{"projectCode": c.options.ProjectCode, "name": name, "environment": environment, "visibility": "PRIVATE", "baseUrl": c.options.BaseURL, "contextPath": c.options.ContextPath}
 	if len(c.options.AllowedOrigins) > 0 {
-		origins := make([]string, 0, len(c.options.AllowedOrigins))
-		for _, rawOrigin := range c.options.AllowedOrigins {
-			if norm, normErr := normalizeOrigin(rawOrigin); normErr == nil {
-				origins = append(origins, norm)
-			} else if trimmed := strings.TrimSpace(rawOrigin); trimmed != "" {
-				origins = append(origins, trimmed)
-			}
-		}
-		if len(origins) > 0 {
-			registerBody["allowedOrigins"] = origins
-		}
+		registerBody["allowedOrigins"] = c.options.AllowedOrigins
 	}
 	res, err := c.signedPost(ctx, "/api/registry/projects/register", registerBody, enrollment, false, false)
 	if err != nil {
 		return err
 	}
-	p := dataMap(res)
-	if p["projectCode"] != c.options.ProjectCode {
+	if res["projectCode"] != c.options.ProjectCode {
 		return errors.New("registration project mismatch")
 	}
 	if enrollment {
-		key, _ := p["appKey"].(string)
-		secret, _ := p["appSecret"].(string)
+		key, _ := res["appKey"].(string)
+		secret, _ := res["appSecret"].(string)
 		v := Credentials{key, secret}
 		if !v.valid() {
 			return errors.New("registration credentials missing")
@@ -353,12 +324,12 @@ func (c *Client) register(ctx context.Context) error {
 }
 func (c *Client) heartbeat(ctx context.Context) error {
 	host, _ := os.Hostname()
-	body := map[string]any{"instanceId": c.instanceID, "baseUrl": c.options.BaseURL, "host": host, "sdkVersion": "1.1.0", "metadata": map[string]any{"runtimePlacement": "CAPABILITY_HOST", "runtimeTypes": []string{"GO_HTTP_CAPABILITY_HOST"}, "supportsTools": true, "sdkLanguage": "go"}}
+	body := map[string]any{"instanceId": c.instanceID, "baseUrl": c.options.BaseURL, "host": host, "sdkVersion": "2.0.0", "metadata": map[string]any{"runtimePlacement": "CAPABILITY_HOST", "runtimeTypes": []string{"GO_HTTP_CAPABILITY_HOST"}, "supportsTools": true, "sdkLanguage": "go"}}
 	res, err := c.signedPost(ctx, c.projectPath("instances/heartbeat"), body, false, false, false)
 	if err != nil {
 		return err
 	}
-	instance, ok := dataMap(res)["instance"].(map[string]any)
+	instance, ok := res["instance"].(map[string]any)
 	if !ok || instance["instanceId"] != c.instanceID {
 		return errors.New("incomplete heartbeat response")
 	}
@@ -386,15 +357,14 @@ func (c *Client) Sync(ctx context.Context, source string) (map[string]any, error
 	if source == "" {
 		source = "SDK"
 	}
-	res, err := c.signedPost(ctx, c.projectPath("capabilities/sync"), map[string]any{"syncId": id, "source": source, "apply": false, "capabilities": items}, false, false, false)
+	res, err := c.signedPost(ctx, c.projectPath("capabilities/sync"), map[string]any{"syncId": id, "source": source, "capabilities": items}, false, false, false)
 	if err != nil {
 		return nil, err
 	}
-	p := dataMap(res)
-	snapshot, ok := p["syncId"].(string)
-	n, number := p["received"].(json.Number)
+	snapshot, ok := res["syncId"].(string)
+	n, number := res["received"].(json.Number)
 	received, parseErr := n.Int64()
-	if !ok || strings.TrimSpace(snapshot) == "" || len(utf16.Encode([]rune(snapshot))) > 64 || p["projectCode"] != c.options.ProjectCode || !number || parseErr != nil || received != int64(len(items)) {
+	if !ok || strings.TrimSpace(snapshot) == "" || len(utf16.Encode([]rune(snapshot))) > 64 || res["projectCode"] != c.options.ProjectCode || !number || parseErr != nil || received != int64(len(items)) {
 		return nil, errors.New("incomplete capability sync response")
 	}
 	return res, nil

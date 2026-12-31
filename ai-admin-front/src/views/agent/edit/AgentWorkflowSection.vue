@@ -37,7 +37,8 @@
                 </div>
                 <div class="config-asset-card__actions">
                   <span>{{ row.enabled !== false ? '已启用' : '已停用' }}</span>
-                  <el-switch v-model="row.enabled" size="small" :aria-label="`启用 ${row.workflowName || row.workflowId}`" />
+                  <el-switch v-model="row.enabled" size="small" :aria-label="`启用 ${row.workflowName || row.workflowId}`"
+                    :disabled="row.enabled !== false && workflowPolicies[row.workflowId]?.routing === 'REQUIRED'" />
                   <el-dropdown trigger="click">
                     <el-button link :icon="MoreFilled" aria-label="更多操作" />
                     <template #dropdown>
@@ -63,6 +64,7 @@
                 <div><small>调用权限</small><strong :class="{ 'is-ready': row.permissionKey }">{{ row.permissionKey ? '已配置' : '待配置' }}</strong></div>
               </div>
 
+              <AgentWorkflowPolicy :tool="row" />
               <details class="config-asset-card__settings" :open="true">
                 <summary>调用设置</summary>
                 <div class="tool-override-grid config-card-settings-grid">
@@ -164,9 +166,9 @@
               {{ workflow.description || '暂无用途说明' }}
             </p>
           </div>
-          <div class="workflow-picker-project" :title="workflow.projectCode || '平台级 Workflow'">
+          <div class="workflow-picker-project" :title="workflow.projectCode || '独立工作流'">
             <span>所属项目</span>
-            <strong>{{ workflow.projectCode || '平台级' }}</strong>
+            <strong>{{ workflow.projectCode || '独立工作流' }}</strong>
           </div>
           <div v-if="workflowPickerSelection.includes(workflow.id)" class="workflow-picker-selected-mark">
             <el-icon><Check /></el-icon>
@@ -201,6 +203,8 @@
 
 <script setup lang="ts">
 import AgentBindingLayout from './AgentBindingLayout.vue'
+import AgentWorkflowPolicy from './AgentWorkflowPolicy.vue'
+import { workflowPolicySummary } from './workflowPolicies'
 import { computed } from 'vue'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import { Check, Document, MoreFilled, Plus, Rank, Search } from '@element-plus/icons-vue'
@@ -219,6 +223,7 @@ const {
   workflowPickerLoading,
   activeConfigSection,
   generalWorkflowEntries,
+  workflowPolicies,
   newerWorkflowVersion,
   riskLabel,
   riskToneClass,
@@ -242,11 +247,14 @@ const {
 const options = computed(() => generalWorkflowEntries.value.map(({ row }) => ({
   id: String(row.workflowId),
   title: row.workflowName || workflowById(row.workflowId)?.name || String(row.workflowId),
-  description: [row.workflowVersion, row.enabled === false ? '已停用' : riskLabel(row.riskLevel)].filter(Boolean).join(' · '),
+  description: [row.workflowVersion, row.enabled === false ? '已停用' : riskLabel(row.riskLevel),
+    workflowPolicySummary(workflowPolicies.value[row.workflowId])].filter(Boolean).join(' · '),
 })))
 </script>
 
 <style scoped lang="scss">
+@use './agentAssetCard' as asset;
+
 .wide {
   grid-column: span 2;
 }
@@ -256,37 +264,7 @@ const options = computed(() => generalWorkflowEntries.value.map(({ row }) => ({
   text-align: center;
 }
 
-.capability-empty-state {
-  display: grid;
-  min-height: 280px;
-  place-items: center;
-  align-content: center;
-  gap: 12px;
-  color: var(--text-primary);
-}
-
-.capability-empty-state__icon,
-.config-asset-card__icon {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  flex: 0 0 44px;
-  place-items: center;
-  border-radius: 12px;
-  color: var(--status-info);
-  background: color-mix(in srgb, var(--status-info) 10%, var(--surface-solid-control));
-  font-size: 20px;
-}
-
-.capability-empty-state__icon.is-collaboration,
-.config-asset-card__icon.is-collaboration {
-  color: var(--brand-active);
-  background: var(--brand-selected-bg);
-}
-
-.capability-empty-state__icon.is-skill {
-  color: var(--status-info);
-}
+@include asset.empty-state-and-icon();
 
 .capability-empty-state strong {
   font-size: 14px;
@@ -323,83 +301,7 @@ const options = computed(() => generalWorkflowEntries.value.map(({ row }) => ({
   font-size: 16px;
 }
 
-.config-asset-card__copy {
-  min-width: 0;
-  flex: 1;
-}
-
-.config-asset-card__title {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.config-asset-card__title strong {
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 14px;
-  line-height: 22px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.config-asset-card__copy > p {
-  overflow: hidden;
-  margin: 3px 0 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 19px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.config-asset-card__actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-
-.config-asset-card__actions .el-button {
-  padding: 6px;
-}
-
-.asset-pill {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  color: var(--text-secondary);
-  background: var(--surface-glass-inset);
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 18px;
-  white-space: nowrap;
-}
-
-.asset-pill.is-read {
-  color: var(--brand-active);
-  background: var(--brand-selected-bg);
-}
-
-.asset-pill.is-info {
-  color: var(--status-info);
-  background: color-mix(in srgb, var(--status-info) 10%, var(--surface-solid-control));
-}
-
-.asset-pill.is-warning {
-  color: var(--status-warning);
-  background: color-mix(in srgb, var(--status-warning) 10%, var(--surface-solid-control));
-}
-
-.asset-pill.is-danger {
-  color: var(--status-danger);
-  background: color-mix(in srgb, var(--status-danger) 10%, var(--surface-solid-control));
-}
+@include asset.summary();
 
 .config-asset-card__meta {
   display: grid;
@@ -444,55 +346,7 @@ const options = computed(() => generalWorkflowEntries.value.map(({ row }) => ({
   color: var(--status-success);
 }
 
-.config-asset-card__settings {
-  border-top: 1px solid var(--border-divider);
-}
-
-.config-asset-card__settings summary {
-  display: flex;
-  min-height: 42px;
-  align-items: center;
-  gap: 8px;
-  padding: 0 16px;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  list-style: none;
-}
-
-.config-asset-card__settings summary::-webkit-details-marker {
-  display: none;
-}
-
-.config-asset-card__settings summary::after {
-  content: '展开';
-  margin-left: auto;
-  color: var(--brand-active);
-  font-size: 11px;
-  font-weight: 650;
-}
-
-.config-asset-card__settings[open] summary::after {
-  content: '收起';
-}
-
-.config-asset-card__settings[open] summary {
-  border-bottom: 1px solid var(--border-divider);
-}
-
-.config-card-settings-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  padding: 16px;
-}
-
-.config-card-settings-grid :deep(.el-form-item) {
-  margin-bottom: 0;
-}
-
-.config-asset-card.is-collaboration .config-asset-card__header {
-  min-height: 92px;
-}
+@include asset.settings();
 
 .workbench-layout:not(.has-section-nav) .capability-empty-state {
   min-height: 140px;
@@ -752,18 +606,11 @@ const options = computed(() => generalWorkflowEntries.value.map(({ row }) => ({
   padding: 8px 20px;
 }
 
-.skill-binding-identity .el-tag {
-  justify-self: start;
-}
-
 @media (max-width: 960px) {
   .wide {
       grid-column: auto;
     }
 
-  .workflow-tool-zero-state .el-button {
-      width: 100%;
-    }
 }
 
 @media (max-width: 720px) {

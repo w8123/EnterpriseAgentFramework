@@ -8,6 +8,9 @@ var file = args.Length > 0 ? args[0] : Path.GetFullPath(Path.Combine(AppContext.
 using var document = JsonDocument.Parse(File.ReadAllBytes(file));
 string Get(JsonElement element, string key) => element.GetProperty(key).GetString()!;
 void Assert(bool value, string message) { if (!value) throw new Exception(message); }
+static Task<object?> InvokeFixtureAsync(CapabilityHandler handler, IServiceProvider provider, JsonElement arguments, CancellationToken ct)
+    => CapabilityCatalog.InvokeBoundAsync(handler, provider, CapabilityCatalog.BindArguments(handler, arguments, ct));
+
 foreach (var vector in document.RootElement.GetProperty("registry").EnumerateArray())
     Assert(ReachAiProtocol.RegistrySignature(Get(vector, "projectCode"), Get(vector, "timestamp"), Get(vector, "nonce"), Get(vector, "appSecret")) == Get(vector, "signature"), "registry vector mismatch");
 foreach (var vector in document.RootElement.GetProperty("projectRequest").EnumerateArray())
@@ -33,33 +36,12 @@ await using var scope = services.CreateAsyncScope();
 var handler = catalog.Find("test.dto")!;
 var flat = JsonSerializer.SerializeToElement(new { number = "10", active = "true" });
 var wrapped = JsonSerializer.SerializeToElement(new { request = new { number = 10, active = true } });
-Assert(((TestResult)(await CapabilityCatalog.InvokeAsync(handler, scope.ServiceProvider, flat, default))!).Result == 11, "flat DTO binding failed");
-Assert(((TestResult)(await CapabilityCatalog.InvokeAsync(handler, scope.ServiceProvider, wrapped, default))!).Result == 11, "wrapped DTO binding failed");
+Assert(((TestResult)(await InvokeFixtureAsync(handler, scope.ServiceProvider, flat, default))!).Result == 11, "flat DTO binding failed");
+Assert(((TestResult)(await InvokeFixtureAsync(handler, scope.ServiceProvider, wrapped, default))!).Result == 11, "wrapped DTO binding failed");
 foreach (var invalid in new[] { JsonSerializer.SerializeToElement(new { request = new { number = 1, active = true }, number = 1 }), JsonSerializer.SerializeToElement(new { number = 1, active = true, other = 1 }), JsonSerializer.SerializeToElement(new { number = (int?)null, active = true }) })
 {
-    try { await CapabilityCatalog.InvokeAsync(handler, scope.ServiceProvider, invalid, default); throw new Exception("invalid DTO accepted"); } catch (ArgumentException) { }
+    try { await InvokeFixtureAsync(handler, scope.ServiceProvider, invalid, default); throw new Exception("invalid DTO accepted"); } catch (ArgumentException) { }
 }
-var signedClaims = JsonSerializer.SerializeToElement(new { projectCode = "orders", capabilityName = "order.resolve", tenantId = "tenant-a", externalUserId = "alice" });
-var signedContext = new ReachAiInvocationContext(signedClaims);
-var indexArguments = JsonSerializer.SerializeToElement(new { resourceType = "order", resourceId = "A-100", expectedSourceVersion = "v1" });
-var indexScope = ReachBusinessIndexGuard.RequireScope(signedContext, "orders", "order.resolve", indexArguments);
-var authorizedRow = ReachBusinessIndexAccessScope.AuthorizeRow("tenant-a", "tenant-a", "alice", "orders", "order", "A-100", "A-100", true);
-ReachBusinessIndexGuard.Validate(indexScope, ReachBusinessIndexResolution.CreateAuthorized(authorizedRow, "orders", "v2", new Dictionary<string, object?> { ["status"] = "open" }));
-try { ReachBusinessIndexAccessScope.AuthorizeRow("tenant-a", "tenant-b", "alice", "orders", "order", "A-100", "A-100", true); throw new Exception("cross-tenant row accepted"); } catch (UnauthorizedAccessException) { }
-try { ReachBusinessIndexAccessScope.AuthorizeRow("tenant-a", "tenant-a", "alice", "orders", "order", "A-100", "A-101", true); throw new Exception("different object accepted"); } catch (UnauthorizedAccessException) { }
-try { ReachBusinessIndexAccessScope.AuthorizeRow("tenant-a", "tenant-a", "alice", "orders", "order", "A-100", "A-100", false); throw new Exception("unauthorized row accepted"); } catch (UnauthorizedAccessException) { }
-var other = ReachBusinessIndexAccessScope.AuthorizeRow("tenant-a", "tenant-a", "alice", "orders", "order", "A-101", "A-101", true);
-try { ReachBusinessIndexGuard.Validate(indexScope, ReachBusinessIndexResolution.CreateAuthorized(other, "orders", "v2", new Dictionary<string, object?>())); throw new Exception("wrong resolution accepted"); } catch (UnauthorizedAccessException) { }
-var otherUser = ReachBusinessIndexAccessScope.AuthorizeRow("tenant-a", "tenant-a", "bob", "orders", "order", "A-100", "A-100", true);
-try { ReachBusinessIndexGuard.Validate(indexScope, ReachBusinessIndexResolution.CreateAuthorized(otherUser, "orders", "v2", new Dictionary<string, object?>())); throw new Exception("resolution authorized for another user accepted"); } catch (UnauthorizedAccessException) { }
-var resolverTypes = new ReachAiCapabilityTypes(); resolverTypes.Types.Add(typeof(TestResolver));
-var resolverCatalog = new CapabilityCatalog(resolverTypes, new ReachAiOptions { BaseUrl = "https://orders.example" });
-var resolverDeclaration = JsonSerializer.SerializeToElement(resolverCatalog.Registrations(), new JsonSerializerOptions(JsonSerializerDefaults.Web))[0];
-Assert(resolverDeclaration.GetProperty("metadata").GetProperty("tags")[0].GetString() == "business-index-resolver", "resolver tag missing");
-var resolverServices = new ServiceCollection().AddScoped<TestResolver>().BuildServiceProvider();
-await using var resolverServiceScope = resolverServices.CreateAsyncScope();
-var resolution = await CapabilityCatalog.InvokeAsync(resolverCatalog.Find("order.resolve")!, resolverServiceScope.ServiceProvider, indexArguments, default);
-ReachBusinessIndexGuard.Validate(indexScope, resolution);
 var options = new ReachAiOptions { RegistryUrl = "https://example.test", ProjectCode = "orders", BaseUrl = "https://orders.example", AppKey = "key", AppSecret = "secret", AllowedOrigins = ["https://orders.example"] };
 var host = new ServiceCollection();
 host.AddSingleton<IReachAiCredentialStore>(new TestStore());
@@ -109,6 +91,21 @@ var lostRegistry = new ReachAiRegistryClient(lostOptions, new TestStore(), catal
 try { await lostRegistry.RegisterAsync(); throw new Exception("lost response ignored"); } catch (HttpRequestException) { }
 try { await lostRegistry.RegisterAsync(); throw new Exception("uncertain enrollment retried"); } catch (InvalidOperationException) { }
 Assert(lostTransport.EnrollmentCalls == 1, "uncertain enrollment was sent again");
+var directTransport = new CaptureHandler();
+var directOptions = new ReachAiOptions { RegistryUrl = "https://example.test", ProjectCode = "orders", AppKey = "key", AppSecret = "secret" };
+var directIndex = new ReachAiBusinessIndexClient(directOptions, new HttpClient(directTransport)).Index("orders_index");
+directOptions.AppSecret = "rotated";
+var directHits = await directIndex.SearchAsync(new { query = "采购", mode = "EXACT", topK = 1 });
+Assert(directTransport.BodySignatureValid && directTransport.LastPath == "/api/knowledge-ingress/projects/orders/biz-index/orders_index/search"
+    && directHits[0].BizId == "0", "standalone signed index query failed");
+foreach (var invalid in new[] {
+    new ReachAiOptions {RegistryUrl="https://registry", ProjectCode="orders", AppKey="key"},
+    new ReachAiOptions {RegistryUrl="https://registry", ProjectCode="orders", AppKey="key", AppSecret="secret", EnrollmentToken="enroll"},
+    new ReachAiOptions {RegistryUrl="https://u:p@registry", ProjectCode="orders", AppKey="key", AppSecret="secret"}
+}) {
+    try { ReachAiBusinessIndexClient.WithCredentials(invalid); throw new Exception("unsafe configuration accepted"); }
+    catch (ArgumentException) { }
+}
 var transport = new CaptureHandler();
 var registry = new ReachAiRegistryClient(options, new TestStore(), catalog, new HttpClient(transport));
 await registry.RegisterAsync();
@@ -116,9 +113,47 @@ using (var registerBody = JsonDocument.Parse(transport.LastBody!))
 {
     Assert(registerBody.RootElement.GetProperty("allowedOrigins")[0].GetString() == "https://orders.example", "allowedOrigins missing on register");
 }
-await new ReachAiBusinessIndexClient(registry, options).UpsertAsync("orders_index", new { bizId = "A-100", text = "中文" });
+var embed = new ReachAiEmbedClient(registry, options);
+var embedRequest = new ReachAiEmbedRequest("agent", "orders", "page", "/orders", "https://orders.example");
+var principal = new ReachAiEmbedPrincipal("staff");
+var tokenData = new { token = "fixture", expiresIn = 60 };
+foreach (object invalid in new object[] { tokenData, new { data = tokenData }, new { code = "200", data = tokenData },
+    new { code = 200, data = false, token = "fixture", expiresIn = 60 } })
+{
+    transport.Reply = JsonSerializer.Serialize(invalid);
+    try { await embed.ExchangeAsync(embedRequest, principal); throw new Exception("invalid embed envelope accepted"); }
+    catch (InvalidOperationException) { }
+}
+transport.Reply = JsonSerializer.Serialize(new { code = 200, data = tokenData });
+Assert(Get(await embed.ExchangeAsync(embedRequest, principal), "token") == "fixture", "valid embed envelope rejected");
+transport.Reply = JsonSerializer.Serialize(new { code = 200, data = new { projectCode = "orders", syncId = "snapshot-1",
+    received = catalog.Count, instance = new { instanceId = registry.InstanceId } } });
+try { await registry.SyncAsync(); throw new Exception("wrapped sync accepted"); } catch (InvalidOperationException) { }
+try { await registry.HeartbeatAsync(); throw new Exception("wrapped heartbeat accepted"); } catch (InvalidOperationException) { }
+try { await registry.RegisterAsync(); throw new Exception("wrapped registration accepted"); } catch (InvalidOperationException) { }
+transport.Reply = JsonSerializer.Serialize(new { instance = new { instanceId = registry.InstanceId } });
+await registry.HeartbeatAsync();
+transport.Reply = null;
+await registry.OfflineAsync();
+var businessIndex = new ReachAiBusinessIndexClient(registry, options).Index("orders_index");
+var indexRecord = new { bizId = "A-100", revision = 1, fields = new { text = "中文" } };
+await businessIndex.UpsertAsync(indexRecord);
 Assert(transport.LastPath == "/api/knowledge-ingress/projects/orders/biz-index/orders_index/upsert", "index path mismatch");
 Assert(transport.BodySignatureValid, "index body signature mismatch");
+var indexBatches = new List<string>();
+var visibleRows = await businessIndex.SearchVisibleAsync<string>(new { query="采购", topK=2 }, (ids, ct) =>
+{
+    indexBatches.Add(string.Join(",", ids));
+    return Task.FromResult<IReadOnlyDictionary<string,string>>(new Dictionary<string,string> {
+        ["3"]="three", ["2"]="two", ["other"]="private"
+    });
+});
+Assert(visibleRows.SequenceEqual(["two", "three"]) && indexBatches.SequenceEqual(["0,1","2,3"]), "index batch scope");
+try {
+    await businessIndex.InitializeAsync(null, (cursor,ct) => Task.FromResult(new IndexPage([indexRecord],"next")),
+        (_,_) => throw new Exception("checkpoint advanced without receipt"));
+    throw new Exception("missing receipt accepted");
+} catch (IndexWriteException) { }
 var peer = new ReachAiRegistryClient(options, new TestStore(), catalog, new HttpClient(new CaptureHandler()));
 Assert(registry.InstanceId == registry.InstanceId && registry.InstanceId != peer.InstanceId, "generated instances must be stable and unique");
 var fixedOptions = new ReachAiOptions { InstanceId = " explicitly-configured " };
@@ -142,7 +177,7 @@ using (var emptyBody = JsonDocument.Parse(emptyTransport.LastBody!))
     Assert(emptyBody.RootElement.GetProperty("capabilities").GetArrayLength() == 0, "complete empty inventory missing");
     Assert(!emptyBody.RootElement.TryGetProperty("httpApis", out _), "unsupported HTTP inventory must be omitted");
 }
-foreach (var invalidType in new[] { typeof(DuplicateCapabilities), typeof(DictionaryInput), typeof(ReadOnlyDictionaryInput), typeof(DictionaryOutput), typeof(ResolverWithWrongRequestName), typeof(OptionalNonNullReference), typeof(OptionalNonNullValue) })
+foreach (var invalidType in new[] { typeof(DuplicateCapabilities), typeof(DictionaryInput), typeof(ReadOnlyDictionaryInput), typeof(DictionaryOutput), typeof(OptionalNonNullReference), typeof(OptionalNonNullValue) })
 {
     var invalidTypes = new ReachAiCapabilityTypes(); invalidTypes.Types.Add(invalidType);
     try { _ = new CapabilityCatalog(invalidTypes, options); throw new Exception($"invalid capability type accepted: {invalidType}"); }
@@ -153,15 +188,15 @@ var voidCatalog = new CapabilityCatalog(voidTypes, options);
 var voidServices = new ServiceCollection().AddScoped<VoidCapabilities>().BuildServiceProvider();
 await using var voidScope = voidServices.CreateAsyncScope();
 foreach (var name in new[] { "void.completed", "void.async" })
-    Assert(await CapabilityCatalog.InvokeAsync(voidCatalog.Find(name)!, voidScope.ServiceProvider, JsonSerializer.SerializeToElement(new { }), default) == null, $"{name} returned non-null");
+    Assert(await InvokeFixtureAsync(voidCatalog.Find(name)!, voidScope.ServiceProvider, JsonSerializer.SerializeToElement(new { }), default) == null, $"{name} returned non-null");
 var optionalTypes = new ReachAiCapabilityTypes(); optionalTypes.Types.Add(typeof(ValidOptionalCapabilities));
 var optionalCatalog = new CapabilityCatalog(optionalTypes, options);
 var optionalServices = new ServiceCollection().AddScoped<ValidOptionalCapabilities>().BuildServiceProvider();
 await using var optionalScope = optionalServices.CreateAsyncScope();
 var emptyArguments = JsonSerializer.SerializeToElement(new { });
-Assert((string?)await CapabilityCatalog.InvokeAsync(optionalCatalog.Find("optional.default")!, optionalScope.ServiceProvider, emptyArguments, default) == "default", "optional default not applied");
-Assert((string?)await CapabilityCatalog.InvokeAsync(optionalCatalog.Find("optional.nullable")!, optionalScope.ServiceProvider, emptyArguments, default) == "missing", "optional nullable not applied");
-try { await CapabilityCatalog.InvokeAsync(optionalCatalog.Find("required.default")!, optionalScope.ServiceProvider, emptyArguments, default); throw new Exception("required parameter was omitted"); }
+Assert((string?)await InvokeFixtureAsync(optionalCatalog.Find("optional.default")!, optionalScope.ServiceProvider, emptyArguments, default) == "default", "optional default not applied");
+Assert((string?)await InvokeFixtureAsync(optionalCatalog.Find("optional.nullable")!, optionalScope.ServiceProvider, emptyArguments, default) == "missing", "optional nullable not applied");
+try { await InvokeFixtureAsync(optionalCatalog.Find("required.default")!, optionalScope.ServiceProvider, emptyArguments, default); throw new Exception("required parameter was omitted"); }
 catch (ArgumentException) { }
 
 var p2Handler = new P2MockHandler();
@@ -254,38 +289,30 @@ public sealed class EnrollmentHandler : HttpMessageHandler
     public bool LoseEnrollmentResponse { get; init; }
     public int EnrollmentCalls { get; private set; }
     public int SignedCalls { get; private set; }
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        using var body = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(ct));
+        if (body.RootElement.TryGetProperty("appKey", out _) || body.RootElement.TryGetProperty("appSecret", out _))
+            throw new Exception("Registration body must omit credentials");
         if (request.Headers.Contains("X-ReachAI-Registry-Enrollment-Token"))
         {
             EnrollmentCalls++;
             if (LoseEnrollmentResponse) throw new HttpRequestException("simulated lost response");
-            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
-            { Content = new StringContent("{\"projectCode\":\"orders\",\"appKey\":\"key\",\"appSecret\":\"secret\"}") });
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            { Content = new StringContent("{\"projectCode\":\"orders\",\"appKey\":\"key\",\"appSecret\":\"secret\"}") };
         }
+        var signature = ReachAiProtocol.RegistrySignature("orders", request.Headers.GetValues("X-ReachAI-Timestamp").Single(),
+            request.Headers.GetValues("X-ReachAI-Nonce").Single(), "secret");
+        if (request.Headers.GetValues("X-ReachAI-App-Key").Single() != "key"
+            || request.Headers.GetValues("X-ReachAI-Signature").Single() != signature)
+            throw new Exception("Registration must use the issued credentials for signing");
         SignedCalls++;
-        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{}") });
+        return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"projectCode\":\"orders\"}") };
     }
-}
-public sealed class TestResolver
-{
-    [ReachBusinessIndexResolver]
-    [ReachCapability("order.resolve", SideEffect = ReachSideEffect.Read, BusinessIdentityRequired = true)]
-    public ReachBusinessIndexResolution Resolve([ReachParam("request")] ReachBusinessIndexResolverRequest request)
-    {
-        var scope = ReachBusinessIndexAccessScope.AuthorizeRow("tenant-a", "tenant-a", "alice", "orders", request.ResourceType, request.ResourceId, "A-100", true);
-        return ReachBusinessIndexResolution.CreateAuthorized(scope, "orders", "v2", new Dictionary<string, object?> { ["status"] = "open" });
-    }
-}
-public sealed class ResolverWithWrongRequestName
-{
-    [ReachBusinessIndexResolver]
-    [ReachCapability("bad.resolve", SideEffect = ReachSideEffect.Read, BusinessIdentityRequired = true)]
-    public ReachBusinessIndexResolution Resolve([ReachParam("input")] ReachBusinessIndexResolverRequest input)
-        => throw new InvalidOperationException("must never be called");
 }
 public sealed class CaptureHandler : HttpMessageHandler
 {
+    public string? Reply { get; set; }
     public string? LastPath { get; private set; }
     public byte[]? LastBody { get; private set; }
     public bool BodySignatureValid { get; private set; }
@@ -293,19 +320,31 @@ public sealed class CaptureHandler : HttpMessageHandler
     {
         LastPath = request.RequestUri!.AbsolutePath;
         LastBody = await request.Content!.ReadAsByteArrayAsync(ct);
+        if (Reply != null) return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(Reply) };
+        if (LastPath.EndsWith("/instances/offline")) return new HttpResponseMessage(System.Net.HttpStatusCode.NoContent);
         if (LastPath.Contains("knowledge-ingress"))
         {
             var body = LastBody;
             var timestamp = request.Headers.GetValues("X-ReachAI-Timestamp").Single(); var nonce = request.Headers.GetValues("X-ReachAI-Nonce").Single();
             BodySignatureValid = request.Headers.GetValues("X-ReachAI-Signature").Single() == ReachAiProtocol.BodySignature("POST", LastPath, "orders", "key", timestamp, nonce, body, "secret");
+            using var input = JsonDocument.Parse(body);
+            object data = LastPath.Split('/').Last() switch {
+                "search" => new { costMs = 0, results = Enumerable.Range(0, input.RootElement.GetProperty("topK").GetInt32())
+                    .Select(i => new { bizId = i.ToString(), score = 1, sourceVersion="1", text="private" }) },
+                "upsert" => new { received=1, accepted=1, unchanged=0, failed=0, items=new[] {new {bizId="A-100", revision=1, status="ACCEPTED"}} },
+                _ => new {}
+            };
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { code=200, data })) };
         }
         if (LastPath.EndsWith("/capabilities/sync"))
         {
             using var sent = JsonDocument.Parse(LastBody);
+            if (sent.RootElement.TryGetProperty("apply", out _))
+                throw new InvalidOperationException("Capability reports must not specify admission policy");
             var count = sent.RootElement.GetProperty("capabilities").GetArrayLength();
-            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"code\":200,\"data\":{\"projectCode\":\"orders\",\"syncId\":\"snapshot-1\",\"received\":" + count + "}}") };
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { projectCode = "orders", syncId = "snapshot-1", received = count })) };
         }
-        return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{}") };
+        return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"projectCode\":\"orders\"}") };
     }
 }
 

@@ -10,8 +10,6 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
@@ -36,12 +34,12 @@ import java.util.Set;
 public class RuntimeWorkflowApprovalService {
 
     public static final String PENDING_CODE = "WORKFLOW_APPROVAL_PENDING";
-    public static final String APPROVAL_POLICY_KEY = "approvalPolicy";
     public static final String PENDING_NOTIFY_KEY = "_pendingApprovalNotify";
     public static final String APPROVAL_WEBHOOK_KEY = "approvalWebhook";
     public static final String ON_TIMEOUT_KEY = "onTimeout";
+    static final String TIMEOUT_ROUTED_KEY = "timeoutRouted";
     private static final long WEBHOOK_MAX_SKEW_SECONDS = 300L;
-    static final int SCAN_LIMIT = 500;
+    private static final int SCAN_BATCH = 128;
     /** After a decision the runner's client has this long to pick it up and continue. */
     static final long DECIDED_PICKUP_HOURS = 24;
     private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
@@ -49,7 +47,6 @@ public class RuntimeWorkflowApprovalService {
     private final RuntimeInteractionSessionMapper sessionMapper;
     private final RuntimeWorkflowInteractionSessionService sessionService;
     private volatile RuntimeWorkflowCredentialCipher credentialCipher;
-    private volatile WorkflowExternalDecisionResumePort externalDecisionResumePort;
     private volatile ObjectProvider<WorkflowExternalDecisionResumePort> externalDecisionResumePortProvider;
 
     public RuntimeWorkflowApprovalService(RuntimeInteractionSessionMapper sessionMapper,
@@ -69,36 +66,28 @@ public class RuntimeWorkflowApprovalService {
         this.externalDecisionResumePortProvider = externalDecisionResumePortProvider;
     }
 
-    public void setExternalDecisionResumePort(WorkflowExternalDecisionResumePort externalDecisionResumePort) {
-        this.externalDecisionResumePort = externalDecisionResumePort;
-    }
-
-    private WorkflowExternalDecisionResumePort resolveExternalDecisionResumePort() {
-        WorkflowExternalDecisionResumePort direct = this.externalDecisionResumePort;
-        if (direct != null) {
-            return direct;
-        }
-        ObjectProvider<WorkflowExternalDecisionResumePort> provider = this.externalDecisionResumePortProvider;
-        return provider == null ? null : provider.getIfAvailable();
-    }
-
     /** Platform approver attested by Control's signed internal call. */
-    public record Approver(String runtimeUserId, String username, String displayName, List<String> roles,
-                           List<String> projectScope, boolean admin) {
+    public record Approver(String runtimeUserId, String username, String displayName, boolean admin,
+                           Map<String, List<String>> roleProjects, String personalUser, Map<String, BusinessActor> accounts) {
         public Approver {
-            roles = roles == null ? List.of() : roles.stream().filter(StringUtils::hasText)
-                    .map(role -> role.trim().toUpperCase(Locale.ROOT)).toList();
-            projectScope = projectScope == null ? List.of() : List.copyOf(projectScope);
+            // Each scope belongs only to the role attested with it by Control.
+            Map<String, List<String>> grants = new LinkedHashMap<>();
+            if (roleProjects != null) {
+                roleProjects.forEach((role, projects) -> {
+                    if (StringUtils.hasText(role) && projects != null) {
+                        grants.put(role, projects.stream().filter(StringUtils::hasText).toList());
+                    }
+                });
+            }
+            roleProjects = Map.copyOf(grants);
         }
 
         String label() {
             return StringUtils.hasText(displayName) ? displayName : username;
         }
-
-        boolean coversProject(String projectCode) {
-            return projectScope.contains("*") || (projectCode != null && projectScope.contains(projectCode));
-        }
     }
+
+    public record BusinessActor(String tenant, String user) { }
 
     public static final class ApprovalException extends RuntimeException {
         private final int status;
@@ -124,10 +113,14 @@ public class RuntimeWorkflowApprovalService {
             Map<String, Object> runner,
             Map<String, Object> labels) {
         if (base == null || resultMetadata == null) return base;
-        Map<String, Object> policy = resultMetadata.get(APPROVAL_POLICY_KEY) instanceof Map<?, ?> rawPolicy
+        Map<String, Object> policy = resultMetadata.get(WorkflowApprovalAssignment.POLICY_KEY) instanceof Map<?, ?> rawPolicy
                 ? copyStringKeyMap(rawPolicy) : Map.of();
         WorkflowApprovalAssignment assignment =
                 WorkflowApprovalAssignment.fromMap(resultMetadata.get(WorkflowApprovalAssignment.METADATA_KEY));
+        if (resultMetadata.containsKey(WorkflowApprovalAssignment.METADATA_KEY)
+                && (assignment == null || assignment.isEmpty())) {
+            throw new ApprovalException(409, "WORKFLOW_APPROVAL_STATE_INVALID", "指定审批人信息不完整，无法创建审批");
+        }
         boolean hasPolicy = !policy.isEmpty();
         if ((assignment == null || assignment.isEmpty()) && !hasPolicy) return base;
 
@@ -197,44 +190,108 @@ public class RuntimeWorkflowApprovalService {
         return ui;
     }
 
-    /** Pending items this approver may decide, or every pending item for a platform admin asking for all. */
-    public List<Map<String, Object>> listPending(Approver approver, boolean all, int limit) {
-        List<RuntimeInteractionSessionEntity> rows = sessionMapper.selectList(baseQuery()
-                .eq(RuntimeInteractionSessionEntity::getStatus, "WAITING_USER")
-                .gt(RuntimeInteractionSessionEntity::getExpiresAt, LocalDateTime.now())
-                .orderByDesc(RuntimeInteractionSessionEntity::getCreateTime)
-                .last("LIMIT " + SCAN_LIMIT));
-        List<Map<String, Object>> views = new ArrayList<>();
-        for (RuntimeInteractionSessionEntity row : rows) {
-            Map<String, Object> continuation = sessionService.readMap(row.getContinuationJson());
-            if (continuation.get(WorkflowApprovalAssignment.DECISION_KEY) instanceof Map<?, ?>) continue;
-            boolean mine = canDecide(row, continuation, approver);
-            if (!mine && !(all && approver.admin())) continue;
-            views.add(view(row, continuation, approver));
-            if (views.size() >= clamp(limit)) break;
+    /** A keyset scan is necessary because historical assignments live in continuation_json.
+     * Never page by scanned rows or cap the count before evaluating the signed identity. */
+    public record ApprovalPage(List<Map<String, Object>> items, long count, String cursor) {}
+
+    @Transactional(readOnly = true)
+    public ApprovalPage page(Approver approver, String scope, int limit, String cursor, String id) {
+        boolean countOnly = "count".equals(scope);
+        boolean history = "decided".equals(scope);
+        boolean personal = "personal".equals(scope);
+        boolean all = "all".equals(scope) && approver.admin();
+        boolean exact = StringUtils.hasText(id);
+        List<Map<String, Object>> items = new ArrayList<>();
+        LocalDateTime now = LocalDateTime.now();
+        long count = 0;
+        String lastId = null;
+        LocalDateTime lastTime = null;
+        if (StringUtils.hasText(cursor)) {
+            try {
+                String[] parts = cursor.split("\\|", 2);
+                lastTime = LocalDateTime.parse(parts[0], ISO);
+                lastId = parts[1];
+                if (!lastId.matches("[A-Za-z0-9_.:-]{1,96}")) throw new IllegalArgumentException();
+            } catch (RuntimeException invalid) {
+                throw new ApprovalException(400, "WORKFLOW_APPROVAL_CURSOR_INVALID", "审批分页位置已失效，请刷新");
+            }
         }
-        return views;
+        while (true) {
+            var query = baseQuery().select(RuntimeInteractionSessionEntity::getId, RuntimeInteractionSessionEntity::getUserId,
+                    RuntimeInteractionSessionEntity::getStatus, RuntimeInteractionSessionEntity::getContinuationJson,
+                    RuntimeInteractionSessionEntity::getAppId, RuntimeInteractionSessionEntity::getWorkflowId,
+                    RuntimeInteractionSessionEntity::getTenantId, RuntimeInteractionSessionEntity::getSessionId,
+                    RuntimeInteractionSessionEntity::getCreateTime, RuntimeInteractionSessionEntity::getUpdateTime,
+                    RuntimeInteractionSessionEntity::getExpiresAt, RuntimeInteractionSessionEntity::getRevision,
+                    RuntimeInteractionSessionEntity::getRunId, RuntimeInteractionSessionEntity::getTraceId,
+                    RuntimeInteractionSessionEntity::getUiRequestJson);
+            if (exact) query.eq(RuntimeInteractionSessionEntity::getId, id);
+            if (!history && !personal && !exact) {
+                query.eq(RuntimeInteractionSessionEntity::getStatus, "WAITING_USER")
+                        .and(q -> q.isNull(RuntimeInteractionSessionEntity::getExpiresAt)
+                                .or().gt(RuntimeInteractionSessionEntity::getExpiresAt, now));
+            }
+            // Stable tie-breaker for DATETIME columns (many interactions share a second).
+            com.baomidou.mybatisplus.core.toolkit.support.SFunction<RuntimeInteractionSessionEntity, LocalDateTime> order =
+                    history ? RuntimeInteractionSessionEntity::getUpdateTime : RuntimeInteractionSessionEntity::getCreateTime;
+            if (lastTime != null) {
+                LocalDateTime at = lastTime;
+                String before = lastId;
+                query.and(q -> q.lt(order, at).or(r -> r.eq(order, at).lt(RuntimeInteractionSessionEntity::getId, before)));
+            }
+            var rows = sessionMapper.selectList(query.orderByDesc(order).orderByDesc(RuntimeInteractionSessionEntity::getId)
+                    .last("LIMIT " + SCAN_BATCH));
+            for (RuntimeInteractionSessionEntity row : rows) {
+                Map<String, Object> continuation = sessionService.readMap(row.getContinuationJson());
+                Object decision = continuation.get(WorkflowApprovalAssignment.DECISION_KEY);
+                boolean decided = decision instanceof Map<?, ?> d && approver.username() != null
+                        && approver.username().equalsIgnoreCase(String.valueOf(d.get("approverUsername")));
+                boolean assigned = canDecide(row, continuation, approver);
+                boolean self = excludedRunner(row, continuation, approver);
+                boolean pending = !(decision instanceof Map<?, ?>) && "WAITING_USER".equals(row.getStatus())
+                        && (row.getExpiresAt() == null || row.getExpiresAt().isAfter(now));
+                boolean actionable = pending && assigned && !self;
+                boolean owner = verifiedRunner(row, continuation, approver);
+                if (personal) {
+                    if (!actionable && !decided && !owner) continue;
+                } else if (exact) {
+                    if (!assigned && !decided && !owner && !all) continue;
+                } else if (history ? !decided : !(actionable || (pending && all))) continue;
+                if (countOnly) { count++; continue; }
+                if (items.size() == clamp(limit)) {
+                    return new ApprovalPage(items, items.size(), ISO.format(lastTime) + "|" + lastId);
+                }
+                if (personal) {
+                    Map<String, Object> summary = new LinkedHashMap<>();
+                    summary.put("interactionId", row.getId());
+                    summary.put("title", firstText(continuation.get("workflowName"), continuation.get("waitingToolName"), "工作流人工确认"));
+                    summary.put("projectCode", row.getAppId());
+                    summary.put("status", approvalStatus(row, continuation));
+                    summary.put("revision", row.getRevision());
+                    summary.put("updatedAt", row.getUpdateTime() == null ? null : ISO.format(row.getUpdateTime()));
+                    summary.put("actionable", actionable);
+                    summary.put("owner", owner);
+                    if (owner) summary.put("sessionId", row.getSessionId());
+                    items.add(summary);
+                } else {
+                    items.add(view(row, continuation, approver));
+                }
+                lastTime = order.apply(row);
+                lastId = row.getId();
+            }
+            if (rows.size() < SCAN_BATCH || exact) return new ApprovalPage(items, countOnly ? count : items.size(), null);
+            var last = rows.get(rows.size() - 1);
+            lastTime = order.apply(last);
+            lastId = last.getId();
+            if (lastTime == null) throw new IllegalStateException("审批记录缺少排序时间");
+        }
     }
 
-    /** Items this approver already decided, newest first. */
-    public List<Map<String, Object>> listDecided(Approver approver, int limit) {
-        List<RuntimeInteractionSessionEntity> rows = sessionMapper.selectList(baseQuery()
-                .orderByDesc(RuntimeInteractionSessionEntity::getUpdateTime)
-                .last("LIMIT " + SCAN_LIMIT));
-        List<Map<String, Object>> views = new ArrayList<>();
-        for (RuntimeInteractionSessionEntity row : rows) {
-            Map<String, Object> continuation = sessionService.readMap(row.getContinuationJson());
-            if (!(continuation.get(WorkflowApprovalAssignment.DECISION_KEY) instanceof Map<?, ?> decision)) continue;
-            if (approver.username() == null
-                    || !approver.username().equalsIgnoreCase(String.valueOf(decision.get("approverUsername")))) continue;
-            views.add(view(row, continuation, approver));
-            if (views.size() >= clamp(limit)) break;
-        }
-        return views;
-    }
-
-    public long countPending(Approver approver) {
-        return listPending(approver, false, SCAN_LIMIT).size();
+    private boolean excludedRunner(RuntimeInteractionSessionEntity row, Map<String, Object> continuation, Approver actor) {
+        if (!isRunner(row, actor) && !verifiedRunner(row, continuation, actor)) return false;
+        WorkflowApprovalAssignment assignment =
+                WorkflowApprovalAssignment.fromMap(continuation.get(WorkflowApprovalAssignment.METADATA_KEY));
+        return assignment == null || !assignment.allowRunner();
     }
 
     @Transactional
@@ -269,7 +326,7 @@ public class RuntimeWorkflowApprovalService {
         }
         WorkflowApprovalAssignment assignment =
                 WorkflowApprovalAssignment.fromMap(continuation.get(WorkflowApprovalAssignment.METADATA_KEY));
-        if (assignment != null && !assignment.allowRunner() && isRunner(row, approver)) {
+        if (excludedRunner(row, continuation, approver)) {
             throw new ApprovalException(403, "WORKFLOW_APPROVAL_SELF_FORBIDDEN", "不能审批自己发起的运行");
         }
         Map<String, Object> decided = new LinkedHashMap<>();
@@ -305,7 +362,7 @@ public class RuntimeWorkflowApprovalService {
         row.setContinuationJson(sessionService.writeJson(continuation));
         row.setUiRequestJson(sessionService.writeJson(ui));
         row.setExpiresAt(expiresAt);
-        notifyExternalDecisionAfterCommit(row, "APPROVER_DECIDE");
+        WorkflowExternalDecisionResumePort.notifyAfterCommit(externalDecisionResumePortProvider, row, "APPROVER_DECIDE");
         return view(row, continuation, approver);
     }
 
@@ -400,7 +457,7 @@ public class RuntimeWorkflowApprovalService {
             throw new ApprovalException(409, "WORKFLOW_APPROVAL_CONFLICT", "这条审批刚刚发生了变化，请稍后重试");
         }
         sessionService.writeEvent(row.getId(), "APPROVAL_DECIDED_BY_WEBHOOK", decided, "im-webhook:" + approverUsername);
-        notifyExternalDecisionAfterCommit(row, "IM_WEBHOOK");
+        WorkflowExternalDecisionResumePort.notifyAfterCommit(externalDecisionResumePortProvider, row, "IM_WEBHOOK");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("interactionId", row.getId());
         result.put("status", "approved".equals(decision) ? "APPROVED" : "REJECTED");
@@ -412,10 +469,18 @@ public class RuntimeWorkflowApprovalService {
         return result;
     }
 
+    /** Only the surrounding run survives a transition. Decisions and notification credentials belong to one wait. */
+    static Map<String, Object> nextNodeContinuation(Map<String, Object> previous) {
+        Map<String, Object> next = new LinkedHashMap<>(previous);
+        next.keySet().removeAll(List.of(WorkflowApprovalAssignment.METADATA_KEY, WorkflowApprovalAssignment.DECISION_KEY,
+                WorkflowApprovalAssignment.RUNNER_KEY, ON_TIMEOUT_KEY, TIMEOUT_ROUTED_KEY, PENDING_NOTIFY_KEY, APPROVAL_WEBHOOK_KEY));
+        return next;
+    }
+
     public static boolean isTimeoutRouteEnabled(Map<String, Object> continuation) {
         if (continuation == null) return false;
         String policy = firstText(continuation.get(ON_TIMEOUT_KEY));
-        return "route_timeout".equalsIgnoreCase(policy) || "timeout".equalsIgnoreCase(policy);
+        return "route_timeout".equals(policy);
     }
 
     public static Map<String, Object> buildTimeoutDecision(LocalDateTime expiredAt) {
@@ -492,8 +557,22 @@ public class RuntimeWorkflowApprovalService {
                 WorkflowApprovalAssignment.fromMap(continuation.get(WorkflowApprovalAssignment.METADATA_KEY));
         if (assignment == null) return false;
         if (assignment.assignedTo(approver.username(), List.of())) return true;
-        // Role assignments only reach approvers whose role grant covers this project.
-        return assignment.assignedTo(null, approver.roles()) && approver.coversProject(row.getAppId());
+        return approver.roleProjects().entrySet().stream().anyMatch(binding ->
+                assignment.assignedTo(null, List.of(binding.getKey()))
+                        && (binding.getValue().contains("*")
+                            || (row.getAppId() != null && binding.getValue().contains(row.getAppId()))));
+    }
+
+    // A business account number can equal a platform user number. Only source-attested matches can grant visibility.
+    private static boolean verifiedRunner(RuntimeInteractionSessionEntity row, Map<String, Object> continuation, Approver actor) {
+        if (!StringUtils.hasText(row.getUserId()) || !StringUtils.hasText(row.getSessionId())
+                || !(continuation.get(WorkflowApprovalAssignment.RUNNER_KEY) instanceof Map<?,?> runner)) return false;
+        if ("AGENT".equals(runner.get("source")) && "default".equals(row.getTenantId())) {
+            return isRunner(row, actor) || row.getUserId().equals(actor.personalUser());
+        }
+        if (!"EMBED_SESSION".equals(runner.get("source")) || actor.accounts() == null || row.getAppId() == null) return false;
+        BusinessActor account = actor.accounts().get(row.getAppId());
+        return account != null && row.getUserId().equals(account.user()) && account.tenant().equals(row.getTenantId());
     }
 
     private static boolean isRunner(RuntimeInteractionSessionEntity row, Approver approver) {
@@ -508,7 +587,7 @@ public class RuntimeWorkflowApprovalService {
         view.put("title", firstText(ui.get("title"), "人工确认"));
         view.put("message", ui.get("message"));
         view.put("workflowId", row.getWorkflowId());
-        view.put("workflowName", firstText(continuation.get("workflowName"), continuation.get("toolName"), row.getWorkflowId()));
+        view.put("workflowName", firstText(continuation.get("workflowName"), continuation.get("waitingToolName"), row.getWorkflowId()));
         view.put("agentName", continuation.get("agentName"));
         view.put("projectCode", row.getAppId());
         view.put("runId", row.getRunId());
@@ -525,7 +604,7 @@ public class RuntimeWorkflowApprovalService {
         view.put("createdAt", row.getCreateTime() == null ? null : ISO.format(row.getCreateTime()));
         view.put("expiresAt", row.getExpiresAt() == null ? null : ISO.format(row.getExpiresAt()));
         view.put("assignedToMe", canDecide(row, continuation, approver));
-        view.put("selfRun", isRunner(row, approver) && (assignment == null || !assignment.allowRunner()));
+        view.put("selfRun", excludedRunner(row, continuation, approver));
         if (continuation.get(WorkflowApprovalAssignment.DECISION_KEY) instanceof Map<?, ?> decision) {
             Map<String, Object> decided = new LinkedHashMap<>();
             for (String key : List.of("decision", "approverName", "comment", "decidedAt", "onBehalf")) {
@@ -588,28 +667,6 @@ public class RuntimeWorkflowApprovalService {
         if (!(raw instanceof Collection<?> values)) return List.of();
         return values.stream().filter(value -> value != null && StringUtils.hasText(String.valueOf(value)))
                 .map(value -> String.valueOf(value).trim()).toList();
-    }
-
-    private void notifyExternalDecisionAfterCommit(RuntimeInteractionSessionEntity row, String decisionSource) {
-        WorkflowExternalDecisionResumePort port = resolveExternalDecisionResumePort();
-        if (port == null || row == null || !"WORKFLOW".equals(row.getSourceType())
-                || !StringUtils.hasText(row.getAppId()) || !StringUtils.hasText(row.getRunId())) {
-            return;
-        }
-        String projectCode = row.getAppId().trim();
-        String runId = row.getRunId().trim();
-        String interactionId = row.getId();
-        Runnable task = () -> port.onExternalDecisionRecorded(projectCode, runId, interactionId, decisionSource);
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    task.run();
-                }
-            });
-        } else {
-            task.run();
-        }
     }
 
     private String resolveWebhookSecret(Map<String, Object> webhookCfg) {

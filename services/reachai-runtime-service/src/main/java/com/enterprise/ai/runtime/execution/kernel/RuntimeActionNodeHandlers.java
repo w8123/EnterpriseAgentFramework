@@ -1,6 +1,10 @@
 package com.enterprise.ai.runtime.execution.kernel;
 
+import com.enterprise.ai.agent.graph.BusinessReadBinding;
+import com.enterprise.ai.runtime.execution.business.RuntimeBusinessReadService;
 import com.enterprise.ai.agent.graph.GraphSpec;
+import com.enterprise.ai.agent.graph.GraphSpecToolContract;
+import com.enterprise.ai.common.agent.HumanInteractionDefaults;
 import com.enterprise.ai.common.capability.CapabilityInvocationResponse;
 import com.enterprise.ai.common.capability.CapabilityInvocationStatus;
 import com.enterprise.ai.common.response.BusinessResponseEnvelope;
@@ -30,6 +34,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.cancelled;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.evalSideEffectBlocked;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.failure;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.nodeMetadata;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.putIfPresent;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.step;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.success;
+
 /** Executes governed interaction, Capability, and Page Bridge GraphSpec nodes. */
 final class RuntimeActionNodeHandlers {
 
@@ -43,16 +55,11 @@ final class RuntimeActionNodeHandlers {
             "__runtimeCapabilityInvocationControls";
     private static final String DOCUMENT_NAVIGATION_KEY = "__runtimeDocumentNavigation";
 
+    RuntimeBusinessReadService businessReads;
     private final RuntimeCapabilityCatalogClient capabilityClient;
     private final RuntimeControlCatalogClient controlClient;
     private final RuntimeNodeValueResolver valueResolver;
     private final RuntimeHttpApiToolExecutionPort httpApis;
-
-    RuntimeActionNodeHandlers(RuntimeCapabilityCatalogClient capabilityClient,
-                              RuntimeControlCatalogClient controlClient,
-                              RuntimeNodeValueResolver valueResolver) {
-        this(capabilityClient, controlClient, valueResolver, null);
-    }
 
     RuntimeActionNodeHandlers(RuntimeCapabilityCatalogClient capabilityClient,
                               RuntimeControlCatalogClient controlClient,
@@ -68,7 +75,7 @@ final class RuntimeActionNodeHandlers {
                                                        RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
         RuntimeEvalExecutionContext evaluation = RuntimeTrustedExecutionContexts.evaluation(context);
-        Map<String, Object> config = WorkflowInteractionUiRequestFactory.configOf(node);
+        Map<String, Object> config = node.configOrEmpty();
         WorkflowInteractionType interactionType = WorkflowInteractionType.resolve(config);
         if (!interactionType.enabledForExecution()) {
             return failure(WorkflowInteractionCodes.VARIANT_DISABLED,
@@ -110,7 +117,7 @@ final class RuntimeActionNodeHandlers {
      * evaluation runs cannot pause and fail closed.
      */
     RuntimeGraphSpecExecutionResult executeHumanApproval(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
-        return RuntimeHumanApprovalSupport.execute(node, execution, valueResolver, this);
+        return RuntimeHumanApprovalSupport.execute(node, execution, valueResolver);
     }
 
     RuntimeGraphSpecExecutionResult executeTool(GraphSpec.Node node,
@@ -118,16 +125,19 @@ final class RuntimeActionNodeHandlers {
         String nodeType = "TOOL";
         Map<String, Object> context = execution.variables();
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
-        String qualifiedName = resolveQualifiedName(node);
+        String qualifiedName = GraphSpecToolContract.resolve(node);
         if (!StringUtils.hasText(qualifiedName)) {
             return failure("RUNTIME_GRAPH_TOOL_REF_REQUIRED",
-                    nodeType + " node requires ref.qualifiedName, config.qualifiedName, or config.ref",
+                    nodeType + " node requires ref.qualifiedName or ref.name",
                     node.getId(), nodeType);
         }
         if (cancel.isCancelled()) {
             return cancelled(node.getId(), nodeType);
         }
         RuntimeEvalExecutionContext evaluation = RuntimeTrustedExecutionContexts.evaluation(context);
+        if (BusinessReadBinding.present(node) || qualifiedName.startsWith("internal-read:")) {
+            return RuntimeBusinessReadNodeSupport.execute(node, execution, evaluation, this);
+        }
         if (qualifiedName.startsWith("http-api:")
                 || node.getConfig() != null && node.getConfig().containsKey("httpApiAssetId")) {
             if (evaluation.blocksRawExternalCalls()) {
@@ -137,9 +147,14 @@ final class RuntimeActionNodeHandlers {
             }
             return executeHttpApiTool(node, qualifiedName, context);
         }
-        String declaredSideEffect = resolveCapabilitySideEffect(node, qualifiedName, evaluation.requiresReadOnlyCapability());
+        boolean guidedRead = node instanceof RuntimeSopArguments.ReadMethod;
+        if (guidedRead && !verifiedSopRead(node)) {
+            return failure("RUNTIME_SOP_READ_PIN_INVALID", "只读方法或版本已变化，已停止智能执行", node.getId(), nodeType);
+        }
+        String declaredSideEffect = guidedRead ? "READ" :
+                resolveCapabilitySideEffect(qualifiedName);
         if (evaluation.requiresReadOnlyCapability()) {
-            if (declaredSideEffect == null) {
+            if ("UNKNOWN".equals(declaredSideEffect)) {
                 return evalSideEffectBlocked(node, nodeType,
                         "Eval could not verify the Capability side-effect declaration: " + qualifiedName,
                         evaluation);
@@ -150,7 +165,11 @@ final class RuntimeActionNodeHandlers {
                         evaluation);
             }
         }
-        boolean writeCapability = isWriteCapabilitySideEffect(declaredSideEffect);
+        boolean writeCapability = !RuntimeNodeRetryPolicy.isVerifiedRead(declaredSideEffect);
+        // A prior read may have been reclassified between attempts. Only the current catalog can authorize a retry.
+        if (execution.attempt() > 1 && writeCapability) {
+            return failure("RUNTIME_GRAPH_TOOL_RETRY_DENIED", "无法再次确认工具只读，已停止重试", node.getId(), nodeType);
+        }
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("input", buildToolInput(node, context));
         request.put("context", toolExecutionContext(node, nodeType, context));
@@ -181,18 +200,18 @@ final class RuntimeActionNodeHandlers {
             if (cancel.isCancelled()) {
                 return cancelled(node.getId(), nodeType);
             }
-            Object businessOutput = result == null ? null : result.data();
-            Object output = firstPresent(businessOutput, result == null ? null : result.toLegacyMap());
+            if (result == null) throw new IllegalStateException("Capability invocation returned no receipt");
+            Object output = result.data();
             Map<String, Object> metadata = nodeMetadata(node, nodeType);
             metadata.put("qualifiedName", qualifiedName);
             if (StringUtils.hasText(declaredSideEffect)) {
                 metadata.put("sideEffect", declaredSideEffect);
             }
-            if (writeCapability && (result == null || result.status() != CapabilityInvocationStatus.REJECTED)) {
+            if (writeCapability && result.status() != CapabilityInvocationStatus.REJECTED) {
                 metadata.put("nonRecoverableWrite", true);
                 metadata.put("sideEffectCommitted", true);
             }
-            if (result != null && result.publicReadRefusal() != null) {
+            if (result.publicReadRefusal() != null) {
                 metadata.put("retryableFailure", false);
                 metadata.put("failureCategory", result.failureCategory().name());
                 metadata.put("publicReadRefusal", result.publicReadRefusal());
@@ -203,9 +222,8 @@ final class RuntimeActionNodeHandlers {
                 metadata.put("structuredOutput", output);
             }
             Optional<BusinessResponseEnvelope.Failure> payloadFailure =
-                    BusinessResponseEnvelope.failure(businessOutput);
-            boolean upstreamBusinessFailure = result != null
-                    && result.status() == CapabilityInvocationStatus.BUSINESS_FAILED;
+                    BusinessResponseEnvelope.failure(output);
+            boolean upstreamBusinessFailure = result.status() == CapabilityInvocationStatus.BUSINESS_FAILED;
             if (payloadFailure.isPresent() || upstreamBusinessFailure) {
                 BusinessResponseEnvelope.Failure failure = payloadFailure.orElseGet(() ->
                         new BusinessResponseEnvelope.Failure(
@@ -219,8 +237,8 @@ final class RuntimeActionNodeHandlers {
                         false, "RUNTIME_GRAPH_TOOL_BUSINESS_RESPONSE_FAILED", failure.message(),
                         node.getId(), nodeType, List.of(step("execute-node", node.getId())), metadata);
             }
-            if (result != null && !result.success()) {
-                metadata.put("retryableFailure", result.retryable());
+            if (!result.success()) {
+                metadata.put("retryableFailure", !writeCapability && result.retryable());
                 metadata.put("failureCategory", result.failureCategory().name());
                 return new RuntimeGraphSpecExecutionResult(
                         false,
@@ -228,8 +246,8 @@ final class RuntimeActionNodeHandlers {
                         firstText(result.message(), nodeType + " node execution failed"),
                         node.getId(), nodeType, List.of(step("execute-node", node.getId())), metadata);
             }
-            if (result != null && result.status() == CapabilityInvocationStatus.SUCCEEDED) {
-                metadata.put("confirmedBusinessData", businessOutput != null);
+            if (result.status() == CapabilityInvocationStatus.SUCCEEDED) {
+                metadata.put("confirmedBusinessData", output != null);
             }
             String answer = output == null ? "" : String.valueOf(output);
             return success(node, nodeType, answer, metadata, "execute-node");
@@ -237,56 +255,33 @@ final class RuntimeActionNodeHandlers {
             if (cancel.isCancelled()) {
                 return cancelled(node.getId(), nodeType);
             }
+            Map<String, Object> metadata = nodeMetadata(node, nodeType);
+            metadata.put("qualifiedName", qualifiedName);
+            metadata.put("sideEffect", declaredSideEffect);
+            metadata.put("retryableFailure", false);
             if (writeCapability) {
-                Map<String, Object> metadata = nodeMetadata(node, nodeType);
-                metadata.put("qualifiedName", qualifiedName);
-                metadata.put("sideEffect", declaredSideEffect);
-                metadata.put("retryableFailure", false);
                 metadata.put("nonRecoverableWrite", true);
                 metadata.put("sideEffectCommitted", true);
-                return new RuntimeGraphSpecExecutionResult(
-                        false, "RUNTIME_GRAPH_TOOL_FAILED",
-                        nodeType + " node execution failed: " + ex.getMessage(),
-                        node.getId(), nodeType, List.of(step("execute-node", node.getId())), metadata);
             }
-            return failure("RUNTIME_GRAPH_TOOL_FAILED",
-                    nodeType + " node execution failed: " + ex.getMessage(), node.getId(), nodeType);
+            return new RuntimeGraphSpecExecutionResult(false, "RUNTIME_GRAPH_TOOL_FAILED",
+                    nodeType + " node execution failed: " + ex.getMessage(),
+                    node.getId(), nodeType, List.of(step("execute-node", node.getId())), metadata);
         }
     }
 
-    private String resolveCapabilitySideEffect(GraphSpec.Node node,
-                                               String qualifiedName,
-                                               boolean strictLookup) {
-        if (capabilityClient != null) {
-            try {
-                Map<String, Object> definition = capabilityClient.getToolDefinition(qualifiedName);
-                String fromDef = text(definition == null ? null : definition.get("sideEffect"));
-                if (StringUtils.hasText(fromDef)) {
-                    return fromDef.toUpperCase(Locale.ROOT);
-                }
-                if (strictLookup) {
-                    return "";
-                }
-            } catch (Exception ex) {
-                if (strictLookup) {
-                    return null;
-                }
-            }
-        } else if (strictLookup) {
-            return null;
-        }
-        Map<String, Object> config = node == null || node.getConfig() == null ? Map.of() : node.getConfig();
-        String fromConfig = text(config.get("sideEffect"));
-        return StringUtils.hasText(fromConfig) ? fromConfig.toUpperCase(Locale.ROOT) : "";
+    boolean verifiedSopRead(GraphSpec.Node node) {
+        return RuntimeSopArguments.verifiedRead(node, capabilityClient);
     }
 
-    private static boolean isWriteCapabilitySideEffect(String normalizedSideEffect) {
-        if (!StringUtils.hasText(normalizedSideEffect)) {
-            return false;
+    private String resolveCapabilitySideEffect(String qualifiedName) {
+        try {
+            Map<String, Object> definition = capabilityClient.getToolDefinition(qualifiedName);
+            String effect = text(definition == null ? null : definition.get("sideEffect"));
+            return StringUtils.hasText(effect) ? effect.toUpperCase(Locale.ROOT) : "UNKNOWN";
+        } catch (RuntimeException unavailable) {
+            // A node's editable config cannot grant retry permission when the owner is unavailable.
+            return "UNKNOWN";
         }
-        return !"NONE".equals(normalizedSideEffect)
-                && !"READ".equals(normalizedSideEffect)
-                && !"READ_ONLY".equals(normalizedSideEffect);
     }
 
     private RuntimeGraphSpecExecutionResult executeHttpApiTool(GraphSpec.Node node,
@@ -400,11 +395,10 @@ final class RuntimeActionNodeHandlers {
                     agentId,
                     text(context.get("pageKey")),
                     targetPageKey,
-                    firstText(text(config.get("route")), text(config.get("routePattern"))),
+                    text(config.get("routePattern")),
                     actionKey,
                     args,
-                    trustedDraft != null || Boolean.TRUE.equals(config.get("confirm"))
-                            || Boolean.TRUE.equals(config.get("confirmRequired")),
+                    trustedDraft != null || Boolean.TRUE.equals(config.get("confirm")),
                     DEFAULT_PAGE_BRIDGE_CONFIRMATION_TIMEOUT_MS,
                     executionTimeoutMs,
                     trustedEmbed ? identity.source().name() : null,
@@ -420,7 +414,7 @@ final class RuntimeActionNodeHandlers {
             if (cancel.isCancelled()) {
                 return cancelled(node.getId(), "PAGE_ACTION");
             }
-            if (response != null && "PAGE_BRIDGE_DOCUMENT_NAVIGATION_REQUIRED".equals(response.code())) {
+            if (response != null && !response.success() && "PAGE_BRIDGE_DOCUMENT_NAVIGATION_REQUIRED".equals(response.code())) {
                 if (resumeNavigationId != null || !(response.data() instanceof Map<?, ?> navigation)
                         || !StringUtils.hasText(text(navigation.get("navigationRequestId")))) {
                     return failure("PAGE_BRIDGE_DOCUMENT_NAVIGATION_INVALID", "Invalid navigation response", node.getId(), "PAGE_ACTION");
@@ -434,7 +428,8 @@ final class RuntimeActionNodeHandlers {
                 interaction.setName(node.getName());
                 interaction.setType("INTERACTION");
                 interaction.setConfig(Map.of("interactionType", "CONFIRM_ACTION", "title", "继续页面操作",
-                        "message", "请先确认并打开目标页面，随后继续操作。", "ttlSeconds", 120));
+                        "message", "请先确认并打开目标页面，随后继续操作。",
+                        "ttlSeconds", Math.toIntExact(HumanInteractionDefaults.RESPONSE_WINDOW.toSeconds())));
                 RuntimeGraphSpecExecutionResult waiting = WorkflowInteractionNodeHandler.execute(interaction, context);
                 Map<String, Object> waitingMetadata = new LinkedHashMap<>(waiting.metadata());
                 if (waiting.uiRequest() instanceof Map<?, ?> originalUi) {
@@ -466,36 +461,33 @@ final class RuntimeActionNodeHandlers {
             Map<String, Object> metadata = nodeMetadata(node, "PAGE_ACTION");
             metadata.put("pageKey", targetPageKey);
             metadata.put("actionKey", actionKey);
-            if (response == null || "PAGE_BRIDGE_RESULT_UNCONFIRMED".equals(response.code())) {
+            // A conflicting completion cannot establish whether the claimed action ran.
+            // Do not pass its payload or a success summary to downstream nodes.
+            if (response == null || (response.success() && !RuntimePageActionResults.isValidCompletion(response))) {
+                return unconfirmedPageAction(node, metadata);
+            }
+            if ("PAGE_BRIDGE_RESULT_UNCONFIRMED".equals(response.code())) {
                 metadata.put("outcomeClass", "UNKNOWN");
                 metadata.put("businessOutcome", "UNCONFIRMED");
             }
-            if (response != null) {
-                putIfPresent(metadata, "pageBridgeCode", response.code());
-                putIfPresent(metadata, "pageBridgeStatus", response.status());
-                putIfPresent(metadata, "pageBridgePhases", response.phases());
-                putIfPresent(metadata, "pageBridgeData", response.data());
-                Map<String, Object> pageActionSummary = RuntimePageActionResults.pageActionResultSummary(actionKey, response);
-                metadata.put("pageActionResultSummary", pageActionSummary);
-                // Trace stays useful without replaying business rows or raw bridge data.
-                metadata.put("traceSummary", pageActionSummary);
-                if (response.data() != null) {
-                    metadata.put("structuredOutput", response.data());
-                }
-                if (RuntimePageActionResults.isBusinessTerminalPageAction(response)) {
-                    metadata.put("outcomeClass", "BUSINESS_TERMINAL");
-                    metadata.put("businessOutcome", response.status());
-                }
-            }
-            if (response == null || !response.success()) {
+            putIfPresent(metadata, "pageBridgeCode", response.code());
+            putIfPresent(metadata, "pageBridgeStatus", response.status());
+            putIfPresent(metadata, "pageBridgePhases", response.phases());
+            putIfPresent(metadata, "pageBridgeData", response.data());
+            Map<String, Object> pageActionSummary = RuntimePageActionResults.pageActionResultSummary(actionKey, response);
+            metadata.put("pageActionResultSummary", pageActionSummary);
+            // Trace stays useful without replaying business rows or raw bridge data.
+            metadata.put("traceSummary", pageActionSummary);
+            putIfPresent(metadata, "structuredOutput", response.data());
+            if (!response.success()) {
                 return new RuntimeGraphSpecExecutionResult(
-                        false,
-                        response == null ? "PAGE_BRIDGE_RESULT_UNCONFIRMED" : response.code(),
-                        response == null ? "页面操作结果未确认，请核对业务记录。" : response.status(),
+                        false, response.code(), response.status(),
                         node.getId(), "PAGE_ACTION",
                         List.of(step("execute-page-action", node.getId())), metadata);
             }
             if (RuntimePageActionResults.isBusinessTerminalPageAction(response)) {
+                metadata.put("outcomeClass", "BUSINESS_TERMINAL");
+                metadata.put("businessOutcome", response.status());
                 String status = text(response.status());
                 // These outcomes explicitly prove the requested operation did not
                 // happen. Stop the graph and the Supervisor continuation rather
@@ -506,7 +498,7 @@ final class RuntimeActionNodeHandlers {
                             node.getId(), "PAGE_ACTION",
                             List.of(step("execute-page-action", node.getId())), metadata);
                 }
-                if ("USER_CANCELLED".equalsIgnoreCase(status) || "CANCELLED".equalsIgnoreCase(status)) {
+                if ("USER_CANCELLED".equalsIgnoreCase(status)) {
                     return new RuntimeGraphSpecExecutionResult(
                             false, "RUNTIME_GRAPH_CANCELLED", RuntimePageActionResults.pageActionBusinessMessage(response),
                             node.getId(), "PAGE_ACTION",
@@ -527,12 +519,15 @@ final class RuntimeActionNodeHandlers {
             if (cancel.isCancelled()) {
                 return cancelled(node.getId(), "PAGE_ACTION");
             }
-            Map<String, Object> metadata = nodeMetadata(node, "PAGE_ACTION");
-            metadata.put("outcomeClass", "UNKNOWN");
-            metadata.put("businessOutcome", "UNCONFIRMED");
-            return new RuntimeGraphSpecExecutionResult(false, "PAGE_BRIDGE_RESULT_UNCONFIRMED",
-                    "页面操作结果未确认，请核对业务记录。", node.getId(), "PAGE_ACTION", List.of(), metadata);
+            return unconfirmedPageAction(node, nodeMetadata(node, "PAGE_ACTION"));
         }
+    }
+
+    private static RuntimeGraphSpecExecutionResult unconfirmedPageAction(GraphSpec.Node node, Map<String, Object> metadata) {
+        metadata.put("outcomeClass", "UNKNOWN");
+        metadata.put("businessOutcome", "UNCONFIRMED");
+        return new RuntimeGraphSpecExecutionResult(false, "PAGE_BRIDGE_RESULT_UNCONFIRMED",
+                "页面操作结果未确认，请核对业务记录。", node.getId(), "PAGE_ACTION", List.of(), metadata);
     }
 
     private static String trustedDraftResultMessage(Map<?, ?> declaration, Map<String, Object> args, List<String> unhandledItemLabels) {
@@ -644,97 +639,20 @@ final class RuntimeActionNodeHandlers {
         return RuntimeHttpApiInputBindings.resolve(node, context);
     }
 
-    private Map<String, Object> buildToolInput(GraphSpec.Node node, Map<String, Object> context) {
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> mapping = mapValue(config.get("inputMapping"));
-        if (mapping == null || mapping.isEmpty()) {
-            mapping = mapValue(config.get("args"));
-        }
-        if (mapping == null || mapping.isEmpty()) {
-            // An explicit empty inputMapping/args is a zero-argument contract (e.g. a parameterless business
-            // method). Only a node that declares neither keeps the legacy {input: lastOutput} fallback.
-            if (config.containsKey("args") || config.get("inputMapping") instanceof Map<?, ?>) return Map.of();
-            String input = firstText(text(context.get("lastOutput")), text(context.get("input")));
-            return Map.of("input", input == null ? "" : input);
-        }
+    Map<String, Object> buildToolInput(GraphSpec.Node node, Map<String, Object> context) {
+        Map<String, Object> mapping = node.actionInputs();
+        if (mapping.isEmpty()) return Map.of();
         if (Boolean.TRUE.equals(context.get(LITERAL_TOOL_ARGS_CONTEXT_KEY))) {
             // Arguments generated by an LLM tool call are literal values and must not expand template syntax.
             return new LinkedHashMap<>(mapping);
         }
         Map<String, Object> input = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : mapping.entrySet()) {
-            input.put(entry.getKey(), valueResolver.renderInputValue(entry.getValue(), context));
+            var mapped = valueResolver.renderPresentInputValue(entry.getValue(), context);
+            if (mapped.present()) input.put(entry.getKey(), mapped.value());
         }
+        if (node instanceof RuntimeSopArguments.ReadMethod guided) input.putAll(guided.literals);
         return input;
-    }
-
-    private String resolveQualifiedName(GraphSpec.Node node) {
-        return com.enterprise.ai.agent.graph.GraphSpecToolContract.resolve(node);
-    }
-
-    private String configuredReference(Object rawReference) {
-        Map<String, Object> reference = mapValue(rawReference);
-        if (reference != null) {
-            return firstText(
-                    text(reference.get("qualifiedName")),
-                    text(reference.get("name")),
-                    reference.get("ref") instanceof Map<?, ?>
-                            ? configuredReference(reference.get("ref")) : text(reference.get("ref")),
-                    text(reference.get("toolName")));
-        }
-        return text(rawReference);
-    }
-
-    private RuntimeGraphSpecExecutionResult success(GraphSpec.Node node,
-                                                    String nodeType,
-                                                    String answer,
-                                                    Map<String, Object> metadata,
-                                                    String stepName) {
-        return new RuntimeGraphSpecExecutionResult(
-                true, "RUNTIME_GRAPH_EXECUTED", answer, node.getId(), nodeType,
-                List.of(step(stepName, node.getId())), metadata);
-    }
-
-    private RuntimeGraphSpecExecutionResult cancelled(String nodeId, String nodeType) {
-        return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", nodeId, nodeType);
-    }
-
-    RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        if (StringUtils.hasText(nodeId)) metadata.put("nodeId", nodeId);
-        if (StringUtils.hasText(nodeType)) metadata.put("nodeType", nodeType);
-        return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, nodeType, List.of(), metadata);
-    }
-
-    RuntimeGraphSpecExecutionResult evalSideEffectBlocked(GraphSpec.Node node,
-                                                          String nodeType,
-                                                          String message,
-                                                          RuntimeEvalExecutionContext evaluation) {
-        Map<String, Object> metadata = nodeMetadata(node, nodeType);
-        metadata.put("evalMode", evaluation.mode().name());
-        putIfPresent(metadata, "experimentId", evaluation.experimentId());
-        putIfPresent(metadata, "itemId", evaluation.itemId());
-        return new RuntimeGraphSpecExecutionResult(
-                false, "EVAL_SIDE_EFFECT_BLOCKED", message, node.getId(), nodeType,
-                List.of(step("eval-side-effect-blocked", node.getId())), metadata);
-    }
-
-    private Map<String, Object> nodeMetadata(GraphSpec.Node node, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("nodeId", node.getId());
-        metadata.put("nodeType", nodeType);
-        return metadata;
-    }
-
-    private Map<String, Object> step(String name, String detail) {
-        Map<String, Object> step = new LinkedHashMap<>();
-        step.put("name", name);
-        step.put("detail", detail);
-        return step;
-    }
-
-    private void putIfPresent(Map<String, Object> target, String key, Object value) {
-        if (value != null) target.put(key, value);
     }
 
     private Long longValue(Object value) {
@@ -757,7 +675,6 @@ final class RuntimeActionNodeHandlers {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> mapValue(Object value) { return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null; }
-    private Object firstPresent(Object first, Object fallback) { return first != null ? first : fallback; }
 
     private String text(Object value) {
         if (value == null) return null;

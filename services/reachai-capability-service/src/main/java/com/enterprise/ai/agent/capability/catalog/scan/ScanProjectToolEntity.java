@@ -8,9 +8,8 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * 扫描项目下的接口定义；纳入能力目录后会在 {@code capability_tool_definition} 生成运行时调用投影并写入
- * {@link #globalToolDefinitionId}，本行仍保留供扫描结果页展示与项目内测试。字段名沿用兼容契约，
- * 不表示存在独立的“全局 Tool”产品资产。
+ * SDK 方法的项目级投影。{@link #globalToolDefinitionId} 关联运行时调用投影，
+ * 并非独立的产品资产。
  */
 @Data
 @TableName("capability_scan_project_tool")
@@ -20,8 +19,6 @@ public class ScanProjectToolEntity {
     private Long id;
 
     private Long projectId;
-
-    private Long moduleId;
 
     private String name;
 
@@ -65,7 +62,7 @@ public class ScanProjectToolEntity {
     private Long globalToolDefinitionId;
 
     /**
-     * 为 true 表示当前磁盘扫描或 SDK 上报中已不再包含该接口（墓碑行），
+     * 为 true 表示当前 SDK 清单已不再包含该方法（墓碑行），
      * 若仍关联 {@link #globalToolDefinitionId}，则对应运行时调用投影可能仍存在或已被禁用。
      */
     private Boolean removedFromSource;

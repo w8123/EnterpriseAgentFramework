@@ -26,6 +26,7 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowCheckpointService.Updat
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -50,6 +51,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -57,6 +60,10 @@ import static org.mockito.Mockito.when;
  * and multi-threaded concurrency regression tests for step-level checkpoints and Time-Travel.
  */
 class RuntimeCheckpointTimeTravelExtremeRegressionTest {
+
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final WorkflowPersistenceFixture persistence = new WorkflowPersistenceFixture();
+
 
     private static final String NESTED_STATE_GRAPH_JSON = """
             {
@@ -117,7 +124,8 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
     private RuntimeWorkflowVersionMapper versionMapper;
     private RuntimePublishedWorkflowSnapshotQuery snapshotQuery;
     private RuntimeProjectWorkflowExecutionStore executionStore;
-    private RuntimeWorkflowCheckpointStore checkpointStore;
+    @RegisterExtension
+    final RuntimeWorkflowCheckpointFixture checkpoints = new RuntimeWorkflowCheckpointFixture();
     private RuntimeCapabilityCatalogClient capabilityClient;
     private AtomicReferencePort httpApiPortHolder;
     private RuntimeGraphSpecExecutor executor;
@@ -146,8 +154,7 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
 
         registerWorkflow("wf_nested", "nested_flow", 101L, "proj_alpha", 7L, NESTED_STATE_GRAPH_JSON);
 
-        executionStore = new RuntimeProjectWorkflowExecutionStore(null, mapper);
-        checkpointStore = new RuntimeWorkflowCheckpointStore(null);
+        executionStore = persistence.executionStore(mapper);
         capabilityClient = mock(RuntimeCapabilityCatalogClient.class);
         httpApiPortHolder = new AtomicReferencePort();
         executor = new RuntimeGraphSpecExecutor(
@@ -157,10 +164,10 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
                 mock(RuntimeControlCatalogClient.class),
                 mock(RuntimeKnowledgeRetrievalClient.class),
                 mock(WorkflowHttpClient.class),
-                null,
                 httpApiPortHolder);
         checkpointService = new RuntimeWorkflowCheckpointService(
-                checkpointStore, executionStore, snapshotQuery, workflowMapper, executor, mapper);
+                checkpoints.store(), executionStore, snapshotQuery, workflowMapper, executor, mapper,
+                mock(RuntimeWorkflowInteractionSessionService.class));
         executionService = new RuntimeProjectWorkflowExecutionService(
                 workflowMapper, versionMapper, snapshotQuery, executor,
                 mock(RuntimeWorkflowInteractionSessionService.class),
@@ -195,7 +202,7 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
         when(versionMapper.selectById(versionId)).thenReturn(ver);
 
         when(snapshotQuery.resolve(workflowId, versionId)).thenReturn(
-                new RuntimePublishedWorkflowSnapshot(workflowId, versionId, graphJson, "GENERAL", projectId, projectCode, null, null));
+                new RuntimePublishedWorkflowSnapshot(workflowId, versionId, graphJson, "GENERAL", projectId, projectCode, null, null, null));
     }
 
     @Test
@@ -307,6 +314,38 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
     }
 
     @Test
+    void nestedManagedSubmissionOnAParentStepBlocksForkWithoutExplicitReplay() {
+        String graph = """
+                {"entryNodeId":"loop","exitNodeIds":["done"],"nodes":[
+                 {"id":"loop","type":"LOOP","config":{"bodyNodeIds":["submit"]}},
+                 {"id":"submit","type":"CODE","config":{"executionMode":"MANAGED"}},
+                 {"id":"done","type":"ANSWER","config":{"template":"done"}}],
+                 "edges":[{"from":"loop","to":"done"}]}
+                """;
+        registerWorkflow("wf_managed", "managed", 101L, "proj_alpha", 51L, graph);
+        String id = "wfe_managed_parent";
+        String now = Instant.now().toString();
+        executionStore.save(101L, "proj_alpha", new ExecutionView(
+                id, "trace_managed", "proj_alpha", "wf_managed", "managed",
+                51L, "COMPLETED", true, true, "WORKFLOW_EXECUTION_COMPLETED",
+                null, null, null, null, null, null, null, now, now), null, null);
+        // The engine propagates the nested MANAGED submission to the parent StepSnapshot.
+        checkpointService.recordStepSnapshot("proj_alpha", id, null, "wf_managed", 51L, graph,
+                new RuntimeStepExecutionObserver.StepSnapshot(1, "AFTER_NODE", "loop", "LOOP", "done",
+                        "COMPLETED", Map.of("__sideEffectCommitted", true), Map.of(), true));
+        var cp = checkpointService.listCheckpoints("proj_alpha", id).get(0);
+        assertTrue(cp.sideEffectCommitted());
+        for (Boolean allow : new Boolean[] {null, false}) {
+            var blocked = assertThrows(ExecutionException.class, () -> checkpointService.updateState(
+                    "proj_alpha", 101L, id, new UpdateStateRequest(101L, "proj_alpha", cp.checkpointId(),
+                            Map.of("var.audit", "checked"), null, null, null, "done", true, allow, null, null, "auditor")));
+            assertEquals(409, blocked.status());
+            assertEquals("WORKFLOW_SIDE_EFFECT_REPLAY_GUARD", blocked.code());
+        }
+        assertEquals(1, checkpointService.listCheckpoints("proj_alpha", id).size());
+    }
+
+    @Test
     void externalWriteSideEffectGuardsEnforceDownstreamPropagationPatchPreservationCrashRecoveryAndTamperRejection() {
         // Part A: KNOWLEDGE_WRITE propagates sideEffectCommitted to all downstream pure nodes and survives STATE_PATCH
         String kbWriteGraph = """
@@ -318,8 +357,8 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
                     {"id": "prep", "type": "VARIABLE_ASSIGN", "config": {"assignments": {"var.tag": "v1"}}},
                     {"id": "write_kb", "type": "KNOWLEDGE_WRITE", "config": {
                       "knowledgeBaseCode": "kb_finance",
-                      "title": "Ledger Entry",
-                      "content": "tag={{ var.tag }}"
+                      "titleExpression": "Ledger Entry",
+                      "contentExpression": "tag={{ var.tag }}"
                     }},
                     {"id": "post_calc", "type": "TEMPLATE", "config": {"template": "calc:{{ var.tag }}", "outputAlias": "calcOut"}},
                     {"id": "done", "type": "ANSWER", "config": {"template": "OK={{ var.calcOut }}"}}
@@ -438,7 +477,7 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
 
         // Part C: Tampering with stored checkpoint JSON triggers fail-closed digest integrity rejection
         List<RuntimeWorkflowCheckpointEntity> rawEntities =
-                checkpointStore.listByExecution("proj_alpha", recoveredWrite.executionId());
+                checkpoints.store().listByExecution("proj_alpha", recoveredWrite.executionId());
         assertFalse(rawEntities.isEmpty());
         RuntimeWorkflowCheckpointEntity targetRaw = rawEntities.get(0);
         String originalStateJson = targetRaw.getStateJson();
@@ -446,6 +485,7 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
         String tamperedJson = originalStateJson.replaceFirst("\"proj_alpha\"", "\"proj_tampr\"");
         assertEquals(originalStateJson.length(), tamperedJson.length());
         targetRaw.setStateJson(tamperedJson);
+        assertEquals(1, checkpoints.mapper().updateById(targetRaw));
         WorkflowCheckpointException digestRejected = assertThrows(WorkflowCheckpointException.class, () ->
                 checkpointService.getCheckpoint("proj_alpha", recoveredWrite.executionId(), targetRaw.getCheckpointId()));
         assertEquals("RUNTIME_CHECKPOINT_DIGEST_MISMATCH", digestRejected.code());
@@ -551,23 +591,23 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
             assertEquals(idx + 1, ((Number) finalHistory.get(idx).variables().get("counter")).intValue());
         }
 
-        // 3. Bounded in-memory cap (> 512 steps) evicts oldest entries cleanly while preserving strict monotonic order
-        String ringExecId = "wfe_ring_buffer_001";
+        // 3. Long executions retain the earliest checkpoints for historical reads and replay checks.
+        String longExecId = "wfe_long_history_001";
         executionStore.save(101L, "proj_alpha", new ExecutionView(
-                ringExecId, "trace_ring", "proj_alpha", "wf_nested", "nested_flow",
+                longExecId, "trace_long", "proj_alpha", "wf_nested", "nested_flow",
                 7L, "RUNNING", true, false, "WORKFLOW_EXECUTION_RUNNING",
                 null, null, null, null, null, null, null, now, now), null, null);
         for (int s = 1; s <= 525; s++) {
-            checkpointService.recordStepSnapshot("proj_alpha", ringExecId, null, "wf_nested", 7L,
+            checkpointService.recordStepSnapshot("proj_alpha", longExecId, null, "wf_nested", 7L,
                     NESTED_STATE_GRAPH_JSON,
                     new RuntimeStepExecutionObserver.StepSnapshot(
                             s, "AFTER_NODE", "bind_vars", "VARIABLE_ASSIGN", "append_audit",
                             "COMPLETED", Map.of("var", Map.of("seq", s)), null, false));
         }
-        List<CheckpointSummaryView> capped = checkpointService.listCheckpoints("proj_alpha", ringExecId);
-        assertEquals(512, capped.size());
-        assertEquals(14, capped.get(0).stepIndex());
-        assertEquals(525, capped.get(511).stepIndex());
+        List<CheckpointSummaryView> history = checkpointService.listCheckpoints("proj_alpha", longExecId);
+        assertEquals(525, history.size());
+        assertEquals(1, history.get(0).stepIndex());
+        assertEquals(525, history.get(524).stepIndex());
 
         // 4. Strict rejection of missing, malformed, empty-checkpoint, cross-execution, and cross-project recover / access
         ExecutionView betaPaused = executionService.run(new RunRequest(
@@ -606,10 +646,10 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
         assertEquals("WORKFLOW_EXECUTION_NOT_FOUND", crossProjPatch.code());
 
         // 4c. Same-project cross-execution checkpointId injection -> 404 WORKFLOW_CHECKPOINT_NOT_FOUND
-        String ringCpId = capped.get(0).checkpointId();
+        String otherCheckpointId = history.get(0).checkpointId();
         ExecutionException crossExecCp = assertThrows(ExecutionException.class, () ->
                 checkpointService.recover("proj_alpha", 101L, alphaExecId,
-                        new RecoverRequest(101L, "proj_alpha", ringCpId, false, null, null, "tester")));
+                        new RecoverRequest(101L, "proj_alpha", otherCheckpointId, false, null, null, "tester")));
         assertEquals(404, crossExecCp.status());
         assertEquals("WORKFLOW_CHECKPOINT_NOT_FOUND", crossExecCp.code());
 
@@ -692,6 +732,11 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
                 """;
         registerWorkflow("wf_two_tools", "two_tools", 101L, "proj_alpha", 33L, twoToolsGraph);
 
+        // Only the capability catalog can establish that both calls are safe to replay.
+        for (String name : List.of("orders.lookup", "orders.shippingQuote")) {
+            when(capabilityClient.getToolDefinition(name))
+                    .thenReturn(Map.of("qualifiedName", name, "sideEffect", "READ_ONLY"));
+        }
         when(capabilityClient.invokeTool(org.mockito.ArgumentMatchers.eq("orders.lookup"), any())).thenReturn(
                 new CapabilityInvocationResponse(
                         CapabilityInvocationRequest.CONTRACT_VERSION, "inv-1",
@@ -729,7 +774,10 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
         assertEquals("QUOTE=standard:25", recovered.answer());
 
         // 2. Time-travel back to tool_first checkpoint, patch var.firstOut.tier='vip', and forkAndRun into tool_second
-        String toolFirstCpId = checkpointService.listCheckpoints("proj_alpha", recovered.executionId()).get(0).checkpointId();
+        var checkpoints = checkpointService.listCheckpoints("proj_alpha", recovered.executionId());
+        assertEquals("tool_first", checkpoints.get(0).nodeId());
+        assertTrue(checkpoints.stream().noneMatch(CheckpointSummaryView::sideEffectCommitted));
+        String toolFirstCpId = checkpoints.get(0).checkpointId();
         Map<String, Object> forkedMap = checkpointService.updateState(
                 "proj_alpha", 101L, recovered.executionId(),
                 new UpdateStateRequest(101L, "proj_alpha", toolFirstCpId,
@@ -739,5 +787,7 @@ class RuntimeCheckpointTimeTravelExtremeRegressionTest {
         ExecutionView forked = (ExecutionView) forkedMap.get("forkedExecution");
         assertEquals("COMPLETED", forked.status());
         assertEquals("QUOTE=vip:0", forked.answer());
+        verify(capabilityClient).invokeTool(org.mockito.ArgumentMatchers.eq("orders.lookup"), any());
+        verify(capabilityClient, times(2)).invokeTool(org.mockito.ArgumentMatchers.eq("orders.shippingQuote"), any());
     }
 }

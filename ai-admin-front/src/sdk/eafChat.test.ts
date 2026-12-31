@@ -2,6 +2,9 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { createEafChat as createEafChatWithShortcuts } from './eafChat'
 import { createEafPageBridge } from './eafPageBridge'
 
+// These facade tests script each transport request. Option discovery has its own integration tests.
+vi.mock('./embedChatOptions', () => ({ fetchEmbedChatOptions: async () => null }))
+
 function sse(chunks: string[]) {
   const encoder = new TextEncoder()
   return new Response(new ReadableStream({
@@ -16,11 +19,11 @@ function sse(chunks: string[]) {
 }
 
 function sessionResponse(sessionId = 'sess-1') {
-  return new Response(JSON.stringify({ data: { sessionId } }), { status: 200 })
+  return new Response(JSON.stringify({ code: 200, data: { sessionId } }), { status: 200 })
 }
 
-function pageActionClaimResponse() {
-  return new Response(JSON.stringify({ data: { claimed: true } }), { status: 200 })
+function pageActionClaimResponse(requestId: string, actionKey: string) {
+  return new Response(JSON.stringify({ code: 200, data: { claimed: true, status: 'EXECUTING', requestId, actionKey } }), { status: 200 })
 }
 
 async function flushMicrotasks(count = 20) {
@@ -50,6 +53,25 @@ describe('createEafChat facade', () => {
     vi.useRealTimers()
     mountEl.remove()
     globalThis.fetch = originalFetch
+  })
+
+  it('keeps foreign-instance action arguments out of public events and the host queue', async () => {
+    const onEvent = vi.fn()
+    const chat = await createEafChat({
+      agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok', onEvent,
+      bridge: createEafPageBridge({ pageInstanceId: 'current' }),
+    })
+    try {
+      const action = { type: 'page.action.requested', requestId: 'foreign', actionKey: 'fill',
+        args: { value: 'other-page-private' }, target: { pageInstanceId: 'other' } }
+      const emit = (chat as unknown as { __emitPublicEventForTests(event: unknown): void }).__emitPublicEventForTests
+      emit({ type: 'page.action.requested', sessionId: 's', data: action })
+      emit({ type: 'message.completed', sessionId: 's', data: { sessionId: 's', metadata: { pageActionQueue: [action] } } })
+      expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'page.action.requested' }))
+      expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'message.completed' }))
+      expect(JSON.stringify(onEvent.mock.calls)).not.toContain('other-page-private')
+      expect(globalThis.fetch).not.toHaveBeenCalled()
+    } finally { chat.destroy() }
   })
 
   it('does not forward a forged delivery event from the conversation stream', async () => {
@@ -93,13 +115,16 @@ describe('createEafChat facade', () => {
     const bridge = createEafPageBridge({ route: '/', confirmAction: async () => true })
     bridge.registerAction('search', () => ({ status: 'SUCCESS' }))
     ;(globalThis.fetch as any).mockImplementation(async (url: string) => {
-      const data = String(url).endsWith('/claim') ? { claimed: true, requestId: 'req-settle', actionKey: 'search', traceId }
+      const data = String(url).endsWith('/claim') ? { claimed: true, status: 'EXECUTING', requestId: 'req-settle', actionKey: 'search', traceId }
         : { requestId: 'req-settle', actionKey: 'search', status: 'SUCCESS' }
       return new Response(JSON.stringify({ code: 200, data }), { status: 200 })
     })
     const chat = await createEafChat({
       agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok', bridge,
-      onEvent: (event) => events.push({ type: event.type, data: event.data }),
+      onEvent: (event) => {
+        events.push({ type: event.type, data: event.data })
+        if (event.type === 'page.action.result.delivered') throw new Error('host callback failed')
+      },
     }) as Awaited<ReturnType<typeof createEafChat>> & {
       __emitPublicEventForTests?: (event: { type: string; data: unknown; sessionId?: string; turnId?: string; terminal?: boolean }) => void
     }
@@ -142,13 +167,13 @@ describe('createEafChat facade', () => {
           }],
         } })}\n\n`,
       ])
-      if (path.endsWith('/claim')) return new Response(JSON.stringify({ data: {
-        claimed: true, requestId: 'req-real', actionKey: 'search', traceId,
+      if (path.endsWith('/claim')) return new Response(JSON.stringify({ code: 200, data: {
+        claimed: true, status: 'EXECUTING', requestId: 'req-real', actionKey: 'search', traceId,
       } }), { status: 200 })
-      if (path.endsWith('/result')) return new Response(JSON.stringify({ data: {
+      if (path.endsWith('/result')) return new Response(JSON.stringify({ code: 200, data: {
         requestId: 'req-real', actionKey: 'search', status: 'SUCCESS',
       } }), { status: 200 })
-      return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
     })
     const chat = await createEafChat({ agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok', bridge,
       onEvent: (event) => events.push({ type: event.type, data: event.data }) })
@@ -167,9 +192,9 @@ describe('createEafChat facade', () => {
     const events: Array<{ type: string }> = []
     const bridge = createEafPageBridge({ route: '/', confirmAction: async () => true })
     bridge.registerAction('search', () => ({ status: 'SUCCESS' }))
-    ;(globalThis.fetch as any).mockImplementation(async (url: string) => new Response(JSON.stringify({ data:
+    ;(globalThis.fetch as any).mockImplementation(async (url: string) => new Response(JSON.stringify({ code: 200, data:
       String(url).endsWith('/claim')
-        ? { claimed: true, requestId: 'old', actionKey: 'search', traceId }
+        ? { claimed: true, status: 'EXECUTING', requestId: 'old', actionKey: 'search', traceId }
         : { requestId: 'old', actionKey: 'search', status: 'SUCCESS' },
     }), { status: 200 }))
     const chat = await createEafChat({ agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok', bridge,
@@ -190,36 +215,90 @@ describe('createEafChat facade', () => {
     chat.destroy()
   })
 
-  it('opens AI connections from the three-slot header entry and restores focus on Escape', async () => {
-    ;(globalThis.fetch as any).mockImplementation(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }))
+  it('opens AI connections from the header overflow (···) menu and restores focus on Escape', async () => {
+    ;(globalThis.fetch as any).mockImplementation(async () => new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 }))
     const chat = await createEafChat({
       agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok',
       bridge: createEafPageBridge({ route: '/' }),
     })
     await flushMicrotasks()
-    const entry = mountEl.querySelector<HTMLButtonElement>('.eaf-chat__ai-tools')!
-    expect(entry.disabled).toBe(false)
-    expect(entry.getAttribute('aria-label')).toBe('在我的 AI 工具中使用')
-    entry.focus()
-    entry.click()
+    const moreBtn = mountEl.querySelector<HTMLButtonElement>('.eaf-chat__more')!
+    expect(moreBtn.disabled).toBe(false)
+    expect(moreBtn.hidden).toBe(false)
+    expect(moreBtn.getAttribute('aria-expanded')).toBe('false')
+    moreBtn.focus()
+    moreBtn.click()
     await flushMicrotasks()
+    expect(moreBtn.getAttribute('aria-expanded')).toBe('true')
+    const aiToolItem = mountEl.querySelector<HTMLButtonElement>('[data-reachai-part="menu-ai-tools"]')!
+    expect(aiToolItem).toBeTruthy()
+    expect(aiToolItem.textContent).toContain('在我的 AI 工具中使用')
+    aiToolItem.click()
+    await flushMicrotasks()
+    expect(mountEl.querySelector('[data-reachai-part="more-menu"]')).toBeNull()
     const panel = mountEl.querySelector<HTMLElement>('.eaf-aitool')!
     expect(panel).toBeTruthy()
     expect(document.activeElement).toBe(panel)
     panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flushMicrotasks()
     expect(mountEl.querySelector('.eaf-aitool')).toBeNull()
-    expect(document.activeElement).toBe(entry)
+    expect(document.activeElement).toBe(moreBtn)
     chat.destroy()
   })
 
-  it('omits the header AI tool entry when the host disables AI tools', async () => {
+  it('omits the AI tool menu item when aiTools is disabled and hides more button when no items exist yet', async () => {
     const chat = await createEafChat({
       agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok', aiTools: false,
       bridge: createEafPageBridge({ route: '/' }),
     })
     await flushMicrotasks()
-    expect(mountEl.querySelector('.eaf-chat__ai-tools')).toBeNull()
+    const moreBtn = mountEl.querySelector<HTMLButtonElement>('.eaf-chat__more')!
+    expect(moreBtn.hidden).toBe(false)
+    moreBtn.click()
+    await flushMicrotasks()
+    expect(mountEl.querySelector('[data-reachai-part="menu-ai-tools"]')).toBeNull()
+    expect(mountEl.querySelector('[data-reachai-part="menu-memories"]')).toBeTruthy()
+    chat.destroy()
+
+    mountEl.innerHTML = ''
+    const minimalChat = await createEafChat({
+      agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok', aiTools: false, memories: false,
+      bridge: createEafPageBridge({ route: '/' }),
+    })
+    await flushMicrotasks()
+    expect(mountEl.querySelector<HTMLButtonElement>('.eaf-chat__more')?.hidden).toBe(true)
+    minimalChat.destroy()
+  })
+
+  it('supports host-owned custom triggers via launcher: false, client.isOpen(), and onOpenChange', async () => {
+    const openStates: boolean[] = []
+    const chat = await createEafChat({
+      agentId: 'agent-1',
+      mount: mountEl,
+      tokenProvider: () => 'tok',
+      position: 'bottom-right',
+      initialOpen: false,
+      launcher: false,
+      onOpenChange: (open) => openStates.push(open),
+      bridge: createEafPageBridge({ route: '/' }),
+    })
+    await flushMicrotasks()
+    const root = mountEl.querySelector<HTMLElement>('.eaf-chat')!
+    const launcherWrap = root.querySelector<HTMLElement>('.eaf-chat__launcher-wrap')!
+    expect(root.dataset.launcherVariant).toBe('none')
+    expect(chat.isOpen()).toBe(false)
+    expect(launcherWrap.hidden).toBe(true)
+
+    chat.open()
+    expect(chat.isOpen()).toBe(true)
+    expect(root.dataset.open).toBe('true')
+    expect(openStates).toEqual([true])
+
+    root.querySelector<HTMLButtonElement>('.eaf-chat__minimize')!.click()
+    expect(chat.isOpen()).toBe(false)
+    expect(root.dataset.open).toBe('false')
+    expect(launcherWrap.hidden).toBe(true)
+    expect(openStates).toEqual([true, false])
     chat.destroy()
   })
 
@@ -316,8 +395,50 @@ describe('createEafChat facade', () => {
     chat.destroy()
   })
 
+  it.each([
+    { code: 0, data: {} },
+    { code: 200, data: { source: 'SDK', page: { pageKey: 'erp.stock' }, actions: [] } },
+    { source: 'SDK', page: { pageKey: 'other' }, actions: [] },
+    { source: 'SDK', page: { pageKey: 'erp.stock' } },
+    { source: 'SDK', page: { pageKey: 'erp.stock' }, actions: [null] },
+  ])('rejects a malformed or unrelated page registration receipt %#', async payload => {
+    const chat = await createEafChat({
+      agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok-page',
+      pageRegistry: { registerOnStart: false }, page: { pageKey: 'erp.stock' },
+    })
+    try {
+      await flushMicrotasks()
+      vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json(payload))
+      await expect(chat.registerPageCatalog()).rejects.toThrow('Page catalog registration failed')
+    } finally { chat.destroy() }
+  })
+
+  it('waits for the current token on manual registration without creating a session', async () => {
+    let release!: (value: string) => void
+    const provider = vi.fn(() => new Promise<string>(resolve => { release = resolve }))
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json({
+      source: 'SDK', page: { pageKey: 'erp.stock' }, actions: [],
+    }))
+    const chat = await createEafChat({
+      agentId: 'agent-1', mount: mountEl, tokenProvider: provider,
+      pageRegistry: { registerOnStart: false }, page: { pageKey: 'erp.stock' },
+    })
+    try {
+      const pending = chat.registerPageCatalog()
+      await flushMicrotasks()
+      expect(globalThis.fetch).not.toHaveBeenCalled()
+      release('current-page')
+      await pending
+      expect(provider).toHaveBeenCalledTimes(1)
+      expect(globalThis.fetch).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/pages\/register$/), expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer current-page' }),
+      }))
+      expect(chat.sessionId).toBeNull()
+    } finally { chat.destroy() }
+  })
+
   it('registers the page catalog with the embed token instead of a project secret', async () => {
-    ;(globalThis.fetch as any).mockResolvedValue(new Response(JSON.stringify({ data: {} }), { status: 200 }))
+    ;(globalThis.fetch as any).mockResolvedValue(Response.json({ source: 'SDK', page: { pageKey: 'erp.stock' }, actions: [] }))
     const bridge = createEafPageBridge({ pageInstanceId: 'page-1', route: '/erp/stock' })
 
     const chat = await createEafChat({
@@ -341,7 +462,8 @@ describe('createEafChat facade', () => {
     expect(headers.Authorization).toBe('Bearer tok-page')
     expect(Object.keys(headers).some((name) => name.startsWith('X-ReachAI'))).toBe(false)
     const body = JSON.parse(String(init.body))
-    expect(body).toEqual(expect.objectContaining({ pageKey: 'erp.stock', pageInstanceId: 'page-1' }))
+    expect(body).toEqual(expect.objectContaining({ pageKey: 'erp.stock', replaceActions: true }))
+    expect(body).not.toHaveProperty('pageInstanceId')
     expect(body.origin).toBeUndefined()
     chat.destroy()
   })
@@ -642,8 +764,8 @@ describe('createEafChat facade', () => {
         'event: message.completed\ndata: {"sessionId":"session-one","answer":"ok","metadata":{"pageActionQueue":[{"type":"page.action.requested","requestId":"claim-on-logout","actionKey":"refresh"}]}}\n\n',
       ])
       if (path.endsWith('/claim')) return new Promise<Response>((resolve) => { resolveClaim = resolve })
-      if (path.includes('/page-actions/pending')) return new Response(JSON.stringify({ data: [] }), { status: 200 })
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      if (path.includes('/page-actions/pending')) return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
     const chat = await createEafChat({ agentId: 'agent-1', mount: mountEl,
       tokenProvider: () => 'tok', apiBase: 'http://localhost/embed', bridge })
@@ -651,7 +773,7 @@ describe('createEafChat facade', () => {
     const sending = chat.send('hello')
     await vi.waitFor(() => expect(resolveClaim).toBeTypeOf('function'))
     chat.destroy()
-    resolveClaim(pageActionClaimResponse())
+    resolveClaim(pageActionClaimResponse('claim-on-logout', 'refresh'))
     await sending.catch(() => undefined)
     await flushMicrotasks()
     expect(handler).not.toHaveBeenCalled()
@@ -685,15 +807,15 @@ describe('createEafChat facade', () => {
         ])
       }
       if (path.includes('/page-actions/pending')) {
-        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
       }
       if (path.includes('/page-actions/pa-1/claim')) {
-        return pageActionClaimResponse()
+        return pageActionClaimResponse('pa-1', 'refresh')
       }
       if (path.includes('/page-actions/pa-1/result')) {
-        return new Response(JSON.stringify({ data: { requestId: 'pa-1', actionKey: 'refresh', status: 'SUCCESS' } }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: { requestId: 'pa-1', actionKey: 'refresh', status: 'SUCCESS' } }), { status: 200 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const bridge = createEafPageBridge({ route: '/' })
@@ -744,8 +866,8 @@ describe('createEafChat facade', () => {
         'event: message.delta\ndata: {"text":"UI"}\n\n',
         'event: message.completed\ndata: {"sessionId":"sess-ui-pa","answer":"UI","metadata":{"pageActionQueue":[{"type":"page.action.requested","requestId":"pa-ui","actionKey":"refresh"}]}}\n\n',
       ]))
-      .mockResolvedValueOnce(pageActionClaimResponse())
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { ok: true } }), { status: 200 }))
+      .mockResolvedValueOnce(pageActionClaimResponse('pa-ui', 'refresh'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 200, data: { requestId: 'pa-ui', actionKey: 'refresh', status: 'SUCCESS' } }), { status: 200 }))
 
     const bridge = createEafPageBridge({ route: '/' })
     bridge.registerAction('refresh', async () => {
@@ -764,6 +886,7 @@ describe('createEafChat facade', () => {
 
     const sendSpy = vi.spyOn(chat, 'send')
     const textarea = mountEl.querySelector('textarea') as HTMLTextAreaElement
+    await vi.waitFor(() => expect(textarea.disabled).toBe(false))
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
     setter?.call(textarea, 'from-ui')
     textarea.dispatchEvent(new Event('input', { bubbles: true }))
@@ -827,20 +950,26 @@ describe('createEafChat facade', () => {
     let releaseRebind!: (value: Response) => void
     const claim = new Promise<Response>((resolve) => { releaseClaim = resolve })
     const rebind = new Promise<Response>((resolve) => { releaseRebind = resolve })
-    const ok = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200 })
+    const ok = (data: unknown) => new Response(JSON.stringify({ code: 200, data }), { status: 200 })
     const oldHandler = vi.fn()
     const oldBridge = createEafPageBridge({ route: '/source', pageInstanceId: 'source-instance', onNavigate: () => {} })
     const newBridge = createEafPageBridge({ route: '/target', pageInstanceId: 'target-instance' })
+    const polls = vi.fn()
+    newBridge.registerAction('search', async () => ({}))
     oldBridge.registerAction('change', oldHandler)
     ;(globalThis.fetch as any).mockImplementation(async (url: string) => {
       const path = String(url)
       if (path.includes('/old-action/claim')) return claim
+      if (path.includes('/page-actions/pending')) {
+        polls()
+        return ok([])
+      }
       if (path.endsWith('/page-bridge/rebind-v2')) return rebind
       if (path.endsWith('/chat/sessions')) return sessionResponse('sess-page-race')
       if (path.endsWith('/messages/stream')) return sse([
         'event: message.completed\ndata: {"sessionId":"sess-page-race","answer":"ok"}\n\n',
       ])
-      if (path.endsWith('/claim')) return pageActionClaimResponse()
+      if (path.endsWith('/claim')) return pageActionClaimResponse('nav-race', '__reachai.navigate')
       return ok({})
     })
     const chat = await createEafChat({
@@ -862,13 +991,17 @@ describe('createEafChat facade', () => {
     await flushMicrotasks(40)
     const binding = chat.rebindPage({ bridge: newBridge, page: { pageKey: 'target', routePattern: '/target' } })
     await flushMicrotasks(30)
-    releaseClaim(pageActionClaimResponse())
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(polls).not.toHaveBeenCalled()
+    releaseClaim(pageActionClaimResponse('old-action', 'change'))
     await flushMicrotasks(40)
     expect(oldHandler).not.toHaveBeenCalled()
     const resultCall = (globalThis.fetch as any).mock.calls.find((args: unknown[]) => String(args[0]).includes('/old-action/result'))
     expect(JSON.parse(String(resultCall?.[1]?.body))).toMatchObject({ status: 'ACTION_NOT_FOUND' })
     releaseRebind(ok({ sessionId: 'sess-page-race', pageKey: 'target', pageInstanceId: 'target-instance', route: '/target' }))
     await binding
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(polls).toHaveBeenCalledTimes(1)
     chat.destroy()
   })
 
@@ -877,19 +1010,19 @@ describe('createEafChat facade', () => {
     const handler = vi.fn()
     bridge.registerAction('fill', handler)
     ;(globalThis.fetch as any).mockImplementation(async (url: string) => {
-      if (String(url).endsWith('/page-bridge/rebind-v2')) return new Response(JSON.stringify({ data: {
+      if (String(url).endsWith('/page-bridge/rebind-v2')) return new Response(JSON.stringify({ code: 200, data: {
         sessionId: 'sess-resume', pageKey: 'target', pageInstanceId: 'target-instance', route: '/target',
       } }), { status: 200 })
-      if (String(url).includes('/history?')) return new Response(JSON.stringify({ data: {
-        epoch: '7', messages: [{ id: 1, role: 'user', text: '之前的问题', createdAt: '2026-01-01T00:00:00' }], nextBeforeId: null,
+      if (String(url).includes('/history?')) return new Response(JSON.stringify({ code: 200, data: {
+        epoch: '7', messages: [{ id: '1', role: 'user', text: '之前的问题', createdAt: '2026-01-01T00:00:00' }], nextBeforeId: null,
       } }), { status: 200 })
-      if (String(url).endsWith('/page-bridge/navigations/nav-1/interaction')) return new Response(JSON.stringify({ data: {
+      if (String(url).endsWith('/page-bridge/navigations/nav-1/interaction')) return new Response(JSON.stringify({ code: 200, data: {
         navigationRequestId: 'nav-1', interactionId: `wfi_${'b'.repeat(32)}`,
       } }), { status: 200 })
       if (String(url).endsWith('/submit/stream')) return sse([
         'event: message.completed\ndata: {"sessionId":"sess-resume","answer":"已恢复"}\n\n',
       ])
-      return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
     })
     const chat = await createEafChat({
       agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'target-token',
@@ -910,17 +1043,19 @@ describe('createEafChat facade', () => {
 
   it('emits document navigation readiness only after the confirmed ACK and matching persisted wait', async () => {
     const traceId = 'a'.repeat(32)
-    const onEvent = vi.fn()
+    const onEvent = vi.fn((event: { type: string }) => {
+      if (event.type === 'page.action.result.delivered') throw new Error('host callback failed')
+    })
     const bridge = createEafPageBridge({ route: '/source', pageInstanceId: 'source-instance',
       documentNavigation: true, onNavigate: () => {}, confirmAction: async () => true })
     ;(globalThis.fetch as any).mockImplementation(async (url: string) => {
-      if (String(url).endsWith('/claim')) return new Response(JSON.stringify({ data: {
-        claimed: true, requestId: 'nav-1', actionKey: '__reachai.navigate', traceId,
+      if (String(url).endsWith('/claim')) return new Response(JSON.stringify({ code: 200, data: {
+        claimed: true, status: 'EXECUTING', requestId: 'nav-1', actionKey: '__reachai.navigate', traceId,
       } }), { status: 200 })
-      if (String(url).endsWith('/result')) return new Response(JSON.stringify({ data: {
+      if (String(url).endsWith('/result')) return new Response(JSON.stringify({ code: 200, data: {
         requestId: 'nav-1', actionKey: '__reachai.navigate', status: 'SUCCESS',
       } }), { status: 200 })
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
     const chat = await createEafChat({ agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok',
       apiBase: 'http://localhost/embed', bridge, page: { pageKey: 'source', routePattern: '/source' },
@@ -957,7 +1092,7 @@ describe('createEafChat facade', () => {
       if (String(url).endsWith('/messages/stream')) {
         const frames = [
           `event: page.action.requested\ndata: ${JSON.stringify({ type: 'page.action.requested', protocolVersion: '1.0', requestId: 'nav-1', actionKey: '__reachai.navigate', confirm: true, target: { pageInstanceId: 'source-instance' }, metadata: { traceId, pageKey: 'target', route: '/target' } })}\n\n`,
-          `event: message.completed\ndata: ${JSON.stringify({ sessionId: 'sess-cancel', metadata: { code: 'RUNTIME_GRAPH_INTERACTION_WAITING', traceId }, uiRequest: { interactionId, interactionType: 'CONFIRM_ACTION', component: 'confirm', behavior: { blocking: true }, extension: { documentNavigation: { version: 1, navigationRequestId: 'nav-1' } } } })}\n\n`,
+          `event: message.completed\ndata: ${JSON.stringify({ sessionId: 'sess-cancel', metadata: { code: 'RUNTIME_GRAPH_INTERACTION_WAITING', traceId }, uiRequest: { schemaVersion: '1.0', interactionId, type: 'CONFIRM_ACTION', component: 'confirm', behavior: { blocking: true }, extension: { documentNavigation: { version: 1, navigationRequestId: 'nav-1' } } } })}\n\n`,
         ]
         return new Response(new ReadableStream({ start(controller) {
           const encoder = new TextEncoder()
@@ -965,16 +1100,16 @@ describe('createEafChat facade', () => {
           closeOriginal = () => controller.close()
         } }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
       }
-      if (String(url).endsWith('/result')) return new Response(JSON.stringify({ data: {
+      if (String(url).endsWith('/result')) return new Response(JSON.stringify({ code: 200, data: {
         requestId: 'nav-1', actionKey: '__reachai.navigate', status: 'USER_CANCELLED',
       } }), { status: 200 })
-      if (String(url).endsWith('/cancelled-interaction')) return new Response(JSON.stringify({ data: {
+      if (String(url).endsWith('/cancelled-interaction')) return new Response(JSON.stringify({ code: 200, data: {
         navigationRequestId: 'nav-1', interactionId,
       } }), { status: 200 })
       if (String(url).endsWith('/submit/stream')) return sse([
         'event: message.completed\ndata: {"sessionId":"sess-cancel","metadata":{"code":"RUNTIME_GRAPH_CANCELLED"}}\n\n',
       ])
-      return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
     })
     const chat = await createEafChat({ agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'tok',
       apiBase: 'http://localhost/embed', bridge, page: { pageKey: 'source', routePattern: '/source' },
@@ -995,13 +1130,13 @@ describe('createEafChat facade', () => {
   it('restores ordinary page transfers only after target authentication and server confirmation', async () => {
     const bridge = createEafPageBridge({ route: '/target', pageInstanceId: 'target-instance' })
     ;(globalThis.fetch as any).mockImplementation(async (url: string) => {
-      if (String(url).endsWith('/page-transfers/claim')) return new Response(JSON.stringify({ data: {
+      if (String(url).endsWith('/page-transfers/claim')) return new Response(JSON.stringify({ code: 200, data: {
         sessionId: 'sess-transfer', pageKey: 'target', pageInstanceId: 'target-instance', route: '/target',
       } }), { status: 200 })
-      if (String(url).includes('/history?')) return new Response(JSON.stringify({ data: {
+      if (String(url).includes('/history?')) return new Response(JSON.stringify({ code: 200, data: {
         epoch: '7', messages: [{ id: '1', role: 'user', text: '保留的问题', createdAt: '2026-01-01T00:00:00' }], nextBeforeId: null,
       } }), { status: 200 })
-      return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
     })
     const chat = await createEafChat({ agentId: 'agent-1', mount: mountEl, tokenProvider: () => 'target-token',
       apiBase: 'http://localhost/embed', bridge, page: { pageKey: 'target', routePattern: '/target' },
@@ -1062,15 +1197,15 @@ describe('createEafChat facade', () => {
         ])
       }
       if (path.includes('/page-actions/pending')) {
-        return new Response(JSON.stringify({ data: [pageAction] }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: [pageAction] }), { status: 200 })
       }
       if (path.includes('/page-actions/pa-race/claim')) {
-        return pageActionClaimResponse()
+        return pageActionClaimResponse('pa-race', 'refresh')
       }
       if (path.includes('/page-actions/pa-race/result')) {
-        return new Response(JSON.stringify({ data: { ok: true } }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: { requestId: 'pa-race', actionKey: 'refresh', status: 'SUCCESS' } }), { status: 200 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const bridge = createEafPageBridge({ route: '/' })
@@ -1119,8 +1254,8 @@ describe('createEafChat facade', () => {
       .mockResolvedValueOnce(sse([
         'event: message.completed\ndata: {"sessionId":"sess-err","answer":"x","metadata":{"pageActionQueue":[{"type":"page.action.requested","requestId":"pa-err","actionKey":"boom"}]}}\n\n',
       ]))
-      .mockResolvedValueOnce(pageActionClaimResponse())
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: { ok: true } }), { status: 200 }))
+      .mockResolvedValueOnce(pageActionClaimResponse('pa-err', 'boom'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 200, data: { requestId: 'pa-err', actionKey: 'boom', status: 'FAILED' } }), { status: 200 }))
 
     const bridge = createEafPageBridge({ route: '/' })
     bridge.registerAction('boom', async () => {
@@ -1203,15 +1338,15 @@ describe('createEafChat facade', () => {
           ])
         }
         if (path.includes('/page-actions/pending')) {
-          return new Response(JSON.stringify({ data: [] }), { status: 200 })
+          return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
         }
         if (path.includes('/page-actions/pa-full/claim')) {
-          return pageActionClaimResponse()
+          return pageActionClaimResponse('pa-full', 'refresh')
         }
         if (path.includes('/page-actions/pa-full/result')) {
-          return new Response(JSON.stringify({ data: { ok: true } }), { status: 200 })
+          return new Response(JSON.stringify({ code: 200, data: { requestId: 'pa-full', actionKey: 'refresh', status: 'SUCCESS' } }), { status: 200 })
         }
-        return new Response(JSON.stringify({ data: {} }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
       })
     }
 
@@ -1220,6 +1355,7 @@ describe('createEafChat facade', () => {
       { type: 'ui.requested', interactionId: 'ix-full' },
       { type: 'page.action.requested', requestId: 'pa-full', actionKey: 'refresh' },
       { type: 'message.completed', answer: '请确认' },
+      { type: 'page.action.result.delivered' },
     ]
 
     const apiEvents: PublicEvent[] = []
@@ -1235,6 +1371,7 @@ describe('createEafChat facade', () => {
       onEvent: (event) => apiEvents.push({ type: event.type, data: event.data }),
     })
     await chatApi.send('from-api')
+    await flushMicrotasks(40)
     const apiSequence = normalizeSequence(apiEvents)
     expect(apiSequence).toEqual(expected)
     expect(apiSequence.filter((e) => e.type === 'page.action.requested')).toHaveLength(1)
@@ -1260,6 +1397,7 @@ describe('createEafChat facade', () => {
       onEvent: (event) => uiEvents.push({ type: event.type, data: event.data }),
     })
     const textarea = uiMount.querySelector('textarea') as HTMLTextAreaElement
+    await vi.waitFor(() => expect(textarea.disabled).toBe(false))
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
     setter?.call(textarea, 'from-ui')
     textarea.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1344,15 +1482,15 @@ describe('createEafChat facade', () => {
         ])
       }
       if (path.includes('/page-actions/pending')) {
-        return new Response(JSON.stringify({ data: [pageAction] }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: [pageAction] }), { status: 200 })
       }
       if (path.includes('/page-actions/pa-triple/claim')) {
-        return pageActionClaimResponse()
+        return pageActionClaimResponse('pa-triple', 'refresh')
       }
       if (path.includes('/page-actions/pa-triple/result')) {
-        return new Response(JSON.stringify({ data: { ok: true } }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: { requestId: 'pa-triple', actionKey: 'refresh', status: 'SUCCESS' } }), { status: 200 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const bridge = createEafPageBridge({ route: '/' })
@@ -1410,15 +1548,15 @@ describe('createEafChat facade', () => {
         ])
       }
       if (path.includes('/page-actions/pending')) {
-        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
       }
       if (path.includes('/page-actions/pa-sse-only/claim')) {
-        return pageActionClaimResponse()
+        return pageActionClaimResponse('pa-sse-only', 'refresh')
       }
       if (path.includes('/page-actions/pa-sse-only/result')) {
-        return new Response(JSON.stringify({ data: { ok: true } }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: { requestId: 'pa-sse-only', actionKey: 'refresh', status: 'SUCCESS' } }), { status: 200 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const bridge = createEafPageBridge({ route: '/' })
@@ -1473,15 +1611,15 @@ describe('createEafChat facade', () => {
         ])
       }
       if (path.includes('/page-actions/pending')) {
-        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
       }
       if (path.includes('/page-actions/pa-completion-only/claim')) {
-        return pageActionClaimResponse()
+        return pageActionClaimResponse('pa-completion-only', 'refresh')
       }
       if (path.includes('/page-actions/pa-completion-only/result')) {
-        return new Response(JSON.stringify({ data: { ok: true } }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: { requestId: 'pa-completion-only', actionKey: 'refresh', status: 'SUCCESS' } }), { status: 200 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const bridge = createEafPageBridge({ route: '/' })
@@ -1532,15 +1670,15 @@ describe('createEafChat facade', () => {
         ])
       }
       if (path.includes('/page-actions/pending')) {
-        return new Response(JSON.stringify({ data: [pageAction] }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: [pageAction] }), { status: 200 })
       }
       if (path.includes('/page-actions/pa-pending-only/claim')) {
-        return pageActionClaimResponse()
+        return pageActionClaimResponse('pa-pending-only', 'refresh')
       }
       if (path.includes('/page-actions/pa-pending-only/result')) {
-        return new Response(JSON.stringify({ data: { ok: true } }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: { requestId: 'pa-pending-only', actionKey: 'refresh', status: 'SUCCESS' } }), { status: 200 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const bridge = createEafPageBridge({ route: '/' })
@@ -1580,7 +1718,7 @@ describe('createEafChat facade', () => {
         sessionCreates += 1
         return sessionResponse('should-not')
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const bridge = createEafPageBridge({ route: '/' })
@@ -1637,9 +1775,9 @@ describe('createEafChat facade', () => {
         ])
       }
       if (path.includes('/page-actions/pending')) {
-        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const chat = await createEafChat({
@@ -1734,13 +1872,13 @@ describe('createEafChat facade', () => {
           ])
         }
         return new Response(JSON.stringify({
-          data: { sessionId: 'sess-c', answer: 'cancelled', metadata: {} },
+          code: 200, data: { sessionId: 'sess-c', answer: 'cancelled', metadata: {} },
         }), { status: 200 })
       }
       if (path.includes('/cancel') || (init?.method === 'DELETE' && path.includes('/sessions/'))) {
         throw new Error('session cancel must not be called for interaction cancel')
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const cancelBtn = Array.from(mountEl.querySelectorAll('button')).find((b) =>
@@ -1783,7 +1921,7 @@ describe('createEafChat facade', () => {
         submitRequests += 1
         return new Response(JSON.stringify({ message: 'reject cancel' }), { status: 500 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const cancelBtn = Array.from(mountEl.querySelectorAll('button')).find((b) =>
@@ -1963,9 +2101,9 @@ describe('createEafChat facade', () => {
         ])
       }
       if (path.includes('/page-actions/pending')) {
-        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
   }
 
@@ -1998,9 +2136,9 @@ describe('createEafChat facade', () => {
       }
       if (path.includes('/page-actions/pending')) {
         expect(streamCompleted).toBe(false)
-        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+        return new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
 
     const bridge = createEafPageBridge({ route: '/' })
@@ -2077,14 +2215,14 @@ describe('createEafChat facade', () => {
     }
     ;(globalThis.fetch as any).mockImplementation(async (url: string) => {
       const path = String(url)
-      if (path.includes('/page-actions/pending')) return new Response(JSON.stringify({ data: [navigation] }), { status: 200 })
-      if (path.includes('/page-actions/nav-only/claim')) return pageActionClaimResponse()
-      if (path.includes('/page-actions/nav-only/result')) return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      if (path.includes('/page-actions/pending')) return new Response(JSON.stringify({ code: 200, data: [navigation] }), { status: 200 })
+      if (path.includes('/page-actions/nav-only/claim')) return pageActionClaimResponse('nav-only', '__reachai.navigate')
+      if (path.includes('/page-actions/nav-only/result')) return new Response(JSON.stringify({ code: 200, data: { requestId: 'nav-only', actionKey: '__reachai.navigate', status: 'SUCCESS' } }), { status: 200 })
       if (path.includes('/messages/stream')) return sse([
         'event: message.completed\ndata: {"sessionId":"sess-nav","answer":"ok","metadata":{}}\n\n',
       ])
       if (path.includes('/chat/sessions')) return sessionResponse('sess-nav')
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
     const bridge = createEafPageBridge({
       route: '/', pageInstanceId: 'source-instance', onNavigate: navigate, confirmAction,
@@ -2214,7 +2352,7 @@ describe('createEafChat facade', () => {
       if (path.includes('/page-actions/pending')) {
         return new Response(JSON.stringify({ message: 'pending down' }), { status: 500 })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
     const bridge = createEafPageBridge({ route: '/' })
     bridge.registerAction('refresh', async () => ({ status: 'SUCCESS', data: {} }), { title: 'Refresh' })
@@ -2253,7 +2391,7 @@ describe('createEafChat facade', () => {
           releasePending = resolve
         })
       }
-      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      return new Response(JSON.stringify({ code: 200, data: {} }), { status: 200 })
     })
     const bridge = createEafPageBridge({ route: '/' })
     bridge.registerAction('refresh', async () => ({ status: 'SUCCESS', data: {} }), { title: 'Refresh' })
@@ -2276,7 +2414,7 @@ describe('createEafChat facade', () => {
     await vi.advanceTimersByTimeAsync(3_000)
     expect(pendingStarts).toBe(1)
 
-    releasePending(new Response(JSON.stringify({ data: [] }), { status: 200 }))
+    releasePending(new Response(JSON.stringify({ code: 200, data: [] }), { status: 200 }))
     await Promise.resolve()
     await vi.advanceTimersByTimeAsync(0)
     for (let i = 0; i < 15; i += 1) await Promise.resolve()
@@ -2302,5 +2440,102 @@ describe('createEafChat facade', () => {
     chat.destroy()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(pendingFetchCalls().length).toBe(beforeDestroy)
+  })
+
+  it('applies extended theme overrides, exposes stable data-reachai-part hooks, and sanitizes unsafe inputs', async () => {
+    const chat = await createEafChat({
+      agentId: 'agent-1',
+      mount: mountEl,
+      tokenProvider: () => 'tok',
+      apiBase: 'http://localhost/embed',
+      bridge: createEafPageBridge({ route: '/' }),
+      pageAwareness: true,
+      theme: {
+        preset: 'metro-green',
+        brandName: '青铁智慧运营助手',
+        brandSubtitle: '本人身份执行 · 实时数据直连',
+        brandLogoUrl: '/assets/qingtie-logo.svg',
+        launcherVariant: 'pill',
+        headerBackground: '#ffffff',
+        headerTextColor: '#0f172a',
+        panelRadius: 8,
+        cardRadius: '10px',
+        width: 400,
+        height: '600px',
+        offsetX: 20,
+        panelOffsetY: 0,
+        launcherOffsetY: '5rem',
+        zIndex: 99999,
+      },
+    })
+    await flushMicrotasks()
+
+    const root = mountEl.querySelector<HTMLElement>('.eaf-chat')!
+    expect(root.dataset.launcherVariant).toBe('pill')
+    expect(root.dataset.headerTone).toBe('light')
+    expect(root.style.getPropertyValue('--reachai-chat-header-bg')).toBe('#ffffff')
+    expect(root.style.getPropertyValue('--reachai-chat-header-text')).toBe('#0f172a')
+    expect(root.style.getPropertyValue('--reachai-chat-panel-radius')).toBe('8px')
+    expect(root.style.getPropertyValue('--reachai-chat-card-radius')).toBe('10px')
+    expect(root.style.getPropertyValue('--reachai-chat-width')).toBe('400px')
+    expect(root.style.getPropertyValue('--reachai-chat-height')).toBe('600px')
+    expect(root.style.getPropertyValue('--reachai-chat-offset-x')).toBe('20px')
+    expect(root.style.getPropertyValue('--reachai-chat-panel-offset-y')).toBe('0px')
+    expect(root.style.getPropertyValue('--reachai-chat-launcher-offset-y')).toBe('5rem')
+    expect(root.style.getPropertyValue('--reachai-chat-z-index')).toBe('99999')
+
+    expect(root.querySelector('[data-reachai-part="brand-title"]')?.textContent).toBe('青铁智慧运营助手')
+    expect(root.querySelector('[data-reachai-part="brand-subtitle"]')?.textContent).toBe('本人身份执行 · 实时数据直连')
+    expect(root.querySelector<HTMLImageElement>('[data-reachai-part="brand-logo"] img')?.getAttribute('src')).toBe('/assets/qingtie-logo.svg')
+
+    for (const part of [
+      'root',
+      'panel',
+      'header',
+      'brand',
+      'brand-logo',
+      'brand-title',
+      'header-actions',
+      'minimize-button',
+      'launcher',
+      'status-bar',
+      'page-sharing',
+      'welcome',
+      'conversation',
+      'message-list',
+      'composer',
+      'office-files',
+    ]) {
+      expect(root.querySelector(`[data-reachai-part="${part}"]`) ?? (root.dataset.reachaiPart === part ? root : null)).toBeTruthy()
+    }
+    chat.destroy()
+    mountEl.innerHTML = ''
+
+    // Rejects unsafe URL / CSS injection and keeps unset geometry vars clean for parent CSS inheritance
+    const guardedChat = await createEafChat({
+      agentId: 'agent-1',
+      mount: mountEl,
+      tokenProvider: () => 'tok',
+      apiBase: 'http://localhost/embed',
+      bridge: createEafPageBridge({ route: '/' }),
+      theme: {
+        brandName: 'ReachAI',
+        brandLogoUrl: 'javascript:alert(1)',
+        headerBackground: 'red; position: fixed',
+        panelRadius: '12px; color: red',
+        panelOffsetY: '-100px',
+        launcherOffsetY: '0;display:none',
+      },
+    })
+    await flushMicrotasks()
+    const guardedRoot = mountEl.querySelector<HTMLElement>('.eaf-chat')!
+    expect(guardedRoot.dataset.launcherVariant).toBe('badge')
+    expect(guardedRoot.querySelector('[data-reachai-part="brand-logo"] img')).toBeNull()
+    expect(guardedRoot.querySelector('[data-reachai-part="brand-logo"] svg')).toBeTruthy()
+    expect(guardedRoot.style.getPropertyValue('--reachai-chat-header-bg')).toBe('')
+    expect(guardedRoot.style.getPropertyValue('--reachai-chat-panel-radius')).toBe('')
+    expect(guardedRoot.style.getPropertyValue('--reachai-chat-panel-offset-y')).toBe('')
+    expect(guardedRoot.style.getPropertyValue('--reachai-chat-launcher-offset-y')).toBe('')
+    guardedChat.destroy()
   })
 })

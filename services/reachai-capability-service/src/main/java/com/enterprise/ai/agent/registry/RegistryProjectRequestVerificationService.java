@@ -19,6 +19,9 @@ public class RegistryProjectRequestVerificationService {
     private static final String PROJECT_RESOURCES_PREFIX = "/api/project-resources/";
     private static final String PROJECT_WORKFLOWS_PREFIX = "/api/project-workflows/";
     private static final java.util.Set<String> PROJECT_RESOURCE_POST_SUBPATHS = java.util.Set.of(
+            "/model/capabilities",
+            "/model/files",
+            "/model/media",
             "/model/generate",
             "/model/chat",
             "/model/chat/stream",
@@ -123,10 +126,10 @@ public class RegistryProjectRequestVerificationService {
     }
 
     private static boolean isAllowedProjectEndpoint(String method, String project, String path) {
-        if ("POST".equals(method) || "DELETE".equals(method)) {
-            if (path.startsWith(INGRESS_PREFIX + project + "/biz-index/")) {
-                return true;
-            }
+        String indexBase = INGRESS_PREFIX + project + "/biz-index/";
+        if (path.startsWith(indexBase)) {
+            return "POST".equals(method) && path.substring(indexBase.length())
+                    .matches("[A-Za-z][A-Za-z0-9_]{1,62}/(declare|upsert|batch|delete|status|search)");
         }
         String workflowBase = PROJECT_WORKFLOWS_PREFIX + project;
         if (path.startsWith(workflowBase + "/")) {

@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -31,6 +32,7 @@ public class BusinessUserDirectoryController {
     private final ExternalUserRoleBindingMapper externalUserRoleBindingMapper;
     private final PlatformRequestAuthorization requestAuthorization;
     private final PlatformAuthAuditService authAuditService;
+    private final PlatformUserMapper platformUserMapper;
 
     @GetMapping("/api/platform/business-users")
     public ResponseEntity<PageResult<BusinessUserView>> listBusinessUsers(
@@ -135,10 +137,16 @@ public class BusinessUserDirectoryController {
             HttpServletRequest httpRequest,
             @PathVariable Long id) {
         requestAuthorization.requireGlobalPermission(httpRequest, PlatformPermissions.BUSINESS_USER_READ);
+        BusinessUserEntity user = businessUserMapper.selectById(id);
+        if (user == null || !"default".equals(user.getTenantId())) {
+            return ResponseEntity.notFound().build();
+        }
         return ResponseEntity.ok(externalUserBindingMapper.selectList(new LambdaQueryWrapper<ExternalUserBindingEntity>()
+                .eq(ExternalUserBindingEntity::getTenantId, user.getTenantId())
                         .eq(ExternalUserBindingEntity::getBusinessUserId, id)
                         .orderByDesc(ExternalUserBindingEntity::getId))
                 .stream()
+                .filter(binding -> id.equals(binding.getBusinessUserId()) && user.getTenantId().equals(binding.getTenantId()))
                 .map(this::toExternalIdentityView)
                 .toList());
     }
@@ -164,6 +172,14 @@ public class BusinessUserDirectoryController {
         }
         String oldApp = entity.getAppId();
         String oldUser = entity.getExternalUserId();
+        boolean keyChanged = entity.getId() != null
+                && (!requestedApp.equals(oldApp) || !requestedUser.equals(oldUser));
+        if (keyChanged && request.roles() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "changing identity requires explicit roles");
+        }
+        if (request.roles() != null && request.roles().stream().anyMatch(code -> !StringUtils.hasText(code))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "role codes must not be blank");
+        }
         entity.setTenantId(tenant);
         entity.setBusinessUserId(id);
         entity.setAppId(requestedApp);
@@ -173,7 +189,11 @@ public class BusinessUserDirectoryController {
                 : request.externalUserId().trim());
         entity.setDeptId(trim(request.deptId()));
         entity.setDeptName(trim(request.deptName()));
-        entity.setStatus(StringUtils.hasText(request.status()) ? request.status().trim() : "ACTIVE");
+        if (StringUtils.hasText(request.status())) {
+            entity.setStatus(request.status().trim());
+        } else if (entity.getId() == null) {
+            entity.setStatus("ACTIVE");
+        }
         entity.setUpdatedAt(LocalDateTime.now());
         try {
             if (entity.getId() == null) {
@@ -185,14 +205,14 @@ public class BusinessUserDirectoryController {
         } catch (DuplicateKeyException conflict) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "identity already belongs to a business user");
         }
-        if (StringUtils.hasText(oldApp) && StringUtils.hasText(oldUser)
-                && (!oldApp.equals(requestedApp) || !oldUser.equals(requestedUser))) {
-            deleteRoleBindings(tenant, id, oldApp, oldUser);
+        if (keyChanged) {
+            reconcileRoleBindings(tenant, id, oldApp, oldUser, List.of());
         }
-        replaceRoleBindings(id, entity, request.roles());
-        long roleCount = request.roles() == null
-                ? 0
-                : request.roles().stream().filter(StringUtils::hasText).count();
+        // Missing roles is a metadata edit. Only an explicit list replaces the assigned codes.
+        if (request.roles() != null) {
+            reconcileRoleBindings(tenant, id, requestedApp, requestedUser, request.roles());
+        }
+        ExternalIdentityView saved = toExternalIdentityView(entity);
         authAuditService.record(
                 actor,
                 "BUSINESS_USER_IDENTITY_SAVED",
@@ -201,9 +221,9 @@ public class BusinessUserDirectoryController {
                 Map.of(
                         "businessUserId", id,
                         "appId", entity.getAppId(),
-                        "roleCount", roleCount,
+                        "roleCount", saved.roles().size(),
                         "status", entity.getStatus()));
-        return ResponseEntity.ok(toExternalIdentityView(entity));
+        return ResponseEntity.ok(saved);
     }
 
     private ExternalUserBindingEntity resolveIdentity(Long businessUserId, Long bindingId, String appId, String externalUserId) {
@@ -224,28 +244,10 @@ public class BusinessUserDirectoryController {
         return existing == null ? new ExternalUserBindingEntity() : existing;
     }
 
-    private void replaceRoleBindings(Long businessUserId, ExternalUserBindingEntity identity, List<String> roleCodes) {
-        deleteRoleBindings(identity.getTenantId(), businessUserId, identity.getAppId(), identity.getExternalUserId());
-        for (String roleCode : roleCodes == null ? List.<String>of() : roleCodes) {
-            if (!StringUtils.hasText(roleCode)) {
-                continue;
-            }
-            ExternalUserRoleBindingEntity role = new ExternalUserRoleBindingEntity();
-            role.setTenantId(identity.getTenantId());
-            role.setBusinessUserId(businessUserId);
-            role.setAppId(identity.getAppId());
-            role.setExternalUserId(identity.getExternalUserId());
-            role.setRoleCode(roleCode.trim());
-            role.setRoleName(roleCode.trim());
-            role.setSource("MANUAL");
-            role.setStatus("ACTIVE");
-            role.setCreatedAt(LocalDateTime.now());
-            role.setUpdatedAt(LocalDateTime.now());
-            externalUserRoleBindingMapper.insert(role);
-        }
-    }
-
-    private void deleteRoleBindings(String tenantId, Long businessUserId, String appId, String externalUserId) {
+    private void reconcileRoleBindings(String tenantId, Long businessUserId, String appId, String externalUserId,
+                                       List<String> roleCodes) {
+        var additions = new LinkedHashSet<String>();
+        roleCodes.forEach(code -> additions.add(code.trim()));
         // Do not let a case-insensitive collation expand this deletion to another identity.
         externalUserRoleBindingMapper.selectList(new LambdaQueryWrapper<ExternalUserRoleBindingEntity>()
                 .eq(ExternalUserRoleBindingEntity::getTenantId, tenantId)
@@ -257,16 +259,39 @@ public class BusinessUserDirectoryController {
                         && businessUserId.equals(role.getBusinessUserId())
                         && appId.equals(role.getAppId())
                         && externalUserId.equals(role.getExternalUserId()))
-                .forEach(role -> externalUserRoleBindingMapper.deleteById(role.getId()));
+                .forEach(role -> {
+                    // Keep the original source, display name and status of every retained binding.
+                    if (!additions.remove(role.getRoleCode())) externalUserRoleBindingMapper.deleteById(role.getId());
+                });
+        for (String roleCode : additions) {
+            ExternalUserRoleBindingEntity role = new ExternalUserRoleBindingEntity();
+            role.setTenantId(tenantId);
+            role.setBusinessUserId(businessUserId);
+            role.setAppId(appId);
+            role.setExternalUserId(externalUserId);
+            role.setRoleCode(roleCode);
+            role.setRoleName(roleCode);
+            role.setSource("MANUAL");
+            role.setStatus("ACTIVE");
+            role.setCreatedAt(LocalDateTime.now());
+            role.setUpdatedAt(LocalDateTime.now());
+            externalUserRoleBindingMapper.insert(role);
+        }
     }
 
     private BusinessUserView toBusinessUserView(BusinessUserEntity entity) {
         List<ExternalUserBindingEntity> bindings = externalUserBindingMapper.selectList(
                 new LambdaQueryWrapper<ExternalUserBindingEntity>()
-                        .eq(ExternalUserBindingEntity::getBusinessUserId, entity.getId()));
+                        .eq(ExternalUserBindingEntity::getTenantId, entity.getTenantId())
+                        .eq(ExternalUserBindingEntity::getBusinessUserId, entity.getId())).stream()
+                .filter(row -> entity.getId().equals(row.getBusinessUserId()) && entity.getTenantId().equals(row.getTenantId()))
+                .toList();
         List<ExternalUserRoleBindingEntity> roles = externalUserRoleBindingMapper.selectList(
                 new LambdaQueryWrapper<ExternalUserRoleBindingEntity>()
-                        .eq(ExternalUserRoleBindingEntity::getBusinessUserId, entity.getId()));
+                        .eq(ExternalUserRoleBindingEntity::getTenantId, entity.getTenantId())
+                        .eq(ExternalUserRoleBindingEntity::getBusinessUserId, entity.getId())).stream()
+                .filter(row -> entity.getId().equals(row.getBusinessUserId()) && entity.getTenantId().equals(row.getTenantId()))
+                .toList();
         return new BusinessUserView(
                 entity.getId(),
                 entity.getTenantId(),
@@ -302,6 +327,12 @@ public class BusinessUserDirectoryController {
                     && !java.util.Objects.equals(existing.getId(), excludeId)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "该企业微信 ID 已绑定其他业务用户");
             }
+            PlatformUserEntity platExisting = platformUserMapper.selectOne(new LambdaQueryWrapper<PlatformUserEntity>()
+                    .eq(PlatformUserEntity::getWecomUserId, wecomUserId)
+                    .last("limit 1"));
+            if (platExisting != null && java.util.Objects.equals(wecomUserId, platExisting.getWecomUserId())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "该企业微信 ID 已在「组织与人员」中绑定平台账号");
+            }
         }
         if (StringUtils.hasText(feishuUserId)) {
             BusinessUserEntity existing = businessUserMapper.selectOne(new LambdaQueryWrapper<BusinessUserEntity>()
@@ -310,6 +341,12 @@ public class BusinessUserDirectoryController {
             if (existing != null && java.util.Objects.equals(feishuUserId, existing.getFeishuUserId())
                     && !java.util.Objects.equals(existing.getId(), excludeId)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "该飞书 ID 已绑定其他业务用户");
+            }
+            PlatformUserEntity platExisting = platformUserMapper.selectOne(new LambdaQueryWrapper<PlatformUserEntity>()
+                    .eq(PlatformUserEntity::getFeishuUserId, feishuUserId)
+                    .last("limit 1"));
+            if (platExisting != null && java.util.Objects.equals(feishuUserId, platExisting.getFeishuUserId())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "该飞书 ID 已在「组织与人员」中绑定平台账号");
             }
         }
     }
@@ -383,24 +420,6 @@ public class BusinessUserDirectoryController {
             String wecomUserId,
             String feishuUserId
     ) {
-        public BusinessUserView(
-                Long id,
-                String tenantId,
-                String globalUserId,
-                String displayName,
-                String email,
-                String mobile,
-                String status,
-                String source,
-                String lastSeenAt,
-                String createdAt,
-                String updatedAt,
-                int bindingCount,
-                List<String> externalIdentities,
-                List<String> roleCodes) {
-            this(id, tenantId, globalUserId, displayName, email, mobile, status, source,
-                    lastSeenAt, createdAt, updatedAt, bindingCount, externalIdentities, roleCodes, null, null);
-        }
     }
 
     public record BusinessUserUpdateCommand(
@@ -412,14 +431,6 @@ public class BusinessUserDirectoryController {
             String wecomUserId,
             String feishuUserId
     ) {
-        public BusinessUserUpdateCommand(
-                String globalUserId,
-                String displayName,
-                String email,
-                String mobile,
-                String status) {
-            this(globalUserId, displayName, email, mobile, status, null, null);
-        }
     }
 
     public record ExternalIdentityView(

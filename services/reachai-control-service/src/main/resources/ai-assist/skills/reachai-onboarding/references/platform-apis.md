@@ -1,6 +1,6 @@
 # ReachAI Platform APIs
 
-The onboarding manifest is the primary contract for AI coding tools.
+For platform MCP tasks, use the original connection and the current task context. Read `domainContext.implementationGuidance.projectCopilotKeySlug` for the embedded assistant. The project-key APIs below apply only to an independently authorized manifest flow. Never switch to them to work around missing platform permissions or an outstanding approval.
 
 ## Platform Response Shapes
 
@@ -11,7 +11,7 @@ Do not assume every ReachAI endpoint uses the same JSON wrapper.
 | Embed 对外 API：`POST /api/embed/token/exchange`、`/api/embed/chat/sessions`、messages、page-actions、page-bridge rebind | **Yes** | `data.token`, `data.sessionId`, `data.answer`, ... |
 | `POST /api/ai-coding/projects/{projectId}/agents/provision` | **No** | `agent.keySlug` (not `data.agent.keySlug`) |
 | Agent AI Coding：`/api/ai-coding/projects/{projectId}/agents/**`、`agent-skills/bindable` | **No** | top-level `agent`, `configVersions`, `mutableBase`, `bindings`, ... |
-| Platform MCP task tools | **No** | task/event/question/artifact fields returned by the MCP tool |
+| Platform MCP task tools | **No** | read `data` in the gateway result for task operations. The grouped approval query returns `items[]` |
 | `POST /api/scan-projects/{projectId}/sdk-access-check` | **No** | top-level `overallStatus`, `checks` |
 | `GET /api/ai-coding/projects/{projectId}/onboarding-manifest` | **No** | top-level `project`, `embed`, `agentProvisioning`, ... |
 
@@ -41,7 +41,7 @@ For a platform-requested SPA cross-route Page Action, the target page obtains a
 fresh token for its own Page Bridge identity, then the official SDK calls:
 
 ```http
-POST /api/embed/chat/sessions/{sessionId}/page-bridge/rebind
+POST /api/embed/chat/sessions/{sessionId}/page-bridge/rebind-v2
 Authorization: Bearer <target-page-embedToken>
 Content-Type: application/json
 
@@ -61,7 +61,7 @@ owns the pending navigation ID and validates the handoff timing. The platform
 only accepts a rebind that matches a pending `NAVIGATE` event and the exact
 target token/project/Agent/business-user binding.
 
-## Manifest
+## Manifest for an independently authorized project-key flow
 
 `GET /api/ai-coding/projects/{projectId}/onboarding-manifest`
 
@@ -71,7 +71,7 @@ AI coding tools should use the URL from the platform prompt without adding `aiCo
 X-ReachAI-AiCoding-Key: {key}
 ```
 
-External tools use the project key. Browser requests to console-owned `/api/ai-assist/projects/**` use the platform HttpOnly session Cookie and send `X-ReachAI-CSRF` for non-read-only operations.
+The platform MCP connection does not require this project key. Browser requests to console-owned `/api/ai-assist/projects/**` use the platform HttpOnly session Cookie and send `X-ReachAI-CSRF` for non-read-only operations.
 
 The response does not echo the raw key in `aiCodingAccess.accessKey` or `agentProvisioning.provisionAgentUrl`. Reuse the same header when calling returned platform URLs. Do not add `aiCodingKey` query parameters to returned URLs.
 
@@ -98,7 +98,7 @@ Important fields:
 - `agentProvisioning.provisionAgentUrl`: idempotent API for AI coding tools to create or reuse the project page copilot Agent.
 - `agentProvisioning.defaultKeySlug`: predictable page copilot Agent key slug if provisioning has not been called yet.
 - `agentProvisioning.createsSupervisorConfig` / `activatesSupervisorConfig`: provisioning creates an AgentScope config and publishes it as ACTIVE.
-- `agentProvisioning.modelSelection`: model-selection policy, normally `REQUESTED_OR_FIRST_ACTIVE_LLM`.
+- `agentProvisioning.modelSelection`: `REQUESTED_OR_CHEAPEST_PRICED_ACTIVE_LLM`. An explicit active model wins. Otherwise the platform prefers non-test models and selects the lowest priced candidate, using catalog order if no prices are available.
 - `agentSupervisor.model`: Supervisor/Skill/Workflow authoring manifest model, normally `agent-supervisor.authoring.v2`.
 - `agentSupervisor.globalAgentKeySlug`: stable page copilot Agent entry.
 - `agentSupervisor.runtimeType`: Supervisor runtime, normally `AGENTSCOPE`.
@@ -111,7 +111,7 @@ The manifest does not include `appSecret`.
 
 Read `sdkArtifacts` from the manifest for the selected business language and browser package coordinates, source policy, declared download URLs/hashes, and local install commands. The C# package is a local NuGet feed artifact, not a public package or a NuGet feed endpoint. Java SDK links are versioned platform artifact APIs and are intentionally usable without a ReachAI source checkout; they are not Maven repository roots. Do not derive other artifact URLs from the platform base URL. In particular, do not request `/repository/**`, `/maven/**`, `/repository/maven/**`, `/api/embed/sdk`, or `/npm/**`. If a declared artifact URL/hash is unavailable, report the platform contract defect instead of guessing a replacement.
 
-Before front-end embed work, call `agentProvisioning.provisionAgentUrl` when present. Use the response `agent.keySlug` as the business front-end `agentId`. The call is idempotent, so it is safe for Cursor or another AI coding tool to retry. Do not ask the business user to choose an Agent id. If provisioning is unavailable, fall back to `agentProvisioning.defaultKeySlug`, `agentSupervisor.globalAgentKeySlug`, `embed.defaultAgentKeySlug`, or `embed.defaultAgentId`.
+For an authorized manifest integration, use `agentProvisioning.provisionAgentUrl` if needed and use the verified `agent.keySlug` as the front-end `agentId`. If a draft exists without an ACTIVE configuration, preserve it for review. If the outcome is uncertain, check the existing Agent, draft and active version before any retry. A suggested key slug does not prove provisioning succeeded.
 
 Send `X-ReachAI-AiCoding-Key` on the provisioning request.
 
@@ -131,8 +131,7 @@ Request body:
 
 ```json
 {
-  "modelInstanceId": "optional-active-llm-model-id",
-  "requestedBy": "Cursor"
+  "modelInstanceId": "optional-active-llm-model-id"
 }
 ```
 
@@ -177,9 +176,9 @@ AI Coding can bind only `PUBLISHED` `PUBLIC`/`SHARED` Skills or same-project `PR
 
 ## Workflow First Publish And Supervisor Attachment
 
-Agent provisioning deliberately creates no placeholder Workflow. After creating or updating a business-meaningful Workflow through Workflow AI Coding:
+In a project-key flow, confirm the requested publication scope, then follow the current manifest. Check every revision before editing or publishing.
 
-1. Save the GraphSpec with `POST /api/workflows/{workflowId}/ai-coding/patch` and `dryRun=false`.
+1. Read the Workflow context. Save the GraphSpec with `POST /api/workflows/{workflowId}/ai-coding/patch`, `dryRun=false` and the reviewed `workflow.updatedAt` as `baseRevision`.
 2. Confirm release validation with `GET /api/workflows/{workflowId}/ai-coding/versions` or `POST /api/workflows/{workflowId}/ai-coding/validate`.
 3. If `releaseValidation.valid=true`, call the manifest's `agentSupervisor.workflowAiCoding.publishUrlTemplate`, normally:
 
@@ -195,11 +194,11 @@ Request body:
 {
   "version": "v1.0.0",
   "note": "initial AI Coding publish",
-  "publishedBy": "Cursor"
+  "baseRevision": "2026-07-14T10:30:00"
 }
 ```
 
-If the version already exists, read `/versions` and choose the next semantic version. Add the ACTIVE Workflow to the Supervisor catalog through `agentSupervisor.endpoints.workflowToolAttachUrlTemplate`, normally `POST /api/ai-coding/projects/{projectId}/agent-supervisor/workflow-tools/attach`, with `workflowId`, optional `modelInstanceId`, and `publishedBy`. The attach operation publishes a new ACTIVE Agent config version.
+If the version already exists, read `/versions` and check whether the intended operation already succeeded. Before attaching the ACTIVE Workflow, read the target Agent context. Use `agentSupervisor.endpoints.workflowToolAttachUrlTemplate` with the explicit `agentId` or `agentKeySlug`, the Agent’s own `baseRevision` and the `workflowId`. Attachment publishes a new ACTIVE Agent configuration. Review conflicts before retrying.
 
 Attachment is additive when `replaceWorkflowId` is omitted. A page may have multiple independent Workflows, so name, pageKey, route, or list position must never imply replacement. When the new Workflow intentionally supersedes one currently attached predecessor, read the current catalog first and send that predecessor's exact id as `replaceWorkflowId`. ReachAI validates project, page binding, and current attachment, replaces only that entry, preserves every other tool, and returns `WORKFLOW_REPLACEMENT_INVALID` without publishing when the target is invalid.
 
@@ -251,7 +250,7 @@ Successful token exchange responses are wrapped in ReachAI `ApiResult`:
 }
 ```
 
-The token broker must read `data.token` and `data.expiresIn`. It may keep a backward-compatible fallback for top-level `token` / `expiresIn`, but must not only read top-level fields. If helper methods accept a single path, do not pass `("token", "data", "token")`; that means `token.data.token`, not "token or data.token". Add a mock assertion with the wrapped response shape above before marking the broker complete.
+The token broker must check the wrapped exchange result and read `data.token` and `data.expiresIn`. Test the wrapped response above before marking the broker complete.
 
 Business front-end flow:
 
@@ -288,17 +287,17 @@ Embed token cache note: front ends may cache the broker-returned embed token, bu
 
 ## Embed Chat Page Actions
 
-For non-streaming and streaming chat responses, `data.answer` is only the assistant text. If the response contains `data.metadata.pageActionQueue`, the browser must execute each queued item on the current page through the registered page bridge or the official SDK bridge, then post the result to:
+For non-streaming and streaming chat responses, `data.answer` is only the assistant text. If the response contains `data.metadata.pageActionQueue`, use the official SDK. It checks the current page and confirmation, obtains an atomic claim via `POST /api/embed/chat/sessions/{sessionId}/page-actions/{requestId}/claim` before executing the bridge, then posts the result to:
 
 ```text
 POST /api/embed/chat/sessions/{sessionId}/page-actions/{requestId}/result
 ```
 
-Use `data.uiRequest.extension.pageActionRequest` only as a compatibility fallback when `pageActionQueue` is absent. Do not mark an embedded page query as complete just because `data.answer` says the system is querying; the page action result POSTs and the visible page state are part of the contract.
+Do not mark an embedded page query as complete just because `data.answer` says the system is querying; the page action result POSTs and the visible page state are part of the contract.
 
 The skill package includes:
 - `references/page-action-result.schema.json`: JSON Schema for the Embed Page Action result DTO. `error` is a string at the Embed API boundary.
-- `references/page-action-mock.html`: runnable browser mock that consumes `data.metadata.pageActionQueue`, invokes `window.__REACHAI_PAGE_BRIDGE__`, and posts each result back.
+- `references/page-action-mock.html`: runnable browser mock that consumes `data.metadata.pageActionQueue`, claims the demo read before invoking `window.__REACHAI_PAGE_BRIDGE__`, and posts each result back.
 
 ## Self-Check
 
@@ -312,17 +311,25 @@ POST /api/scan-projects/{projectId}/sdk-access-check
 
 Run this only after the business service compiles and has a reachable local or test instance.
 
-The response summarizes platform-observed `CODE_READY`, `RUNTIME_READY`, and `SDK_CALLBACK_READY` facts. It does not invoke a project API and does not prove the Embed conversation path. AI Coding task readiness `E2E_READY` is a separate Control-side gate based on an authorized SDK/doctor session, user message and assistant reply observed after the current task started. Doctor automation must use business-supplied test Authorization/Cookie from environment variables and does not replace final visible browser acceptance.
+The response summarizes platform-observed `CODE_READY`, `RUNTIME_READY`, and `SDK_CALLBACK_READY` facts. It does not invoke a project API and does not prove the Embed conversation path. For embedded chat, AI Coding task readiness `E2E_READY` is a separate Control-side gate based on an authorized SDK/doctor session, user message and assistant reply observed after the current task started. Doctor automation must use business-supplied test Authorization/Cookie from environment variables and does not replace final visible browser acceptance.
+
+## Platform approvals
+
+For a governed change, request approval with `reachai_approval`, `stage=REQUEST`, the authorized request operation and its arguments. Explain the actual scope, affected users, changes and impact. Show the returned `decision.reviewPath` relative to the trusted ReachAI console origin when present. Never substitute another host, approve the request on the user's behalf or treat chat text as a formal decision.
+
+Use the same connection and `reachai_read` with `tool=reachai_platform_approval_status`, `approvalId` from the request's `data.id` and optional `waitSeconds` up to 20. A timeout can leave the request `PENDING`. Work on unrelated checks or resume later without busy polling or asking the user to report completion. Recover existing requests through `reachai_platform_approvals_list`. If approved, verify the exact pending change and `approvedTool.name` before calling `reachai_approval` once with `stage=EXECUTE`, that tool name and the original `approvalId` inside `arguments`. Stop on rejection, expiry or scope change. On uncertain outcome re-read the original request and resulting resource. Never replay blindly.
+
+For 2–20 existing `APPLY` requests covering newly added business methods from the same project and sync, use `reachai_read` with `tool=reachai_platform_approval_group`, `approvalIds` and optional `waitSeconds` up to 20. Show the shared `decision.reviewPath` for personal review. Inspect each entry under `items[]` for `data.id`, `data.status` and `approvedTool`. Execute only individually approved items on the original connection. Grouping never approves or recreates a request.
 
 ## AI Coding Task Protocol
 
-Use `reachai_project_onboarding_start` to create or resume the project onboarding task on the authenticated platform MCP connection. Read `reachai_ai_coding_task_context` before scanning or editing. The response freezes task targets, scope and domain context, while readiness can reflect current ReachAI facts.
+Use the bound platform MCP connection and read the task context before resuming. System access defaults to SDK registration and heartbeat. For requested chat embedding, set `embedChat=true` at `reachai_project_onboarding_start`. An existing task retains its scope. Module decisions and resource checkpoints belong to [business resource onboarding](business-resource-onboarding.md).
 
-- Use `reachai_ai_coding_task_event` for STARTED, real PROGRESS, RESUMED, or FAILED events, with a stable caller-generated clientEventId per event.
-- Use `reachai_ai_coding_task_ask` for blocking ambiguity and `reachai_ai_coding_task_questions` to read answers.
-- Use `reachai_ai_coding_task_heartbeat` before and after long operations and at least every two minutes while active.
-- Call `reachai_ai_coding_task_verify` with taskId and `verificationKey=SDK_SYNC` after registration and heartbeat pass, subject to the task context's readiness requirements.
-- Use `reachai_ai_coding_task_artifact` for the final result, with the contract, artifact key and content required by the context. Reuse the same key and content for a retry.
+- Use `reachai_ai_coding_task_event` for real task state changes. On `READY`, send `STARTED` once when work starts. Use a stable caller-generated `clientEventId` per event. Re-read `reachai_ai_coding_task_context` before retrying.
+- Use `reachai_ai_coding_task_ask` for blocking ordinary questions. Read `reachai_ai_coding_task_questions` before recording an explicit chat answer to a still open question via `reachai_ai_coding_question_answer`. Re-read the answers. Respect decisions already made on the workbench.
+- During long operations without other task calls, renew the lease with `reachai_ai_coding_task_heartbeat` according to the current task protocol.
+- Verify `CODE_READY` and `RUNTIME_READY` via the project access check. For embedded chat also verify `E2E_READY`. Never sync business resources for system validation.
+- Use `reachai_ai_coding_task_artifact` for the final result with the contract, artifact key and content required by the context. Reuse the same key and content for a retry. For a new `PROJECT_ONBOARDING` report include `PROJECT`, `STARTER`, `GATEWAY`, `EMBED_TOKEN` and `FINAL_CHECK`. Mark unrequested optional steps `SKIPPED`. Do not add a resource declaration step.
 
 Follow the machine-readable `protocolGuide.eventStateRules`. PROGRESS in WAITING_USER preserves the status and open questions. Send RESUMED only after all answers have been read. Verification is explicit and scoped to the bound task. Client submission first means RESULT_SUBMITTED; ReachAI validation and domain application determine RESULT_APPLIED, ACCEPTANCE_READY, or COMPLETED.
 
@@ -330,15 +337,15 @@ ReachAI cannot wake an inactive local Cursor/Codex session without installing a 
 
 ## Explicit SDK Sync Callback
 
-Task-scoped `SDK_SYNC` verification and manual SDK sync in the project's 业务能力 → 接入与变更 use the same two-hop server-side flow:
+For an authorized resource request only, `reachai_business_system_sdk_sync_scan` with `projectId` and 业务资源管理 → 业务能力 → 同步 SDK use the same two-hop server-side flow:
 
-1. ReachAI sends signed `POST {project.baseUrl}{project.contextPath}/reachai/registry/capabilities/sync` to the latest online SDK instance.
+1. ReachAI sends signed `POST {project.baseUrl}{project.contextPath}/reachai/registry/capabilities/sync` to the selected online SDK instances. Inspect each instance result before reporting completion.
 2. The Starter scans the configured business packages and sends the capability snapshot back to ReachAI `POST /api/registry/projects/{projectCode}/capabilities/sync`.
 
 The inbound business-system callback must bypass ordinary business login/JWT authentication and CSRF, but it is not anonymous: the Starter validates `X-ReachAI-App-Key`, `X-ReachAI-Timestamp`, `X-ReachAI-Nonce`, and `X-ReachAI-Signature`. If the registered base URL is a gateway, route `/reachai/registry/**` to the Starter service and preserve those headers. CORS is not involved because both hops are server-to-server.
 
-The SDK access check may report the computed callback target, but only an actual signed sync and received `SDK_CALLBACK` snapshot proves reachability and security-chain compatibility. `SDK_CALLBACK_READY` and authorized-conversation `E2E_READY` remain independent acceptance gates. Diagnose failures by status/signature: connection refused or timeout means address/network/firewall, 401/403 usually means business security or credential mismatch, and 404/405 usually means gateway route or context-path mismatch.
+The SDK access check may report the computed callback target, but only an actual signed sync and received `SDK_CALLBACK` snapshot proves reachability and security-chain compatibility. `SDK_CALLBACK_READY` is an independent resource diagnostic, outside system acceptance. Diagnose failures by status/signature: connection refused or timeout means address/network/firewall, 401/403 usually means business security or credential mismatch, and 404/405 usually means gateway route or context-path mismatch.
 
 ## Endpoint Discovery
 
-Use the endpoints and credentials exposed by the current manifest. Do not infer MCP, secret issuance, deployment, or rollout APIs from product names or guessed paths.
+Use only the catalog and gateways available to the current platform connection or the endpoints of a separately authorized manifest. Never infer deployment, issuance or publication APIs from product names or guessed paths.

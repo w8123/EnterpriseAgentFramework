@@ -58,13 +58,6 @@ public interface A2aTaskMapper extends BaseMapper<A2aTaskEntity> {
             SELECT * FROM control_a2a_task
             WHERE execution_id = #{executionId}
             LIMIT 1
-            """)
-    A2aTaskEntity findByExecutionId(@Param("executionId") String executionId);
-
-    @Select("""
-            SELECT * FROM control_a2a_task
-            WHERE execution_id = #{executionId}
-            LIMIT 1
             FOR UPDATE
             """)
     A2aTaskEntity lockByExecutionId(@Param("executionId") String executionId);

@@ -17,7 +17,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RuntimeWorkflowGraphMutationServiceTest {
 
     private final RuntimeWorkflowGraphMutationService service =
-            new RuntimeWorkflowGraphMutationService(new ObjectMapper());
+            new RuntimeWorkflowGraphMutationService(new ObjectMapper(), new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry());
+
+    @Test
+    void conversationVariablesRequireTheirDedicatedFieldAndExplicitEmptyListClearsIt() {
+        var op = MutationOperation.Op.SET_CONVERSATION_VARIABLES;
+        var values = List.of(Map.<String, Object>of("name", "account"));
+        assertThrows(IllegalArgumentException.class, () -> service.mutate(graph(), List.of(
+                new MutationOperation(op, null, null, Map.of("variables", values), null, null, null, null, null))));
+        var saved = service.mutate(graph(), List.of(
+                new MutationOperation(op, null, null, null, null, null, null, null, values))).graphSpec();
+        assertEquals(values, saved.getConversationVariables());
+        var cleared = service.mutate(saved, List.of(
+                new MutationOperation(op, null, null, null, null, null, null, null, List.of()))).graphSpec();
+        org.junit.jupiter.api.Assertions.assertNull(cleared.getConversationVariables());
+    }
 
     @Test
     void appliesDeepGraphSpecPatchWithoutMutatingSource() {
@@ -27,16 +41,16 @@ class RuntimeWorkflowGraphMutationServiceTest {
                 MutationOperation.Op.UPDATE_NODE,
                 null,
                 "answer",
-                Map.of("config", Map.of("answerConfig", Map.of("template", "new"))),
+                Map.of("config", Map.of("template", "new")),
                 null,
                 null,
                 null,
-                null)));
+                null, null)));
 
         assertNotSame(source, result.graphSpec());
         assertEquals("old", answerTemplate(source));
         assertEquals("new", answerTemplate(result.graphSpec()));
-        assertEquals("keep", ((Map<?, ?>) result.graphSpec().getNodes().get(0).getConfig().get("answerConfig"))
+        assertEquals("keep", result.graphSpec().getNodes().get(0).getConfig()
                 .get("format"));
         assertEquals(List.of("answer"), result.changedNodes());
     }
@@ -56,7 +70,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                 null,
                 null,
                 null,
-                null)));
+                null, null)));
 
         assertEquals(null, source.getInputSchema());
         assertEquals(List.of("message"), result.graphSpec().getInputSchema().get("required"));
@@ -81,7 +95,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                 null,
                 null,
                 null,
-                null)));
+                null, null)));
 
         assertEquals(
                 Map.of("teamName", "nodeOutput.extract.teamName"),
@@ -100,7 +114,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                 null,
                 null,
                 null,
-                null))));
+                null, null))));
 
         assertEquals("answer", source.getNodes().get(0).getId());
     }
@@ -111,8 +125,8 @@ class RuntimeWorkflowGraphMutationServiceTest {
         GraphSpec.Node tool = GraphSpec.Node.builder().id("tool").type("TOOL").name("Tool").build();
 
         assertThrows(IllegalArgumentException.class, () -> service.mutate(source, List.of(
-                new MutationOperation(MutationOperation.Op.ADD_NODE, tool, null, null, null, null, null, null),
-                new MutationOperation(MutationOperation.Op.SET_ENTRY_NODE, null, null, null, null, null, "missing", null))));
+                new MutationOperation(MutationOperation.Op.ADD_NODE, tool, null, null, null, null, null, null, null),
+                new MutationOperation(MutationOperation.Op.SET_ENTRY_NODE, null, null, null, null, null, "missing", null, null))));
 
         assertEquals(List.of("answer"), source.getNodes().stream().map(GraphSpec.Node::getId).toList());
         assertEquals("answer", source.getEntryNodeId());
@@ -132,7 +146,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                 null,
                 "e-answer-answer",
                 null,
-                null)));
+                null, null)));
 
         GraphSpec.Edge edge = result.graphSpec().getEdges().get(0);
         assertEquals("e-answer-answer", edge.getId());
@@ -156,7 +170,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
 
         IllegalArgumentException addRejected = assertThrows(IllegalArgumentException.class, () ->
                 service.mutate(graph(), List.of(new MutationOperation(
-                        MutationOperation.Op.ADD_NODE, approval, null, null, null, null, null, null))));
+                        MutationOperation.Op.ADD_NODE, approval, null, null, null, null, null, null, null))));
         assertTrue(addRejected.getMessage().contains("WORKFLOW_NODE_NOT_AUTHORABLE"));
 
         IllegalArgumentException updateRejected = assertThrows(IllegalArgumentException.class, () ->
@@ -168,7 +182,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                         null,
                         null,
                         null,
-                        null))));
+                        null, null))));
         assertTrue(updateRejected.getMessage().contains("WORKFLOW_NODE_NOT_AUTHORABLE"));
 
         IllegalArgumentException typeRejected = assertThrows(IllegalArgumentException.class, () ->
@@ -180,7 +194,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                         null,
                         null,
                         null,
-                        null))));
+                        null, null))));
         assertTrue(typeRejected.getMessage().contains("WORKFLOW_NODE_NOT_AUTHORABLE"));
 
         GraphSpec.Node reviewEditNode = GraphSpec.Node.builder()
@@ -192,11 +206,11 @@ class RuntimeWorkflowGraphMutationServiceTest {
                         "fields", List.of(Map.of("key", "amount", "type", "number"))))
                 .build();
         MutationResult addedReview = service.mutate(graph(), List.of(new MutationOperation(
-                MutationOperation.Op.ADD_NODE, reviewEditNode, null, null, null, null, null, null)));
+                MutationOperation.Op.ADD_NODE, reviewEditNode, null, null, null, null, null, null, null)));
         assertTrue(addedReview.graphSpec().getNodes().stream().anyMatch(n -> "review_1".equals(n.getId())));
 
         MutationResult deleted = service.mutate(source, List.of(new MutationOperation(
-                MutationOperation.Op.DELETE_NODE, null, "approve", null, null, null, null, null)));
+                MutationOperation.Op.DELETE_NODE, null, "approve", null, null, null, null, null, null)));
         assertEquals(List.of(), deleted.graphSpec().getNodes());
         assertEquals(List.of("approve"), deleted.changedNodes());
     }
@@ -208,7 +222,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                 .type("tool")
                 .build();
         assertThrows(IllegalArgumentException.class, () -> service.mutate(graph(), List.of(new MutationOperation(
-                MutationOperation.Op.ADD_NODE, canvasKindNode, null, null, null, null, null, null))));
+                MutationOperation.Op.ADD_NODE, canvasKindNode, null, null, null, null, null, null, null))));
 
         GraphSpec.Edge boundaryEdge = GraphSpec.Edge.builder()
                 .id("e-start-answer")
@@ -216,10 +230,10 @@ class RuntimeWorkflowGraphMutationServiceTest {
                 .to("answer")
                 .build();
         assertThrows(IllegalArgumentException.class, () -> service.mutate(graph(), List.of(new MutationOperation(
-                MutationOperation.Op.ADD_EDGE, null, null, null, boundaryEdge, null, null, null))));
+                MutationOperation.Op.ADD_EDGE, null, null, null, boundaryEdge, null, null, null, null))));
 
         assertThrows(IllegalArgumentException.class, () -> service.mutate(graph(), List.of(new MutationOperation(
-                MutationOperation.Op.SET_EXIT_NODES, null, null, null, null, null, null, List.of()))));
+                MutationOperation.Op.SET_EXIT_NODES, null, null, null, null, null, null, List.of(), null))));
     }
 
     private GraphSpec graph() {
@@ -227,7 +241,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                 .id("answer")
                 .type("ANSWER")
                 .name("Answer")
-                .config(Map.of("answerConfig", Map.of("template", "old", "format", "keep")))
+                .config(Map.of("template", "old", "format", "keep"))
                 .build();
         GraphSpec.Edge edge = GraphSpec.Edge.builder()
                 .id("e-answer-answer")
@@ -244,6 +258,6 @@ class RuntimeWorkflowGraphMutationServiceTest {
     }
 
     private Object answerTemplate(GraphSpec graph) {
-        return ((Map<?, ?>) graph.getNodes().get(0).getConfig().get("answerConfig")).get("template");
+        return graph.getNodes().get(0).getConfig().get("template");
     }
 }

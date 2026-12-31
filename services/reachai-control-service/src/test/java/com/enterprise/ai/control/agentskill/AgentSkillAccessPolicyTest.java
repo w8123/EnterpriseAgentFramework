@@ -1,5 +1,8 @@
 package com.enterprise.ai.control.agentskill;
 
+import com.enterprise.ai.control.identity.ResourceAccessService;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import com.enterprise.ai.control.identity.PlatformPrincipal;
 
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.SkillSummary;
@@ -20,6 +23,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AgentSkillAccessPolicyTest {
 
     private final AgentSkillAccessPolicy policy = new AgentSkillAccessPolicy();
+
+    @Test
+    void independentPermissionsAreNotInferredFromLegacyAdministratorOrProjectAccess() {
+        var resources = mock(ResourceAccessService.class);
+        policy.setResources(resources);
+        var actor = session(7L, List.of("PLATFORM_ADMIN"), "INDEPENDENT", "*");
+        var skill = skill("INDEPENDENT", 7L, null);
+        assertFalse(policy.canAccess(actor, "skill:read", skill));
+        assertFalse(policy.canEditMetadata(actor, skill));
+        assertFalse(policy.canBindWithProjectCredential(skill, "orders"));
+        assertFalse(policy.canBindToAgentProject(skill, null));
+        when(resources.allows(actor, "SKILL", "11", "READ")).thenReturn(true);
+        assertTrue(policy.canAccess(actor, "skill:read", skill));
+        assertFalse(policy.canDownload(actor, skill));
+        assertFalse(policy.canReadFiles(actor, skill));
+        assertFalse(policy.canAccess(actor, "skill:bind", skill));
+        when(resources.allows(actor, "SKILL", "11", "FILE_READ")).thenReturn(true);
+        assertTrue(policy.canReadFiles(actor, skill));
+        assertFalse(policy.canDownload(actor, skill));
+        when(resources.allows(actor, "SKILL", "11", "DOWNLOAD")).thenReturn(true);
+        assertTrue(policy.canDownload(actor, skill));
+        when(resources.allows(actor, "SKILL", "11", "USE")).thenReturn(true);
+        assertTrue(policy.canAccess(actor, "skill:bind", skill));
+        var projectOnly = session(8L, List.of(), "PROJECT", "orders");
+        when(resources.allows(projectOnly, "SKILL", "11", "USE")).thenReturn(true);
+        assertFalse(policy.canAccess(projectOnly, "skill:bind", skill));
+        assertFalse(policy.canBindToApp(skill, "AGENT", "one"));
+        when(resources.allowsUse("AGENT", "one", "SKILL", "11")).thenReturn(true);
+        assertTrue(policy.canBindToApp(skill, "AGENT", "one"));
+        assertFalse(policy.canBindToApp(skill, "WORKFLOW", "one"));
+    }
 
     @Test
     void privateSkillIsVisibleOnlyToItsOwnerOrPlatformAdmin() {
@@ -130,6 +164,6 @@ class AgentSkillAccessPolicyTest {
         return new SkillSummary(
                 11L, "team", "demo-skill", "Demo", "Description", visibility,
                 ownerUserId, projectCode, "ACTIVE", 21L, 21L, 1L, LocalDateTime.now(),
-                "1.0.0", "PUBLISHED", "1.0.0");
+                "1.0.0", "PUBLISHED", "1.0.0", false, null);
     }
 }
