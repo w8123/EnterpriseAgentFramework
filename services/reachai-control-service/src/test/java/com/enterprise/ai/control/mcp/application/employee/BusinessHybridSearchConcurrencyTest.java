@@ -6,6 +6,7 @@ import com.enterprise.ai.control.client.model.ControlModelChatClient.*;
 import com.enterprise.ai.control.mcp.application.employee.BusinessHybridSearch.Document;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Collections;
 import java.util.List;
@@ -13,10 +14,13 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -76,6 +80,42 @@ class BusinessHybridSearchConcurrencyTest {
             verify(models, times(9)).embedForProject(any());
             verify(models, times(9)).rerankForProject(any());
         } finally {
+            release.countDown();
+            clients.shutdownNow();
+        }
+    }
+
+    @Test void workerHandoffKeepsTwoWavesButRejectsExcessDemand() throws Exception {
+        var pool = (ThreadPoolExecutor) ReflectionTestUtils.getField(search, "requests");
+        var clients = Executors.newFixedThreadPool(13);
+        var handoff = new CountDownLatch(1);
+        var running = new CountDownLatch(6);
+        var release = new CountDownLatch(1);
+        var one = docs.subList(0, 1);
+        when(models.embedForProject(any())).thenAnswer(call -> {
+            running.countDown();
+            release.await(5, TimeUnit.SECONDS);
+            return embed(call.getArgument(0));
+        });
+        try {
+            // Simulate six completed workers that have not yet taken their next task.
+            for (int i = 0; i < 6; i++) pool.submit(() -> handoff.await(5, TimeUnit.SECONDS));
+            var pending = IntStream.range(0, 12).mapToObj(i -> clients.submit(() ->
+                    search.discover("t", "p" + i, List.of("库存"), one, 1, null))).toList();
+            await().atMost(2, TimeUnit.SECONDS).until(() ->
+                    pool.getQueue().size() == 12 || pending.stream().anyMatch(f -> f.isDone()));
+            assertEquals(12, pool.getQueue().size());
+            handoff.countDown();
+            assertTrue(running.await(2, TimeUnit.SECONDS));
+            var excess = clients.submit(() -> search.discover("t", "extra", List.of("库存"), one, 1, null));
+            assertEquals("UNAVAILABLE", excess.get(2, TimeUnit.SECONDS).diagnostics().get("embedding"));
+            release.countDown();
+            for (var future : pending) {
+                assertEquals("READY", future.get(2, TimeUnit.SECONDS).diagnostics().get("embedding"));
+            }
+            verify(models, times(12)).embedForProject(any());
+        } finally {
+            handoff.countDown();
             release.countDown();
             clients.shutdownNow();
         }
