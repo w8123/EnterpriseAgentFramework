@@ -21,7 +21,7 @@ COPY scripts/sdk/canonicalize-nuget.mjs ./canonicalize-nuget.mjs
 COPY --from=dotnet-sdk /out/ReachAI.AspNetCore.*.nupkg /raw/
 RUN set -eu; set -- /raw/ReachAI.AspNetCore.*.nupkg; test "$#" = 1; node canonicalize-nuget.mjs "$1" "$(basename "$1")"
 
-FROM --platform=$BUILDPLATFORM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python-sdk-package
+FROM --platform=$BUILDPLATFORM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python-sdk-package
 WORKDIR /src
 COPY sdks/python/pyproject.toml sdks/python/LICENSE sdks/python/
 COPY sdks/python/src sdks/python/src
@@ -37,7 +37,7 @@ COPY sdks/node/src sdks/node/src
 COPY scripts/sdk/pack-node-sdk-artifacts.mjs scripts/sdk/pack-node-sdk-artifacts.mjs
 RUN node scripts/sdk/pack-node-sdk-artifacts.mjs
 
-FROM --platform=$BUILDPLATFORM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS go-sdk-package
+FROM --platform=$BUILDPLATFORM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS go-sdk-package
 WORKDIR /src
 COPY sdks/go/ sdks/go/
 COPY scripts/sdk/pack-go-sdk-artifacts.py scripts/sdk/pack-go-sdk-artifacts.py
@@ -151,7 +151,7 @@ ENV REACHAI_CONTROL_UPSTREAM=reachai-control:18603 NGINX_ENVSUBST_FILTER=^REACHA
 
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS sandbox-node
 
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS sandbox
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS sandbox
 ARG REACHAI_VERSION=dev
 LABEL org.opencontainers.image.title="ReachAI sandbox" \
       org.opencontainers.image.description="Optional zero-privilege isolated execution sidecar for Agent Skill scripts and Workflow CODE nodes" \
