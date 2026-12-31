@@ -93,19 +93,13 @@ public class KnowledgeDocumentParseInternalController {
             return 400;
         }
         DocumentParseErrorCode code = ex.getErrorCode();
-        if (code != null) {
-            return switch (code) {
-                case DOCLING_DISABLED -> 5031;
-                case DOCLING_TIMEOUT, DOCLING_UNAVAILABLE -> 5032;
-                case FILE_TOO_LARGE -> 4130;
-                default -> 400;
-            };
-        }
-        String msg = ex.getMessage() == null ? "" : ex.getMessage().toUpperCase(Locale.ROOT);
-        if (msg.contains("DOCLING_DISABLED")) return 5031;
-        if (msg.contains("DOCLING_TIMEOUT") || msg.contains("DOCLING_UNAVAILABLE")) return 5032;
-        if (msg.contains("FILE_TOO_LARGE")) return 4130;
-        return 400;
+        if (code == null) return 400;
+        return switch (code) {
+            case DOCLING_DISABLED -> 5031;
+            case DOCLING_TIMEOUT, DOCLING_UNAVAILABLE -> 5032;
+            case FILE_TOO_LARGE -> 4130;
+            default -> 400;
+        };
     }
 
     static String resolveFileName(String requestedFileName, String contentType) {

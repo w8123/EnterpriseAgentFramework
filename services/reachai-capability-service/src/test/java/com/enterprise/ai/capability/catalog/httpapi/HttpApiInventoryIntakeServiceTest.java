@@ -72,7 +72,7 @@ class HttpApiInventoryIntakeServiceTest {
         var summary = intake.observe(scope, kind, true, true, List.of(), null);
 
         assertEquals(1, summary.removed());
-        ArgumentCaptor<Wrapper<HttpApiSourceBindingEntity>> query = ArgumentCaptor.forClass(Wrapper.class);
+        ArgumentCaptor<Wrapper<HttpApiSourceBindingEntity>> query = ArgumentCaptor.captor();
         verify(bindings).selectList(query.capture());
         var wrapper = (com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<HttpApiSourceBindingEntity>) query.getValue();
         String sql = wrapper.getSqlSegment();
@@ -81,6 +81,68 @@ class HttpApiInventoryIntakeServiceTest {
         assertTrue(wrapper.getParamNameValuePairs().values().containsAll(List.of(7L, "orders", "dev", kind.name(), "REMOVED")));
         verify(assets).remove(removal);
         verify(inventories).record(scope, kind, true, true, null, List.of());
+    }
+
+    @Test
+    void partitionChecksLiteralPrefixBeforeRemovingOnlyAbsentBindings() {
+        var kind = HttpApiSourceKind.STARTER_MVC;
+        var kept = binding(1L, "mvc@qa_1:kept");
+        var removed = binding(2L, "mvc@qa_1:old");
+        var wildcardMatch = binding(3L, "mvc@qax1:other");
+        when(bindings.selectList(any())).thenReturn(List.of(kept, removed, wildcardMatch, binding(4L, null)));
+        var operation = request(scope, kind, kept.getSourceKey());
+        when(assets.observe(operation)).thenReturn(new HttpApiAssetService.Observation(null, kept, false));
+        var removal = new HttpApiAssetService.RemoveRequest(scope, kind, removed.getSourceKey());
+        when(assets.remove(removal)).thenReturn(new HttpApiAssetService.Removal(null, true));
+
+        var summary = intake.observePartition(scope, kind, "mvc@qa_1:", true, List.of(operation), null);
+
+        assertEquals(new HttpApiInventoryIntakeService.Summary(true, true, 1, 1), summary);
+        ArgumentCaptor<Wrapper<HttpApiSourceBindingEntity>> query = ArgumentCaptor.captor();
+        verify(bindings).selectList(query.capture());
+        var wrapper = (com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<?>) query.getValue();
+        assertTrue(wrapper.getSqlSegment().contains("source_key LIKE"));
+        assertTrue(wrapper.getParamNameValuePairs().values().containsAll(
+                List.of(7L, "orders", "dev", "STARTER_MVC", "REMOVED", "mvc@qa_1:%")));
+        verify(assets).observe(operation);
+        verify(assets).remove(removal);
+        verifyNoMoreInteractions(assets);
+        verify(inventories).recordPartition(scope, kind, true, List.of(1L), List.of(), null);
+    }
+
+    @Test
+    void missingPartitionInventoryOnlyUnconfirmsItsOwnBindings() {
+        var kind = HttpApiSourceKind.STARTER_MVC;
+        when(bindings.selectList(any())).thenReturn(List.of(binding(11L, "mvc@qa_1:old"),
+                binding(12L, "mvc@qax1:other"), binding(13L, "mvc:legacy")));
+        var summary = intake.observePartition(scope, kind, "mvc@qa_1:", false, List.of(), "missing");
+        assertEquals(new HttpApiInventoryIntakeService.Summary(false, false, 0, 0), summary);
+        verifyNoInteractions(assets);
+        verify(inventories).recordPartition(scope, kind, false, List.of(), List.of(11L), "missing");
+    }
+
+    @Test
+    void invalidPartitionPlanFailsBeforeAnyObservation() {
+        var kind = HttpApiSourceKind.STARTER_MVC;
+        var valid = request(scope, kind, "mvc@qa:one");
+        assertThrows(IllegalArgumentException.class, () ->
+                intake.observePartition(scope, kind, " ", true, List.of(), null));
+        assertThrows(IllegalArgumentException.class, () ->
+                intake.observePartition(scope, kind, "mvc@qa:", false, List.of(valid), null));
+        for (var invalid : List.of(request(scope, kind, "mvc@qa2:two"),
+                request(scope, kind, null), request(scope, HttpApiSourceKind.OPENAPI_SCAN, "mvc@qa:two"),
+                request(new HttpApiServiceScope(8L, "other", "dev"), kind, "mvc@qa:two"))) {
+            assertThrows(IllegalArgumentException.class, () ->
+                    intake.observePartition(scope, kind, "mvc@qa:", true, List.of(valid, invalid), null));
+        }
+        verifyNoInteractions(assets, bindings, inventories);
+    }
+
+    private HttpApiSourceBindingEntity binding(long id, String key) {
+        var binding = new HttpApiSourceBindingEntity();
+        binding.setId(id);
+        binding.setSourceKey(key);
+        return binding;
     }
 
     @Test

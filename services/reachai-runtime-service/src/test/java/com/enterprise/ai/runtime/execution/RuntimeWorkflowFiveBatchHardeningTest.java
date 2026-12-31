@@ -40,9 +40,11 @@ class RuntimeWorkflowFiveBatchHardeningTest {
             objectMapper,
             mock(RuntimeModelServiceClient.class),
             mock(RuntimeCapabilityCatalogClient.class),
-            mock(RuntimeControlCatalogClient.class));
+            mock(RuntimeControlCatalogClient.class), null, null, null);
     private final RuntimeWorkflowReleaseValidationService validator =
-            new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), objectMapper);
+            new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), objectMapper,
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class));
     private final RuntimeWorkflowDebugService debugService = new RuntimeWorkflowDebugService(
             mock(RuntimeWorkflowDefinitionService.class),
             executor,
@@ -70,7 +72,7 @@ class RuntimeWorkflowFiveBatchHardeningTest {
                       "defaultRoute":"else"
                     }},
                     {"id":"calc","type":"CODE","config":{
-                      "language":"js",
+                      "language":"javascript",
                       "inputs":{"nums":"{{ var.nums }}"},
                       "code":"const main = (inputs) => { console.log('len', inputs.nums.length); const pad = String(inputs.nums.length).padStart(2, '0'); return { isArr: Array.isArray(inputs.nums), sum: inputs.nums.reduce((a, b) => a + b, 0), pad }; }"
                     }},
@@ -91,7 +93,6 @@ class RuntimeWorkflowFiveBatchHardeningTest {
         assertTrue(result.success(), result::answer);
         assertEquals("true|60|03", result.answer());
 
-        // Validation should also accept arrow-function main and js alias.
         RuntimeWorkflowDefinitionEntity wf = entity(graph);
         RuntimeWorkflowReleaseValidationResult report = validator.validate(wf);
         assertFalse(report.errors().stream().anyMatch(e -> "GRAPH_CODE_MAIN_MISSING".equals(e.code())),
@@ -100,14 +101,15 @@ class RuntimeWorkflowFiveBatchHardeningTest {
                 () -> report.errors().toString());
     }
 
-    @Test
-    void codeSandboxStillBlocksOversizedRepeatAndPadStart() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"'x'.repeat(200000)", "'x'.padStart(200000, 'y')"})
+    void codeSandboxStillBlocksOversizedRepeatAndPadStart(String operation) {
         String graph = """
                 {"schemaVersion":2,"entryNodeId":"c","exitNodeIds":["c"],
                  "nodes":[{"id":"c","type":"CODE","config":{"language":"javascript",
-                   "code":"function main() { return { s: 'x'.repeat(200000) }; }"}}],
+                   "code":"function main() { return { s: %s }; }"}}],
                  "edges":[]}
-                """;
+                """.formatted(operation);
         RuntimeGraphSpecExecutionResult result = executor.execute(graph, Map.of(),
                 WorkflowExecutionIdentity.untrustedDebug());
         assertFalse(result.success());

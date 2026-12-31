@@ -13,6 +13,25 @@ import static org.mockito.Mockito.when;
 
 class CapabilityEmbedCredentialPolicyInternalControllerTest {
 
+    private static CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyView expected(long id) {
+        return new CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyView(
+                id, 7L, "bzjs12", "app-bzjs12", "[]", "[]", 600, "ACTIVE");
+    }
+
+    @Test
+    void missingExpectedPolicyRejectsAFullUpdateBeforeAnyLookupOrWrite() {
+        var mapper = mock(com.enterprise.ai.agent.registry.RegistryCredentialMapper.class);
+        var security = mock(com.enterprise.ai.agent.registry.RegistrySecurityService.class);
+        var service = new CapabilityEmbedCredentialPolicyInternalService(
+                mapper, new com.fasterxml.jackson.databind.ObjectMapper(), security);
+        var controller = new CapabilityEmbedCredentialPolicyInternalController(service);
+        var request = new CapabilityEmbedCredentialPolicyInternalController.EmbedCredentialPolicyUpdateRequest(
+                List.of(), List.of(), 600, "ACTIVE", null, null);
+        assertEquals(HttpStatus.CONFLICT, controller.updatePolicy(9L, request).getStatusCode());
+        org.mockito.Mockito.verifyNoInteractions(mapper, security);
+    }
+
+
     @Test
     void listsEmbedCredentialPoliciesForControlService() {
         CapabilityEmbedCredentialPolicyInternalService service =
@@ -50,7 +69,7 @@ class CapabilityEmbedCredentialPolicyInternalControllerTest {
                         List.of("http://localhost:5200"),
                         List.of("agent-1"),
                         900,
-                        "ACTIVE");
+                        "ACTIVE", expected(9L), null);
         CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyView updated =
                 new CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyView(
                         9L,
@@ -81,14 +100,14 @@ class CapabilityEmbedCredentialPolicyInternalControllerTest {
                 List.of(),
                 List.of(),
                 600,
-                "ACTIVE"))).thenThrow(new IllegalArgumentException("Credential not found: 404"));
+                "ACTIVE", expected(404L), null))).thenThrow(new IllegalArgumentException("Credential not found: 404"));
 
         ResponseEntity<CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyView> response =
                 controller.updatePolicy(404L, new CapabilityEmbedCredentialPolicyInternalController.EmbedCredentialPolicyUpdateRequest(
                         List.of(),
                         List.of(),
                         600,
-                        "ACTIVE"));
+                        "ACTIVE", expected(404L), null));
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
     }

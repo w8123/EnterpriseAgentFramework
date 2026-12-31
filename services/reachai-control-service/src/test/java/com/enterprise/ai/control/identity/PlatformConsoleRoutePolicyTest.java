@@ -27,6 +27,16 @@ class PlatformConsoleRoutePolicyTest {
     private final AntPathMatcher matcher = new AntPathMatcher();
 
     @Test
+    void inputUseDeclarationsRequireTheNamedProjectGrant() {
+        String path = "/api/projects/sandbox-team/input-default-policy";
+        assertProtected(path);
+        var policy = PlatformConsolePermissionPolicy.ruleFor(path).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertEquals("sandbox-team",policy.projectCode(path));
+        org.junit.jupiter.api.Assertions.assertEquals(List.of(PlatformPermissions.PLATFORM_READ),policy.requiredAnyOf("GET"));
+        org.junit.jupiter.api.Assertions.assertEquals(List.of(PlatformPermissions.PLATFORM_WRITE),policy.requiredAnyOf("PUT"));
+    }
+
+    @Test
     void effectReviewUsesProjectScopedEmbedManagementInsteadOfGenericProjectWrite() {
         String path = "/api/registry/projects/mall/page-workbench/pages/profile/actions/fill/effect-review";
         var rule = PlatformConsolePermissionPolicy.ruleFor(path).orElseThrow();
@@ -39,7 +49,7 @@ class PlatformConsoleRoutePolicyTest {
     void coversConsoleWorkflowProjectAndCapabilityOperations() {
         assertProtected("/api/workflows/wf_1/working-copy");
         assertProtected("/api/workflows/wf_1/external-api");
-        assertProtected("/api/workflows/wf_1/external-api/rotate-secret");
+        assertProtected("/api/workflows/wf_1/external-api/keys");
         assertProtected("/api/agents/agent_1/config-versions");
         assertProtected("/api/skills/11/versions/21/reviews");
         assertProtected("/api/skills/11/versions/21/package");
@@ -93,7 +103,10 @@ class PlatformConsoleRoutePolicyTest {
         assertNotProtected("/api/embed/chat/sessions");
         assertNotProtected("/api/registry/projects/mall/capabilities/sync");
         assertNotProtected("/api/ai-coding/projects/7/manifest");
-        assertNotProtected("/api/ai-coding/tasks/task_1/events");
+        assertFalse(PlatformConsoleRoutePolicy.INDEPENDENT_PROTOCOL_PATH_PATTERNS.stream()
+                .anyMatch(pattern -> matcher.match(pattern, "/api/ai-coding/tasks/task_1/events")));
+        assertTrue(PlatformConsoleRoutePolicy.AI_CODING_KEY_PATH_PATTERNS.stream()
+                .anyMatch(pattern -> matcher.match(pattern, "/api/ai-coding/projects/7/manifest")));
         assertNotProtected("/api/workflows/ai-coding/workflows");
         assertNotProtected("/api/workflows/wf_1/ai-coding/context");
         assertNotProtected("/api/runtime/agents/execute");
@@ -112,10 +125,15 @@ class PlatformConsoleRoutePolicyTest {
     }
 
     @Test
-    void keepsRegistryCompatibilityExplicitlyPendingWhileProtectingItsConsoleWorkbench() {
+    void classifiesOnlyRegisteredSdkPathsAsIndependentProtocols() {
         assertTrue(PlatformConsoleRoutePolicy.credentialDomainFor(
-                        "/api/registry/projects/mall/capabilities/sync")
-                        == PlatformConsoleRoutePolicy.CredentialDomain.COMPATIBILITY_PENDING);
+                "/api/registry/projects/mall/capabilities/sync")
+                == PlatformConsoleRoutePolicy.CredentialDomain.INDEPENDENT_PROTOCOL);
+        for (String path : List.of("/api/registry/projects/mall/unknown", "/api/api-market/integrations",
+                "/api/api-market/integrations/1", "/api/api-market/integrations/1/status")) {
+            assertTrue(PlatformConsoleRoutePolicy.credentialDomainFor(path)
+                    == PlatformConsoleRoutePolicy.CredentialDomain.UNCLASSIFIED, path);
+        }
         assertTrue(PlatformConsoleRoutePolicy.credentialDomainFor(
                         "/api/capability-review/projects/mall/capabilities/sync")
                         == PlatformConsoleRoutePolicy.CredentialDomain.PLATFORM_SESSION);

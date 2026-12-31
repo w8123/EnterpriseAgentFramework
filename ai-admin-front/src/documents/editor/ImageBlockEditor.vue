@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { parseDataUrlImage } from '../office/binary'
 import type { Block } from '../types'
 
 const props = defineProps<{
@@ -18,6 +19,16 @@ const emit = defineEmits<{
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const urlDraft = ref(props.block.image ?? '')
+function isEmbeddedImage(source: string): boolean {
+  try {
+    parseDataUrlImage(source)
+    return true
+  } catch {
+    return false
+  }
+}
+const imageSource = computed(() => props.block.image && isEmbeddedImage(props.block.image) ? props.block.image : '')
+const sourceError = ref('')
 const editingSource = ref(!props.block.image)
 const isComposingCaption = ref(false)
 
@@ -42,16 +53,20 @@ function handleFileChange(event: Event) {
   const reader = new FileReader()
   reader.onload = () => {
     const dataUrl = typeof reader.result === 'string' ? reader.result : ''
-    if (dataUrl) {
-      emit('update-block', {
-        blockId: props.block.id,
-        patch: {
-          image: dataUrl,
-          text: props.block.text || file.name.replace(/\.[^.]+$/, ''),
-        },
-      })
-      editingSource.value = false
+    if (props.readOnly) return
+    if (!isEmbeddedImage(dataUrl)) {
+      sourceError.value = '请选择支持的内嵌图片'
+      return
     }
+    sourceError.value = ''
+    emit('update-block', {
+      blockId: props.block.id,
+      patch: {
+        image: dataUrl,
+        text: props.block.text || file.name.replace(/\.[^.]+$/, ''),
+      },
+    })
+    editingSource.value = false
   }
   reader.readAsDataURL(file)
   input.value = ''
@@ -60,7 +75,11 @@ function handleFileChange(event: Event) {
 function applyUrlSource() {
   if (props.readOnly) return
   const trimmed = urlDraft.value.trim()
-  if (!trimmed) return
+  if (!isEmbeddedImage(trimmed)) {
+    sourceError.value = '仅支持内嵌光栅图片 Data URI'
+    return
+  }
+  sourceError.value = ''
   emit('update-block', {
     blockId: props.block.id,
     patch: { image: trimmed },
@@ -106,7 +125,7 @@ function setAlign(align: 'left' | 'center' | 'right') {
     <input
       ref="fileInputRef"
       type="file"
-      accept="image/*"
+      accept="image/png,image/jpeg,image/webp,image/gif"
       class="doc-image-block__file"
       aria-hidden="true"
       tabindex="-1"
@@ -159,7 +178,7 @@ function setAlign(align: 'left' | 'center' | 'right') {
       </button>
     </div>
 
-    <div v-if="!block.image || (editingSource && !readOnly)" class="doc-image-placeholder">
+    <div v-if="!imageSource || (editingSource && !readOnly)" class="doc-image-placeholder">
       <template v-if="!readOnly">
         <div class="doc-image-placeholder__actions">
           <button type="button" class="doc-image-placeholder__upload" @click.stop="triggerFileSelect">
@@ -168,9 +187,9 @@ function setAlign(align: 'left' | 'center' | 'right') {
           <div class="doc-image-placeholder__url-row">
             <input
               v-model="urlDraft"
-              type="url"
+              type="text"
               class="doc-image-placeholder__url-input"
-              placeholder="或粘贴图片 URL / Data URI..."
+              placeholder="或粘贴内嵌图片 Data URI..."
               aria-label="图片地址"
               @keydown.enter.prevent="applyUrlSource"
             />
@@ -184,13 +203,14 @@ function setAlign(align: 'left' | 'center' | 'right') {
             </button>
           </div>
         </div>
+        <span v-if="sourceError" role="alert">{{ sourceError }}</span>
       </template>
       <span v-else class="doc-image-placeholder__empty">未设置图片内容</span>
     </div>
 
-    <div v-if="block.image" class="doc-image-frame">
+    <div v-if="imageSource" class="doc-image-frame">
       <img
-        :src="block.image"
+        :src="imageSource"
         :alt="block.text || '文档图片'"
         class="doc-image-frame__img"
         @load="emit('measure')"

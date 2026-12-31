@@ -78,7 +78,7 @@ class EmbedAiToolConnectionControllerTest {
         var response = controller.list("Bearer tok");
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
-        verify(sync).sync(new AttestedBusinessUser("Tenant-A", "yudao-erp", "1", null, "张三", List.of("erp_user")));
+        verify(sync).sync(new AttestedBusinessUser("Tenant-A", "yudao-erp", "1", "张三", List.of("erp_user")));
         verify(connections).list(new EmployeeOwner("tenant-a", 7L, "yudao-erp", "yudao-erp", "1", "张三",
                 List.of("erp_user")));
     }
@@ -140,6 +140,21 @@ class EmbedAiToolConnectionControllerTest {
         assertEquals(List.of("erp_user"), session.chat().roles());
     }
 
+    @Test
+    void hostedAppCannotSubstituteForMissingProjectOrTenant() {
+        var token = claims();
+        token.setAppId("hosted:grant");
+        token.setProjectCode(null);
+        when(tokenService.verify("tok")).thenReturn(token);
+        org.junit.jupiter.api.Assertions.assertThrows(PlatformEmbedTokenException.class,
+                () -> controller.owner("Bearer tok"));
+        token.setProjectCode("erp");
+        token.setTenantId(null);
+        org.junit.jupiter.api.Assertions.assertThrows(PlatformEmbedTokenException.class,
+                () -> controller.owner("Bearer tok"));
+        org.mockito.Mockito.verifyNoInteractions(sync, connections);
+    }
+
     private PlatformEmbedTokenClaims claims() {
         PlatformEmbedTokenClaims claims = new PlatformEmbedTokenClaims();
         claims.setTenantId("Tenant-A");
@@ -155,6 +170,6 @@ class EmbedAiToolConnectionControllerTest {
 
     private SyncedBusinessUser synced() {
         return new SyncedBusinessUser(7L, "tenant-a", "yudao-erp:1", "张三", "yudao-erp", "1", "张三",
-                List.of("erp_user"));
+                List.of("erp_user"), false);
     }
 }

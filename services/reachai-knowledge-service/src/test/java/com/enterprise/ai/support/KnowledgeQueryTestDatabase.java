@@ -16,7 +16,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
-/** 从基线中加载指定表和补列语句的 H2 查询夹具，不代表执行了完整 MySQL 迁移。 */
+/** 从基线中加载指定表的 H2 查询夹具，不代表执行了完整 MySQL 迁移。 */
 public final class KnowledgeQueryTestDatabase implements AutoCloseable {
 
     private final JdbcTemplate jdbc;
@@ -40,12 +40,6 @@ public final class KnowledgeQueryTestDatabase implements AutoCloseable {
                     .replaceAll("(?i)\\)\\s+STORED(?=\\s+COMMENT)", ")")
                     .replaceAll("(`[^`]+`)\\(\\d+\\)", "$1")
                     .replaceAll("(?i)KEY `([^`]+)`", "KEY `" + table + "_$1`"));
-            var additions = Pattern.compile("CALL add_col_if_absent\\('" + table
-                    + "', '([^']+)', '((?:''|[^'])*)'\\);").matcher(baseline);
-            while (additions.find()) {
-                jdbc.execute("ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS `" + additions.group(1) + "` "
-                        + additions.group(2).replace("''", "'").replaceAll("(?i) AFTER `[^`]+`", ""));
-            }
         }
         session = openSession(source, mapperTypes);
     }

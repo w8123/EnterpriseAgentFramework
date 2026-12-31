@@ -15,6 +15,7 @@ import {
   isTextOnlyUiRequest,
   normalizeUiRequest,
 } from './normalizeUiRequest'
+import { applySurfaceDelta, parseSurface } from '../renderers/a2ui'
 import type { ConversationEventEnvelope } from './conversationEvents'
 
 export type ConversationAction =
@@ -29,8 +30,6 @@ export type ConversationAction =
   | { type: 'append_text_delta'; text: string; messageId?: string }
   | { type: 'add_interaction'; request: UiRequestV1 | unknown; messageId?: string; state?: InteractionRenderState }
   | { type: 'update_interaction_state'; interactionId: string; state: InteractionRenderState; result?: { action: string; values?: Record<string, unknown> }; errorMessage?: string; retryable?: boolean }
-  | { type: 'add_notice'; text: string; level?: 'info' | 'warning' | 'success'; messageId?: string }
-  | { type: 'add_error_block'; text: string; retryable?: boolean; messageId?: string }
   | { type: 'add_page_action'; requestId: string; actionKey: string; title?: string; args?: Record<string, unknown>; messageId?: string }
   | { type: 'set_turn_status'; status: ConversationTurnStatus }
   | { type: 'complete_turn'; answer?: string; uiRequest?: unknown; sessionId?: string; metadata?: Record<string, unknown>; completion?: { intentType?: unknown; toolCalls?: unknown; result?: unknown } }
@@ -63,16 +62,6 @@ function findActiveAssistant(state: ConversationSnapshot): ConversationMessage |
     }
   }
   return undefined
-}
-
-function findMessage(state: ConversationSnapshot, messageId?: string): ConversationMessage | undefined {
-  if (messageId) {
-    const byId = state.messages.find((m) => matchesMessageId(m, messageId))
-    if (byId && (byId.status === 'pending' || byId.status === 'streaming')) {
-      return byId
-    }
-  }
-  return findActiveAssistant(state)
 }
 
 function findLastAssistant(state: ConversationSnapshot): ConversationMessage | undefined {
@@ -147,6 +136,36 @@ function findInteractionBlock(message: ConversationMessage, interactionId: strin
   )
 }
 
+export function isWorkflowInput(request: UiRequestV1): boolean {
+  return /^wfi_[a-f0-9]{32}$/i.test(request.interactionId) && request.behavior?.blocking === true
+    && request.extension?.interactionType === request.type
+    && ((request.type === 'COLLECT_INPUT' && request.component === 'form')
+      || (request.type === 'USER_CHOICE' && (request.component === 'choice' || request.component === 'select')))
+}
+
+// A Workflow validation rejection suspends the same node again. A different
+// interaction id means the previous step succeeded and a new step is waiting.
+export function rejectedWorkflowInput(state: ConversationSnapshot, interactionId: string): ConversationSnapshot | undefined {
+  const reply = findLastAssistant(state)
+  const repeated = reply && findInteractionBlock(reply, interactionId)
+  if (!reply || !repeated || repeated.state !== 'waiting' || !isWorkflowInput(repeated.request)) return
+  const original = state.messages.find(message => message !== reply
+    && findInteractionBlock(message, interactionId)?.state === 'submitting')
+  const active = original && findInteractionBlock(original, interactionId)
+  if (!original || !active || !isWorkflowInput(active.request) || active.request.type !== repeated.request.type
+    || active.request.component !== repeated.request.component) return
+  const blocks = reply.blocks.filter(block => block !== repeated)
+  const messages = state.messages.flatMap(message => {
+    if (message === reply) return blocks.length ? [{ ...reply, blocks }] : []
+    if (message !== original) return [message]
+    const retry: ConversationInteractionBlock = {
+      ...active, state: 'failed', retryable: true, errorMessage: '请检查所填内容后重新提交。',
+    }
+    return [{ ...original, blocks: original.blocks.map(block => block === active ? retry : block) }]
+  })
+  return { ...state, messages }
+}
+
 function appendTextDelta(message: ConversationMessage, text: string) {
   if (!text || message.blocks.some((block) => block.type === 'interaction' && isCardOnlyUiRequest(block.request))) return
   const last = message.blocks[message.blocks.length - 1]
@@ -166,9 +185,48 @@ function appendTextDelta(message: ConversationMessage, text: string) {
   message.updatedAt = nowIso()
 }
 
-function addInteraction(message: ConversationMessage, raw: unknown, state: InteractionRenderState = 'waiting') {
-  const request = normalizeUiRequest(raw)
-  if (!request) return
+function advanceSurface(snapshot: ConversationSnapshot, raw: unknown, request?: UiRequestV1) {
+  const delta = raw as { surfaceId?: string; revision?: number } | undefined
+  if (!delta?.surfaceId) return
+  for (const item of [...snapshot.messages].reverse()) {
+    for (const block of item.blocks) {
+      if (block.type !== 'interaction' || block.request.component !== 'a2ui') continue
+      const prior = parseSurface(block.request)
+      if (!prior || prior === 'deleted' || prior.id !== delta.surfaceId) continue
+      const current = block.request.extension?.surfaceRevision ?? 1
+      if (block.state === 'cancelled' || block.state === 'expired' || typeof current !== 'number'
+        || typeof delta.revision !== 'number' || !Number.isSafeInteger(delta.revision)) return null
+      if (current >= delta.revision) {
+        return current === delta.revision && block.request.interactionId === request?.interactionId
+          ? block.request : null
+      }
+      const advanced = applySurfaceDelta(block.request, raw, request)
+      if (!advanced) return null
+      if (block.request.type === 'AGENT_INPUT' && (block.state === 'waiting' || block.state === 'failed')) {
+        block.state = advanced === 'deleted' ? 'cancelled' : 'resolved'
+      }
+      if (advanced !== 'deleted') return advanced
+      return
+    }
+  }
+}
+
+function addInteraction(snapshot: ConversationSnapshot, message: ConversationMessage, raw: unknown, state: InteractionRenderState = 'waiting') {
+  const candidate = normalizeUiRequest(raw)
+  if (!candidate) return
+  let request: UiRequestV1 = candidate
+  if (request.type === 'AGENT_DISPLAY' && request.extension?.surfaceDelta) {
+    const applied = advanceSurface(snapshot, request.extension.surfaceDelta, request)
+    if (applied === null) return
+    if (applied) request = applied
+    else {
+      const restored = parseSurface(request)
+      const delta = request.extension.surfaceDelta as { surfaceId?: unknown; revision?: unknown }
+      if (!restored || restored === 'deleted' || restored.id !== delta.surfaceId
+        || typeof delta.revision !== 'number' || !Number.isSafeInteger(delta.revision) || delta.revision < 2) return
+      request = { ...request, extension: { ...request.extension, surfaceRevision: delta.revision } }
+    }
+  }
   if (isTextOnlyUiRequest(request)) {
     message.blocks = message.blocks.filter(
       (block) => block.type !== 'interaction' || block.request.interactionId !== request.interactionId,
@@ -292,7 +350,7 @@ export function conversationReducer(
     case 'add_interaction': {
       const next = cloneSnapshot(state)
       const message = ensureAssistantMessage(next, action.messageId)
-      addInteraction(message, action.request, action.state || 'waiting')
+      addInteraction(next, message, action.request, action.state || 'waiting')
       // 不在此将 turnStatus 置为 waiting：须等 turn.waiting / complete_turn，
       // 否则 Host settlePending 会在后续 message.completed 到达前过早 resolve。
       if (next.turnStatus === 'idle' || next.turnStatus === 'sending') {
@@ -307,6 +365,10 @@ export function conversationReducer(
         const block = findInteractionBlock(message, action.interactionId)
         if (block) {
           block.state = action.state
+          if ((block.request.component === 'a2ui' || isWorkflowInput(block.request)) && action.state !== 'failed') {
+            delete block.errorMessage
+            delete block.retryable
+          }
           if (action.result) block.result = action.result
           if (action.errorMessage !== undefined) block.errorMessage = action.errorMessage
           if (action.retryable !== undefined) block.retryable = action.retryable
@@ -314,31 +376,6 @@ export function conversationReducer(
           break
         }
       }
-      return next
-    }
-
-    case 'add_notice': {
-      const next = cloneSnapshot(state)
-      const message = ensureAssistantMessage(next, action.messageId)
-      message.blocks.push({
-        id: createId('blk'),
-        type: 'notice',
-        level: action.level || 'info',
-        text: action.text,
-      })
-      return next
-    }
-
-    case 'add_error_block': {
-      const next = cloneSnapshot(state)
-      const message = ensureAssistantMessage(next, action.messageId)
-      message.blocks.push({
-        id: createId('blk'),
-        type: 'error',
-        text: action.text,
-        retryable: action.retryable,
-      })
-      message.status = 'failed'
       return next
     }
 
@@ -375,13 +412,22 @@ export function conversationReducer(
       // 优先复用本轮 placeholder；仅当无活跃消息时复用最后一条（同轮终态去重）
       const message = ensureAssistantMessage(next, undefined, undefined, { reuseCompleted: true })
       if (action.answer) {
-        const hasText = message.blocks.some((b) => b.type === 'text' && b.text)
-        if (!hasText) {
+        const textBlocks = message.blocks.filter(
+          (b): b is ConversationTextBlock => b.type === 'text' && Boolean(b.text),
+        )
+        if (!textBlocks.length) {
           appendTextDelta(message, action.answer)
+        } else if (
+          textBlocks.length === 1
+          && textBlocks[0].text !== action.answer
+          && textBlocks[0].text.replace(/\s+/g, '') === action.answer.replace(/\s+/g, '')
+        ) {
+          textBlocks[0].text = action.answer
         }
       }
+      if (action.metadata?.surfaceDelta) advanceSurface(next, action.metadata.surfaceDelta)
       if (action.uiRequest) {
-        addInteraction(message, action.uiRequest, isBlockingUiRequest(action.uiRequest) ? 'waiting' : 'resolved')
+        addInteraction(next, message, action.uiRequest, isBlockingUiRequest(action.uiRequest) ? 'waiting' : 'resolved')
       }
       finalizeTextBlocks(message)
       const waiting = message.blocks.some(
@@ -407,16 +453,28 @@ export function conversationReducer(
 
     case 'fail_turn': {
       const next = cloneSnapshot(state)
-      const message = findMessage(next) || ensureAssistantMessage(next)
+      const message = findActiveAssistant(next) || ensureAssistantMessage(next)
       const retryable = action.retryable !== false && !['HTTP_API_WORKFLOW_RESULT_UNCONFIRMED', 'SUPERVISOR_PLAN_INCOMPLETE', 'EMBED_OUTCOME_UNCONFIRMED']
         .includes(String(action.metadata?.code || ''))
       finalizeTextBlocks(message)
       message.status = 'failed'
+      // A card announced before the completion frame is not proof that the
+      // interaction was saved. Never let a broken stream leave it actionable.
+      if (!retryable) {
+        for (const block of message.blocks) {
+          if (block.type === 'interaction' && block.state === 'waiting') {
+            block.state = 'failed'
+            block.retryable = false
+          }
+        }
+      }
       message.blocks.push({
         id: createId('blk'),
         type: 'error',
         text: action.message,
-        retryable,
+        // Validation errors are fixed on the original surface. The generic
+        // conversation retry button would start the user's first prompt again.
+        retryable: retryable && action.metadata?.code !== 'AGENT_INPUT_INVALID',
       } satisfies ConversationBlock)
       if (action.metadata) {
         message.metadata = { ...(message.metadata || {}), ...action.metadata }
@@ -431,7 +489,7 @@ export function conversationReducer(
 
     case 'cancel_turn': {
       const next = cloneSnapshot(state)
-      const message = findMessage(next)
+      const message = findActiveAssistant(next)
       if (message) {
         finalizeTextBlocks(message)
         message.status = 'cancelled'
@@ -589,35 +647,7 @@ function normalizePublicMetadata(
   result: unknown,
 ): Record<string, unknown> {
   if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
-    const record = metadata as Record<string, unknown>
-    // 误把整份 completion 当 metadata 时解包，但保留顶层 success/code/traceId
-    if (
-      record.metadata
-      && typeof record.metadata === 'object'
-      && !Array.isArray(record.metadata)
-      && ('answer' in record || 'uiRequest' in record || 'sessionId' in record)
-    ) {
-      const inner = { ...(record.metadata as Record<string, unknown>) }
-      if ('success' in record) inner.success = record.success
-      if (record.code != null) inner.code = record.code
-      if (record.traceId != null) inner.traceId = record.traceId
-      return inner
-    }
-    if (!('answer' in record) && !('uiRequest' in record)) {
-      return { ...record }
-    }
-    // 仅有 answer 的信封：保留顶层诊断字段
-    const preserved: Record<string, unknown> = {}
-    if ('success' in record) preserved.success = record.success
-    if (record.code != null) preserved.code = record.code
-    if (record.traceId != null) preserved.traceId = record.traceId
-    if (result && typeof result === 'object' && !Array.isArray(result)) {
-      const nested = (result as Record<string, unknown>).metadata
-      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-        return { ...(nested as Record<string, unknown>), ...preserved }
-      }
-    }
-    return preserved
+    return { ...metadata as Record<string, unknown> }
   }
   if (result && typeof result === 'object' && !Array.isArray(result)) {
     const resultRecord = result as Record<string, unknown>

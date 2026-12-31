@@ -26,7 +26,7 @@ function createProject(id: number, projectCode: string): ScanProject {
     projectCode,
     baseUrl: '',
     contextPath: '',
-    toolCount: 0,
+    apiCount: 0,
     status: 'created',
   }
 }

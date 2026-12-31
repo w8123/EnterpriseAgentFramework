@@ -36,6 +36,22 @@ class McpPlatformMemoryErasureServiceTest {
         verify(approvals).finish(actor, "approval", "SUCCEEDED", null);
     }
 
+    @Test void invalidFrozenTargetNeverCreatesAnErasure() {
+        for (String field : java.util.List.of("tenantId", "runtimeUserId", "clientRequestId", "reasonCode", "referenceId", "contractVersion")) {
+            for (Object invalid : new Object[]{null, " ", 1.5, " padded "}) {
+                var frozen = new LinkedHashMap<>(command(null));
+                frozen.remove("confirmation");
+                frozen.put("contractVersion", 1);
+                if (invalid == null) frozen.remove(field);
+                else frozen.put(field, invalid);
+                when(approvals.claim(actor, "approval", "MEMORY_ERASURE_REQUEST"))
+                        .thenReturn(new PlatformAiApprovalService.Claim("approval", "MEMORY_ERASURE_REQUEST", "MEMORY_ERASURE:req-1", frozen));
+                assertEquals(true, service.execute(actor, "approval").getStatusCode().is4xxClientError());
+            }
+        }
+        verifyNoInteractions(erasures);
+    }
+
     @Test void missingConfirmationIsRefusedBeforeReview() {
         assertEquals(400, service.request(actor, command("yes"), "inv").getStatusCode().value());
         verifyNoInteractions(approvals);

@@ -1,5 +1,5 @@
 <template>
-  <el-collapse class="debug-advanced-collapse debug-advanced-popover-collapse">
+  <el-collapse class="debug-advanced-collapse">
     <el-collapse-item name="variables">
       <template #title>
         <span class="debug-collapse-title">高级调试：变量与状态快照</span>
@@ -265,6 +265,8 @@ const batchDatasetText = defineModel<string>('batchDatasetText', { required: tru
 </script>
 
 <style scoped lang="scss">
+@use './debugResults' as debug;
+
 .debug-section-head {
   display: flex;
   align-items: flex-start;
@@ -290,15 +292,7 @@ const batchDatasetText = defineModel<string>('batchDatasetText', { required: tru
 }
 
 .debug-advanced-collapse {
-  margin-top: 14px;
-  border: 1px solid var(--border-readable);
   border-radius: 14px;
-  background: var(--surface-glass-control);
-  overflow: hidden;
-  backdrop-filter: blur(12px);
-}
-
-.debug-advanced-popover-collapse {
   max-height: calc(100vh - 150px);
   margin-top: 0;
   border: 0;
@@ -411,44 +405,7 @@ const batchDatasetText = defineModel<string>('batchDatasetText', { required: tru
   margin-top: 12px;
 }
 
-.result-section {
-  margin-bottom: 12px;
-
-  pre {
-    padding: 8px;
-    border-radius: 4px;
-    background: var(--surface-glass-selected);
-    font-size: 12px;
-    white-space: pre-wrap;
-    word-break: break-all;
-  }
-}
-
-.runtime-insights {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.runtime-insight {
-  padding: 10px;
-  border: 1px solid var(--border-glass-edge);
-  border-radius: 8px;
-  background: var(--surface-glass-inset);
-
-  span {
-    display: block;
-    margin-bottom: 4px;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
-  }
-
-  strong {
-    color: var(--el-text-color-primary);
-    word-break: break-word;
-  }
-}
+@include debug.results();
 
 .debug-pin-panel,
 .debug-batch-panel {

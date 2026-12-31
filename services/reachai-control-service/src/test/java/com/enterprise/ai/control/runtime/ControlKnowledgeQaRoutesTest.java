@@ -41,7 +41,7 @@ class ControlKnowledgeQaRoutesTest {
             mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class);
     private final RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
     private final PlatformRequestAuthorization requestAuthorization = mock(PlatformRequestAuthorization.class);
-    private final ControlRuntimePublicController controller = new ControlRuntimePublicController(runtime);
+    private final ControlRuntimePublicController controller = new RuntimeControllerFixture(runtime).build();
 
     @BeforeEach
     void setUp() {
@@ -60,6 +60,34 @@ class ControlKnowledgeQaRoutesTest {
     @AfterEach
     void tearDown() {
         RequestContextHolder.resetRequestAttributes();
+    }
+
+    @Test
+    void independentQaChecksTheResolvedModelBeforeCreatingTheDraftAndIgnoresClientStageFlags() {
+        grant(new PlatformPermissionGrant(PlatformPermissions.AGENT_PUBLISH, "INDEPENDENT", "*"),
+                new PlatformPermissionGrant(PlatformPermissions.WORKFLOW_WRITE, "INDEPENDENT", "*"),
+                new PlatformPermissionGrant(PlatformPermissions.WORKFLOW_PUBLISH, "INDEPENDENT", "*"),
+                new PlatformPermissionGrant(PlatformPermissions.KNOWLEDGE_READ, "INDEPENDENT", "*"));
+        var resources = mock(com.enterprise.ai.control.identity.ResourceAccessService.class);
+        var management = new RuntimeManagementAccess(requestAuthorization, mock(CapabilityProjectOnboardingClient.class));
+        management.resourceAccess(resources);
+        controller.setRuntimeManagementAccess(management);
+        when(resources.canCreate(any(), org.mockito.ArgumentMatchers.eq("WORKFLOW"))).thenReturn(true);
+        when(resources.allows(any(), anyString(), anyString(), anyString()))
+                .thenAnswer(call -> !"MODEL".equals(call.getArgument(1)));
+        when(runtime.getAgent("agent-1")).thenReturn(ResponseEntity.ok(Map.of("id", "agent-1", "keySlug", "policy")));
+        org.mockito.Mockito.doReturn(ResponseEntity.ok(com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                .objectNode().put("code", "policy").put("id", 17).put("scope", "RESOURCE").put("status", 1)
+                .put("workspaceId", "default"))).when(catalog).read(any(), any(), any());
+        when(runtime.attachKnowledgeQaWorkflow(anyString(), any())).thenReturn(ResponseEntity.ok(Map.of("modelInstanceId","m")));
+        var body = Map.<String,Object>of("knowledgeBaseCode","policy", "knowledgeBaseId","17",
+                "inspectOnly",false, "prepareOnly",true, "expectedWorkflowId","foreign");
+        assertEquals(403, assertThrows(ResponseStatusException.class,
+                () -> controller.attachKnowledgeQaWorkflow("agent-1", body)).getStatusCode().value());
+        verify(runtime).attachKnowledgeQaWorkflow(org.mockito.ArgumentMatchers.eq("agent-1"),
+                org.mockito.ArgumentMatchers.argThat(row -> Boolean.TRUE.equals(row.get("inspectOnly"))
+                        && !row.containsKey("prepareOnly") && !row.containsKey("expectedWorkflowId")));
+        verify(resources, never()).registerDerivedKnowledgeFlow(any(),any(),any(),any(),any());
     }
 
     @Test
@@ -86,7 +114,7 @@ class ControlKnowledgeQaRoutesTest {
                 new PlatformPermissionGrant(PlatformPermissions.KNOWLEDGE_READ, "GLOBAL", null));
         when(runtime.attachKnowledgeQaWorkflow(anyString(), any())).thenReturn(ResponseEntity.ok(Map.of()));
         controller.attachKnowledgeQaWorkflow("agent-1", Map.of(
-                "knowledgeBaseCode", " erp_policy ", "knowledgeBaseName", "制度", "extra", "ignored"));
+                "knowledgeBaseCode", " erp_policy ", "knowledgeBaseName", "制度", "publishedBy", "forged", "extra", "ignored"));
 
         Map<String, Object> expected = new HashMap<>();
         expected.put("attachToAgent", true);
@@ -94,7 +122,7 @@ class ControlKnowledgeQaRoutesTest {
         expected.put("expectedBaseId", 17L);
         expected.put("knowledgeBaseName", "制度");
         expected.put("modelInstanceId", null);
-        expected.put("publishedBy", null);
+        expected.put("publishedBy", "reviewer");
         verify(runtime).attachKnowledgeQaWorkflow("agent-1", expected);
     }
 
@@ -124,7 +152,7 @@ class ControlKnowledgeQaRoutesTest {
         expected.put("expectedBaseId", 17L);
         expected.put("knowledgeBaseName", null);
         expected.put("modelInstanceId", null);
-        expected.put("publishedBy", null);
+        expected.put("publishedBy", "reviewer");
         verify(runtime).attachKnowledgeQaWorkflow("agent-1", expected);
 
         assertEquals(403, assertThrows(ResponseStatusException.class,
@@ -156,6 +184,7 @@ class ControlKnowledgeQaRoutesTest {
     private void grant(PlatformPermissionGrant... grants) {
         PlatformUserEntity user = new PlatformUserEntity();
         user.setId(7L);
+        user.setUsername("reviewer");
         PlatformAuthenticatedSession session = new PlatformAuthenticatedSession(
                 PlatformPrincipal.fromUser(user),
                 "session",

@@ -1,4 +1,5 @@
 DROP TABLE IF EXISTS control_ai_coding_task_artifact;
+DROP TABLE IF EXISTS control_ai_work_source;
 DROP TABLE IF EXISTS control_managed_execution_inbox;
 DROP TABLE IF EXISTS control_ai_coding_task_question;
 DROP TABLE IF EXISTS control_ai_coding_task_event;
@@ -11,6 +12,23 @@ DROP TABLE IF EXISTS control_page_action;
 DROP TABLE IF EXISTS control_project_page_resource;
 DROP TABLE IF EXISTS control_project_page;
 DROP TABLE IF EXISTS control_project_onboarding_checkpoint;
+
+CREATE TABLE control_ai_work_source (
+    source_kind VARCHAR(24) NOT NULL,
+    source_ref VARCHAR(96) NOT NULL,
+    project_id BIGINT NOT NULL,
+    project_code VARCHAR(128) NOT NULL,
+    initiator_id BIGINT NOT NULL,
+    owner_user_id BIGINT NOT NULL,
+    linked_task_id VARCHAR(40),
+    phase VARCHAR(48),
+    phase_revision INT NOT NULL DEFAULT 0,
+    batch_round INT NOT NULL DEFAULT 0,
+    completed_modules INT NOT NULL DEFAULT 0,
+    selected_modules INT NOT NULL DEFAULT 0,
+    changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (source_kind, source_ref)
+);
 
 CREATE TABLE control_project_onboarding_checkpoint (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -216,7 +234,6 @@ CREATE TABLE control_ai_coding_task_handoff (
     activation_attempts INT NOT NULL,
     last_activation_attempt_at TIMESTAMP,
     activation_expires_at TIMESTAMP NOT NULL,
-    task_token_hash CHAR(64),
     token_expires_at TIMESTAMP,
     client_provider VARCHAR(24),
     client_session_ref VARCHAR(256),
@@ -279,4 +296,14 @@ CREATE TABLE control_ai_coding_task_artifact (
     applied_at TIMESTAMP,
     PRIMARY KEY (artifact_id),
     UNIQUE (task_id, artifact_key)
+);
+
+-- The page read model joins the latest review and generation even when no review exists.
+DROP TABLE IF EXISTS control_page_action_effect_review;
+CREATE TABLE control_page_action_effect_review (
+    id BIGINT PRIMARY KEY, project_code VARCHAR(96), page_id BIGINT, action_id BIGINT
+);
+DROP TABLE IF EXISTS control_page_action_effect_generation;
+CREATE TABLE control_page_action_effect_generation (
+    action_id BIGINT PRIMARY KEY, page_id BIGINT, revision BIGINT
 );

@@ -8,6 +8,7 @@ import java.util.Map;
 
 /** Transport-neutral A2A 1.0 data model shared by inbound and outbound adapters. */
 public final class A2aProtocolModels {
+    public static final String CLASSIFICATION = "reachai.a2a.contentClassification";
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Part(

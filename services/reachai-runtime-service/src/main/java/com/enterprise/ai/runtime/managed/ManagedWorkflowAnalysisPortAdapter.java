@@ -31,7 +31,7 @@ public class ManagedWorkflowAnalysisPortAdapter implements RuntimeManagedAnalysi
                 objective,
                 0,
                 600,
-                120);
+                null);
         try {
             var job = executionService.create(tenantId, userId, task).execution();
             return new Submission(job.executionId(), job.status());

@@ -9,7 +9,7 @@ let gradientSequence = 0
 const props = defineProps<{
   status: DashboardDomainStatus
   buckets: DashboardTrendBucket[]
-  rangeLabel: string
+  distinctUsers?: number | null
 }>()
 
 defineEmits<{ retry: [] }>()
@@ -61,7 +61,9 @@ function completionY(value: number) {
 }
 
 function showBucketLabel(index: number) {
-  return props.buckets.length <= 8 || index % 3 === 0 || index === props.buckets.length - 1
+  if (props.buckets.length <= 8) return true
+  if (props.buckets.length > 24) return index % 5 === 0 || index === props.buckets.length - 1
+  return index % 3 === 0 || index === props.buckets.length - 1
 }
 
 const activeLinePoints = computed(() => props.buckets
@@ -212,7 +214,8 @@ const totals = computed(() => {
     <footer class="usage-trend__totals">
       <span>运行次数 <strong>{{ formatCompactNumber(totals.runs) }}</strong></span>
       <span>已记录 Token <strong>{{ totals.tokens ? formatCompactNumber(totals.tokens) : '—' }}</strong></span>
-      <span title="各时段内去重人数相加；同一人跨时段使用会重复计算">各时段人数之和 <strong>{{ formatCompactNumber(totals.users) }}</strong></span>
+      <span v-if="distinctUsers != null" title="当前时间范围内的去重使用人数">使用人数 <strong>{{ distinctUsers ? formatCompactNumber(distinctUsers) : '—' }}</strong></span>
+      <span v-else title="各时段内去重人数相加；同一人跨时段使用会重复计算">各时段人数之和 <strong>{{ formatCompactNumber(totals.users) }}</strong></span>
       <span title="已结束的运行中，状态为完成的比例；不代表业务成功率">运行完成率 <strong>{{ totals.completionRate == null ? '—' : `${totals.completionRate.toFixed(1)}%` }}</strong></span>
     </footer>
   </div>
@@ -236,13 +239,6 @@ const totals = computed(() => {
   padding: 6px 10px;
   background: var(--ops-panel-header-background);
   border-bottom: 1px solid var(--ops-divider);
-}
-
-.usage-trend__meta {
-  margin: 0;
-  color: var(--ops-text-muted);
-  font-size: 10px;
-  line-height: 1.35;
 }
 
 .usage-trend__tabs {

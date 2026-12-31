@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
@@ -12,10 +12,8 @@ import {
   updateProviderAccount,
 } from '@/api/model'
 import type {
-  ModelInstance,
   ModelProviderAccount,
   ModelType,
-  ProviderAccountInstancesResult,
   ProviderModelsResult,
   UpstreamModel,
   UpstreamModelType,
@@ -23,7 +21,6 @@ import type {
 import {
   modelTypeLabel,
   normalizeListPayload,
-  readModelApiPayload,
   type ModelProviderGroup,
 } from '../modelCenterUi'
 import ModelProviderIcon from './ModelProviderIcon.vue'
@@ -39,7 +36,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  created: [instance: ModelInstance]
+  created: []
 }>()
 
 type Step = 'provider' | 'account' | 'models'
@@ -70,6 +67,7 @@ const provider = ref<SelectedProvider | null>(null)
 
 const accounts = ref<ModelProviderAccount[]>([])
 const accountsLoading = ref(false)
+const accountRadioName = useId()
 const selectedAccountId = ref('')
 const creatingAccount = ref(false)
 const editingAccountId = ref('')
@@ -146,13 +144,13 @@ const typeCounts = computed(() => {
 
 const selectedCount = computed(() => Object.keys(selected.value).length)
 
-function resetState() {
-  step.value = 'provider'
-  provider.value = null
-  accounts.value = []
-  selectedAccountId.value = ''
-  creatingAccount.value = false
-  accountError.value = ''
+let generation = 0
+const directoryFailed = ref(false)
+const modelAccountId = ref('')
+function resetModels() {
+  modelAccountId.value = ''
+  modelsLoading.value = false
+  saving.value = false
   modelsResult.value = null
   keyword.value = ''
   typeFilter.value = props.initialModelType || ''
@@ -163,12 +161,24 @@ function resetState() {
   manualType.value = props.initialModelType || 'LLM'
 }
 
-watch(
-  () => props.modelValue,
-  (open) => {
-    if (open) resetState()
-  },
-)
+function resetState() {
+  generation++
+  step.value = 'provider'
+  provider.value = null
+  accounts.value = []
+  selectedAccountId.value = ''
+  editingAccountId.value = ''
+  creatingAccount.value = false
+  accountError.value = ''
+  directoryFailed.value = false
+  accountsLoading.value = false
+  accountBusy.value = false
+  accountForm.value = { name: '', baseUrl: '', apiKey: '', authHeader: '', authPrefix: '' }
+  resetModels()
+}
+
+watch(() => props.modelValue, resetState, { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => { generation++ })
 
 function scrollTop() {
   nextTick(() => {
@@ -183,6 +193,7 @@ function goTo(next: Step) {
 }
 
 function handleSelectProvider(group: ModelProviderGroup) {
+  resetState()
   const defaults = group.templates.find((item) => item.modelType === 'LLM')?.connectionDefaults
     || group.templates[0]?.connectionDefaults
     || {}
@@ -199,6 +210,7 @@ function handleSelectProvider(group: ModelProviderGroup) {
 }
 
 function handleSelectCustom() {
+  resetState()
   provider.value = {
     provider: 'custom',
     displayName: '自定义 OpenAI 兼容服务',
@@ -213,17 +225,26 @@ function handleSelectCustom() {
 
 async function openAccountStep() {
   if (!provider.value) return
+  const mine = ++generation
+  directoryFailed.value = false
+  editingAccountId.value = ''
+  creatingAccount.value = false
   goTo('account')
   accountsLoading.value = true
   accountError.value = ''
   try {
     const { data } = await getProviderAccounts(provider.value.provider)
-    accounts.value = normalizeListPayload<ModelProviderAccount>(readModelApiPayload(data))
+    if (mine !== generation) return
+    accounts.value = normalizeListPayload<ModelProviderAccount>(data)
+    if (accounts.value.some(item => item.provider !== provider.value?.provider)) throw new Error('厂商账号归属不匹配')
   } catch (err) {
+    if (mine !== generation) return
+    directoryFailed.value = true
     accounts.value = []
     accountError.value = err instanceof Error ? err.message : '读取厂商账号失败'
+    return
   } finally {
-    accountsLoading.value = false
+    if (mine === generation) accountsLoading.value = false
   }
   selectedAccountId.value = accounts.value[0]?.id || ''
   if (accounts.value.length) {
@@ -268,6 +289,10 @@ function cancelAccountForm() {
 
 /** 修改已有账号：Key 留空时省略该字段，由服务端保留原值。 */
 async function saveEditedAccount() {
+  const id = editingAccountId.value
+  if (accountBusy.value || !creatingAccount.value || !id || step.value !== 'account'
+    || !accounts.value.some(item => item.id === id && item.provider === provider.value?.provider)) return
+  const mine = generation
   const form = accountForm.value
   if (!form.name.trim()) return ElMessage.warning('请填写账号名称')
   if (!form.baseUrl.trim()) return ElMessage.warning('请填写 Base URL')
@@ -275,16 +300,18 @@ async function saveEditedAccount() {
   accountBusy.value = true
   accountError.value = ''
   try {
-    const { data } = await updateProviderAccount(editingAccountId.value, { name: form.name.trim(), connection })
-    const updated = readModelApiPayload<ModelProviderAccount>(data)
+    const { data: updated } = await updateProviderAccount(id, { name: form.name.trim(), connection })
+    if (mine !== generation) return
+    if (updated.id !== id || updated.provider !== provider.value?.provider) throw new Error('厂商账号归属不匹配')
     accounts.value = accounts.value.map((item) => (item.id === updated.id ? updated : item))
     selectedAccountId.value = updated.id
     cancelAccountForm()
     ElMessage.success('账号已更新，使用它的模型会立即用新的地址和 Key')
   } catch (err) {
+    if (mine !== generation) return
     accountError.value = err instanceof Error ? err.message : '保存账号失败'
   } finally {
-    accountBusy.value = false
+    if (mine === generation) accountBusy.value = false
   }
 }
 
@@ -299,26 +326,31 @@ function accountConnection() {
 
 /** 先用填写的 Key 拉一次模型列表，成功才保存账号，避免存下一个用不了的 Key。 */
 async function verifyAndCreateAccount() {
+  if (!creatingAccount.value || !provider.value || accountBusy.value || editingAccountId.value || step.value !== 'account') return
+  const mine = generation
   const form = accountForm.value
-  const providerKey = provider.value?.provider || 'custom'
+  const providerKey = provider.value.provider
+  const name = form.name.trim()
+  const connection = accountConnection()
   if (!form.name.trim()) return ElMessage.warning('请填写账号名称')
   if (!form.baseUrl.trim()) return ElMessage.warning('请填写 Base URL')
   if (!provider.value?.custom && !form.apiKey.trim()) return ElMessage.warning('请填写 API Key')
   accountBusy.value = true
   accountError.value = ''
   try {
-    const { data } = await discoverProviderModelsDraft({ provider: providerKey, connection: accountConnection() })
-    const result = readModelApiPayload<ProviderModelsResult>(data)
+    const { data: result } = await discoverProviderModelsDraft({ provider: providerKey, connection })
+    if (mine !== generation) return
+    if (form !== accountForm.value || name !== form.name.trim() || JSON.stringify(connection) !== JSON.stringify(accountConnection())) {
+      accountError.value = '账号信息已变化，请重新验证'
+      return
+    }
     if (!result.success) {
       accountError.value = result.message || '获取模型列表失败，请检查地址和 Key'
       return
     }
-    const created = await createProviderAccount({
-      name: form.name.trim(),
-      provider: providerKey,
-      connection: accountConnection(),
-    })
-    const account = readModelApiPayload<ModelProviderAccount>(created.data)
+    const { data: account } = await createProviderAccount({ name, provider: providerKey, connection })
+    if (mine !== generation) return
+    if (!account.id || account.provider !== providerKey) throw new Error('厂商账号归属不匹配')
     accounts.value = [...accounts.value, account]
     selectedAccountId.value = account.id
     creatingAccount.value = false
@@ -326,9 +358,10 @@ async function verifyAndCreateAccount() {
     applyModelsResult(result)
     goTo('models')
   } catch (err) {
+    if (mine !== generation) return
     accountError.value = err instanceof Error ? err.message : '保存账号失败'
   } finally {
-    accountBusy.value = false
+    if (mine === generation) accountBusy.value = false
   }
 }
 
@@ -339,12 +372,18 @@ async function continueWithAccount() {
 }
 
 async function loadAccountModels() {
-  if (!currentAccount.value) return
+  if (!currentAccount.value || saving.value || step.value !== 'models') return
+  const mine = ++generation
+  const id = currentAccount.value.id
+  resetModels()
   modelsLoading.value = true
   try {
-    const { data } = await getProviderAccountModels(currentAccount.value.id)
-    applyModelsResult(readModelApiPayload<ProviderModelsResult>(data))
+    const { data } = await getProviderAccountModels(id)
+    if (mine !== generation || currentAccount.value?.id !== id) return
+    applyModelsResult(data)
   } catch (err) {
+    if (mine !== generation) return
+    modelAccountId.value = id
     modelsResult.value = {
       success: false,
       message: err instanceof Error ? err.message : '获取模型列表失败',
@@ -354,11 +393,12 @@ async function loadAccountModels() {
       connected: [],
     }
   } finally {
-    modelsLoading.value = false
+    if (mine === generation) modelsLoading.value = false
   }
 }
 
 function applyModelsResult(result: ProviderModelsResult) {
+  modelAccountId.value = currentAccount.value?.id || ''
   modelsResult.value = result
   selected.value = {}
   if (typeFilter.value && !result.models.some((model) => model.inferredType === typeFilter.value)) {
@@ -412,33 +452,38 @@ function typeTagLabel(type: UpstreamModelType) {
 }
 
 async function handleCreate() {
-  if (!currentAccount.value || !selectedCount.value) return
+  if (!currentAccount.value || !selectedCount.value || saving.value || modelsLoading.value ||
+    step.value !== 'models' || currentAccount.value.id !== modelAccountId.value) return
+  const mine = generation
   saving.value = true
   try {
-    const { data } = await createProviderAccountInstances(currentAccount.value.id, {
+    const { data: result } = await createProviderAccountInstances(currentAccount.value.id, {
       models: Object.entries(selected.value).map(([modelName, modelType]) => ({
         modelName, modelType, ...(mediaJson.value && ['OCR','ASR','TTS'].includes(modelType) ? { protocol: 'MEDIA_JSON' as const } : {}),
       })),
     })
-    const result = readModelApiPayload<ProviderAccountInstancesResult>(data)
+    if (mine !== generation) return
     if (result.created.length) {
       const skipped = result.skipped.length ? `，${result.skipped.length} 个未接入` : ''
       ElMessage.success(`已接入 ${result.created.length} 个模型${skipped}`)
-      emit('created', result.created[0])
+      emit('created')
       visible.value = false
     } else {
       ElMessage.warning(result.skipped.map((item) => `${item.modelName}：${item.reason}`).join('；') || '没有接入任何模型')
     }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '接入失败')
+    if (mine === generation) ElMessage.error(err instanceof Error ? err.message : '接入失败')
   } finally {
-    saving.value = false
+    if (mine === generation) saving.value = false
   }
 }
 
 function handlePrevious() {
-  if (step.value === 'models') goTo('account')
-  else goTo('provider')
+  if (step.value === 'models') {
+    generation++
+    resetModels()
+    goTo('account')
+  } else resetState()
 }
 </script>
 
@@ -484,15 +529,14 @@ function handlePrevious() {
             :key="account.id"
             class="onboarding-account__item"
             :class="{ 'is-active': account.id === selectedAccountId }"
-            role="radio"
-            tabindex="0"
-            :aria-checked="account.id === selectedAccountId"
-            @click="selectedAccountId = account.id"
-            @keydown.enter="selectedAccountId = account.id"
           >
-            <strong>{{ account.name }}</strong>
-            <span>{{ account.connection.baseUrl }}</span>
-            <span>Key {{ account.apiKeyConfigured ? '已配置' : '未配置' }} · 已接入 {{ account.instanceCount }} 个模型</span>
+            <label class="onboarding-account__choice">
+              <input v-model="selectedAccountId" type="radio" :name="accountRadioName" :value="account.id"
+                @keydown.enter="selectedAccountId = account.id" />
+              <strong>{{ account.name }}</strong>
+              <span>{{ account.connection.baseUrl }}</span>
+              <span>Key {{ account.apiKeyConfigured ? '已配置' : '未配置' }} · 已接入 {{ account.instanceCount }} 个模型</span>
+            </label>
             <el-button
               class="onboarding-account__edit"
               link
@@ -507,7 +551,8 @@ function handlePrevious() {
         <el-button text type="primary" :icon="Plus" @click="startNewAccount">使用另一个 Key</el-button>
       </template>
 
-      <el-form v-else class="onboarding-account__form" label-position="top" @submit.prevent>
+      <el-button v-if="directoryFailed" @click="openAccountStep">重读账号</el-button>
+      <el-form v-else-if="creatingAccount" :disabled="accountBusy" class="onboarding-account__form" label-position="top" @submit.prevent>
         <el-form-item label="账号名称" required>
           <el-input v-model="accountForm.name" maxlength="80" placeholder="例如：百炼生产账号" />
         </el-form-item>
@@ -521,7 +566,7 @@ function handlePrevious() {
             show-password
             autocomplete="new-password"
             :placeholder="editingAccountId ? '留空保持不变' : provider?.custom ? '可选' : '在厂商控制台创建的 API Key'"
-            @keyup.enter="editingAccountId ? saveEditedAccount() : verifyAndCreateAccount()"
+            @keydown.enter="!$event.isComposing && $event.keyCode !== 229 && (editingAccountId ? saveEditedAccount() : verifyAndCreateAccount())"
           />
         </el-form-item>
         <el-form-item label="认证 Header">
@@ -565,13 +610,14 @@ function handlePrevious() {
 
       <div class="onboarding-models__filters">
         <el-input v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索模型名称" />
-        <div class="onboarding-models__pills" role="tablist" aria-label="模型类型">
+        <div class="onboarding-models__pills" role="group" aria-label="模型类型">
           <button
             v-for="item in (['', 'LLM', 'EMBEDDING', 'RERANKER', 'OCR', 'TTS', 'ASR', 'OTHER'] as TypeFilter[])"
             :key="item || 'all'"
             type="button"
             class="onboarding-models__pill"
             :class="{ 'is-active': typeFilter === item }"
+            :aria-pressed="typeFilter === item"
             @click="typeFilter = item"
           >
             {{ item ? typeTagLabel(item) : '全部' }} {{ typeCounts[item] || 0 }}
@@ -627,7 +673,7 @@ function handlePrevious() {
         <p>{{ mediaJson ? '使用 /ocr、/tts、/asr，可在实例中调整路径。' : 'OCR 使用视觉对话，语音使用兼容的 Speech 和 Transcriptions 接口。' }}</p>
       </div>
       <div class="onboarding-models__manual">
-        <el-input v-model="manualName" placeholder="列表里没有？手动填写模型名称" @keyup.enter="addManualModel" />
+        <el-input v-model="manualName" placeholder="列表里没有？手动填写模型名称" @keydown.enter="!$event.isComposing && $event.keyCode !== 229 && addManualModel()" />
         <el-select v-model="manualType" class="onboarding-models__type">
           <el-option label="大语言模型" value="LLM" />
           <el-option label="向量模型" value="EMBEDDING" />
@@ -647,12 +693,12 @@ function handlePrevious() {
           <LiquidGlassButton v-if="step !== 'provider'" @click="handlePrevious">上一步</LiquidGlassButton>
         </div>
         <div class="model-onboarding-dialog__footer-group">
-          <template v-if="step === 'account'">
+          <template v-if="step === 'account' && !accountsLoading && !directoryFailed">
             <LiquidGlassButton v-if="editingAccountId" type="primary" :loading="accountBusy" @click="saveEditedAccount">
               保存账号
             </LiquidGlassButton>
             <LiquidGlassButton
-              v-else-if="creatingAccount || !accounts.length"
+            v-else-if="creatingAccount"
               type="primary"
               :loading="accountBusy"
               @click="verifyAndCreateAccount"
@@ -667,7 +713,7 @@ function handlePrevious() {
             v-if="step === 'models'"
             type="primary"
             :loading="saving"
-            :disabled="!selectedCount"
+          :disabled="!selectedCount || modelsLoading || currentAccount?.id !== modelAccountId"
             @click="handleCreate"
           >
             接入所选{{ selectedCount ? `（${selectedCount}）` : '' }}
@@ -767,7 +813,20 @@ function handlePrevious() {
   background: var(--surface-glass-control);
   color: var(--text-primary);
   text-align: left;
+  min-width: 0;
+}
+
+.onboarding-account__choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
   cursor: pointer;
+  overflow-wrap: anywhere;
+  input { grid-row: 1 / span 3; align-self: start; accent-color: var(--brand-primary); }
+}
+.onboarding-account__choice:focus-within, .onboarding-models__pill:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
 }
 
 .onboarding-account__item span {

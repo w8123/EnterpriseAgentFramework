@@ -7,10 +7,8 @@ import com.enterprise.ai.control.memory.PersonalMemoryService.QueryHit;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /** Internal query for a verified owner; not an authorization boundary for request parameters. */
@@ -27,60 +25,59 @@ public class PersonalMemorySharedQueryService {
 
     public SharedResult query(PersonalMemoryPrincipal owner, QueryCommand command) {
         if (owner == null || command == null) throw new IllegalArgumentException("verified owner and query are required");
-        int topK = Math.max(1, Math.min(command.topK() == null ? 8 : command.topK(), 50));
-        int maxChars = Math.max(256, Math.min(command.maxChars() == null ? 6_000 : command.maxChars(), 32_000));
-        var own = memories.query(owner, command);
-        List<Candidate> candidates = new ArrayList<>();
-        own.hits().forEach(hit -> candidates.add(new Candidate(null, owner, hit)));
+        var plan = new PersonalMemoryLocalRecall(command);
+        var own = memories.queryCandidates(owner,command,plan);
+        var candidates = new ArrayList<SharedHit>();
+        own.hits().forEach(hit -> candidates.add(new SharedHit(owner,null,hit)));
         boolean truncated = own.truncated();
-        boolean sharingUnavailable = false;
-        List<LinkedOwner> linked = List.of();
-        if (!PersonalMemoryPrincipal.LEGACY_DOMAIN.equals(owner.ownerDomain())) {
-            try { linked = links.linkedOwners(owner); }
-            catch (RuntimeException unavailable) { sharingUnavailable = true; }
-        }
-        if (linked.size() > MAX_LINKS) truncated = true;
-        for (LinkedOwner peer : linked.stream().limit(MAX_LINKS).toList()) {
+        if (!supportsSharing(owner)) return plan.select(candidates,truncated,false);
+        long started = System.nanoTime();
+        List<LinkedOwner> linked;
+        try { linked = links.linkedOwners(owner); }
+        catch (RuntimeException unavailable) { return plan.select(candidates,truncated,true); }
+        if (linked.isEmpty()) return plan.select(candidates,truncated,false);
+        boolean partial = linked.size() > MAX_LINKS;
+        var peers = linked.stream().limit(MAX_LINKS).toList();
+        var verified = new LinkedHashMap<LinkedOwner,List<QueryHit>>();
+        for (int start = 0; start < peers.size(); start += BATCH_SIZE) {
+            if (overBudget(started)) { partial = true; break; }
+            var batch = peers.subList(start,Math.min(peers.size(),start+BATCH_SIZE));
             try {
-                var result = memories.query(peer.owner(), new QueryCommand(command.query(), command.types(), topK, maxChars,
-                        command.sessionId(), command.traceId(), command.agentId(), null));
-                truncated |= result.truncated();
-                result.hits().stream().filter(hit -> hit.projectCode() == null)
-                        .forEach(hit -> candidates.add(new Candidate(peer, peer.owner(), hit)));
-            } catch (RuntimeException unavailable) { sharingUnavailable = true; }
+                var rows = memories.linkedCandidates(batch.stream().map(LinkedOwner::owner).toList(),command,plan);
+                for (var peer : batch) {
+                    if (rows.containsKey(peer.owner())) verified.put(peer,rows.get(peer.owner()));
+                    else partial = true;
+                }
+            } catch (RuntimeException unavailable) { partial = true; }
         }
-        // Do not use data from a link removed or rebound while the queries were running.
-        Set<LinkedOwner> stillLinked = Set.of();
-        if (!linked.isEmpty()) {
-            try { stillLinked = Set.copyOf(links.linkedOwners(owner)); }
-            catch (RuntimeException unavailable) { sharingUnavailable = true; }
+        // Recheck the exact link, binding, account and sharing grants after every canonical read.
+        if (!verified.isEmpty()) {
+            try {
+                var current = Set.copyOf(links.linkedOwners(owner));
+                for (var entry : verified.entrySet()) {
+                    var peer = entry.getKey();
+                    if (!current.contains(peer)) continue;
+                    for (var hit : entry.getValue()) {
+                        if (hit.projectCode() == null && (!partial || hit.semanticKey() == null))
+                            candidates.add(new SharedHit(peer.owner(),peer.linkId(),hit));
+                    }
+                }
+            } catch (RuntimeException unavailable) { return plan.select(candidates,truncated,true); }
         }
-        Set<LinkedOwner> validatedLinks = stillLinked;
-        candidates.removeIf(c -> c.link() != null && !validatedLinks.contains(c.link()));
-        candidates.sort(Comparator.comparingDouble((Candidate c) -> c.hit().score()).reversed()
-                .thenComparing(c -> c.link() != null)
-                .thenComparing(c -> c.hit().id()));
-        Map<Long, SharedHit> selected = new LinkedHashMap<>();
-        int used = 0;
-        for (Candidate candidate : candidates) {
-            QueryHit hit = candidate.hit();
-            if (selected.containsKey(hit.id())) continue;
-            if (selected.size() >= topK) { truncated = true; break; }
-            String content = hit.content();
-            if (used + content.length() > maxChars) {
-                if (!selected.isEmpty()) { truncated = true; continue; }
-                content = content.substring(0, maxChars);
-                hit = new QueryHit(hit.id(), hit.type(), hit.title(), content, hit.score(), hit.updatedAt(), hit.projectCode());
-                truncated = true;
-            }
-            selected.put(hit.id(), new SharedHit(candidate.owner(),
-                    candidate.link() == null ? null : candidate.link().linkId(), hit));
-            used += content.length();
-        }
-        return new SharedResult(List.copyOf(selected.values()), used, truncated, sharingUnavailable);
+        return plan.select(candidates,truncated || partial,partial);
     }
 
-    private record Candidate(LinkedOwner link, PersonalMemoryPrincipal owner, QueryHit hit) { }
+    // Do not launch another peer batch after the deadline. A single batch also has a JDBC timeout.
+    private static final int BATCH_SIZE = 8;
+    private boolean overBudget(long started) {
+        return System.nanoTime()-started >= java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(1500);
+    }
+
+    public static boolean supportsSharing(PersonalMemoryPrincipal owner) {
+        return owner != null && (!PersonalMemoryPrincipal.PLATFORM_DOMAIN.equals(owner.ownerDomain())
+                || (owner.platformUserId() != null && owner.platformUserId() > 0));
+    }
+
     public record SharedHit(PersonalMemoryPrincipal owner, Long linkId, QueryHit hit) { }
     public record SharedResult(List<SharedHit> hits, int usedChars, boolean truncated, boolean sharingUnavailable) { }
 }

@@ -6,9 +6,6 @@ package com.enterprise.ai.runtime.execution.interaction;
 public interface WorkflowApprovalWebhookPort {
 
     record CallbackConfig(String url, String secret, String format, String projectCode) {
-        public CallbackConfig(String url, String secret, String format) {
-            this(url, secret, format, null);
-        }
     }
 
     record ApprovalNotification(

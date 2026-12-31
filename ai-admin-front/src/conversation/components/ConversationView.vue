@@ -2,6 +2,7 @@
   <div
     ref="conversationEl"
     class="reachai-conversation"
+    data-reachai-part="conversation"
     :class="[
       `reachai-conversation--${density}`,
       `reachai-conversation--${chrome}`,
@@ -38,7 +39,7 @@
       </template>
     </ConversationMessageList>
 
-    <div v-if="snapshot.error" class="reachai-conversation__error" role="alert">
+    <div v-if="showErrorBanner" class="reachai-conversation__error" role="alert">
       <span>{{ snapshot.error }}</span>
       <button v-if="snapshot.errorRetryable !== false" type="button" @click="$emit('retry')">重试</button>
     </div>
@@ -50,9 +51,17 @@
         :disabled="composerDisabled"
         :show-stop="showStop"
         :placeholder="placeholder"
+        :surface="surface"
         @send="onSend"
         @stop="$emit('stop')"
-      />
+      >
+        <template v-if="$slots['composer-above']" #above>
+          <slot name="composer-above" />
+        </template>
+        <template v-if="$slots['composer-actions-start']" #actions-start>
+          <slot name="composer-actions-start" />
+        </template>
+      </ConversationComposer>
     </slot>
 
     <footer v-if="$slots.footer" class="reachai-conversation__footer">
@@ -129,6 +138,15 @@ const assetStyle = computed(() => embedSdkAssetsUseCss
       '--reachai-chat-atmosphere-image': `url("${atmosphereUrl}")`,
       '--reachai-chat-prism-avatar': `url("${prismAvatarUrl}")`,
     })
+
+// A non-retryable error already announced in the last message needs only one alert.
+const showErrorBanner = computed(() => {
+  const { error, errorRetryable, messages } = props.snapshot
+  if (!error) return false
+  const last = messages[messages.length - 1]
+  return props.surface !== 'embed' || errorRetryable !== false || last?.status !== 'failed'
+    || !last.blocks.some(block => block.type === 'error' && block.text === error)
+})
 
 const busy = computed(() =>
   props.snapshot.turnStatus === 'sending'
@@ -302,6 +320,24 @@ defineExpose({
     var(--reachai-chat-glass-highlight),
     var(--reachai-chat-glass-focus-ring),
     var(--reachai-chat-glass-shadow-composer);
+}
+
+.reachai-conversation[data-surface='embed'] {
+  background-image: none;
+  background-color: var(--reachai-chat-panel-bg, #f8fafc);
+}
+
+.reachai-conversation[data-surface='embed'] :deep(.reachai-composer) {
+  border-top: 0;
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.reachai-conversation[data-surface='embed'] :deep(.reachai-composer:focus-within) {
+  border-top-color: transparent;
+  box-shadow: none;
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {

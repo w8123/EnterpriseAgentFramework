@@ -50,41 +50,43 @@ export function useRegistryProjectAiCodingAccess(deps: UseRegistryProjectAiCodin
     const project = deps.project.value
     return [
       {
+        category: 'identity' as const,
         label: 'ReachAI 平台地址',
         displayValue: reachAiPlatformUrl.value,
         copyValue: reachAiPlatformUrl.value,
       },
       {
+        category: 'identity' as const,
         label: '项目 ID',
         displayValue: project?.id ? String(project.id) : '-',
         copyValue: project?.id ? String(project.id) : '',
       },
       {
+        category: 'identity' as const,
         label: '项目编码',
         displayValue: project?.projectCode || deps.projectCode.value || '-',
         copyValue: project?.projectCode || deps.projectCode.value || '',
       },
       {
+        category: 'identity' as const,
         label: '项目名称',
         displayValue: project?.name || '-',
         copyValue: project?.name || '',
       },
       {
-        label: 'App Key',
-        displayValue: project?.registryAppKey || '未配置',
-        copyValue: project?.registryAppKey || '',
-      },
-      {
+        category: 'secret' as const,
         label: 'AI Coding 接入秘钥',
         displayValue: aiCodingKeyDisplay.value,
         copyValue: aiCodingAccessEnabled.value && aiCodingAccessKey.value.trim() ? aiCodingAccessKey.value.trim() : '',
       },
       {
+        category: 'endpoint' as const,
         label: 'AI Coding Gateway Manifest',
         displayValue: gatewayManifestUrl.value || '-',
         copyValue: gatewayManifestUrl.value,
       },
       {
+        category: 'endpoint' as const,
         label: 'AI Coding Header',
         displayValue: 'X-ReachAI-AiCoding-Key',
         copyValue: 'X-ReachAI-AiCoding-Key',
@@ -98,6 +100,17 @@ export function useRegistryProjectAiCodingAccess(deps: UseRegistryProjectAiCodin
       .map((row) => `${row.label}：${row.copyValue}`)
       .join('\n'),
   )
+
+  function resetAiCodingAccess() {
+    settingsLoadSequence++
+    accessSaveSequence++
+    credentialPolicySaveSequence++
+    settingsProjectId = null
+    aiCodingDialogVisible.value = false
+    aiCodingAccessKey.value = ''
+    aiCodingAccessEnabled.value = false
+    aiCodingAccessSaving.value = credentialPolicySaving.value = credentialPolicyLoading.value = false
+  }
 
   async function loadAiCodingAccess(projectId: number) {
     const loadSequence = ++settingsLoadSequence
@@ -147,7 +160,7 @@ export function useRegistryProjectAiCodingAccess(deps: UseRegistryProjectAiCodin
   async function saveCredentialPolicy() {
     const project = deps.project.value
     if (!project?.id) return
-    if (credentialPolicyLoadError.value) {
+    if (credentialPolicyLoading.value || credentialPolicyLoadError.value) {
       ElMessage.warning('请先重新加载当前凭据有效期')
       return
     }
@@ -167,7 +180,7 @@ export function useRegistryProjectAiCodingAccess(deps: UseRegistryProjectAiCodin
       handoffActivationTtlHours.value = data.handoffActivationTtlHours
       taskTokenTtlHours.value = data.taskTokenTtlHours
       credentialPolicyCustomized.value = data.customized
-      ElMessage.success('任务凭据有效期已保存；新签发的交接包开始生效')
+      ElMessage.success('任务凭据有效期已保存')
     } catch (error) {
       if (
         currentSaveSequence === credentialPolicySaveSequence
@@ -186,7 +199,7 @@ export function useRegistryProjectAiCodingAccess(deps: UseRegistryProjectAiCodin
   async function saveAiCodingAccess() {
     const project = deps.project.value
     if (!project?.id) return
-    if (aiCodingAccessLoadError.value) {
+    if (credentialPolicyLoading.value || aiCodingAccessLoadError.value) {
       ElMessage.warning('请先重新加载当前 AI Coding 接入设置')
       return
     }
@@ -276,6 +289,7 @@ export function useRegistryProjectAiCodingAccess(deps: UseRegistryProjectAiCodin
     credentialPolicyCustomized,
     aiCodingInfoRows,
     loadAiCodingAccess,
+    resetAiCodingAccess,
     saveAiCodingAccess,
     clearAiCodingAccess,
     saveCredentialPolicy,

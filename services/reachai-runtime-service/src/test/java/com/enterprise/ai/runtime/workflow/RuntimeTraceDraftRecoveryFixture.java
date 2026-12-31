@@ -43,7 +43,7 @@ final class RuntimeTraceDraftRecoveryFixture {
         context.registerBean(RuntimePublicController.class, () -> new RuntimePublicController(
                 context.getBean(RuntimeTraceQueryService.class), mock(RuntimeAgentExecutionService.class),
                 mock(RuntimeRouteEvaluationService.class), context.getBean(RuntimeRunOpsQueryService.class),
-                mock(RuntimeRunOpsReplayService.class), mock(SseHeartbeatSupport.class), 8000));
+                mock(SseHeartbeatSupport.class), 8000, mock(com.enterprise.ai.runtime.api.AgentStreamExecutor.class)));
     }
 
     static void seed(GenericApplicationContext context, RuntimeQueryTestDatabase db, ObjectMapper json) throws Exception {
@@ -55,7 +55,9 @@ final class RuntimeTraceDraftRecoveryFixture {
         context.getBean(RuntimeWorkflowDefinitionService.class).create(source);
         var version = new RuntimeWorkflowVersionEntity();
         version.setId(22L); version.setWorkflowId("wf-source"); version.setVersion("v1.0.1"); version.setStatus("ACTIVE");
-        version.setSnapshotJson("{}"); version.setGraphSpecSnapshotJson(GRAPH); version.setRolloutPercent(100);
+        version.setSnapshotJson("""
+                {"id":"wf-source","workflowKind":"GENERAL","projectId":7,"projectCode":"orders","defaultModelInstanceId":null}
+                """); version.setGraphSpecSnapshotJson(GRAPH);
         version.setPublishedBy("fixture"); version.setPublishedAt(now);
         db.mapper(RuntimeWorkflowVersionMapper.class).insert(version);
         var run = new RuntimeRunEntity();

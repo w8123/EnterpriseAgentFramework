@@ -10,12 +10,11 @@ import {
   updateModelCatalogSettings,
 } from '@/api/model'
 import type {
-  ModelCatalogManualSyncResponse,
   ModelCatalogSettingsRequest,
   ModelCatalogStatus,
   ModelInstance,
 } from '@/types/model'
-import { normalizeListPayload, readModelApiPayload } from '../modelCenterUi'
+import { normalizeListPayload } from '../modelCenterUi'
 import { LiquidGlassNotice, LiquidGlassButton } from '@/components/common/liquid-glass'
 
 const props = defineProps<{
@@ -24,7 +23,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  updated: [status: ModelCatalogStatus]
 }>()
 
 const loading = ref(false)
@@ -66,9 +64,9 @@ async function loadStatus() {
   error.value = ''
   try {
     const { data } = await getModelCatalogStatus()
-    const nextStatus = readModelApiPayload<ModelCatalogStatus>(data)
+    const nextStatus = data
     status.value = nextStatus
-    const enabled = nextStatus.autoSyncEnabled ?? nextStatus.enabled
+    const enabled = nextStatus.autoSyncEnabled
     autoSyncEnabled.value = enabled
     savedAutoSyncEnabled.value = enabled
     analyzerModelInstanceId.value = nextStatus.analyzerModelInstanceId || ''
@@ -86,7 +84,7 @@ async function loadAnalyzerCandidates() {
   try {
     const { data } = await getModelInstances({ modelType: 'LLM' })
     analyzerCandidates.value = normalizeListPayload<ModelInstance>(data).filter(
-      (instance) => instance.status === 'ACTIVE' || instance.id === analyzerModelInstanceId.value,
+      (instance) => (instance.status === 'ACTIVE' && instance.capabilityMode !== 'DECISION') || instance.id === analyzerModelInstanceId.value,
     )
   } catch {
     analyzerCandidates.value = []
@@ -101,13 +99,12 @@ async function saveSettings() {
   if (analyzerChanged.value) request.analyzerModelInstanceId = analyzerModelInstanceId.value || ''
   try {
     const { data } = await updateModelCatalogSettings(request)
-    const nextStatus = readModelApiPayload<ModelCatalogStatus>(data)
+    const nextStatus = data
     status.value = nextStatus
-    savedAutoSyncEnabled.value = nextStatus.autoSyncEnabled ?? nextStatus.enabled
+    savedAutoSyncEnabled.value = nextStatus.autoSyncEnabled
     autoSyncEnabled.value = savedAutoSyncEnabled.value
     savedAnalyzerModelInstanceId.value = nextStatus.analyzerModelInstanceId || ''
     analyzerModelInstanceId.value = savedAnalyzerModelInstanceId.value
-    emit('updated', nextStatus)
     if (autoSyncChanged) {
       ElMessage.success(autoSyncEnabled.value ? '已开启模型目录自动同步' : '已关闭模型目录自动同步')
     } else {
@@ -124,7 +121,7 @@ async function synchronizeNow() {
   syncing.value = true
   try {
     const { data } = await triggerModelCatalogSync()
-    const result = readModelApiPayload<ModelCatalogManualSyncResponse>(data)
+    const result = data
     if (result.accepted) {
       ElMessage.success(result.message)
     } else {
@@ -180,7 +177,7 @@ async function synchronizeNow() {
       <section class="catalog-settings__card">
         <div>
           <strong>每日自动同步</strong>
-          <p>默认关闭。开启后，服务按业务日期为每个官方来源创建一次同步槽位。</p>
+          <p>默认关闭。开启后每天同步官方目录，并按启用中的对话模型连接查询厂商能力。查询列表不发起推理，分析官方网页会消耗分析模型额度。</p>
         </div>
         <el-switch
           v-model="autoSyncEnabled"

@@ -30,9 +30,25 @@ class McpPlatformAgentReleaseServiceTest {
         @SuppressWarnings("unchecked") var arguments = ArgumentCaptor.forClass(Map.class);
         verify(approvals).prepare(eq(actor), eq(PlatformAiApprovalService.AGENT_PUBLISH), eq("AGENT:agent-1"), arguments.capture());
         assertEquals(Map.of("wf-1", 100L), arguments.getValue().get("workflowVersions"));
+        assertEquals(1, arguments.getValue().get("contractVersion"));
         assertEquals(REQUEST, arguments.getValue().get("invocationId"));
         assertEquals("审核配置", ((Map<?, ?>) arguments.getValue().get("snapshot")).get("systemPrompt"));
         verify(authoring, never()).publishApproved(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test void missingOrInvalidContractNeverReachesPublicationContextOrDispatch() {
+        for (Object version : java.util.Arrays.asList(null, "1", 1.0, 2, 0, 4_294_967_297L)) {
+            var frozen = frozen();
+            if (version == null) frozen.remove("contractVersion");
+            else frozen.put("contractVersion", version);
+            String id = "approval-" + String.valueOf(version) + "-" + (version instanceof String);
+            when(approvals.claim(actor, id, PlatformAiApprovalService.AGENT_PUBLISH))
+                    .thenReturn(new PlatformAiApprovalService.Claim(id, PlatformAiApprovalService.AGENT_PUBLISH,
+                            "AGENT:agent-1", frozen));
+            assertEquals(409, service.execute(actor, id).getStatusCode().value());
+            verify(approvals).finish(actor, id, "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
+        }
+        verifyNoInteractions(authoring);
     }
 
     @Test void anApprovalCannotPublishWhenTheProjectOrWorkflowVersionsDrift() {
@@ -58,6 +74,42 @@ class McpPlatformAgentReleaseServiceTest {
         assertEquals(200, service.execute(actor, "approval-1").getStatusCode().value());
         verify(approvals).finish(actor, "approval-1", "SUCCEEDED", null);
         verify(authoring).publishApproved(actor.session(), "agent-1", 8L, REVISION, 7L, "orders", Map.of("wf-1", 100L));
+    }
+
+    @Test void businessApprovalCarriesTheSameReviewedDigestFromRequestToDispatch() {
+        String digest = "b".repeat(64);
+        var review = Map.of("digest", digest, "writes", List.of("关闭订单 · CAPABILITY:orders:close · 需审批"),
+                "selected", List.of(), "removed", List.of());
+        var current = context();
+        current.put("businessReview", review);
+        doReturn(ResponseEntity.ok(current)).when(authoring).publicationContext(actor.session(), "agent-1", 8L, REVISION);
+        service.request(actor, "agent-1", 8L, REVISION, REQUEST);
+        @SuppressWarnings("unchecked") var arguments = ArgumentCaptor.forClass(Map.class);
+        verify(approvals).prepare(eq(actor), eq(PlatformAiApprovalService.AGENT_PUBLISH), eq("AGENT:agent-1"), arguments.capture());
+        assertEquals(review, arguments.getValue().get("businessReview"));
+        when(approvals.claim(actor, "approval-1", PlatformAiApprovalService.AGENT_PUBLISH))
+                .thenReturn(new PlatformAiApprovalService.Claim("approval-1", PlatformAiApprovalService.AGENT_PUBLISH,
+                        "AGENT:agent-1", arguments.getValue()));
+        var result = context();
+        result.put("base", Map.of("agentId", "agent-1", "id", 8L, "status", "ACTIVE"));
+        doReturn(ResponseEntity.ok(result)).when(authoring).publishReviewed(actor.session(), "agent-1", 8L, REVISION,
+                7L, "orders", Map.of("wf-1", 100L), digest);
+        assertEquals(200, service.execute(actor, "approval-1").getStatusCode().value());
+        verify(approvals).finish(actor, "approval-1", "SUCCEEDED", null);
+        verify(authoring, never()).publishApproved(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test void aChangedBusinessDirectoryInvalidatesTheApprovalBeforeDispatch() {
+        var frozen = frozen();
+        frozen.put("businessReview", Map.of("digest", "b".repeat(64)));
+        when(approvals.claim(actor, "approval-1", PlatformAiApprovalService.AGENT_PUBLISH))
+                .thenReturn(new PlatformAiApprovalService.Claim("approval-1", PlatformAiApprovalService.AGENT_PUBLISH, "AGENT:agent-1", frozen));
+        var current = context();
+        current.put("businessReview", Map.of("digest", "c".repeat(64)));
+        doReturn(ResponseEntity.ok(current)).when(authoring).publicationContext(actor.session(), "agent-1", 8L, REVISION);
+        assertEquals(409, service.execute(actor, "approval-1").getStatusCode().value());
+        verify(authoring, never()).publishReviewed(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(authoring, never()).publishApproved(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test void aLostResponseOrMalformedSuccessIsUnknownAndNeverReplayed() {
@@ -86,6 +138,7 @@ class McpPlatformAgentReleaseServiceTest {
 
     private static Map<String, Object> frozen() {
         var result = context();
+        result.put("contractVersion", 1);
         result.put("baseRevision", result.remove("revision")); result.put("snapshot", result.remove("base"));
         result.put("configVersionId", 8L); result.put("invocationId", REQUEST);
         return result;

@@ -83,6 +83,10 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
                 "interactionType", "PRESENT_OUTPUT")));
         assertTrue(registry.isAiAuthoringEnabled("INTERACTION", java.util.Map.of(
                 "interactionType", "present-output")));
+        assertTrue(registry.isPublishable("INTERACTION", java.util.Map.of()));
+        assertFalse(registry.isPublishable("INTERACTION", java.util.Map.of("mode", "PRESENT_OUTPUT")));
+        assertFalse(registry.isAiAuthoringEnabled("INTERACTION", java.util.Map.of("type", "CONFIRM_ACTION")));
+        assertTrue(registry.isPublishable("INTERACTION", java.util.Map.of("interactionType", " ")));
         assertTrue(registry.isPublishable("INTERACTION", java.util.Map.of(
                 "interactionType", "COLLECT_INPUT")));
         assertTrue(registry.isAiAuthoringEnabled("INTERACTION", java.util.Map.of(
@@ -151,8 +155,7 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
     @Test
     void aiMutationCannotAttestSkillOrPromoteCodeToSandbox() {
         assertFalse(registry.isAiAuthoringEnabled("SKILL", java.util.Map.of("skillSnapshot", java.util.Map.of())));
-        assertFalse(registry.isAiAuthoringEnabled("CODE", java.util.Map.of(
-                "codeConfig", java.util.Map.of("executionMode", "SANDBOX"))));
+        assertFalse(registry.isAiAuthoringEnabled("CODE", java.util.Map.of("executionMode", "SANDBOX")));
         assertTrue(registry.isAiAuthoringEnabled("CODE", java.util.Map.of("executionMode", "LIGHT")));
     }
 

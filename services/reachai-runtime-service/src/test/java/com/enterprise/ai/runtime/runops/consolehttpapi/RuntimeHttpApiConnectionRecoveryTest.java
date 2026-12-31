@@ -75,11 +75,12 @@ class RuntimeHttpApiConnectionRecoveryTest {
         var owner = new HttpApiConsoleContracts.ExecutionContext(1, 9L, "http-api:fixture", 7L, "fixture", "dev",
                 "GET", "/fixture", !"unconfirmed".equals(state), "unaccepted".equals(state) ? "DISCOVERED" : "ACCEPTED", null,
                 "drift".equals(state) ? "d".repeat(64) : "a".repeat(64), "a".repeat(64), "b".repeat(64), contract,
-                !"unsupported".equals(state), "unsupported".equals(state) ? "unsupported multipart" : null);
+                !"unsupported".equals(state), "unsupported".equals(state) ? "unsupported multipart" : null,
+                !"unsupported".equals(state), "unsupported".equals(state) ? "multipart not supported by console" : null);
         when(capability.getHttpApiExecutionContext(9L, "fixture")).thenReturn(owner);
         var entity = new RuntimeHttpApiConnectionEntity(); entity.setId(1L); entity.setQualifiedName("http-api:fixture");
         entity.setProjectId("foreign-scope".equals(state) ? 8L : 7L); entity.setProjectCode("fixture"); entity.setEnvironment("dev");
-        entity.setOrigin("http://old.invalid"); entity.setAuthMode("NONE"); entity.setRevision(1L);
+        entity.setOrigin("http://old.invalid"); entity.setAuthMode("NONE"); entity.setRevision(1L); entity.setOverrideActive(true);
         if (saved) {
             when(rows.selectOne(any())).thenReturn(entity);
             when(rows.selectByRefForUpdate("http-api:fixture")).thenReturn(entity);

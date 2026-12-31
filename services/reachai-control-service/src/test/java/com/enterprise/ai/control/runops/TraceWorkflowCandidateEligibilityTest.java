@@ -37,6 +37,33 @@ class TraceWorkflowCandidateEligibilityTest {
     }
 
     @Test
+    void rejectsUntypedOrIncompleteExecutionEvidence() {
+        var mapper = new ObjectMapper();
+        for (String field : List.of("nodeId", "readOnly", "workflowVersionId", "count", "success")) {
+            var trace = mapper.valueToTree(detail(true, "READ", 0, 1));
+            switch (field) {
+                case "nodeId" -> ((com.fasterxml.jackson.databind.node.ObjectNode) trace.at("/executionPath/0")).remove("nodeId");
+                case "readOnly" -> ((com.fasterxml.jackson.databind.node.ObjectNode) trace.at("/guardDecisions/0/metadata")).put("readOnly", "true");
+                case "workflowVersionId" -> ((com.fasterxml.jackson.databind.node.ObjectNode) trace.at("/spans/0/metadata")).put("workflowVersionId", 22.5);
+                case "count" -> ((com.fasterxml.jackson.databind.node.ObjectNode) trace.at("/summary")).put("planCount", "1");
+                case "success" -> ((com.fasterxml.jackson.databind.node.ObjectNode) trace.at("/toolCalls/0")).put("success", "true");
+            }
+            Map<String, Object> data = mapper.convertValue(trace, new com.fasterxml.jackson.core.type.TypeReference<>() {});
+            assertFalse(service.evaluate(data, "trace-1").eligible(), field);
+        }
+    }
+
+    @Test
+    void rejectsPersonalRunEvenWhenTraceHasAnOtherwiseEligiblePath() {
+        var trace = new ObjectMapper().valueToTree(detail(true, "READ", 0, 1));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) trace.path("summary")).put("entryType", "PERSONAL_APP");
+        var result = service.evaluate(new ObjectMapper().convertValue(trace,
+                new com.fasterxml.jackson.core.type.TypeReference<java.util.Map<String,Object>>() {}), "trace-1");
+        assertFalse(result.eligible());
+        assertTrue(result.blockers().stream().anyMatch(reason -> reason.contains("个人应用")));
+    }
+
+    @Test
     void rejectsPageActionEvenWhenRunSucceeded() {
         var result = service.evaluate(
                 detail(false, "PAGE_ACTION", 0, 1), "trace-1");
@@ -107,7 +134,7 @@ class TraceWorkflowCandidateEligibilityTest {
                                 "workflowVersionId", 22L,
                                 "workflowVersion", "v1.0.1"))),
                 "executionPath", List.of(Map.of(
-                        "spanType", "WORKFLOW_NODE",
+                        "spanType", "WORKFLOW_NODE", "nodeId", "read",
                         "status", "SUCCESS")));
     }
 }

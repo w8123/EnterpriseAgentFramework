@@ -2,6 +2,7 @@ package com.enterprise.ai.reach.spring;
 
 import com.enterprise.ai.reach.sdk.auth.ReachAiProjectRequestHeaders;
 import com.enterprise.ai.reach.sdk.graph.ReachAgentGraph;
+import com.enterprise.ai.reach.sdk.graph.ReachGraph;
 import com.enterprise.ai.reach.sdk.graph.ReachGraphSpec;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,8 +16,24 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ReachAiAgentGraphClientTest {
+
+    @Test
+    void refusesRetiredFieldsBeforeSigningAMutatedGraph() {
+        ReachAiAgentGraphClient client = new ReachAiAgentGraphClient(new ReachAiRegistryProperties(),
+                (method, target, sent, payload) -> { throw new AssertionError("Invalid graph reached transport"); });
+        ReachAgentGraph graph = ReachGraph.workflow("check").knowledgeWrite("w", "kb", "title", "input").build();
+        ReachGraphSpec.Node node = graph.getGraphSpec().getNodes().get(0);
+        node.setConfig(Collections.<String, Object>singletonMap("mode", "draft"));
+        assertThrows(IllegalArgumentException.class, () -> client.sync(Collections.singletonList(graph)));
+        node.setConfig(Collections.<String, Object>singletonMap("tags", Collections.emptyList()));
+        assertThrows(IllegalArgumentException.class, () -> client.sync(Collections.singletonList(graph)));
+        node.setType("HUMAN_APPROVAL");
+        node.setConfig(Collections.<String, Object>singletonMap("approvers", Collections.emptyList()));
+        assertThrows(IllegalArgumentException.class, () -> client.sync(Collections.singletonList(graph)));
+    }
 
     @Test
     void postsGraphsWithRequestBoundProjectSignature() throws Exception {
@@ -36,7 +53,7 @@ class ReachAiAgentGraphClientTest {
         });
 
         client.sync(Collections.singletonList(new ReachAgentGraph("order-helper", "订单助手", null, null, null,
-                null, null, new ReachGraphSpec(), null)));
+                1L, new ReachGraphSpec(), null)));
 
         assertEquals("https://reachai.example.com/api/registry/projects/demo/agent-graphs/sync", url.get());
         assertEquals("demo-key", headers.get().get(ReachAiProjectRequestHeaders.APP_KEY));
@@ -44,6 +61,8 @@ class ReachAiAgentGraphClientTest {
         assertEquals(sha256Hex(body.get()), headers.get().get(ReachAiProjectRequestHeaders.BODY_SHA256));
         JsonNode json = new ObjectMapper().readTree(body.get());
         assertEquals("STARTER", json.get("source").asText());
+        assertEquals(true, json.path("apply").asBoolean());
+        assertEquals(1L, json.at("/graphs/0/sourceRevision").longValue());
         assertEquals("order-helper", json.get("graphs").get(0).get("code").asText());
     }
 
@@ -85,14 +104,21 @@ class ReachAiAgentGraphClientTest {
         ReachAiAgentGraphClient client = new ReachAiAgentGraphClient(properties, (method, url, headers, data) -> {
             assertEquals("https://reachai.example.com/api/registry/projects/orders/agents/sync", url);
             JsonNode body = new ObjectMapper().readTree((byte[]) data);
+            assertEquals(false, body.has("apply"));
             assertEquals("refunds", body.at("/agents/0/code").asText());
             assertEquals("refund-quote", body.at("/agents/0/workflows/0").asText());
             assertEquals("1.2.0", body.at("/agents/0/skills/acme~1refund").asText());
+            assertEquals("erp", body.at("/agents/0/businessDiscovery/systems/0/projectCode").asText());
+            assertEquals("false", body.at("/agents/0/businessDiscovery/ownerEnabled").asText());
+            assertEquals("erp.refund", body.at("/agents/0/businessDiscovery/writeRequests/0/sourceRef").asText());
+            assertEquals(17, body.at("/agents/0/marketTools/0/connectionId").asInt());
             assertEquals(com.enterprise.ai.reach.sdk.auth.ReachAiProjectRequestSigner.bodySha256Hex((byte[]) data), headers.get(ReachAiProjectRequestHeaders.BODY_SHA256));
             return "{}";
         });
         client.syncAgents(Collections.singletonList(com.enterprise.ai.reach.sdk.agent.ReachAgent.define("refunds")
                 .instructions("Check the policy").model("orders-model").workflow("refund-quote")
+                .linkedProject(8, "erp").requestWrite(8, "erp", "CAPABILITY", "erp.refund")
+                .marketTool(17, 4, 20, "b".repeat(64))
                 .skill("acme/refund", "1.2.0").build()));
     }
 

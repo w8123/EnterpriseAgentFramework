@@ -41,8 +41,7 @@ public final class ControlSdkAccessReadinessCalculator {
                         "尚未观察到授权的 Embed 对话会话。")
                 : embedE2eEvidence;
         boolean credentialConfigured = booleanValue(project.get("registryCredentialConfigured"));
-        boolean aiCodingEnabled = booleanValue(mapValue(project.get("aiCodingAccess")).get("enabled"))
-                || booleanValue(project.get("aiCodingAccessEnabled"));
+        boolean aiCodingEnabled = booleanValue(mapValue(project.get("aiCodingAccess")).get("enabled"));
         ControlAiAssistProjectController.SdkAccessCheckItem callbackCheck =
                 callbackCheck(project, readinessFacts);
 
@@ -98,7 +97,7 @@ public final class ControlSdkAccessReadinessCalculator {
         String codeReady;
         if (!embedArtifactAvailable) {
             codeReady = "WARN";
-        } else if (!aiCodingEnabled || !credentialConfigured) {
+        } else if (!credentialConfigured) {
             codeReady = "WARN";
         } else if (!instanceExists) {
             codeReady = "PENDING";
@@ -115,11 +114,7 @@ public final class ControlSdkAccessReadinessCalculator {
                 ? e2eEvidence.message() + " 业务页面入口和交互仍需真实页面验收。"
                 : e2eEvidence.message();
 
-        String overall = worst(
-                codeReady,
-                runtimeReady,
-                callbackReady.equals("PENDING") ? "WARN" : callbackReady,
-                e2eReady.equals("PENDING") ? "WARN" : e2eReady);
+        String overall = worst(codeReady, runtimeReady);
         return new ControlAiAssistProjectController.SdkAccessCheckResponse(
                 longValue(project.get("id")),
                 stringValue(project.get("projectCode")),
@@ -132,7 +127,6 @@ public final class ControlSdkAccessReadinessCalculator {
                                 codeReadyMessage(
                                         codeReady,
                                         embedArtifactAvailable,
-                                        aiCodingEnabled,
                                         credentialConfigured,
                                         instanceExists),
                                 projectEvidence(null, null)),
@@ -184,17 +178,13 @@ public final class ControlSdkAccessReadinessCalculator {
     private static String codeReadyMessage(
             String status,
             boolean artifact,
-            boolean aiCoding,
             boolean credential,
             boolean instanceExists) {
         if ("PASS".equals(status)) {
-            return "平台已配置注册凭据、启用 AI Coding，所需 SDK 制品可用，且有业务实例注册记录。";
+            return "平台已配置注册凭据，所需 SDK 制品可用，且有业务实例注册记录。";
         }
         if (!artifact) {
-            return "请检查当前语言的后端 SDK 与 Embed SDK 制品，构建后重启 Control 服务。";
-        }
-        if (!aiCoding) {
-            return "请启用 AI Coding 接入，并确认项目注册凭据已配置。";
+            return "请检查本次接入所需的 SDK 制品和版本。";
         }
         if (!credential) {
             return "请配置并启用项目注册凭据。";

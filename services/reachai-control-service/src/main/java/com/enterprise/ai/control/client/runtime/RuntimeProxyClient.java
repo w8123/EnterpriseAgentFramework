@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.client.runtime;
 
+import com.enterprise.ai.common.workflow.TraceWorkflowCandidateDrafts;
 import com.enterprise.ai.common.resources.SdkAgentDependencies;
 
 import org.springframework.cloud.openfeign.FeignClient;
@@ -17,6 +18,21 @@ import java.util.Map;
 @FeignClient(name = "reachai-runtime-proxy", url = "${services.runtime-service.url:http://localhost:18604}",
         configuration = RuntimeProxyInternalAuthFeignConfig.class)
 public interface RuntimeProxyClient {
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/api-market/connections/list", consumes = "application/json")
+    ResponseEntity<Object> marketConnectionsList(
+            @RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/api-market/connections/save", consumes = "application/json")
+    ResponseEntity<Object> marketConnectionsSave(
+            @RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/api-market/connections/options", consumes = "application/json")
+    ResponseEntity<Object> marketConnectionsOptions(
+            @RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
+
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/projects/{projectId}/agent-supervisor/workflow-tools/attach", consumes = "application/json")
     ResponseEntity<Object> attachProjectWorkflowToolSigned(@PathVariable("projectId") Long projectId,
             @RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
@@ -42,6 +58,11 @@ public interface RuntimeProxyClient {
             path = "/internal/runtime/workflows/studio/read-only-trials", consumes = "application/json")
     ResponseEntity<Object> runReadOnlyWorkflowTrial(@RequestHeader Map<String, String> headers,
                                                     @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/workflows/personal/run", consumes = "application/json")
+    ResponseEntity<Object> runPersonalWorkflow(@RequestHeader Map<String, String> headers,
+                                               @RequestBody byte[] exactBody);
 
     @RequestMapping(method = RequestMethod.POST,
             path = "/internal/runtime/project-workflows/run", consumes = "application/json")
@@ -191,6 +212,16 @@ public interface RuntimeProxyClient {
             @PathVariable("invocationId") String invocationId,
             @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers);
 
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/project-removal-impact",
+            consumes = "application/json")
+    com.fasterxml.jackson.databind.JsonNode projectRemovalImpact(
+            @RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/project-module-references",
+            consumes = "application/json")
+    com.enterprise.ai.common.capability.ProjectModuleCatalog.References projectModuleReferences(
+            @RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
+
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/capability-references",
             consumes = "application/json")
     Map<String, Object> capabilityReferences(
@@ -208,11 +239,6 @@ public interface RuntimeProxyClient {
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/traces/{traceId}")
     ResponseEntity<Map<String, Object>> getTrace(@PathVariable("traceId") String traceId);
-
-    @RequestMapping(method = RequestMethod.GET, path = "/api/traces/recent")
-    ResponseEntity<Map<String, Object>> listRecentTraces(@RequestParam(value = "userId", required = false) String userId,
-                                                         @RequestParam("days") int days,
-                                                         @RequestParam("limit") int limit);
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/runops/traces/{traceId}")
     ResponseEntity<Map<String, Object>> runOpsDetail(@PathVariable("traceId") String traceId);
@@ -232,6 +258,11 @@ public interface RuntimeProxyClient {
                                                      @RequestParam("limit") int limit,
                                                      @RequestParam("days") int days);
 
+    @RequestMapping(method = RequestMethod.GET, path = "/api/runops/overview")
+    ResponseEntity<Map<String, Object>> runOpsOverview(
+            @RequestParam(value = "projectCodes", required = false) List<String> projectCodes,
+            @RequestParam("days") int days);
+
     /** 一个对话会话内的全部根运行，供运行中心按轮次展示。 */
     @RequestMapping(method = RequestMethod.GET, path = "/api/runops/traces/recent")
     ResponseEntity<List<Map<String, Object>>> runOpsSessionRuns(@RequestParam("sessionId") String sessionId,
@@ -247,6 +278,12 @@ public interface RuntimeProxyClient {
     ResponseEntity<List<Map<String, Object>>> runOpsEmbedUserUsage(
             @RequestParam(value = "projectCode", required = false) String projectCode,
             @RequestParam("days") int days);
+
+    @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/usage/model-references")
+    ResponseEntity<List<ModelBinding>> modelReferences();
+
+    record ModelBinding(String kind, String id, String name, String projectCode,
+                        List<String> modelIds, boolean complete) {}
 
     /** 每次调模型的 Token 汇总（按天、人、系统、入口、模型），供「AI 使用情况 · 费用」。 */
     @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/usage/model-tokens")
@@ -284,23 +321,9 @@ public interface RuntimeProxyClient {
                                                           @RequestParam("limit") int limit,
                                                           @RequestParam("days") int days);
 
-    @RequestMapping(method = RequestMethod.GET, path = "/api/trace-center/guard-decisions")
-    ResponseEntity<Object> listGuardDecisions(@RequestParam(value = "traceId", required = false) String traceId,
-                                              @RequestParam(value = "decisionType", required = false) String decisionType,
-                                              @RequestParam(value = "targetKind", required = false) String targetKind,
-                                              @RequestParam(value = "targetName", required = false) String targetName,
-                                              @RequestParam(value = "decision", required = false) String decision,
-                                              @RequestParam(value = "from", required = false) String from,
-                                              @RequestParam(value = "to", required = false) String to,
-                                              @RequestParam("limit") int limit);
-
     @RequestMapping(method = RequestMethod.GET, path = "/api/runops/traces/{traceId}/compare/{candidateTraceId}")
     ResponseEntity<Map<String, Object>> runOpsCompare(@PathVariable("traceId") String traceId,
                                                       @PathVariable("candidateTraceId") String candidateTraceId);
-
-    @RequestMapping(method = RequestMethod.POST, path = "/api/runops/traces/{traceId}/replay")
-    ResponseEntity<Map<String, Object>> runOpsReplay(@PathVariable("traceId") String traceId,
-                                                     @RequestBody Map<String, Object> body);
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/workflows")
     ResponseEntity<Object> listWorkflows(@RequestParam(value = "projectId", required = false) Long projectId,
@@ -350,6 +373,9 @@ public interface RuntimeProxyClient {
     ResponseEntity<Object> saveWorkflowWorkingCopy(@PathVariable("id") String id,
                                                    @RequestBody Map<String, Object> body);
 
+    @RequestMapping(method = RequestMethod.POST, path = "/api/flow-evolution/sop/save-reviewed-draft")
+    ResponseEntity<Object> saveReviewedSopDraft(@RequestBody Map<String, Object> body);
+
     @RequestMapping(method = RequestMethod.POST, path = "/api/workflows/studio/debug-node")
     ResponseEntity<Object> debugWorkflowNode(@RequestBody Map<String, Object> body);
 
@@ -360,7 +386,7 @@ public interface RuntimeProxyClient {
     ResponseEntity<Object> createWorkflowAiCodingWorkflow(@RequestBody Map<String, Object> body);
 
     @RequestMapping(method = RequestMethod.POST,
-            path = "/internal/runtime/runops/workflow-candidates/drafts")
+            path = TraceWorkflowCandidateDrafts.PATH, consumes = "application/json")
     ResponseEntity<Object> createTraceWorkflowCandidateDraft(
             @RequestBody Map<String, Object> body);
 
@@ -436,11 +462,6 @@ public interface RuntimeProxyClient {
     ResponseEntity<Object> attachPageAssistantWorkflowToolSigned(@PathVariable("id") String id,
             @RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
 
-    @RequestMapping(method = RequestMethod.POST,
-            path = "/internal/runtime/projects/{projectId}/agent-supervisor/workflow-tools/attach")
-    ResponseEntity<Object> attachAgentSupervisorWorkflowTool(@PathVariable("projectId") Long projectId,
-                                                             @RequestBody Map<String, Object> body);
-
 
 
 
@@ -468,7 +489,8 @@ public interface RuntimeProxyClient {
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/runtime/evals/v2/datasets")
     ResponseEntity<Object> listEvalOpsDatasets(@RequestParam("tenantId") String tenantId,
-                                               @RequestParam(value = "targetId", required = false) String targetId);
+                                               @RequestParam(value = "targetId", required = false) String targetId,
+                                               @RequestParam(value = "targetType", required = false) String targetType);
 
     @RequestMapping(method = RequestMethod.POST, path = "/api/runtime/evals/v2/datasets")
     ResponseEntity<Object> createEvalOpsDataset(@RequestBody Map<String, Object> body);
@@ -503,7 +525,8 @@ public interface RuntimeProxyClient {
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/runtime/evals/v2/experiments")
     ResponseEntity<Object> listEvalOpsExperiments(@RequestParam("tenantId") String tenantId,
-                                                  @RequestParam(value = "targetId", required = false) String targetId);
+                                                  @RequestParam(value = "targetId", required = false) String targetId,
+                                                  @RequestParam(value = "targetType", required = false) String targetType);
 
     @RequestMapping(method = RequestMethod.POST, path = "/api/runtime/evals/v2/experiments")
     ResponseEntity<Object> createEvalOpsExperiment(@RequestBody Map<String, Object> body);
@@ -589,32 +612,31 @@ public interface RuntimeProxyClient {
     ResponseEntity<Object> attachKnowledgeQaWorkflow(@PathVariable("agentId") String agentId,
                                                      @RequestBody Map<String, Object> body);
 
-    @RequestMapping(method = RequestMethod.GET, path = "/api/agents/{agentId}/learned-flows")
-    ResponseEntity<Object> listLearnedFlows(@PathVariable("agentId") String agentId,
-                                            @RequestParam(value = "days", required = false) Integer days);
+    @RequestMapping(method = RequestMethod.POST, path = "/api/flow-evolution/experience/list")
+    ResponseEntity<Object> listSopExperience(@RequestBody Map<String, Object> scope);
 
-    @RequestMapping(method = RequestMethod.GET, path = "/api/learned-flows/pending")
-    ResponseEntity<Object> listPendingLearnedFlows(@RequestParam(value = "projectCode", required = false) String projectCode,
-                                                   @RequestParam(value = "days", required = false) Integer days);
+    @RequestMapping(method = RequestMethod.POST, path = "/api/flow-evolution/experience/propose")
+    ResponseEntity<Object> proposeSopExperience(@RequestBody Map<String, Object> body);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/api/agents/{agentId}/learned-flows/draft")
-    ResponseEntity<Object> draftLearnedFlow(@PathVariable("agentId") String agentId,
-                                            @RequestBody Map<String, Object> body);
-
-    @RequestMapping(method = RequestMethod.POST, path = "/api/agents/{agentId}/learned-flows/enable")
-    ResponseEntity<Object> enableLearnedFlow(@PathVariable("agentId") String agentId,
-                                             @RequestBody Map<String, Object> body);
+    @RequestMapping(method = RequestMethod.POST, path = "/api/flow-evolution/experience/review")
+    ResponseEntity<Object> reviewSopExperience(@RequestBody Map<String, Object> body);
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/flow-evolution/overview")
-    ResponseEntity<Object> flowEvolutionOverview(@RequestParam(value = "projectCode", required = false) String projectCode,
+    ResponseEntity<Object> flowEvolutionOverview(@RequestParam(value = "projectCode", required = false) List<String> projectCodes,
                                                  @RequestParam(value = "days", required = false) Integer days,
                                                  @RequestParam(value = "refresh", required = false) Boolean refresh);
 
     @RequestMapping(method = RequestMethod.POST, path = "/api/flow-evolution/crystallize")
     ResponseEntity<Object> crystallizeFlowEvolution(@RequestBody Map<String, Object> body);
 
-    @RequestMapping(method = RequestMethod.PUT, path = "/api/flow-evolution/projects/{projectCode}/auto-enable")
-    ResponseEntity<Object> updateFlowEvolutionAutoEnable(@PathVariable("projectCode") String projectCode,
+    @RequestMapping(method = RequestMethod.POST, path = "/api/flow-evolution/projects/{projectCode}/sop-samples")
+    List<SopSample> sopSamples(@PathVariable("projectCode") String projectCode, @RequestBody Map<String, Object> selection);
+
+    record SopSample(String traceId, long workflowVersionId, String status, long latencyMs, long tokens,
+                     boolean changed, Integer listLimit) {}
+
+    @RequestMapping(method = RequestMethod.PUT, path = "/api/flow-evolution/projects/{projectCode}/auto-draft")
+    ResponseEntity<Object> updateFlowEvolutionAutoDraft(@PathVariable("projectCode") String projectCode,
                                                          @RequestBody Map<String, Object> body);
 
     /** 内网地址白名单：平台管理员允许调用的内网主机。 */
@@ -633,20 +655,20 @@ public interface RuntimeProxyClient {
     @RequestMapping(method = RequestMethod.GET, path = "/api/workflows/{workflowId}/agent-references")
     ResponseEntity<Object> listWorkflowAgentReferences(@PathVariable("workflowId") String workflowId);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/api/runtime/debug-sessions", consumes = "application/json")
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/debug-sessions", consumes = "application/json")
     ResponseEntity<Object> createRuntimeDebugSession(@RequestHeader Map<String, String> signedHeaders, @RequestBody byte[] body);
 
-    @RequestMapping(method = RequestMethod.GET, path = "/api/runtime/debug-sessions/{sessionId}")
+    @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/debug-sessions/{sessionId}")
     ResponseEntity<Object> getRuntimeDebugSession(@PathVariable("sessionId") String sessionId, @RequestHeader Map<String, String> signedHeaders);
 
-    @RequestMapping(method = RequestMethod.GET, path = "/api/runtime/debug-sessions/by-creation-key/{key}")
+    @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/debug-sessions/by-creation-key/{key}")
     ResponseEntity<Object> getRuntimeDebugSessionByCreationKey(@PathVariable("key") String key, @RequestHeader Map<String, String> signedHeaders);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/api/runtime/debug-sessions/{sessionId}/submit", consumes = "application/json")
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/debug-sessions/{sessionId}/submit", consumes = "application/json")
     ResponseEntity<Object> submitRuntimeDebugSession(@PathVariable("sessionId") String sessionId,
                                                      @RequestHeader Map<String, String> signedHeaders, @RequestBody byte[] body);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/api/runtime/debug-sessions/{sessionId}/cancel")
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/debug-sessions/{sessionId}/cancel")
     ResponseEntity<Object> cancelRuntimeDebugSession(@PathVariable("sessionId") String sessionId, @RequestHeader Map<String, String> signedHeaders);
 
     @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/workflow-approvals/{interactionId}/runner-status")
@@ -667,18 +689,18 @@ public interface RuntimeProxyClient {
                                               @RequestParam(value = "userId", required = false) String userId,
                                               @RequestParam("limit") int limit);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/api/registry/projects/{projectCode}/agent-graphs/sync",
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/registry/projects/{projectCode}/agent-graphs/sync",
             consumes = "application/json")
     ResponseEntity<Object> syncAgentGraphs(@PathVariable("projectCode") String projectCode,
                                            @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers,
                                            @RequestBody byte[] exactBody);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/api/registry/projects/{projectCode}/agents/sync",
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/registry/projects/{projectCode}/agents/sync",
             consumes = "application/json")
     ResponseEntity<Object> syncAgentDefinitions(@PathVariable("projectCode") String projectCode,
             @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers, @RequestBody byte[] body);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/api/registry/projects/{projectCode}/workflow-run-events",
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/registry/projects/{projectCode}/workflow-run-events",
             consumes = "application/json")
     ResponseEntity<Object> recordSdkWorkflowEvent(@PathVariable("projectCode") String projectCode,
             @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers, @RequestBody byte[] body);

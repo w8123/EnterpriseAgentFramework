@@ -1,10 +1,4 @@
-import type {
-  WorkflowGraphSpec,
-  AgentNodeDebugResult,
-  AgentWorkflowDebugRunResult,
-  AgentWorkflowDebugStepResult,
-  ExecutableDebugMessage,
-} from './agent'
+import type { ExecutableDebugMessage } from './agent'
 import type { UiRequestPayload } from './interaction'
 
 export type AgentVisibility = 'PROJECT' | 'PRIVATE' | 'PUBLIC' | string
@@ -21,6 +15,8 @@ export type WorkflowCreationChannel =
 export type WorkflowStatus = 'DRAFT' | 'ACTIVE' | 'ARCHIVED' | string
 
 export interface Agent {
+  resourceActions?: string[]
+  mountedSystems?: Array<{ projectId: number; projectCode: string }>
   id: string
   definitionAuthority?: 'STUDIO' | 'SDK'
   sourceCode?: string | null
@@ -54,6 +50,7 @@ export interface AgentStatistics {
 }
 
 export interface WorkflowWorkingCopy {
+  resourceActions?: string[]
   id: string
   projectId?: number | null
   projectCode?: string | null
@@ -80,13 +77,35 @@ export interface WorkflowWorkingCopy {
 export interface WorkflowWorkingCopyInput
   extends Partial<Omit<
     WorkflowWorkingCopy,
-    'id' | 'createdAt' | 'updatedAt' | 'deletable' | 'graphSpecJson'
+    'id' | 'createdAt' | 'updatedAt' | 'deletable' | 'graphSpecJson' | 'resourceActions'
   >> {
-  graphSpec?: WorkflowGraphSpec
   graphSpecJson?: string | null
 }
 
+export interface WorkflowRehearsal {
+  approvalIds: string[]
+  tools: Array<{ nodeId: string; qualifiedName: string; inputFields: string[] }>
+}
+
+export interface WorkflowImprovementReview {
+  rehearsal?: WorkflowRehearsal | null
+  kind: 'FLOW_NEW' | 'FLOW_SOP'
+  evidenceId: string
+  baselineVersionId?: number | null
+  sourceRevision: string
+  revision: string
+  edited: boolean
+  evaluation: {
+    experimentId?: number | null
+    state: string
+    message: string
+    passed: boolean
+  }
+}
+
 export interface WorkflowWorkingCopyState {
+  improvementReview?: WorkflowImprovementReview | null
+  resourceActions?: string[]
   workflowId: string
   id?: string
   projectId?: number | null
@@ -135,7 +154,6 @@ export interface SaveWorkflowWorkingCopyRequest {
 export interface WorkflowActiveVersionSummary {
   id: number
   version: string
-  rolloutPercent?: number | null
   status?: string | null
   publishedBy?: string | null
   publishedAt?: string | null
@@ -187,8 +205,61 @@ export interface WorkflowDebugRunRequest extends WorkflowDebugBaseRequest {
   debugOptions?: Record<string, unknown>
 }
 
-export type WorkflowNodeDebugResult = AgentNodeDebugResult
-export type WorkflowDebugRunResult = AgentWorkflowDebugRunResult
+export interface WorkflowNodeDebugResult {
+  nodeId: string
+  nodeType?: string
+  success: boolean
+  elapsedMs?: number
+  inputState?: Record<string, unknown>
+  outputState?: Record<string, unknown>
+  nodeOutput?: unknown
+  nodeLogs?: string[]
+  lastRoute?: string
+  errorCode?: string
+  errorMessage?: string
+  traceId?: string
+}
+
+export interface WorkflowDebugStepResult {
+  index: number
+  nodeId: string
+  nodeType?: string
+  nodeName?: string
+  status: 'SUCCESS' | 'ERROR' | 'WAITING' | string
+  startedAt?: string
+  endedAt?: string
+  elapsedMs?: number
+  input?: Record<string, unknown>
+  output?: unknown
+  rawOutput?: unknown
+  publishedVariables?: Record<string, unknown>
+  statePatch?: Record<string, unknown>
+  eventType?: 'NODE' | 'WAITING' | 'OUTPUT' | 'ERROR' | string
+  uiRequest?: UiRequestPayload
+  artifact?: Record<string, unknown>
+  route?: string
+  condition?: string
+  nextNodeId?: string
+  errorCode?: string
+  errorMessage?: string
+}
+
+export interface WorkflowDebugRunResult {
+  runId: string
+  traceId?: string
+  sessionId?: string
+  targetType?: string
+  success: boolean
+  status: 'RUNNING' | 'SUSPENDED' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'TIMED_OUT' | string
+  answer?: string
+  currentNodeId?: string
+  messages?: ExecutableDebugMessage[]
+  uiRequest?: UiRequestPayload
+  steps: WorkflowDebugStepResult[]
+  stateSnapshot?: Record<string, unknown>
+  errorCode?: string
+  errorMessage?: string
+}
 
 /** Explicit saved-draft read-only trial; ordinary debug does not gain this project-test authority. */
 /** Studio 整稿只读试运行（D28）：被拒绝时服务端返回的阻断节点 */
@@ -237,7 +308,6 @@ export interface WorkflowReadOnlyTrialResult {
   failedNodeName: string | null
   errorMessage: string | null
 }
-export type WorkflowDebugStepResult = AgentWorkflowDebugStepResult
 
 /** Workflow Studio 可恢复调试会话消息 */
 export type WorkflowDebugMessage = ExecutableDebugMessage
@@ -275,7 +345,6 @@ export interface WorkflowVersion {
   snapshotJson?: string | null
   graphSpecSnapshotJson?: string | null
   canvasSnapshotJson?: string | null
-  rolloutPercent?: number | null
   status?: string | null
   publishedBy?: string | null
   publishedAt?: string | null
@@ -285,7 +354,6 @@ export interface WorkflowVersion {
 
 export interface WorkflowPublishRequest {
   version: string
-  rolloutPercent?: number
   note?: string
   baseRevision?: string | null
 }
@@ -352,20 +420,10 @@ export interface WorkflowExternalApiAccess {
   workflowName: string | null
   keySlug: string | null
   enabled: boolean
-  hasSecret: boolean
-  secretHint: string | null
-  secretVersion: number
-  secretRotatedAt: string | null
-  lastUsedAt: string | null
   hasPublishedVersion: boolean
   activeVersionId: number | null
-  activeVersionNo: number | null
+  activeVersion: string | null
   endpointBasePath: string
-}
-
-export interface WorkflowExternalApiMutationResult {
-  access: WorkflowExternalApiAccess
-  secret: string | null
 }
 
 export interface WorkflowExternalApiKey {

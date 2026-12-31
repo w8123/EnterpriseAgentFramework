@@ -7,7 +7,7 @@ import type { ModelInstance } from '@/types/model'
 import { normalizeListPayload, unitLabel } from './modelCenterUi'
 import PageHeader from '@/components/common/PageHeader.vue'
 import AppDrawer from '@/components/common/AppDrawer.vue'
-import { LiquidGlassPage, LiquidGlassButton } from '@/components/common/liquid-glass'
+import { LiquidGlassPage, LiquidGlassButton, LiquidGlassNotice } from '@/components/common/liquid-glass'
 const blank = () => ({
   projectCode: '',
   perMinute: 0,
@@ -45,6 +45,14 @@ const edit = ref(false)
 const busy = ref(false)
 const error = ref('')
 const limit = ref(blank())
+// ModelMeter keeps project codes and independent application IDs in one case-sensitive field.
+const validTarget = computed(() => /^(?:[a-z0-9][a-z0-9_-]{0,95}|(?:AGENT|WORKFLOW):[A-Za-z0-9_-]{1,32})$/.test(limit.value.projectCode))
+const independentLimit = computed(() => /^(AGENT|WORKFLOW):/.test(limit.value.projectCode))
+const missingRequestLimit = computed(() => independentLimit.value && (limit.value.actionMode !== 'BLOCK'
+  || !(limit.value.perMinute > 0 || limit.value.dailyCalls > 0)))
+const originalTarget = ref('')
+const duplicate = computed(() => originalTarget.value !== limit.value.projectCode
+  && report.value.limits.some(row => row.projectCode === limit.value.projectCode))
 const modelFilter = ref('')
 const source = ref('')
 const sources = computed(() => [...new Set(report.value.rows.map((row) => row.source))])
@@ -104,16 +112,25 @@ function open(code: string) {
   limit.value = {
     ...(report.value.limits.find((l) => l.projectCode === code) || { ...blank(), projectCode: code }),
   }
+  originalTarget.value = code
   edit.value = true
 }
 async function save() {
-  if (saving.value) return
+  if (saving.value || !validTarget.value || missingRequestLimit.value || duplicate.value) return
   saving.value = true
   try {
-    await modelRequest.put('/catalog/governance', limit.value)
-    ElMessage.success('已保存项目限额')
+    const submitted = { ...limit.value }
+    await modelRequest.put('/catalog/governance', submitted)
     edit.value = false
     await load()
+    const stored = report.value.limits.find(item => item.projectCode === submitted.projectCode)
+    if (error.value || !stored || Object.keys(blank()).some(key => {
+      const field = key as keyof Limit
+      return typeof submitted[field] === 'number'
+        ? Number(stored[field]) !== submitted[field] : stored[field] !== submitted[field]
+    })) {
+      ElMessage.warning('无法核实保存结果，请刷新限额列表后检查。')
+    } else ElMessage.success('已保存限额')
   } finally {
     saving.value = false
   }
@@ -131,18 +148,18 @@ onMounted(load)
   <LiquidGlassPage>
     <PageHeader
       title="用量与限额"
-      description="按上游实际请求计量，费用按调用时单价估算。未定价、未返回用量的请求单独标记。"
+      description="按上游实际请求计量并核对项目和独立应用的调用频率、并发数与月度预算。未定价或未返回用量的请求单独标记。"
       domain="platform"
       variant="overview"
       presentation="plain"
     >
       <template #actions>
         <LiquidGlassButton @click="load">刷新</LiquidGlassButton>
-        <LiquidGlassButton type="primary" @click="open(project)">设置项目限额</LiquidGlassButton>
+        <LiquidGlassButton type="primary" @click="open(project)">设置限额</LiquidGlassButton>
       </template>
     </PageHeader>
     <div v-loading="busy" class="ledger">
-      <p v-if="error" role="alert">{{ error }}</p>
+      <LiquidGlassNotice v-if="error" type="error" title="用量与限额加载失败" :description="error" />
       <div class="filters">
         <el-select v-model="days" aria-label="统计时间" @change="load"
           ><el-option
@@ -151,7 +168,7 @@ onMounted(load)
             :value="d"
             :label="d === 1 ? '今天' : '近 ' + d + ' 天'"
         /></el-select>
-        <el-select v-model="project" placeholder="全部项目" clearable filterable aria-label="筛选项目"
+        <el-select v-model="project" placeholder="全部项目和应用" clearable filterable aria-label="筛选项目或独立应用"
           ><el-option v-for="p in projects" :key="p" :value="p" :label="p"
         /></el-select>
         <el-select v-model="modelFilter" clearable filterable placeholder="全部实例" aria-label="筛选实例">
@@ -175,45 +192,38 @@ onMounted(load)
           <small>已计价部分估算</small><strong>{{ overview.cost || '—' }}</strong>
         </div>
       </div>
-      <div class="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>实际实例 / 操作</th>
-              <th>来源</th>
-              <th>项目 / 别名</th>
-              <th>请求组 / 尝试</th>
-              <th>失败</th>
-              <th>平均耗时</th>
-              <th>输入 / 输出</th>
-              <th>估算费用</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(r, i) in rows" :key="i">
-              <td>
-                {{ names[r.instanceId] || r.instanceId }}<small>{{ r.operation }}</small>
-              </td>
-              <td>{{ r.source }}</td>
-              <td>
-                {{ r.projectCode || '未归属' }}<small>{{ r.alias }}</small>
-              </td>
-              <td>{{ r.requests }} / {{ r.attempts }}</td>
-              <td>{{ r.failures }}</td>
-              <td>{{ Math.round(r.latency) }} ms</td>
-              <td>{{ r.input ?? '—' }} / {{ r.output ?? '—' }} {{ unitLabel(r.unit) }}</td>
-              <td>
-                {{ r.cost == null ? '—' : r.currency + ' ' + r.cost
-                }}<small v-if="r.unpriced">{{ r.unpriced }} 次未计价</small>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <el-empty v-if="!rows.length && !error" description="统计周期内没有调用记录" />
-      <p>请求组按行去重。一次调用可能尝试多个模型，不跨行相加。这里与「AI 使用情况」的运行费用存在重叠。</p>
-      <h3>项目限额</h3>
-      <p v-if="!report.limits.length">尚未配置项目限额。可设置请求频率、并发数、每日调用量和每月预算。</p>
+      <el-table :data="rows" empty-text="统计周期内没有调用记录" class="quota-table">
+        <el-table-column label="实际实例 / 操作" min-width="200">
+          <template #default="{ row: r }">
+            {{ names[r.instanceId] || r.instanceId }}<small>{{ r.operation }}</small>
+          </template>
+        </el-table-column>
+        <el-table-column prop="source" label="来源" min-width="120" />
+        <el-table-column label="项目或独立应用 / 别名" min-width="160">
+          <template #default="{ row: r }">
+            {{ r.projectCode || '未归属' }}<small v-if="r.alias">{{ r.alias }}</small>
+          </template>
+        </el-table-column>
+        <el-table-column label="请求组 / 尝试" min-width="120">
+          <template #default="{ row: r }">{{ r.requests }} / {{ r.attempts }}</template>
+        </el-table-column>
+        <el-table-column prop="failures" label="失败" width="90" />
+        <el-table-column label="平均耗时" min-width="110">
+          <template #default="{ row: r }">{{ Math.round(r.latency) }} ms</template>
+        </el-table-column>
+        <el-table-column label="输入 / 输出" min-width="160">
+          <template #default="{ row: r }">{{ r.input ?? '—' }} / {{ r.output ?? '—' }} {{ unitLabel(r.unit) }}</template>
+        </el-table-column>
+        <el-table-column label="估算费用" min-width="140">
+          <template #default="{ row: r }">
+            {{ r.cost == null ? '—' : r.currency + ' ' + r.cost
+            }}<small v-if="r.unpriced">{{ r.unpriced }} 次未计价</small>
+          </template>
+        </el-table-column>
+      </el-table>
+      <p class="ledger-hint">请求组按行去重；一次调用若回退尝试多个实例，不跨行重复相加。</p>
+      <h3>项目和独立应用限额</h3>
+      <p v-if="!report.limits.length">尚未配置限额。可设置请求频率、并发数、每日调用量和每月预算。</p>
       <div v-for="l in report.limits" :key="l.projectCode" class="limit">
         <strong>{{ l.projectCode }}</strong
         ><span>{{ l.actionMode === 'BLOCK' ? '超限拦截' : '日志提醒' }}</span>
@@ -221,12 +231,18 @@ onMounted(load)
         <LiquidGlassButton @click="open(l.projectCode)">修改</LiquidGlassButton>
       </div>
     </div>
-    <AppDrawer v-model="edit" title="设置项目限额" size="min(460px,100vw)">
+    <AppDrawer v-model="edit" title="设置限额" size="min(460px,100vw)">
       <p>0 表示不限。按已计量用量检查后续请求，月预算仅统计所选币种，未计价请求不扣减预算。</p>
       <el-form label-position="top" :disabled="saving" @submit.prevent>
-        <el-form-item label="项目编码"
-          ><el-input v-model.trim="limit.projectCode" placeholder="填写业务系统项目编码"
-        /></el-form-item>
+        <el-form-item label="项目编码或独立应用">
+          <el-input v-model.trim="limit.projectCode" aria-label="限额对象" placeholder="项目编码、AGENT:应用ID 或 WORKFLOW:应用ID" />
+          <small>独立应用按稳定 ID 单独计费。填写 AGENT:&lt;id&gt; 或 WORKFLOW:&lt;id&gt;，保留 ID 的大小写。</small>
+          <span v-if="limit.projectCode && !validTarget" role="alert">请核对项目编码，或使用大写前缀及 1 至 32 位应用 ID（字母、数字、下划线或短横线）。</span>
+          <el-button v-if="duplicate" link type="primary" @click="open(limit.projectCode)">该对象已有限额，读取后修改</el-button>
+        </el-form-item>
+        <p v-if="independentLimit" role="note">
+          独立应用调用模型需选择「拦截调用」（BLOCK），每分钟请求或每日请求至少一项须为正数。未配置或仅记录警告（WARN）均无法调用模型。部分供应商不返回 Token，可在请求次数限额上叠加每分钟 Token 上限和月预算，预算币种需与模型计价币种一致。
+        </p>
         <el-form-item v-for="(label, k) in fields" :key="k" :label="label"
           ><el-input-number v-model="limit[k]" :min="0" :precision="k === 'monthlyBudget' ? 4 : 0"
         /></el-form-item>
@@ -242,7 +258,7 @@ onMounted(load)
             ><el-radio-button value="BLOCK">拦截调用</el-radio-button></el-radio-group
           ></el-form-item
         >
-        <LiquidGlassButton type="primary" :loading="saving" :disabled="!limit.projectCode" @click="save"
+        <LiquidGlassButton type="primary" :loading="saving" :disabled="!validTarget || missingRequestLimit || duplicate" @click="save"
           >保存限额</LiquidGlassButton
         >
       </el-form>
@@ -270,10 +286,6 @@ onMounted(load)
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.table-scroll {
-  overflow: auto;
-}
-
 .ledger {
   padding: 18px;
   background: var(--surface-glass-frost);
@@ -292,26 +304,12 @@ onMounted(load)
 .filters > * {
   max-width: 200px;
 }
-table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-  white-space: nowrap;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-}
-td,
-th {
-  padding: 14px;
-  border-bottom: 1px solid var(--border-glass-edge);
-}
 small {
   display: block;
   margin-top: 5px;
 }
 p,
-small,
-th {
+small {
   color: var(--text-secondary);
   font-size: 13px;
 }

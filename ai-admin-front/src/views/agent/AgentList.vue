@@ -21,6 +21,7 @@
         <template #actions>
           <LiquidGlassViewToggle v-model="viewMode" source="wallpaper" />
           <LiquidGlassButton source="wallpaper" v-if="canOpenRunOps" :icon="Connection" @click="router.push('/runops')">运行中心</LiquidGlassButton>
+          <ResourceAccessButton resource-type="AGENT" />
           <AiHandoffButton v-if="canCreateAgent" scenario="agent-config" />
           <LiquidGlassButton source="wallpaper" v-if="canCreateAgent" type="primary" :icon="Plus" @click="handleCreate">
             新建智能体
@@ -58,14 +59,19 @@
           @query="handleQuery"
           @reset="resetFilters"
         >
-          <PageProjectScopeSelect class="filter-control is-project-scope" />
+          <PageProjectScopeSelect class="filter-control is-project-scope" all-label="全部可见" />
+          <ApplicationFilter v-if="pageProjectScope.resolution.value?.kind === 'all'" v-model="applicationFilter" class="filter-control is-narrow" />
           <LiquidGlassInput
             v-model="filterKeyword"
             :prefix-icon="Search"
-            placeholder="搜索名称、keySlug 或 ID"
+            placeholder="搜索名称、标识或 ID"
             clearable
             class="filter-control is-keyword"
           />
+          <LiquidGlassSelect v-if="mountedSystems.length && pageProjectScope.resolution.value?.kind === 'all'"
+            v-model="filterSystem" placeholder="已挂载系统" aria-label="已挂载系统" clearable filterable class="filter-control is-narrow">
+            <el-option v-for="system in mountedSystems" :key="system.key" :value="system.key" :label="system.label" />
+          </LiquidGlassSelect>
           <LiquidGlassSelect v-model="filterEnabled" placeholder="启用状态" clearable class="filter-control is-narrow">
             <el-option label="已启用" :value="true" />
             <el-option label="已停用" :value="false" />
@@ -99,12 +105,13 @@
 
           <p class="agent-card-description">{{ agent.description || '尚未填写智能体用途说明。' }}</p>
 
+          <small v-if="mountLabel(agent)">{{ mountLabel(agent) }}</small>
           <div class="agent-card-meta">
             <el-tag v-if="agent.definitionAuthority === 'SDK'" size="small" effect="plain">代码定义</el-tag>
             <el-tag size="small" effect="plain">
-              {{ agent.projectCode || projectCodeById(agent.projectId) || '全局' }}
+              {{ agentProjectCode(agent) || (independent(agent) ? '独立应用' : '项目未确认') }}
             </el-tag>
-            <el-tag size="small" effect="plain">{{ visibilityLabel(agent.visibility) }}</el-tag>
+            <el-tag size="small" effect="plain">{{ independent(agent) ? '按授权' : visibilityLabel(agent.visibility) }}</el-tag>
             <el-tag size="small" :type="agent.enabled !== false ? 'success' : 'info'" effect="plain">
               {{ agent.enabled !== false ? '启用' : '停用' }}
             </el-tag>
@@ -125,7 +132,8 @@
           </div>
 
           <div class="agent-card-footer" @click.stop>
-            <AutomationLinks type="AGENT" :target-id="agent.id" :project-code="agentProjectCode(agent)"
+            <ResourceAccessButton v-if="granted(agent, 'MANAGE')" resource-type="AGENT" :id="agent.id" :name="agent.name" />
+            <AutomationLinks v-if="!independent(agent)" type="AGENT" :target-id="agent.id" :project-code="agentProjectCode(agent)"
               :version-id="agent.enabled !== false ? agent.activeConfigVersionId : null" />
             <el-button
               v-for="action in visibleAgentActions(agent)"
@@ -160,6 +168,7 @@
                 <span class="agent-name-copy">
                   <strong>{{ row.name }} <el-tag v-if="row.definitionAuthority === 'SDK'" size="small" effect="plain">代码定义</el-tag></strong>
                   <small>{{ row.description || row.keySlug }}</small>
+                  <small v-if="mountLabel(row)" :title="mountLabel(row)">{{ mountLabel(row) }}</small>
                 </span>
               </button>
             </template>
@@ -167,13 +176,13 @@
           <el-table-column prop="keySlug" label="标识" min-width="170" show-overflow-tooltip />
           <el-table-column label="项目" width="126" show-overflow-tooltip>
             <template #default="{ row }">
-              {{ row.projectCode || projectCodeById(row.projectId) || '全局' }}
+              {{ agentProjectCode(row) || (independent(row) ? '独立应用' : '项目未确认') }}
             </template>
           </el-table-column>
           <el-table-column label="可见性" width="92">
-            <template #default="{ row }">{{ visibilityLabel(row.visibility) }}</template>
+            <template #default="{ row }">{{ independent(row) ? '按授权' : visibilityLabel(row.visibility) }}</template>
           </el-table-column>
-          <el-table-column label="线上配置" min-width="158">
+          <el-table-column label="当前配置" min-width="158">
             <template #default="{ row }">
               <el-tag size="small" :type="configStatusType(row.configStatus)" effect="light">
                 {{ configStatusLabel(row) }}
@@ -207,7 +216,8 @@
           <el-table-column label="操作" width="310" fixed="right">
             <template #default="{ row }">
               <div class="row-actions" @click.stop>
-                <AutomationLinks type="AGENT" :target-id="row.id" :project-code="agentProjectCode(row)"
+                <ResourceAccessButton v-if="granted(row, 'MANAGE')" resource-type="AGENT" :id="row.id" :name="row.name" />
+                <AutomationLinks v-if="!independent(row)" type="AGENT" :target-id="row.id" :project-code="agentProjectCode(row)"
                   :version-id="row.enabled !== false ? row.activeConfigVersionId : null" />
                 <el-button
                   v-for="action in visibleAgentActions(row)"
@@ -287,6 +297,9 @@
 </template>
 
 <script setup lang="ts">
+import ResourceAccessButton from '@/components/common/ResourceAccessButton.vue'
+import ApplicationFilter from '@/components/common/ApplicationFilter.vue'
+import { canCreateIndependent, granted, independent, matchesApplicationFilter } from '@/auth/independentResources'
 import AutomationLinks from '@/views/automation/AutomationLinks.vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { formatDateTime } from '@/utils/dateTime'
@@ -325,6 +338,8 @@ import { platformSessionUser } from '@/auth/platformSession'
 
 const router = useRouter()
 const pageProjectScope = usePageProjectScope({ required: true })
+const applicationFilter = ref('')
+watch(pageProjectScope.requestKey, () => { applicationFilter.value = '' })
 const scopeCanLoadData = pageProjectScope.canLoadData
 const scopeStatus = pageProjectScope.status
 const scopeFeedbackMessage = pageProjectScope.feedbackMessage
@@ -362,7 +377,8 @@ function agentProjectCode(agent: Agent) {
 }
 
 function canDeleteAgent(agent: Agent) {
-  return agent.definitionAuthority !== 'SDK' && canUseAgentPermission(PLATFORM_PERMISSION_AGENT_DELETE, agentProjectCode(agent))
+  return agent.definitionAuthority !== 'SDK' && (independent(agent) ? granted(agent, 'DELETE')
+    : canUseAgentPermission(PLATFORM_PERMISSION_AGENT_DELETE, agentProjectCode(agent)))
 }
 
 function canWriteAgent(agent: Agent) {
@@ -370,19 +386,20 @@ function canWriteAgent(agent: Agent) {
 }
 
 function canToggleAgent(agent: Agent) {
-  return canUseAgentPermission(PLATFORM_PERMISSION_AGENT_WRITE, agentProjectCode(agent))
+  return independent(agent) ? granted(agent, 'WRITE') : canUseAgentPermission(PLATFORM_PERMISSION_AGENT_WRITE, agentProjectCode(agent))
 }
 
 function visibleAgentActions(agent: Agent) {
   const projectCode = agentProjectCode(agent)
-  return agentListActions(agent).filter((action) => {
+  return agentListActions().filter((action) => {
     if (action.id === 'delete') return canDeleteAgent(agent)
     if (action.id === 'edit') {
       return canWriteAgent(agent)
     }
     if (action.id === 'debug') {
-      return canUseAgentPermission(PLATFORM_PERMISSION_AGENT_DEBUG, projectCode)
+      return independent(agent) ? granted(agent, 'DEBUG') : canUseAgentPermission(PLATFORM_PERMISSION_AGENT_DEBUG, projectCode)
     }
+    if (independent(agent)) return false
     if (action.id === 'eval') {
       return canUseAgentPermission(PLATFORM_PERMISSION_AGENT_EVALUATE, projectCode)
     }
@@ -399,8 +416,15 @@ const agentStatisticsStatus = ref<AgentDataStatus>('idle')
 const loading = computed(() => agentListStatus.value === 'loading')
 const listError = computed(() => agentListStatus.value === 'error')
 const statisticsError = computed(() => agentStatisticsStatus.value === 'error')
-const agentQuery = useRoute()?.query?.agent
+const route = useRoute()
+const agentQuery = route?.query?.agent
 const filterKeyword = ref(typeof agentQuery === 'string' ? agentQuery : '')
+watch(() => route?.query?.agent, (nextAgent) => {
+  if (typeof nextAgent === 'string' && nextAgent !== filterKeyword.value) {
+    filterKeyword.value = nextAgent
+    currentPage.value = 1
+  }
+})
 const filterEnabled = ref<boolean | ''>('')
 const viewMode = ref<'table' | 'card'>('table')
 const currentPage = ref(1)
@@ -414,10 +438,7 @@ const canCreateAgent = computed(() => (
   scopeCanLoadData.value
   && (
     pageProjectScope.resolution.value?.kind === 'all'
-      ? hasPlatformGlobalPermissionGrant(
-        platformSessionUser.value?.permissionGrants,
-        PLATFORM_PERMISSION_AGENT_WRITE,
-      )
+      ? canCreateIndependent(platformSessionUser.value, PLATFORM_PERMISSION_AGENT_WRITE)
         || pageProjectScope.readableProjects.value.some((project) => (
           canUseAgentPermission(PLATFORM_PERMISSION_AGENT_WRITE, project.projectCode)
         ))
@@ -474,8 +495,6 @@ const {
     '.agent-table .el-scrollbar__wrap',
     '.agent-table .el-table__body-wrapper',
   ],
-  // Compat callback; composable only invokes these after collapse transitions settle.
-  onScroll: scheduleAgentListLayout,
   onLayoutChange: scheduleAgentListLayout,
 })
 
@@ -531,9 +550,28 @@ function bindAgentTableShellObserver() {
   tableShellObserver.observe(shellEl)
 }
 
+const filterSystem = ref('')
+function systemsOf(agent: Agent) {
+  return (independent(agent) ? agent.mountedSystems ?? [] : []).map(row => ({
+    key: row.projectId + ':' + row.projectCode, label: row.projectCode + ' · #' + row.projectId,
+  }))
+}
+function mountLabel(agent: Agent) {
+  const labels = systemsOf(agent).map(item => item.label)
+  if (!labels.length) return ''
+  const status = agent.configStatus === 'DRAFT' ? '草稿' : agent.configStatus === 'ACTIVE' ? '发布版' : '当前版本'
+  return status + '挂载 · ' + labels.join('、')
+}
+const mountedSystems = computed(() => Array.from(new Map(agents.value.flatMap(systemsOf).map(row => [row.key, row])).values()))
+watch(mountedSystems, rows => {
+  if (!rows.some(row => row.key === filterSystem.value)) filterSystem.value = ''
+})
+
 const filteredAgents = computed(() => {
   const keyword = filterKeyword.value.trim().toLowerCase()
   return agents.value.filter((agent) => {
+    if (!matchesApplicationFilter(agent, applicationFilter.value)) return false
+    if (filterSystem.value && !systemsOf(agent).some(item => item.key === filterSystem.value)) return false
     if (filterEnabled.value !== '' && (agent.enabled !== false) !== filterEnabled.value) return false
     if (!keyword) return true
     const haystack = [agent.name, agent.keySlug, agent.id, agent.description]
@@ -719,7 +757,9 @@ function handleQuery() {
 }
 
 function resetFilters() {
+  applicationFilter.value = ''
   filterKeyword.value = ''
+  filterSystem.value = ''
   filterEnabled.value = ''
   currentPage.value = 1
   if (pageProjectScope.canLoadData.value) void fetchData()
@@ -751,31 +791,33 @@ function handleAgentAction(agent: Agent, actionId: AgentListActionId) {
 
 async function handleToggle(agent: Agent, enabled: boolean) {
   if (!pageProjectScope.canLoadData.value || !canToggleAgent(agent)) return
+  const generation = dataRequestGeneration
   const requestKey = pageProjectScope.requestKey.value
   try {
     await updateAgent(agent.id, { enabled })
-    if (!isCurrentDataRequest(dataRequestGeneration, requestKey)) return
+    if (!isCurrentDataRequest(generation, requestKey)) return
     agent.enabled = enabled
     ElMessage.success(enabled ? '已启用' : '已停用')
     await fetchData()
   } catch {
-    if (isCurrentDataRequest(dataRequestGeneration, requestKey)) ElMessage.error('操作失败')
+    if (isCurrentDataRequest(generation, requestKey)) ElMessage.error('操作失败')
   }
 }
 
 async function handleDelete(id: string) {
   const agent = agents.value.find((item) => item.id === id)
   if (!agent || !pageProjectScope.canLoadData.value || !canDeleteAgent(agent)) return
+  const generation = dataRequestGeneration
   const requestKey = pageProjectScope.requestKey.value
   try {
     await ElMessageBox.confirm('确认删除该 Agent？', '删除 Agent', { type: 'warning' })
-    if (!isCurrentDataRequest(dataRequestGeneration, requestKey)) return
+    if (!isCurrentDataRequest(generation, requestKey)) return
     await deleteAgent(id)
-    if (!isCurrentDataRequest(dataRequestGeneration, requestKey)) return
+    if (!isCurrentDataRequest(generation, requestKey)) return
     ElMessage.success('删除成功')
     void fetchData()
   } catch (error) {
-    if (isCurrentDataRequest(dataRequestGeneration, requestKey) && error !== 'cancel' && error !== 'close') {
+    if (isCurrentDataRequest(generation, requestKey) && error !== 'cancel' && error !== 'close') {
       ElMessage.error('删除失败')
     }
   }
@@ -822,7 +864,7 @@ watch(
   { immediate: true },
 )
 
-watch([filterKeyword, filterEnabled, pageSize], () => {
+watch([filterKeyword, filterSystem, filterEnabled, applicationFilter, pageSize], () => {
   currentPage.value = 1
 })
 

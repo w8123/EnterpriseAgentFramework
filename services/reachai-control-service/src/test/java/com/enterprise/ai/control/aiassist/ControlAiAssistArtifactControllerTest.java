@@ -46,12 +46,16 @@ class ControlAiAssistArtifactControllerTest {
     }
 
     @Test
-    void goPackageIsVerifiedAndRejectsModifiedBytes() throws Exception {
-        byte[] good = "go package".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    void singlePackageRequiresMatchingDigest() throws Exception {
+        byte[] good = "package".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(good));
         var digest = new ByteArrayResource(hash.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        assertArrayEquals(good, ControlGoSdkArtifactSupport.loadVerified(new ByteArrayResource(good), digest));
-        assertNull(ControlGoSdkArtifactSupport.loadVerified(new ByteArrayResource(new byte[] {1}), digest));
+        assertArrayEquals(good, SdkPackage.loadVerified(new ByteArrayResource(good), digest));
+        assertNull(SdkPackage.loadVerified(new ByteArrayResource(new byte[] {1}), digest));
+    }
+
+    @Test
+    void goPackageIsVerifiedAndRejectsModifiedBytes() throws Exception {
         assertEquals(400, controller.downloadGoSdk("../secret.zip").getStatusCode().value());
         assertEquals(404, controller.downloadGoSdk("other.zip").getStatusCode().value());
         String actual = ControlGoSdkArtifactSupport.integritySha256();
@@ -64,11 +68,6 @@ class ControlAiAssistArtifactControllerTest {
 
     @Test
     void phpPackageIsVerifiedAndRejectsModifiedBytes() throws Exception {
-        byte[] good = "php package".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(good));
-        var digest = new ByteArrayResource(hash.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        assertArrayEquals(good, ControlPhpSdkArtifactSupport.loadVerified(new ByteArrayResource(good), digest));
-        assertNull(ControlPhpSdkArtifactSupport.loadVerified(new ByteArrayResource(new byte[] {1}), digest));
         assertEquals(400, controller.downloadPhpSdk("../secret.zip").getStatusCode().value());
         assertEquals(404, controller.downloadPhpSdk("other.zip").getStatusCode().value());
         String actual = ControlPhpSdkArtifactSupport.integritySha256();
@@ -81,11 +80,6 @@ class ControlAiAssistArtifactControllerTest {
 
     @Test
     void nodePackageIsVerifiedAndRejectsModifiedBytes() throws Exception {
-        byte[] good = "node package".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(good));
-        var digest = new ByteArrayResource(hash.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        assertArrayEquals(good, ControlNodeSdkArtifactSupport.loadVerified(new ByteArrayResource(good), digest));
-        assertNull(ControlNodeSdkArtifactSupport.loadVerified(new ByteArrayResource(new byte[] {1}), digest));
         assertEquals(400, controller.downloadNodeSdk("../secret.tgz").getStatusCode().value());
         assertEquals(404, controller.downloadNodeSdk("other.tgz").getStatusCode().value());
         String actual = ControlNodeSdkArtifactSupport.integritySha256();
@@ -98,11 +92,6 @@ class ControlAiAssistArtifactControllerTest {
 
     @Test
     void pythonPackageRejectsModifiedBytesAndInvalidRequests() throws Exception {
-        byte[] good = "wheel bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(good));
-        var digest = new ByteArrayResource(hash.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        assertArrayEquals(good, ControlPythonSdkArtifactSupport.loadVerified(new ByteArrayResource(good), digest));
-        assertNull(ControlPythonSdkArtifactSupport.loadVerified(new ByteArrayResource(new byte[] {1}), digest));
         assertEquals(400, controller.downloadPythonSdk("../secret.whl").getStatusCode().value());
         assertEquals(404, controller.downloadPythonSdk("other-1.0-py3-none-any.whl").getStatusCode().value());
     }
@@ -220,8 +209,9 @@ class ControlAiAssistArtifactControllerTest {
             assertEquals(item.integritySha256(), release.sha256().get(item.requiredFiles().get(0)));
             assertFalse(SdkReleaseCatalog.matches(release, item.requiredFiles().get(0), new byte[]{1}));
         }
-        var legacy = SdkReleaseCatalog.history("java", "1.0.0-SNAPSHOT");
-        assertEquals(1, legacy.size());
+        assertTrue(SdkReleaseCatalog.history("java", "1.0.0-SNAPSHOT").isEmpty());
+        assertEquals(404, controller.downloadJavaSdkJar("reachai-capability-sdk", "1.0.0-SNAPSHOT")
+                .getStatusCode().value());
         assertTrue(SdkReleaseCatalog.history("java", "0.0.0").isEmpty());
         assertEquals(404, controller.downloadJavaSdkJar("reachai-capability-sdk", "0.0.0").getStatusCode().value());
         assertEquals(400, controller.downloadJavaSdkPom("../x", "1.0.0").getStatusCode().value());

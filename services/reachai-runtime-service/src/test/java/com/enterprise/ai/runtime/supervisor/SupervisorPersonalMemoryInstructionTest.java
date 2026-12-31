@@ -9,7 +9,7 @@ class SupervisorPersonalMemoryInstructionTest {
 
     @Test
     void disabledWriteForbidsClaimingSavedMemory() {
-        String instruction = AgentScopeSupervisorRuntimeAdapter.personalMemoryInstruction(
+        String instruction = SupervisorPromptSupport.personalMemoryInstruction(
                 new RuntimeAgentMemoryPolicy(true, 40, false, RuntimeAgentMemoryPolicy.WRITE_OFF));
         assertTrue(instruction.contains("disabled"));
         assertTrue(instruction.contains("do not claim it was saved"));
@@ -17,7 +17,7 @@ class SupervisorPersonalMemoryInstructionTest {
 
     @Test
     void enabledWritePointsUserToMemoryPanel() {
-        String instruction = AgentScopeSupervisorRuntimeAdapter.personalMemoryInstruction(
+        String instruction = SupervisorPromptSupport.personalMemoryInstruction(
                 new RuntimeAgentMemoryPolicy(true, 40, true, RuntimeAgentMemoryPolicy.WRITE_EXPLICIT));
         assertTrue(instruction.contains("我的记忆"));
         assertTrue(instruction.contains("do not claim it was saved"));

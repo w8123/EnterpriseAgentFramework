@@ -28,7 +28,7 @@ public class AgentSkillEmployeeCatalog {
         for (SkillSummary skill : catalogService.list(null, AgentSkillCatalogService.STATUS_PUBLISHED)) {
             if (!installable(skill, systems)) continue;
             VersionView version = catalogService.version(skill.id(), installVersionId(skill));
-            if (!AgentSkillCatalogService.STATUS_PUBLISHED.equals(version.status())) continue;
+            if (version == null || !AgentSkillCatalogService.STATUS_PUBLISHED.equals(version.status())) continue;
             skills.add(new EmployeeSkill(skill.id(), skill.name(), skill.displayName(), skill.description(),
                     skill.projectCode(), systems.get(skill.projectCode()), version.version(), skill.updatedAt()));
         }
@@ -41,16 +41,16 @@ public class AgentSkillEmployeeCatalog {
             throw AgentSkillException.notFound("Skill not available to this employee");
         }
         VersionView version = catalogService.version(skillId, installVersionId(skill));
-        if (!AgentSkillCatalogService.STATUS_PUBLISHED.equals(version.status())) {
+        if (version == null || !AgentSkillCatalogService.STATUS_PUBLISHED.equals(version.status())) {
             throw AgentSkillException.notFound("Skill not available to this employee");
         }
         return new Package(skill.name() + "-" + version.version() + ".zip", version.sourceSha256(),
                 catalogService.packageBytes(skillId, version.id()));
     }
 
-    /** The newest published version, so a re-captured Skill reaches employees without a default switch. */
+    /** Prefer the pinned default version set by administrators, falling back to latestVersionId when unset. */
     private static Long installVersionId(SkillSummary skill) {
-        return skill.latestVersionId() != null ? skill.latestVersionId() : skill.defaultVersionId();
+        return skill.defaultVersionId() != null ? skill.defaultVersionId() : skill.latestVersionId();
     }
 
     private static boolean installable(SkillSummary skill, Map<String, String> systems) {

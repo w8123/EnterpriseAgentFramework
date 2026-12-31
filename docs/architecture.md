@@ -7,7 +7,7 @@
 | `reachai-control-service` | Control / Embed Gateway：公共 API、平台身份、页面接入、MCP/A2A、标准 Skill 和治理编排 | 18603 |
 | `reachai-runtime-service` | Runtime Host：Agent、Workflow、GraphSpec、运行、Trace、评测和自动化 | 18604 |
 | `reachai-capability-service` | Capability Catalog：注册、来源、业务方法/API、变化接纳和 API 市场 | 18605 |
-| `reachai-knowledge-service` | Knowledge / Retrieval：文件、解析、知识检索、业务索引和记忆检索投影 | 18602 |
+| `reachai-knowledge-service` | Knowledge / Retrieval：文件、解析、知识检索、业务数据索引和记忆检索投影 | 18602 |
 | `reachai-document-service` | Document Workspace，独立保存当前草稿和不可变版本，校验原始版本号，按需部署 | 18609 |
 | `reachai-model-service` | Model Gateway：模型目录、实例、Chat、Embedding 和 Rerank | 18601 |
 
@@ -36,7 +36,7 @@ flowchart LR
 
 ## Runtime 内核
 
-AgentScope Supervisor 负责理解、选择与有限重规划。已批核的 Skill 脚本通过独立沙箱服务执行；托管执行器使用按任务创建的 Docker 容器或 Kubernetes Job。两类后端独立配置，支持范围见[当前边界](status.md)。Workflow 执行经过 `RuntimeGraphSpecExecutor`、编译器、不可变 Handler 注册表和类型化 Port。GraphSpec 是唯一执行语义，Canvas 只保存布局。节点能力、AI 编辑和发布校验必须一致，详见[Workflow](workflow.md)。
+Runtime 的 `SupervisorPlatform` 负责计划、执行授权、交互恢复和结果交付。默认由 AgentScope Supervisor 负责理解、选择与有限重规划。[智能体主引擎](agent.md#智能体主引擎与流程策略)也可通过 `DecisionEngines` 接入服务端授权的决策提供方。`DecisionProvider` 只交换受限的结构化提议与用量，工作流内核通过 `WorkflowSopPolicy` 独立核验每次调整。[交互式查询引擎](agent.md#交互式查询引擎)通过 ReadPlanner 接口为指定 Agent 的 A2UI 回合提供只读规划，工具执行和等待恢复由 Runtime 负责。已批核的 Skill 脚本通过独立沙箱服务执行；托管执行器使用按任务创建的 Docker 容器或 Kubernetes Job。两类后端独立配置，支持范围见[当前边界](status.md)。Workflow 执行经过 `RuntimeGraphSpecExecutor`、编译器、不可变 Handler 注册表和类型化 Port。GraphSpec 是唯一执行语义，Canvas 只保存布局。节点能力、AI 编辑和发布校验必须一致，详见[Workflow](workflow.md)。
 
 Control 管理插件草稿校验、企业发布与安装状态。Runtime 通过[插件运行进程](developer/plugins.md#插件运行进程)执行计算工具。已安装的 Agent 扩展由 Runtime 按版本与摘要向 Control 解析，复制进 Workflow 的计算节点由 GraphSpec 固定代码和执行方式。
 
@@ -44,6 +44,8 @@ Control 管理插件草稿校验、企业发布与安装状态。Runtime 通过[
 
 服务内模块声明和依赖方向只维护在 [internal-module-boundaries.json](../scripts/architecture/internal-module-boundaries.json)。模块通过 application port 或不可变 contract 协作，不越过对方持久化边界，不引入循环依赖；基础设施事件通过 port 交给产品模块处理。
 
+六个服务均检查模块声明、循环依赖和跨模块持久化引用。Capability、Knowledge 和 Model 的既有耦合按具体依赖边或「源文件与引用类型」登记。检查拒绝新增违规和已失效的例外，消除依赖时同步删除对应条目。
+
 Control 的 Agent 配置 HTTP 入口负责请求授权与代理；[RuntimeAgentBindingGuard](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/runtime/RuntimeAgentBindingGuard.java)集中负责 Skill / A2A 绑定的草稿组装、发布前复核与项目迁移限制。普通发布和更新 Workflow 引用版本共用同一套绑定校验。
 
-SDK 与 Starter 保持 Java 8 兼容；平台服务运行于 Java 17。公共业务索引契约位于 `ai-runtime-contract`，共享基础设施位于 `ai-common`。依赖版本以根目录及模块 `pom.xml` 为准。
+SDK 与 Starter 保持 Java 8 兼容；平台服务运行于 Java 17。公共工作区契约位于 `ai-runtime-contract`，共享基础设施位于 `ai-common`。依赖版本以根目录及模块 `pom.xml` 为准。

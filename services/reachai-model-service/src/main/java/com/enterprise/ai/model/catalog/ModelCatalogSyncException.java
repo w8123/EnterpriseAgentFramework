@@ -17,6 +17,14 @@ public class ModelCatalogSyncException extends RuntimeException {
         this.retriable = retriable;
     }
 
+    static String safeMessage(Throwable error, int limit) {
+        String value = error.getMessage();
+        if (value == null || value.isBlank()) value = error.getClass().getSimpleName();
+        String safe = value.replaceAll(
+                "(?i)(api[_-]?key|authorization|bearer)\\s*[:=]?\\s*(?:bearer\\s+)?[^\\s,;]+", "$1=[REDACTED]");
+        return safe.length() <= limit ? safe : safe.substring(0, limit);
+    }
+
     public String code() {
         return code;
     }

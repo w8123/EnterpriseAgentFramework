@@ -5,8 +5,6 @@ import type {
 } from '@/api/projectRetrofitRecords'
 import type { ToolInfo } from '@/types/tool'
 
-export type ElementTagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
-
 const TOOL_LABELS: Record<string, string> = {
   WORKBUDDY: 'WorkBuddy',
   CODEX: 'Codex',
@@ -107,21 +105,63 @@ export function relatedAssetKindLabel(kind?: string | null): string {
     case 'WORKFLOW': return 'Workflow'
     case 'AGENT': return 'Agent'
     case 'IDENTITY_BRIDGE': return '业务身份桥'
-    case 'EMBED_PAGE': return '嵌入页面'
+    case 'EMBED_PAGE':
+    case 'PAGE':
+      return '业务页面'
     default: return '关联项'
   }
 }
 
+export function isPageRelatedAsset(kind?: string | null): boolean {
+  return kind === 'EMBED_PAGE' || kind === 'PAGE' || kind === 'PAGE_ACTION'
+}
+
+export function pageAssetStateLabel(
+  state?: string | null,
+  reviewStatus?: string | null,
+  verificationState?: string | null,
+): string {
+  switch (state) {
+    case 'VERIFIED': return '验证成功'
+    case 'APPROVED':
+      if (verificationState === 'FAILED') return '已审核 · 验证失败'
+      if (verificationState === 'EXPIRED') return '已审核 · 验证已过期'
+      return '已审核待验证'
+    case 'PENDING_REVIEW':
+      return reviewStatus === 'CONTRACT_CHANGED' ? '契约变化待重审' : '待审核效果'
+    case 'DISCOVERED': return '已登记（无动作）'
+    case 'DISABLED': return '已停用'
+    case 'NOT_SYNCED': return '未上报'
+    default: return '待核对'
+  }
+}
+
+export function pageAssetStateTagType(state?: string | null, verificationState?: string | null): 'success' | 'warning' | 'danger' | 'info' {
+  if (state === 'VERIFIED') return 'success'
+  if (state === 'APPROVED') return verificationState === 'FAILED' ? 'danger' : 'info'
+  if (state === 'PENDING_REVIEW') return 'warning'
+  if (state === 'DISABLED') return 'danger'
+  return 'info'
+}
+
 export function capabilitySummaryText(stats?: Partial<RetrofitRecordStats> | null, stage?: string | null): string {
   const total = stats?.totalCapabilities ?? 0
-  if (total <= 0) {
+  const pageCount = stats?.totalPageAssets ?? 0
+  if (total <= 0 && pageCount <= 0) {
     return stage === 'PLANNED' ? '仅评估方案' : '无业务能力声明'
   }
-  const parts: string[] = []
-  if ((stats?.readCount ?? 0) > 0) parts.push(`${stats?.readCount} 读`)
-  if ((stats?.writeCount ?? 0) > 0) parts.push(`${stats?.writeCount} 写`)
-  if ((stats?.irreversibleCount ?? 0) > 0) parts.push(`${stats?.irreversibleCount} 不可逆`)
-  return parts.length ? `${total} 项能力 · ${parts.join(' ')}` : `${total} 项能力`
+  const segments: string[] = []
+  if (total > 0) {
+    const parts: string[] = []
+    if ((stats?.readCount ?? 0) > 0) parts.push(`${stats?.readCount} 读`)
+    if ((stats?.writeCount ?? 0) > 0) parts.push(`${stats?.writeCount} 写`)
+    if ((stats?.irreversibleCount ?? 0) > 0) parts.push(`${stats?.irreversibleCount} 不可逆`)
+    segments.push(parts.length ? `${total} 项能力 · ${parts.join(' ')}` : `${total} 项能力`)
+  }
+  if (pageCount > 0) {
+    segments.push(`${pageCount} 项页面/动作`)
+  }
+  return segments.join(' · ')
 }
 
 export function formatRecordTime(value?: string | null): string {
@@ -129,35 +169,19 @@ export function formatRecordTime(value?: string | null): string {
   return value.replace('T', ' ').slice(0, 16)
 }
 
-function tail(value?: string | null): string {
-  if (!value) return ''
-  const colon = value.lastIndexOf(':')
-  return colon >= 0 ? value.slice(colon + 1) : value
-}
-
-/**
- * Matches a capability declared in an AI retrofit record (SDK business method or HTTP API)
- * to its active Tool projection in the catalog so it can be added to an Employee MCP publication.
- */
 export function matchCatalogToolForCapability(
-  capability: Pick<RetrofitCapabilityItem, 'name' | 'kind' | 'qualifiedName' | 'catalogToolName'>,
+  capability: Pick<RetrofitCapabilityItem, 'kind' | 'qualifiedName' | 'catalogToolName'>,
   tools: ToolInfo[],
   projectCode: string,
-): ToolInfo | undefined {
-  const expectedAssetType = capability.kind === 'HTTP_API' ? 'HTTP_API' : 'BUSINESS_METHOD'
-  const candidates = new Set(
-    [
-      capability.catalogToolName,
-      capability.name,
-      capability.qualifiedName,
-      tail(capability.qualifiedName),
-    ].filter((value): value is string => Boolean(value)),
-  )
-  return tools.find((tool) =>
-    (!tool.assetType || tool.assetType === expectedAssetType)
-    && (!tool.projectCode || tool.projectCode === projectCode)
-    && (
-      candidates.has(tool.name)
-      || (tool.qualifiedName ? candidates.has(tool.qualifiedName) || candidates.has(tail(tool.qualifiedName)) : false)
-    ))
+  projectId: number,
+) {
+  const { kind, qualifiedName, catalogToolName } = capability
+  if ((kind !== 'BUSINESS_METHOD' && kind !== 'HTTP_API') || !qualifiedName?.trim() || !catalogToolName?.trim()) return
+  const matches = tools.filter(tool => tool.projectCode === projectCode && tool.projectId === projectId
+    && tool.assetType === kind && tool.qualifiedName === qualifiedName)
+  const tool = matches[0]
+  if (matches.length !== 1 || tool?.enabled !== true || tool.sourceAvailability !== 'READY' || tool.name !== catalogToolName) return
+  return kind === 'HTTP_API'
+    ? { sourceKind: 'HTTP_API' as const, sourceRef: qualifiedName }
+    : { sourceKind: 'CAPABILITY' as const, sourceRef: tool.name }
 }

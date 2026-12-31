@@ -39,7 +39,7 @@ public class GitHubSkillRepositoryClient {
     private final AgentSkillPackageInspector packageInspector;
     private final ObjectMapper objectMapper;
 
-    public ProbeArtifact probe(ProbeRequest request) {
+    public ProbeResult probe(ProbeRequest request) {
         if (!properties.isEnabled()) throw SkillMarketErrors.disabled();
         RepositoryArchive archive = fetch(request == null ? null : request.sourceUrl(), null);
         BundleDiscovery discovery = packageInspector.discoverBundle(archive.archive());
@@ -55,7 +55,7 @@ public class GitHubSkillRepositoryClient {
         if (!StringUtils.hasText(archive.metadata().license())) {
             warnings.add("GitHub did not expose a repository license; reviewers must verify commercial-use rights");
         }
-        ProbeResult result = new ProbeResult(
+        return new ProbeResult(
                 "reachai.agent-skill-market-probe.v1",
                 firstText(trim(request == null ? null : request.marketplaceProvider()), "GITHUB"),
                 trim(request == null ? null : request.marketplaceSkillId()),
@@ -67,7 +67,6 @@ public class GitHubSkillRepositoryClient {
                 suggestedRoot,
                 List.copyOf(warnings),
                 discovery.candidates());
-        return new ProbeArtifact(result, archive.reference(), archive.archive());
     }
 
     public RepositoryArchive fetchExact(String sourceUrl, String commitSha) {
@@ -304,17 +303,6 @@ public class GitHubSkillRepositoryClient {
             byte[] archive) {
 
         public RepositoryArchive {
-            archive = archive.clone();
-        }
-
-        @Override
-        public byte[] archive() {
-            return archive.clone();
-        }
-    }
-
-    public record ProbeArtifact(ProbeResult result, RepositoryRef reference, byte[] archive) {
-        public ProbeArtifact {
             archive = archive.clone();
         }
 

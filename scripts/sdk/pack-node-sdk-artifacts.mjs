@@ -50,7 +50,7 @@ function tree(dir) {
   })
 }
 function inputs() {
-  return ['package.json', 'package-lock.json', 'tsconfig.json', 'README.md', 'LICENSE'].map((name) => join(source, name))
+  return ['package.json', 'package-lock.json', 'tsconfig.json', 'build-html.mjs', 'README.md', 'LICENSE'].map((name) => join(source, name))
     .concat(tree(join(source, 'src'))).sort()
 }
 function sourceDigest() {
@@ -81,10 +81,6 @@ if (process.argv.length === 3 && process.argv[2] === '--check') {
       const target = join(temp, relative(source, path))
       mkdirSync(dirname(target), { recursive: true })
       cpSync(path, target)
-      // The 1.0.0 tarball predates sdks/. Keep its README byte-identical.
-      if (version === '1.0.0' && path === join(source, 'README.md')) {
-        writeFileSync(target, readFileSync(path, 'utf8').replaceAll('](../../docs/', '](../docs/'))
-      }
       // A Windows checkout mounted in Linux may report all source files as executable.
       // Package scripts/data have fixed non-executable modes across platforms.
       chmodSync(target, 0o644)

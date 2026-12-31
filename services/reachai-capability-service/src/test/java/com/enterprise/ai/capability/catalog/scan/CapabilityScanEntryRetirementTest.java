@@ -15,7 +15,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class CapabilityScanEntryRetirementTest {
     @Test void retiredSourceObservationMaintenanceAndExecutionRoutesHaveNoHandlerOrOwnerLookup() throws Exception {
         var service = mock(CapabilityScanProjectCatalogService.class);
-        var mvc = MockMvcBuilders.standaloneSetup(new CapabilityScanProjectCatalogController(service))
+        var mvc = MockMvcBuilders.standaloneSetup(new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class)))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter()).build();
         for (String action : List.of("promote-to-tool", "push-to-global-tool", "unpromote-from-global", "test", "rescan-from-source")) {
             mvc.perform(post("/api/scan-projects/7/scan-tools/11/" + action))
@@ -52,7 +52,7 @@ class CapabilityScanEntryRetirementTest {
                 .thenReturn(blockers);
         when(service.operationBlockers(7L, com.enterprise.ai.agent.capability.catalog.scan.ScanProjectBlockers.Operation.RESCAN))
                 .thenReturn(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectBlockers.empty());
-        var mvc = MockMvcBuilders.standaloneSetup(new CapabilityScanProjectCatalogController(service))
+        var mvc = MockMvcBuilders.standaloneSetup(new CapabilityScanProjectCatalogController(service, mock(CapabilitySdkSyncTriggerService.class)))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter()).build();
         mvc.perform(get("/api/scan-projects/7/operation-blockers"))
                 .andExpect(status().isBadRequest());

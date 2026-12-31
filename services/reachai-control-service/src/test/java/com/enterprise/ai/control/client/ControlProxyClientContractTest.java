@@ -43,10 +43,6 @@ class ControlProxyClientContractTest {
         assertMapping(getTrace, RequestMethod.GET, "/api/traces/{traceId}");
         assertEquals(ResponseEntity.class, getTrace.getReturnType());
 
-        Method listRecentTraces = RuntimeProxyClient.class.getMethod("listRecentTraces", String.class, int.class, int.class);
-        assertMapping(listRecentTraces, RequestMethod.GET, "/api/traces/recent");
-        assertEquals(ResponseEntity.class, listRecentTraces.getReturnType());
-
         Method runOpsDetail = RuntimeProxyClient.class.getMethod("runOpsDetail", String.class);
         assertMapping(runOpsDetail, RequestMethod.GET, "/api/runops/traces/{traceId}");
         assertEquals(ResponseEntity.class, runOpsDetail.getReturnType());
@@ -60,6 +56,11 @@ class ControlProxyClientContractTest {
                 "org.springframework.http.ResponseEntity<java.util.List<java.util.Map<java.lang.String, java.lang.Object>>>",
                 runOpsRecent.getGenericReturnType().getTypeName());
 
+        Method runOpsOverview = RuntimeProxyClient.class.getMethod(
+                "runOpsOverview", java.util.List.class, int.class);
+        assertMapping(runOpsOverview, RequestMethod.GET, "/api/runops/overview");
+        assertEquals(ResponseEntity.class, runOpsOverview.getReturnType());
+
         Method runOpsDiagnostics = RuntimeProxyClient.class.getMethod(
                 "runOpsDiagnostics", String.class, String.class, String.class, String.class,
                 String.class, String.class, String.class, int.class, int.class);
@@ -70,9 +71,8 @@ class ControlProxyClientContractTest {
         assertMapping(runOpsCompare, RequestMethod.GET, "/api/runops/traces/{traceId}/compare/{candidateTraceId}");
         assertEquals(ResponseEntity.class, runOpsCompare.getReturnType());
 
-        Method runOpsReplay = RuntimeProxyClient.class.getMethod("runOpsReplay", String.class, Map.class);
-        assertMapping(runOpsReplay, RequestMethod.POST, "/api/runops/traces/{traceId}/replay");
-        assertEquals(ResponseEntity.class, runOpsReplay.getReturnType());
+        assertFalse(java.util.Arrays.stream(RuntimeProxyClient.class.getMethods())
+                .anyMatch(method -> method.getName().equals("runOpsReplay")));
 
         Method listWorkflows = RuntimeProxyClient.class
                 .getMethod("listWorkflows", Long.class, String.class, String.class, String.class,
@@ -234,11 +234,13 @@ class ControlProxyClientContractTest {
         assertFalse(java.util.Arrays.stream(RuntimeProxyClient.class.getMethods())
                 .anyMatch(method -> method.getName().equals("attachPageAssistantWorkflowTool")));
 
-        Method attachAgentSupervisorWorkflowTool = RuntimeProxyClient.class
-                .getMethod("attachAgentSupervisorWorkflowTool", Long.class, Map.class);
-        assertMapping(attachAgentSupervisorWorkflowTool, RequestMethod.POST,
+        Method signedAttachment = RuntimeProxyClient.class
+                .getMethod("attachProjectWorkflowToolSigned", Long.class, Map.class, byte[].class);
+        assertMapping(signedAttachment, RequestMethod.POST,
                 "/internal/runtime/projects/{projectId}/agent-supervisor/workflow-tools/attach");
-        assertEquals(ResponseEntity.class, attachAgentSupervisorWorkflowTool.getReturnType());
+        assertEquals(ResponseEntity.class, signedAttachment.getReturnType());
+        assertFalse(java.util.Arrays.stream(RuntimeProxyClient.class.getMethods())
+                .anyMatch(method -> method.getName().equals("attachAgentSupervisorWorkflowTool")));
 
         Method listWorkflowCredentials = RuntimeProxyClient.class
                 .getMethod("listWorkflowCredentials", Long.class, String.class);
@@ -283,22 +285,22 @@ class ControlProxyClientContractTest {
 
         Method createRuntimeDebugSession = RuntimeProxyClient.class
                 .getMethod("createRuntimeDebugSession", Map.class, byte[].class);
-        assertMapping(createRuntimeDebugSession, RequestMethod.POST, "/api/runtime/debug-sessions");
+        assertMapping(createRuntimeDebugSession, RequestMethod.POST, "/internal/runtime/debug-sessions");
         assertEquals(ResponseEntity.class, createRuntimeDebugSession.getReturnType());
 
         Method getRuntimeDebugSession = RuntimeProxyClient.class
                 .getMethod("getRuntimeDebugSession", String.class, Map.class);
-        assertMapping(getRuntimeDebugSession, RequestMethod.GET, "/api/runtime/debug-sessions/{sessionId}");
+        assertMapping(getRuntimeDebugSession, RequestMethod.GET, "/internal/runtime/debug-sessions/{sessionId}");
         assertEquals(ResponseEntity.class, getRuntimeDebugSession.getReturnType());
 
         Method submitRuntimeDebugSession = RuntimeProxyClient.class
                 .getMethod("submitRuntimeDebugSession", String.class, Map.class, byte[].class);
-        assertMapping(submitRuntimeDebugSession, RequestMethod.POST, "/api/runtime/debug-sessions/{sessionId}/submit");
+        assertMapping(submitRuntimeDebugSession, RequestMethod.POST, "/internal/runtime/debug-sessions/{sessionId}/submit");
         assertEquals(ResponseEntity.class, submitRuntimeDebugSession.getReturnType());
 
         Method cancelRuntimeDebugSession = RuntimeProxyClient.class
                 .getMethod("cancelRuntimeDebugSession", String.class, Map.class);
-        assertMapping(cancelRuntimeDebugSession, RequestMethod.POST, "/api/runtime/debug-sessions/{sessionId}/cancel");
+        assertMapping(cancelRuntimeDebugSession, RequestMethod.POST, "/internal/runtime/debug-sessions/{sessionId}/cancel");
         assertEquals(ResponseEntity.class, cancelRuntimeDebugSession.getReturnType());
 
         Method listHumanApprovals = RuntimeProxyClient.class
@@ -307,7 +309,7 @@ class ControlProxyClientContractTest {
         assertEquals(ResponseEntity.class, listHumanApprovals.getReturnType());
 
         Method syncAgentGraphs = RuntimeProxyClient.class.getMethod("syncAgentGraphs", String.class, Map.class, byte[].class);
-        assertMapping(syncAgentGraphs, RequestMethod.POST, "/api/registry/projects/{projectCode}/agent-graphs/sync");
+        assertMapping(syncAgentGraphs, RequestMethod.POST, "/internal/runtime/registry/projects/{projectCode}/agent-graphs/sync");
         assertEquals(ResponseEntity.class, syncAgentGraphs.getReturnType());
     }
 
@@ -412,5 +414,8 @@ class ControlProxyClientContractTest {
             org.junit.jupiter.api.Assertions.assertThrows(NoSuchMethodException.class,
                     () -> RuntimeProxyClient.class.getMethod(name, String.class, Map.class));
         }
+        assertFalse(java.util.Arrays.stream(RuntimeProxyClient.class.getMethods())
+                .anyMatch(method -> java.util.Set.of("listRecentTraces", "listGuardDecisions", "listPendingLearnedFlows")
+                        .contains(method.getName())));
     }
 }

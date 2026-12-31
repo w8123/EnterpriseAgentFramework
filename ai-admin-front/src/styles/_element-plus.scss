@@ -185,11 +185,6 @@ html[data-theme='dark'] {
   --el-tag-text-color: var(--brand-on-surface);
 }
 
-.el-popover.el-popper {
-  --el-popover-bg-color: var(--surface-solid-overlay);
-  --el-popover-border-color: var(--border-readable);
-}
-
 .el-drawer {
   --el-drawer-bg-color: var(--surface-solid-overlay);
   --el-text-color-primary: var(--text-primary);

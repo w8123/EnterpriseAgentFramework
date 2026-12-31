@@ -25,7 +25,6 @@ defineProps<{ events: A2aTaskEvent[] }>()
         <small>
           {{ event.actorType }} / {{ event.actorId }}
           <template v-if="event.resourceType"> · {{ event.resourceType }} {{ event.resourceId }}</template>
-          <template v-if="event.runtimeSequence != null"> · runtime #{{ event.runtimeSequence }}</template>
         </small>
       </div>
     </el-timeline-item>

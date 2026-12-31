@@ -8,7 +8,12 @@ public interface RuntimeAgentPublishedConfigQuery {
     Target resolve(String agentId, Long versionId);
 
     record Target(String agentId, Long projectId, String projectCode, String keySlug, String name,
-                  Long versionId, Integer versionNo, String runtimeType, LocalDateTime publishedAt) {
+                  Long versionId, Integer versionNo, String runtimeType, LocalDateTime publishedAt,
+                  boolean employeeOnly, boolean interactive, String configDigest,
+                  java.util.List<Workflow> workflows) {
+    }
+
+    record Workflow(String id, Long versionId) {
     }
 
     enum Reason { AGENT_UNAVAILABLE, VERSION_INVALID }

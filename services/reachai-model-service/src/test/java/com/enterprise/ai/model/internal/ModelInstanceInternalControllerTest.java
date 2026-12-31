@@ -69,6 +69,9 @@ class ModelInstanceInternalControllerTest {
         Map<String, Object> body = controller.get("m1").getBody();
 
         assertEquals("m1", body.get("id"));
+        assertEquals("Active", body.get("name"));
+        org.junit.jupiter.api.Assertions.assertFalse(body.containsKey("keySlug"));
+        org.junit.jupiter.api.Assertions.assertFalse(body.containsKey("displayName"));
         assertEquals("FAILED", body.get("lastTestStatus"));
         org.junit.jupiter.api.Assertions.assertFalse(body.containsKey("connection"));
         org.junit.jupiter.api.Assertions.assertFalse(body.containsKey("lastTestError"));

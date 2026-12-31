@@ -5,9 +5,9 @@ import com.enterprise.ai.control.governance.ControlToolAclDecisionService;
 import com.enterprise.ai.control.identity.BusinessUserSyncService.BusinessSystemAccount;
 import com.enterprise.ai.control.internalauth.ControlInternalServiceAuthVerifier;
 import com.enterprise.ai.control.mcp.application.employee.BusinessHybridSearch;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.*;
-import com.enterprise.ai.control.mcp.domain.employee.McpEmployeeAccess;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.*;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.Access;
 import com.enterprise.ai.control.pageworkbench.application.*;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,15 +25,17 @@ class AssistantPageControllerTest {
     private final ObjectMapper json = new ObjectMapper();
     private final ControlInternalServiceAuthVerifier auth = mock(ControlInternalServiceAuthVerifier.class);
     private final PlatformEmbedSessionMapper sessions = mock(PlatformEmbedSessionMapper.class);
-    private final McpEmployeeProtocolService employees = mock(McpEmployeeProtocolService.class);
+    private final EmployeeOperationService employees = mock(EmployeeOperationService.class);
     private final ControlToolAclDecisionService acl = mock(ControlToolAclDecisionService.class);
     private final PageCatalogApplicationService catalog = mock(PageCatalogApplicationService.class);
     private final PageActionEffectReviewStore reviews = mock(PageActionEffectReviewStore.class);
     private final PageActionEffectReviewService approvals = mock(PageActionEffectReviewService.class);
     private final PlatformPageBridgeCommandService bridge = mock(PlatformPageBridgeCommandService.class);
     private final BusinessHybridSearch ranking = new BusinessHybridSearch(null, "", "");
+    private final com.enterprise.ai.control.runtime.AgentProjectModulePort modules = mock(com.enterprise.ai.control.runtime.AgentProjectModulePort.class);
+    private final AssistantPageDirectory directory = new AssistantPageDirectory(acl, catalog, reviews, json, modules);
     private final AssistantPageController controller = new AssistantPageController(auth, json, sessions, employees,
-            acl, catalog, new AssistantPageDirectory(acl, catalog, reviews, json), approvals, ranking, bridge);
+            acl, catalog, directory, approvals, ranking, bridge);
     private final Caller caller = new Caller("t", "erp", "user", "bot", "s", List.of("sales"), Map.of());
     private final Search search = new Search(caller, "库存", null, false, 8, true, null, null);
     private final PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
@@ -48,15 +50,15 @@ class AssistantPageControllerTest {
         session.setPageKey("home");
         session.setExpiresAt(LocalDateTime.now().plusMinutes(5));
         when(sessions.selectOne(any())).thenReturn(session);
-        var access = new McpEmployeeAccess(5L, 2L, 7L, "erp", "ERP", true, true);
-        var system = new SystemSession(access, null, null, new BusinessSystemAccount("erp", "user", "U", List.of("staff")));
+        var access = new Access(7L, "erp", "ERP", true, 0L);
+        var system = new SystemSession(access, null, new BusinessSystemAccount("erp", "user", "U", List.of("staff")), true);
         when(employees.assistantSession("t", "erp", "user"))
                 .thenReturn(Optional.of(new EmployeeSession(null, List.of(system), Map.of())));
         when(acl.decideAll(eq(List.of("staff")), eq(7L), eq("erp"), any())).thenReturn(Map.of("stock.read", "ALLOW"));
         var schema = json.createObjectNode().put("type", "object");
         schema.putObject("properties").putObject("sku").put("type", "string").put("maxLength", 4);
         var action = new ActionView(2L, 1L, 7L, "erp", "stock", "lookup", "查库存", null, "PAGE_ACTION",
-                "READ", false, "stock.read", schema, null, null, List.of("bot"), null, "MANUAL", "ACTIVE", null, null);
+                "READ", false, "stock.read", schema, null, null, List.of("bot"), null, "MANUAL", "ACTIVE", null, null, null);
         var page = new PageView(1L, 7L, "erp", "stock", null, null, "库存", null, "/stock", null, null,
                 "MANUAL", "ACTIVE", null, null, List.of(), List.of(action));
         var hash = PageActionContractFingerprint.of(action, page, json);
@@ -72,6 +74,16 @@ class AssistantPageControllerTest {
         when(approvals.resolveApproved("erp", "stock", "lookup")).thenReturn(Optional.of(approved));
     }
 
+    @Test void interfaceAccessAloneNeverAuthorizesReviewedPages() {
+        var system = new SystemSession(new Access(7L, "erp", "ERP", true, 0L), null,
+                new BusinessSystemAccount("erp", "user", "U", List.of("staff")), false);
+        when(employees.assistantSession("t", "erp", "user"))
+                .thenReturn(Optional.of(new EmployeeSession(null, List.of(system), Map.of())));
+        assertEquals(403, assertThrows(ResponseStatusException.class, () -> controller.search(search))
+                .getStatusCode().value());
+        verifyNoInteractions(bridge);
+    }
+
     @Test void pageNavigationAndActionHaveIndependentScopeEvenWhenUsingSameReview() {
         var scope = new com.enterprise.ai.common.agent.AgentCapabilityScope("erp", "CUSTOM", "ALL",
                 Map.of(), java.util.Set.of("PAGE:stock"), java.util.Set.of());
@@ -80,6 +92,30 @@ class AssistantPageControllerTest {
         assertEquals(1, found.size());
         assertTrue(controller.search(new Search(restricted, "库存", null, false, 8, false, null, null)).isEmpty());
         assertFalse(controller.call(new Call(restricted, found.get(0).pin(), false, Map.of(), "t")).success());
+        verifyNoInteractions(bridge);
+    }
+
+    @Test void pinnedNavigationCannotOpenANewReviewOrExecuteAnActionEvenWithTheSameKey() {
+        var byId = new Caller("t", "erp", "user", "bot-id", "s", List.of("sales"), Map.of());
+        assertTrue(directory.pageItems(byId, 7L, null, Map.of(), null).isEmpty());
+        var items = directory.pageItems(byId, 7L, null, Map.of("PAGE:stock", Map.of("project-module:warehouse", "仓储")), "bot");
+        assertEquals(2, items.size());
+        assertTrue(items.stream().allMatch(row -> "仓储".equals(row.groups().get("project-module:warehouse"))));
+        var scope = new com.enterprise.ai.common.agent.AgentCapabilityScope("erp", "ALL", "ALL", Map.of(), Set.of(), Set.of())
+                .withPins(Map.of("PAGE:stock", items.get(0).versions())).execution();
+        var frozen = new Caller("t", "erp", "user", "bot", "s", List.of("sales"), Map.of(), scope);
+        var nav = new Search(frozen, null, null, true, 12, false, null, null, true);
+        var pin = controller.search(nav).get(0).pin();
+        assertFalse(controller.call(new Call(frozen, pin, false, Map.of(), "t")).success());
+        var changed = reviews.discoveryReviews("erp").get(2L).toBuilder().revision(4L).build();
+        when(reviews.discoveryReviews("erp")).thenReturn(Map.of(2L, changed));
+        var approved = new PageActionEffectReviewService.ActiveApproval(99L, 4L, "PAGE_READ", pin.catalogHash(), "v1", "库存",
+                "erp", "stock", "lookup", 1L, 2L, "/stock", "查库存", null, true, null, Map.of());
+        when(approvals.resolveApproved("erp", "stock", "lookup")).thenReturn(Optional.of(approved));
+        assertTrue(controller.search(nav).isEmpty());
+        assertFalse(controller.call(new Call(frozen, new Pin("stock", "lookup", 99L, 4L, pin.catalogHash()),
+                true, Map.of(), "t")).success());
+        verifyNoInteractions(modules);
         verifyNoInteractions(bridge);
     }
 
@@ -130,7 +166,7 @@ class AssistantPageControllerTest {
         assertEquals("/stock", request.getValue().targetRoute());
         assertEquals(99L, request.getValue().effectApprovalId());
         when(bridge.execute(any(), eq(false))).thenReturn(new PlatformPageBridgeCommandService.PageBridgeExecutionResponse(
-                true, "PAGE_BRIDGE_BUSINESS_TERMINAL", "CANCELLED", Map.of(), List.of()));
+                true, "PAGE_BRIDGE_BUSINESS_TERMINAL", "USER_CANCELLED", Map.of(), List.of()));
         assertFalse(controller.call(new Call(caller, pin, false, Map.of("sku", "123"), "t")).success());
     }
 }

@@ -35,6 +35,8 @@ public class CapabilityEmbedCredentialPolicyInternalController {
             @RequestBody(required = false) EmbedCredentialPolicyUpdateRequest request) {
         try {
             return ResponseEntity.ok(policyService.updatePolicy(id, request == null ? null : request.toServiceRequest()));
+        } catch (CapabilityEmbedCredentialPolicyInternalService.PolicyConflict ex) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).build();
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
         }
@@ -71,14 +73,16 @@ public class CapabilityEmbedCredentialPolicyInternalController {
             List<String> allowedOrigins,
             List<String> allowedAgentIds,
             Integer tokenTtlSeconds,
-            String status
+            String status,
+            CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyView expected,
+            CapabilityEmbedCredentialPolicyInternalService.AgentChange agentChange
     ) {
         CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyUpdate toServiceRequest() {
             return new CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyUpdate(
                     allowedOrigins,
                     allowedAgentIds,
                     tokenTtlSeconds,
-                    status);
+                    status, expected, agentChange);
         }
     }
 

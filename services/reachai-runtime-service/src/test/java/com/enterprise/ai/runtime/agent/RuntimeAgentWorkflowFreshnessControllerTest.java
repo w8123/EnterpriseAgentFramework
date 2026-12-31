@@ -46,23 +46,23 @@ class RuntimeAgentWorkflowFreshnessControllerTest {
 
     @Test
     void publishLatestForwardsExpectedActiveConfigAndMapsConflictTo409() throws Exception {
-        when(configs.publishLatestWorkflowVersions("agent-1", 5L, null, "admin-ui"))
+        when(configs.publishLatestWorkflowVersions("agent-1", 5L, java.util.Map.of("wf-orders", 8L), "admin-ui"))
                 .thenThrow(new RuntimeAgentConfigConflictException("changed"));
 
         mvc.perform(post("/api/agents/agent-1/workflow-freshness/publish-latest")
                         .accept(MediaType.APPLICATION_JSON)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"expectedActiveConfigVersionId\":5,\"publishedBy\":\"admin-ui\"}"))
+                        .content("{\"expectedActiveConfigVersionId\":5,\"workflowVersions\":{\"wf-orders\":8},\"publishedBy\":\"admin-ui\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(RuntimeAgentConfigConflictException.CODE));
-        verify(configs).publishLatestWorkflowVersions("agent-1", 5L, null, "admin-ui");
+        verify(configs).publishLatestWorkflowVersions("agent-1", 5L, java.util.Map.of("wf-orders", 8L), "admin-ui");
     }
 
     @Test
     void invalidRequestsAndRiskDowngradesAreBadRequests() throws Exception {
         when(configs.publishLatestWorkflowVersions("agent-1", null, null, null))
                 .thenThrow(new IllegalArgumentException("expectedActiveConfigVersionId is required"));
-        when(configs.publishLatestWorkflowVersions("agent-2", 1L, null, null))
+        when(configs.publishLatestWorkflowVersions("agent-2", 1L, java.util.Map.of("wf-orders", 8L), null))
                 .thenThrow(new RuntimeAgentConfigService.HttpApiRiskDowngradeException());
 
         mvc.perform(post("/api/agents/agent-1/workflow-freshness/publish-latest").accept(MediaType.APPLICATION_JSON))
@@ -71,7 +71,7 @@ class RuntimeAgentWorkflowFreshnessControllerTest {
         mvc.perform(post("/api/agents/agent-2/workflow-freshness/publish-latest")
                         .accept(MediaType.APPLICATION_JSON)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"expectedActiveConfigVersionId\":1}"))
+                        .content("{\"expectedActiveConfigVersionId\":1,\"workflowVersions\":{\"wf-orders\":8}}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("HTTP_API_WORKFLOW_RISK_DOWNGRADE"));
     }

@@ -1,22 +1,23 @@
 import type { AiPromptScenario } from '../aiPromptScenarios'
-import { PLATFORM_PREAMBLE } from '../promptHelpers'
 
 const scenario: AiPromptScenario = {
   key: 'agent-config',
-  title: '调整一个智能体的配置',
-  category: 'agent',
-  audience: ['developer'],
-  connection: 'platform',
-  summary: 'AI 读智能体草稿，按你的要求改提示词、工具和知识库，保存草稿后申请发布。',
-  order: 10,
-  variables: [{ name: 'agentId', label: '智能体' }],
-  template: `${PLATFORM_PREAMBLE}
-
-请先读取 reachai_guide（topic="agent-config"）提供的操作指引，再按指引完成本次任务。
-
-任务：调整一个智能体的配置
-上下文：agentId="{{agentId}}"
-我的需求：<请在这里补充真实需求>`,
+  title: '用一句话创建或调整智能体',
+  variables: [{ name: 'agentId', label: '智能体', defaultValue: '订单助手' }],
+  examples: [
+    {
+      title: '修改现有智能体草稿',
+      description: '帮我查看智能体「{{agentId}}」的当前草稿配置，补充知识库和业务工具后保存草稿。',
+    },
+    {
+      title: '新建业务智能体草稿',
+      description: '帮我在项目里新建一个售后分析智能体，挂载退换货查询能力，只保存草稿不发布。',
+    },
+    {
+      title: '核对配置并申请发布',
+      description: '帮我检查智能体「{{agentId}}」的草稿配置与关联 Workflow 版本，确认无误后申请发布。',
+    },
+  ],
 }
 
 export default scenario

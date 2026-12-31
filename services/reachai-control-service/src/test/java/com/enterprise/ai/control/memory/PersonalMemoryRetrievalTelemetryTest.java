@@ -11,6 +11,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class PersonalMemoryRetrievalTelemetryTest {
 
     @Test
+    void emptyPairsDoNotInflateOverlap() {
+        var registry = new SimpleMeterRegistry();
+        var telemetry = new PersonalMemoryRetrievalTelemetry(registry);
+        telemetry.record(new PersonalMemoryKnowledgeQueryClient.QueryAttempt(
+                PersonalMemoryKnowledgeQueryMode.SHADOW, true, true, List.of(), 1, "SUCCESS"),
+                List.of(), Set.of(), 5);
+        assertEquals(1d, registry.get("reachai.personal_memory.retrieval.empty_pairs").counter().count());
+        assertEquals(null, registry.find("reachai.personal_memory.retrieval.canonical_coverage").summary());
+    }
+
+
+    @Test
     void recordsLowCardinalityShadowQualityAndSafetyMetrics() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         PersonalMemoryRetrievalTelemetry telemetry = new PersonalMemoryRetrievalTelemetry(registry);

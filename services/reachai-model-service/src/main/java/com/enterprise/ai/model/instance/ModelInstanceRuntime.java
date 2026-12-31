@@ -13,6 +13,7 @@ public class ModelInstanceRuntime {
     private String id;
     private String projectCode;
     private java.util.Set<String> capabilities;
+    private java.util.Set<String> failedChecks;
     private String name;
     private String provider;
     private String modelType;

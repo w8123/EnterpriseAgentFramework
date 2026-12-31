@@ -1,7 +1,5 @@
 package com.enterprise.ai.control.aicoding.application;
 
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationClient;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationCommand;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEventEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEventMapper;
@@ -16,14 +14,12 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -68,18 +64,6 @@ class AiCodingHandoffConnectionIssuanceTest {
     }
 
     @Test
-    void legacyHandoffIssueAndActivateAreAlwaysGone() {
-        assertEquals(410, assertThrows(ResponseStatusException.class,
-                () -> service.issue("T-1", "https://reachai.test", "builder")).getStatusCode().value());
-        assertEquals(410, assertThrows(ResponseStatusException.class,
-                () -> service.activate("H-1", new ActivationCommand(
-                        AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                        "rhc-fixture", new ActivationClient("CODEX", "legacy")),
-                        "https://reachai.test")).getStatusCode().value());
-        verifyNoInteractions(tasks, handoffs, events);
-    }
-
-    @Test
     void connectionActivationDoesNotBuildShellSetup() {
         AiCodingTaskEntity task = task();
         AiCodingTaskHandoffEntity handoff = new AiCodingTaskHandoffEntity();
@@ -96,14 +80,12 @@ class AiCodingHandoffConnectionIssuanceTest {
         when(properties.getConnectionLease()).thenReturn(Duration.ofMinutes(5));
         when(policies.taskTokenTtl(7L)).thenReturn(Duration.ofHours(1));
         when(digester.matches("rhc-fixture", "fixture-digest")).thenReturn(true);
-        when(digester.generate("rtt_")).thenReturn("rtt-fixture");
-        when(digester.digest("rtt-fixture")).thenReturn("token-digest");
-        ActivationCommand command = new ActivationCommand(AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                "rhc-fixture", new ActivationClient("CODEX", "mcp-connection:41"));
 
-        var activated = service.activateForConnection("H-1", command, "https://reachai.test");
+        var activated = service.activateForConnection("H-1", "rhc-fixture", 41L);
 
-        assertEquals("rtt-fixture", activated.taskToken());
+        assertNotNull(activated.tokenExpiresAt());
+        assertNotNull(activated.leaseExpiresAt());
+        verify(digester, never()).generate(any());
     }
 
     private static AiCodingTaskEntity task() {

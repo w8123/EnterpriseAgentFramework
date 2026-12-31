@@ -17,7 +17,6 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Relays Runtime SSE responses without buffering them inside OpenFeign. */
@@ -27,17 +26,13 @@ public class RuntimeAgentStreamProxy {
     public static final String AGENT_EXECUTE_STREAM = "/api/runtime/agents/execute/stream";
     public static final String AGENT_EXECUTE_TRUSTED_STREAM =
             RuntimeAgentExecutionInternalClient.EXECUTE_STREAM_PATH;
-    public static final String DEBUG_SESSION_STREAM = "/api/runtime/debug-sessions/stream";
+    public static final String DEBUG_SESSION_STREAM = "/internal/runtime/debug-sessions/stream";
     public static final String PROJECT_WORKFLOW_STREAM = "/internal/runtime/project-workflows/stream";
     private static final Pattern EXTERNAL_WORKFLOW_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{1,96}$");
 
     private static final Duration REQUEST_TIMEOUT = Duration.ofMinutes(10);
     private static final Pattern DEBUG_SUBMIT_STREAM =
-            Pattern.compile("^/api/runtime/debug-sessions/[^/]+/submit/stream$");
-
-    private static final Set<String> EXACT_ALLOWED_PATHS = Set.of(
-            AGENT_EXECUTE_STREAM,
-            AGENT_EXECUTE_TRUSTED_STREAM);
+            Pattern.compile("^/internal/runtime/debug-sessions/[^/]+/submit/stream$");
 
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
@@ -214,7 +209,7 @@ public class RuntimeAgentStreamProxy {
             throw new IllegalArgumentException("stream path is required");
         }
         String normalized = path.trim();
-        if (EXACT_ALLOWED_PATHS.contains(normalized)) {
+        if (AGENT_EXECUTE_STREAM.equals(normalized)) {
             return normalized;
         }
         throw new IllegalArgumentException("stream path is not allowlisted: " + normalized);

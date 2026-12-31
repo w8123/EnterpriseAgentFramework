@@ -69,12 +69,14 @@ class AgentSkillRunCaptureServiceTest {
                                 "{\"type\":\"object\",\"properties\":{\"pageReqVO\":{\"type\":\"object\"},"
                                         + "\"pageReqVO.name\":{\"type\":\"string\",\"description\":\"客户名称\"},"
                                         + "\"pageReqVO.pageNo\":{\"type\":\"integer\"}},\"required\":[\"pageReqVO.pageNo\"]}",
-                                McpPublicationItemKind.CAPABILITY, "yudao-erp:getCustomerPage", null, "READ"),
+                                McpPublicationItemKind.CAPABILITY, "yudao-erp:getCustomerPage", null, "READ",
+                                "a".repeat(64), "READ", 1),
                         new McpToolProjection("yudao_erp_createCustomer", "新建客户",
                                 "{\"type\":\"object\",\"properties\":{\"createReqVO\":{\"type\":\"object\"},"
                                         + "\"createReqVO.name\":{\"type\":\"string\"},\"createReqVO.mobile\":{\"type\":\"string\"},"
                                         + "\"createReqVO.sort\":{\"type\":\"integer\"}},\"required\":[\"createReqVO.name\"]}",
-                                McpPublicationItemKind.CAPABILITY, "yudao-erp:createCustomer", null, "WRITE")),
+                                McpPublicationItemKind.CAPABILITY, "yudao-erp:createCustomer", null, "WRITE",
+                                "b".repeat(64), "WRITE", 1)),
                 "{}", T0)));
         when(catalogService.list(any(), any())).thenReturn(List.of());
     }
@@ -122,6 +124,18 @@ class AgentSkillRunCaptureServiceTest {
     }
 
     @Test
+    void captureRejectsAmbiguousShortNamesAndNeverSubstitutesAnotherProject() {
+        var one = new McpToolProjection("a_orders", "订单", "{}", McpPublicationItemKind.CAPABILITY, "a:orders", null, "READ",
+                "c".repeat(64), "READ", 1);
+        var two = new McpToolProjection("b_orders", "订单", "{}", McpPublicationItemKind.CAPABILITY, "b:orders", null, "READ",
+                "d".repeat(64), "READ", 1);
+        assertTrue(AgentSkillRunCaptureService.match("orders", List.of(one, two)).isEmpty());
+        assertTrue(AgentSkillRunCaptureService.match("unknown:orders", List.of(one)).isEmpty());
+        assertEquals(one, AgentSkillRunCaptureService.match("a:orders", List.of(two, one)).orElseThrow());
+        assertEquals(two, AgentSkillRunCaptureService.match("orders", List.of(two)).orElseThrow());
+    }
+
+    @Test
     void runOpsTraceMapsCapabilityRefsToEmployeeToolsAndWarnsOnUnknownTools() {
         when(runtimeClient.runOpsDetail("t-1")).thenReturn(ResponseEntity.ok(Map.of(
                 "summary", Map.of("traceId", "t-1", "projectCode", "yudao-erp", "inputSummary", "敏感客户名称和会话编号"),
@@ -151,7 +165,8 @@ class AgentSkillRunCaptureServiceTest {
         when(callLogReader.detail(12L)).thenReturn(call(12L, "yudao_erp_createCustomer", true, null, 0));
         Draft draft = service.preview(new PreviewRequest("MCP_CALLS", List.of(12L), null, null));
         AgentSkillPackageInspector inspector = new AgentSkillPackageInspector(1024 * 1024, 2 * 1024 * 1024,
-                1024 * 1024, 100);
+                1024 * 1024, 100,
+                64L << 20, 256L << 20, 64L << 20, 8192);
         ArgumentCaptor<byte[]> archive = ArgumentCaptor.forClass(byte[].class);
         ArgumentCaptor<ImportCommand> command = ArgumentCaptor.forClass(ImportCommand.class);
         when(catalogService.importPackage(archive.capture(), command.capture())).thenReturn(null);
@@ -171,7 +186,7 @@ class AgentSkillRunCaptureServiceTest {
     @Test
     void nextVersionBumpsPatchOfExistingProjectSkill() {
         SkillSummary existing = new SkillSummary(4L, "yudao-erp", "yudao-erp-create-customer", "建客户", "d",
-                "PROJECT", null, "yudao-erp", "ACTIVE", 9L, 9L, 2, T0, "1.0.1", "PUBLISHED", "1.0.1");
+                "PROJECT", null, "yudao-erp", "ACTIVE", 9L, 9L, 2, T0, "1.0.1", "PUBLISHED", "1.0.1", false, null);
         when(catalogService.list(eq("yudao-erp-create-customer"), any())).thenReturn(List.of(existing));
         when(catalogService.detail(4L)).thenReturn(new SkillDetail(existing, List.of(version("1.0.0"), version("1.0.1"))));
 
@@ -200,6 +215,6 @@ class AgentSkillRunCaptureServiceTest {
 
     private static VersionView version(String version) {
         return new VersionView(1L, 4L, version, "PUBLISHED", "RUN_CAPTURE", null, "a", "b", 1L, null, null, false,
-                null, null, null, null, null, null, null, null, null, T0, T0);
+                null, null, null, null, null, null, null, null, null, T0, T0, "建客户");
     }
 }

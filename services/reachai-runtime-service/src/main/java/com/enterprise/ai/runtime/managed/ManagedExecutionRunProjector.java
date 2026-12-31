@@ -35,7 +35,8 @@ public class ManagedExecutionRunProjector {
                     case "OPENCODE" -> "OPENCODE_HARNESS";
                     case "DEEPSEEK_HARNESS" -> "DEEPSEEK_HARNESS";
                     case "ANTIGRAVITY" -> "ANTIGRAVITY_HARNESS";
-                    default -> "CODEX_HARNESS";
+                    case "CODEX" -> "CODEX_HARNESS";
+                    default -> throw new IllegalStateException("Managed execution has no supported provider");
                 })
                 .projectCode(execution.getProjectCode()).tenantId(execution.getTenantId())
                 .requestedByUserId(execution.getRequestedByUserId())

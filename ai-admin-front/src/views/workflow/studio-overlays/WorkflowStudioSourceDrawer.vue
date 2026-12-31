@@ -162,36 +162,10 @@
     </LiquidGlassTabs>
     <template #footer>
       <div class="json-source-footer">
-        <span v-if="activeTab === 'java'">Java 代码根据当前 GraphSpec 实时生成，可直接放入业务工程通过 SDK 同步。</span>
-        <span v-else-if="activeTab === 'python'">Python 代码基于 reachai_fastapi.ReachGraph 与 ReachWorkflowClient 实时生成。</span>
-        <span v-else-if="activeTab === 'typescript'">TypeScript 代码基于 @reachai/node-sdk 的 ReachGraph 与 ReachWorkflowClient 实时生成。</span>
+        <span v-if="['java', 'python', 'typescript'].includes(activeTab)">代码根据当前 GraphSpec 生成。登记前请核对导出提示和 SDK 资源别名。</span>
         <span v-else>{{ changed ? '源码有尚未应用的修改' : '源码与当前画布一致' }}</span>
         <div>
-          <template v-if="activeTab === 'java' && javaCodeResult.output">
-            <LiquidGlassButton @click="copyCode(javaCodeResult.output.javaSource, 'Java ReachGraph 代码')">
-              复制 Java 代码
-            </LiquidGlassButton>
-            <LiquidGlassButton type="primary" @click="downloadJavaFile(javaCodeResult.output)">
-              下载 .java 文件
-            </LiquidGlassButton>
-          </template>
-          <template v-else-if="activeTab === 'python' && pythonCodeResult.output">
-            <LiquidGlassButton @click="copyCode(pythonCodeResult.output.definitionSource, 'Python ReachGraph 代码')">
-              复制 Python 代码
-            </LiquidGlassButton>
-            <LiquidGlassButton type="primary" @click="downloadTextFile(pythonCodeResult.output.fileName, pythonCodeResult.output.definitionSource, 'text/x-python;charset=utf-8')">
-              下载 .py 文件
-            </LiquidGlassButton>
-          </template>
-          <template v-else-if="activeTab === 'typescript' && tsCodeResult.output">
-            <LiquidGlassButton @click="copyCode(tsCodeResult.output.definitionSource, 'TypeScript ReachGraph 代码')">
-              复制 TS 代码
-            </LiquidGlassButton>
-            <LiquidGlassButton type="primary" @click="downloadTextFile(tsCodeResult.output.fileName, tsCodeResult.output.definitionSource, 'text/typescript;charset=utf-8')">
-              下载 .ts 文件
-            </LiquidGlassButton>
-          </template>
-          <template v-else>
+          <template v-if="activeTab === 'graph' || activeTab === 'canvas'">
             <LiquidGlassButton @click="$emit('reset')">重置</LiquidGlassButton>
             <LiquidGlassButton
               type="primary"

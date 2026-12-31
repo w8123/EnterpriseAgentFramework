@@ -23,7 +23,8 @@
           <div v-if="!skillBindings.length" class="capability-empty-state">
             <span class="capability-empty-state__icon is-skill"><el-icon><Guide /></el-icon></span>
             <strong>暂未添加 Skill</strong>
-            <p>添加已发布的 Skill 后，Agent 会按配置加载对应操作规范与资源。</p>
+            <p v-if="isNew && independentAgent">先保存独立智能体，再由 Skill 负责人向该智能体授权使用。</p>
+            <p v-else>添加已发布的 Skill 后，Agent 会按配置加载对应操作规范与资源。</p>
             <el-button v-if="canBindSkills" plain :icon="Plus" @click="openSkillPicker()">
               添加 Skill
             </el-button>
@@ -141,7 +142,7 @@
                       </el-tooltip>
                       <el-tooltip
                         v-if="row.hasScripts"
-                        :disabled="canWriteAgent && canApproveSkillScripts"
+                        :disabled="canBindSkills && canApproveSkillScripts"
                         content="需要全局 skill:script:approve 权限才能授权执行登记脚本"
                         placement="top"
                       >
@@ -149,7 +150,7 @@
                           :model-value="row.scriptPolicy === 'SANDBOX_REVIEWED'"
                           size="small"
                           data-testid="agent-skill-script-policy-switch"
-                          :disabled="!canWriteAgent || !canApproveSkillScripts"
+                          :disabled="!canBindSkills || !canApproveSkillScripts"
                           :aria-label="`${row.displayName || row.name} 脚本沙箱执行授权`"
                           @change="(val: unknown) => toggleSkillScriptPolicy(row, Boolean(val))"
                         />
@@ -292,6 +293,7 @@
 </template>
 
 <script setup lang="ts">
+import { skillSourceLabel } from '@/utils/skillLabels'
 import AgentBindingLayout from './AgentBindingLayout.vue'
 import { computed } from 'vue'
 import { Guide, MoreFilled, Plus, Search } from '@element-plus/icons-vue'
@@ -313,7 +315,8 @@ const {
   skillPickerRows,
   skillReplaceTargetIndex,
   canBindSkills,
-  canWriteAgent,
+  isNew,
+  independentAgent,
   canApproveSkillScripts,
   openSkillPicker,
   loadSkillPicker,
@@ -324,25 +327,31 @@ const {
   handleSkillRequiredChange,
   moveSkillBinding,
   removeSkillBinding,
-  skillSourceLabel,
+  sandboxExecutionActive,
+  sandboxEvaluation,
 } = useAgentEditorContext()
 
 function scriptPolicyLabel(row: AgentSkillBindingConfig) {
   if (!row.hasScripts) return '不含脚本'
-  if (row.scriptPolicy === 'SANDBOX_REVIEWED') return '沙箱可执行'
+  if (row.scriptPolicy === 'SANDBOX_REVIEWED') {
+    if (row.enabled === false) return '已授权 · 绑定已停用'
+    if (!sandboxExecutionActive.value) return '已授权 · 沙箱未开启'
+    if (sandboxEvaluation.value.blocking) return '已授权 · 依赖未满足'
+    return '沙箱可执行'
+  }
   return '含脚本 · 暂不执行'
 }
 
 function scriptPolicyTone(row: AgentSkillBindingConfig): StatusTone {
   if (!row.hasScripts) return 'neutral'
-  if (row.scriptPolicy === 'SANDBOX_REVIEWED') return 'success'
+  if (scriptPolicyLabel(row) === '沙箱可执行') return 'success'
   return 'warning'
 }
 
 function scriptPolicyTooltip(row: AgentSkillBindingConfig) {
   if (!row.hasScripts) return '该版本仅包含说明和资源，不含可执行脚本。'
   if (row.scriptPolicy === 'SANDBOX_REVIEWED') {
-    return '已授权在独立隔离沙箱中执行登记脚本；更换版本后将自动重置为暂不执行。'
+    return '已授权登记脚本。启用绑定与沙箱并满足依赖后方可执行，更换版本会重置授权。'
   }
   return canApproveSkillScripts.value
     ? '当前版本只加载说明和资源，开启开关后可在独立沙箱中执行登记脚本。'

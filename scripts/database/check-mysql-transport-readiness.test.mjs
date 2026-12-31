@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   buildSslRequest,
   inspectMysqlJdbcUrl,
+  mysqlTransportUrl,
   inspectPeerCertificate,
   parseServerCapabilities,
 } from './check-mysql-transport-readiness.mjs'
@@ -84,4 +85,22 @@ test('reports certificate SAN and hostname status without exposing certificate i
   assert.equal(mismatching.certificateDnsSanPresent, false)
   assert.equal(mismatching.hostIdentityMatch, false)
   assert.equal(mismatching.hostIdentityFailureCode, 'ERR_TLS_CERT_ALTNAME_INVALID')
+})
+
+test('uses the configured MySQL URL without probing a shadowed fallback', () => {
+  const env = {
+    SPRING_DATASOURCE_URL: 'jdbc:mysql://spring.invalid/db',
+    REACHAI_DB_URL: 'jdbc:mysql://configured.invalid/db',
+    AI_MYSQL_URL: 'jdbc:mysql://other.invalid/db',
+  }
+  assert.equal(mysqlTransportUrl(env), env.SPRING_DATASOURCE_URL)
+  env.SPRING_DATASOURCE_URL = ' '
+  assert.equal(mysqlTransportUrl(env), env.REACHAI_DB_URL)
+  delete env.REACHAI_DB_URL
+  assert.equal(mysqlTransportUrl(env), env.AI_MYSQL_URL)
+  for (const key of ['REACHAI_DB_HOST', 'REACHAI_DB_PORT', 'REACHAI_DB_SCHEMA']) {
+    assert.throws(() => mysqlTransportUrl({ ...env, [key]: 'provided' }), /explicit MySQL/)
+  }
+  assert.throws(() => mysqlTransportUrl({ ...env, REACHAI_DB_TYPE: 'DM' }), /MySQL target/)
+  assert.throws(() => mysqlTransportUrl({ ...env, REACHAI_DB_URL: 'jdbc:dm://dm.invalid' }), /explicit MySQL/)
 })

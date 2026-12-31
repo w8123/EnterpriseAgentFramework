@@ -14,8 +14,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -30,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(
         classes = ReachAiControlServiceApplication.class,
-        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         properties = {
                 "spring.datasource.url=jdbc:h2:mem:agent_skill_authoring;MODE=MySQL;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;DB_CLOSE_DELAY=-1",
                 "spring.datasource.driver-class-name=org.h2.Driver",
@@ -41,11 +43,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
                 "eaf.embed-token.secret=test-only-agent-skill-key",
                 "reachai.ai-coding-task.secret-pepper=test-only-agent-skill-pepper",
                 "reachai.auth.local.bootstrap-admin.enabled=false",
+                "reachai.registry.enabled=false",
                 "reachai.skill.builtin-bootstrap-enabled=false",
                 "reachai.context.personal-memory.outbox-enabled=false",
                 "reachai.context.personal-memory.lifecycle-enabled=false"
         })
 class AgentSkillAuthoringServiceTest {
+
+    // The Skill fixture contains no approval or memory tables for unrelated background jobs.
+    @MockitoBean(name = "taskScheduler")
+    private TaskScheduler taskScheduler;
 
     private static final Path ARTIFACT_ROOT = temporaryArtifactRoot();
 

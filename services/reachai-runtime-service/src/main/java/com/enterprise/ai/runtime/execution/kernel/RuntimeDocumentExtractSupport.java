@@ -77,11 +77,6 @@ final class RuntimeDocumentExtractSupport {
     }
 
     record ExtractedDocument(String answer, Map<String, Object> structuredOutput, int charCount, int fieldCount) { }
-
-    ExtractedDocument extract(Object rawSource, String format, List<?> rawFields) {
-        return extract(rawSource, format, rawFields, null);
-    }
-
     ExtractedDocument extract(Object rawSource, String format, List<?> rawFields, String workflowId) {
         String normalizedFormat = StringUtils.hasText(format) ? format.trim().toLowerCase(Locale.ROOT) : "text";
         if (!SUPPORTED_FORMATS.contains(normalizedFormat)) {
@@ -160,9 +155,8 @@ final class RuntimeDocumentExtractSupport {
             return String.join("\n\n---\n\n", parts);
         }
         if (rawSource instanceof Map<?, ?> map) {
-            String fileRef = firstText(text(map.get("fileRef")), text(map.get("fileId")));
-            if (StringUtils.hasText(fileRef)
-                    && (RuntimeWorkflowFileResolver.isFileRef(fileRef) || fileRef.startsWith("wff_"))) {
+            String fileRef = workflowFileReference(map);
+            if (fileRef != null) {
                 return resolveWorkflowFileToText(workflowId, fileRef, normalizedFormat);
             }
             String preferredFileName = firstText(text(map.get("fileName")), text(map.get("filename")), text(map.get("name")));
@@ -375,15 +369,23 @@ final class RuntimeDocumentExtractSupport {
         return normalizeWhitespace(raw);
     }
 
+    private String workflowFileReference(Map<?, ?> map) {
+        String ref = firstText(text(map.get("fileRef")), text(map.get("fileId")));
+        return StringUtils.hasText(ref) && (RuntimeWorkflowFileResolver.isFileRef(ref) || ref.startsWith("wff_"))
+                ? ref : null;
+    }
+
     private Object toJsonData(Object rawSource, String rawText) {
         if (rawSource instanceof Map<?, ?> map
+                && workflowFileReference(map) == null
                 && !map.containsKey("content")
                 && !map.containsKey("base64")
                 && !map.containsKey("dataUri")
                 && !Boolean.TRUE.equals(map.get("isBinary"))) {
             return rawSource;
         }
-        if (rawSource instanceof List<?> list && !list.isEmpty() && !(list.get(0) instanceof CharSequence)) {
+        if (rawSource instanceof List<?> list && !list.isEmpty() && !(list.get(0) instanceof CharSequence)
+                && list.stream().noneMatch(item -> item instanceof Map<?, ?> map && workflowFileReference(map) != null)) {
             return rawSource;
         }
         Object parsed = tryParseJson(rawText);

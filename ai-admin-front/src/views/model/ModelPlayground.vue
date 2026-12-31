@@ -1,707 +1,578 @@
-<template>
-  <div class="page-container playground">
-    <PageHeader
-      variant="standard"
-      presentation="plain"
-      action-presentation="inline"
-      domain="platform"
-      title="模型调试台"
-      description="验证对话、图片、文字识别、语音和检索效果。"
-      compact
-    >
-      <template #actions>
-        <el-radio-group v-model="mode" :disabled="streaming || sending" aria-label="调试方式">
-          <el-radio-button value="chat">多轮对话</el-radio-button>
-          <el-radio-button value="probe">能力测试与对比</el-radio-button>
-        </el-radio-group>
-      </template>
-    </PageHeader>
-    <ModelLab v-if="mode === 'probe'" :initial="String(route.query.instance || '')" />
-
-    <div v-show="mode === 'chat'" class="playground-body">
-      <LiquidGlassCard source="wallpaper" class="config-panel" aria-label="调试配置">
-        <section class="config-section">
-          <h2 class="config-section__title">模型配置</h2>
-          <el-form label-width="80px" size="default">
-            <el-form-item label="厂商">
-              <el-select
-                v-model="config.provider"
-                placeholder="请选择厂商"
-                filterable
-                style="width: 100%"
-                :loading="llmInstancesLoading"
-                @change="onProviderChange"
-                @visible-change="handleModelSelectVisible"
-              >
-                <el-option
-                  v-for="item in llmProviderOptions"
-                  :key="item"
-                  :label="item"
-                  :value="item"
-                />
-                <template #empty>
-                  <ModelSelectEmptyState
-                    model-type="LLM"
-                    :option-count="llmProviderOptions.length"
-                    :loading="llmInstancesLoading"
-                    :load-error="llmInstancesLoadError"
-                    @retry="fetchInstances"
-                  />
-                </template>
-              </el-select>
-            </el-form-item>
-            <el-form-item label="实例">
-              <el-select
-                v-model="config.modelInstanceId"
-                placeholder="请选择模型实例"
-                style="width: 100%"
-                filterable
-                :disabled="!config.provider"
-                :loading="llmInstancesLoading"
-                @change="onInstanceChange"
-                @visible-change="handleModelSelectVisible"
-              >
-                <el-option
-                  v-for="item in filteredLlmInstances"
-                  :key="item.id"
-                  :label="`${item.name} / ${item.modelName}`"
-                  :value="item.id"
-                />
-                <template #empty>
-                  <ModelSelectEmptyState
-                    model-type="LLM"
-                    :option-count="filteredLlmInstances.length"
-                    :loading="llmInstancesLoading"
-                    :load-error="llmInstancesLoadError"
-                    @retry="fetchInstances"
-                  />
-                </template>
-              </el-select>
-            </el-form-item>
-            <el-form-item label="Model">
-              <el-input v-model="config.model" disabled placeholder="选择实例后自动带出" />
-            </el-form-item>
-            <el-form-item label="流式">
-              <el-switch v-model="config.stream" :disabled="streaming" />
-            </el-form-item>
-          </el-form>
-        </section>
-
-        <section class="config-section system-prompt-card">
-          <h2 class="config-section__title">System Prompt（可选）</h2>
-          <el-input
-            v-model="config.systemPrompt"
-            type="textarea"
-            :rows="4"
-            placeholder="输入系统提示语..."
-            :disabled="streaming"
-          />
-        </section>
-
-        <section v-if="displayUsage" class="config-section">
-          <h2 class="config-section__title">Token 用量</h2>
-          <dl class="usage-list">
-            <div><dt>Prompt</dt><dd>{{ displayUsage.promptTokens }}</dd></div>
-            <div><dt>Completion</dt><dd>{{ displayUsage.completionTokens }}</dd></div>
-            <div><dt>Total</dt><dd>{{ displayUsage.totalTokens }}</dd></div>
-          </dl>
-        </section>
-      </LiquidGlassCard>
-
-      <LiquidGlassCard source="wallpaper" class="chat-area" aria-label="调试对话">
-        <div class="messages-area" ref="messagesRef">
-          <div v-if="messages.length === 0 && !streaming" class="chat-empty">
-            <p>选择模型后发送消息开始调试</p>
-          </div>
-
-          <div
-            v-for="(msg, idx) in messages"
-            :key="idx"
-            class="msg-block"
-            :class="msg.role"
-          >
-            <div class="msg-role">{{ roleLabel(msg.role) }}</div>
-            <details v-if="msg.reasoningContent" class="msg-reasoning">
-              <summary>思考过程</summary>
-              <pre>{{ msg.reasoningContent }}</pre>
-            </details>
-            <div v-if="msg.content" class="msg-text">{{ msg.content }}</div>
-            <div v-if="msg.toolCalls?.length" class="msg-tools">
-              <div v-for="(call, callIdx) in msg.toolCalls" :key="callIdx" class="msg-tool">
-                <div class="msg-tool__meta">
-                  <strong>{{ callName(call) }}</strong>
-                  <span v-if="callId(call)">id: {{ callId(call) }}</span>
-                  <span v-if="callType(call)">type: {{ callType(call) }}</span>
-                </div>
-                <pre>{{ formatArgs(call) }}</pre>
-              </div>
-            </div>
-            <div v-if="msg.incompleteReason" class="msg-flag">
-              {{ incompleteLabel(msg) }}
-            </div>
-          </div>
-
-          <div v-if="streaming" class="msg-block assistant is-streaming">
-            <div class="msg-role">AI</div>
-            <details v-if="streamState.reasoningContent" class="msg-reasoning" open>
-              <summary>思考过程</summary>
-              <pre>{{ streamState.reasoningContent }}</pre>
-            </details>
-            <div v-if="streamState.content" class="msg-text">{{ streamState.content }}</div>
-            <div v-else-if="!streamState.reasoningContent && !streamState.toolCalls.length" class="msg-text msg-text--pending">
-              生成中…
-            </div>
-            <div v-if="streamState.toolCalls.length" class="msg-tools">
-              <div v-for="call in streamState.toolCalls" :key="call.index" class="msg-tool">
-                <div class="msg-tool__meta">
-                  <strong>{{ call.name || `tool#${call.index}` }}</strong>
-                  <span v-if="call.id">id: {{ call.id }}</span>
-                  <span v-if="call.type">type: {{ call.type }}</span>
-                </div>
-                <pre>{{ formatToolArguments(call.arguments) }}</pre>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="input-area">
-          <el-input
-            v-model="userInput"
-            type="textarea"
-            :rows="3"
-            placeholder="输入消息... (Ctrl+Enter 发送)"
-            :disabled="streaming || sending"
-            @keydown="handleKeydown"
-          />
-          <div class="input-actions">
-            <LiquidGlassButton :disabled="streaming || sending" @click="handleClear">清空</LiquidGlassButton>
-            <LiquidGlassButton v-if="streaming" @click="handleStop">停止生成</LiquidGlassButton>
-            <LiquidGlassButton
-              type="primary"
-              :loading="sending"
-              :disabled="streaming || sending || !config.modelInstanceId"
-              @click="handleSend"
-            >发送</LiquidGlassButton>
-          </div>
-        </div>
-      </LiquidGlassCard>
-    </div>
-  </div>
-</template>
-
 <script setup lang="ts">
-import { ref, reactive, computed, onBeforeUnmount, onMounted, nextTick } from 'vue'
-import { ElMessage } from 'element-plus'
-import type {
-  ModelChatMessage,
-  ModelChatResponse,
-  ModelInstance,
-  ModelStreamState,
-  ModelStreamToolCall,
-  TokenUsage,
-} from '@/types/model'
-import { MODEL_STREAM_INTERRUPTED } from '@/types/model'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  ChatDotRound, CircleCheck, Clock, CopyDocument, DataAnalysis, Delete, Document, EditPen, Files,
+  Grid, Position, Refresh, Search, Setting, SwitchButton,
+} from '@element-plus/icons-vue'
+import PageHeader from '@/components/common/PageHeader.vue'
+import AppDrawer from '@/components/common/AppDrawer.vue'
+import {
+  LiquidGlassButton, LiquidGlassCard, LiquidGlassEmptyState, LiquidGlassNav, LiquidGlassNotice,
+} from '@/components/common/liquid-glass'
 import { getModelInstances, modelChat } from '@/api/model'
-import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
-import { normalizeActiveModelInstances } from '@/utils/modelSelection'
+import type { ModelChatMessage, ModelInstance, ModelType, TokenUsage } from '@/types/model'
+import { isSupportedModelType, normalizeActiveModelInstances } from '@/utils/modelSelection'
+import { canUse, capabilityTags } from '@/utils/modelCapabilities'
 import { formatToolArguments } from './modelStream'
 import { useModelStream } from './useModelStream'
-import PageHeader from '@/components/common/PageHeader.vue'
-import { LiquidGlassButton, LiquidGlassCard } from '@/components/common/liquid-glass'
-
-import { useRoute } from 'vue-router'
+import { copyResult, examples, imageTypes, requestError, timeLabel, usageLabel,
+  type PlaygroundMode, type RunRecord, type Sample } from './playground'
 import ModelLab from './components/ModelLab.vue'
+import PlaygroundSample from './components/PlaygroundSample.vue'
+import PlaygroundTarget from './components/PlaygroundTarget.vue'
+import PlaygroundTools from './components/PlaygroundTools.vue'
+import ModelProviderIcon from './components/ModelProviderIcon.vue'
+
 const route = useRoute()
-const mode = ref(route.query.mode === 'probe' ? 'probe' : 'chat')
-const llmInstances = ref<ModelInstance[]>([])
-const llmInstancesLoading = ref(false)
-const llmInstancesLoadError = ref(false)
-let instancesReqSeq = 0
-let isUnmounted = false
-const selectableLlmInstances = computed(() =>
-  llmInstances.value.filter((item) => item.status === 'ACTIVE'),
-)
-const llmProviderOptions = computed(() =>
-  Array.from(new Set(selectableLlmInstances.value.map((item) => item.provider).filter(Boolean))).sort(),
-)
-const filteredLlmInstances = computed(() =>
-  selectableLlmInstances.value.filter((item) => item.provider === config.provider),
-)
-const config = reactive({
-  modelInstanceId: '',
-  provider: '',
-  model: '',
-  stream: true,
-  systemPrompt: '',
-})
+const modes = [
+  { id: 'chat', label: '对话调试', icon: ChatDotRound },
+  { id: 'compare', label: '模型对比', icon: DataAnalysis },
+  { id: 'verify', label: '能力验证', icon: CircleCheck },
+] as const
+const mode = ref<PlaygroundMode>('chat')
+const type = ref<ModelType>('LLM')
+const service = computed(() => mode.value === 'compare' ? type.value : 'LLM')
+const instances = ref<ModelInstance[]>([])
+const selected = ref<Partial<Record<ModelType, string[]>>>({})
+const loading = ref(true)
+const loadError = ref('')
+const missing = computed(() => selected.value[service.value]?.length === 0)
+const options = computed(() => instances.value.filter(item => item.modelType === service.value))
+const targets = computed(() => (selected.value[service.value] || [])
+  .map(id => options.value.find(item => item.id === id)).filter((item): item is ModelInstance => !!item))
+const current = computed(() => targets.value[0])
+const tools = ref<InstanceType<typeof PlaygroundTools>>()
+const records = ref<(RunRecord & { time: number })[]>([])
+const settings = ref(false)
+const labBusy = ref(false)
+let generation = 0
+function record(row: RunRecord) {
+  records.value = [{ ...row, time: Date.now() }, ...records.value.slice(0, 49)]
+}
 
-const messages = ref<ModelChatMessage[]>([])
-const userInput = ref('')
+function select(index: number, id: string) {
+  if (busy.value || !options.value.some(item => item.id === id)) return
+  const ids = targets.value.map(item => item.id)
+  if (index > ids.length || index >= 3) return
+  const other = ids.indexOf(id)
+  if (other >= 0 && other !== index) {
+    if (mode.value !== 'chat') return
+    ids[other] = ids[index]
+  }
+  ids[index] = id
+  selected.value[service.value] = ids
+}
+
+function remove(index: number) {
+  if (busy.value || targets.value.length <= 1) return
+  selected.value[service.value] = targets.value.filter((_, i) => i !== index).map(item => item.id)
+}
+
+function switchType(value: ModelType) {
+  if (busy.value) return
+  type.value = value
+  if (!selected.value[value]) {
+    const first = instances.value.find(item => item.modelType === value)
+    if (first) selected.value[value] = [first.id]
+  }
+}
+
+type Turn = {
+  input: ModelChatMessage
+  output?: ModelChatMessage
+  elapsed?: number
+  usage?: TokenUsage | null
+  failure?: string
+  stopped?: boolean
+}
+function createSession() {
+  return {
+    turns: [] as Turn[], text: '', file: undefined as Sample | undefined,
+    system: '', stream: true, temperature: undefined as number | undefined, maxTokens: undefined as number | undefined,
+  }
+}
+const sessions = reactive(new Map<string, ReturnType<typeof createSession>>())
+const session = computed(() => {
+  const id = current.value?.id || ''
+  if (!sessions.has(id)) sessions.set(id, createSession())
+  return sessions.get(id)!
+})
+const reading = ref(false)
 const sending = ref(false)
-const lastUsage = ref<TokenUsage | null>(null)
-const messagesRef = ref<HTMLElement>()
-
-const {
-  state: streamState,
-  isStreaming: streaming,
-  start: startStream,
-  stop: stopStream,
-} = useModelStream()
-
-const displayUsage = computed(() => streamState.value.usage || lastUsage.value)
-
-function roleLabel(role: ModelChatMessage['role']) {
-  if (role === 'user') return '你'
-  if (role === 'tool') return '工具'
-  if (role === 'system') return 'System'
-  return 'AI'
+const { state, isStreaming: streaming, start, stop } = useModelStream()
+const refreshing = ref(false)
+const busy = computed(() => refreshing.value || reading.value || sending.value || streaming.value || labBusy.value)
+const streamAllowed = computed(() => !!current.value && canUse(current.value, 'stream'))
+const imageAllowed = computed(() => !!current.value && canUse(current.value, 'vision'))
+const canSend = computed(() => !!current.value && !busy.value && !!session.value.text.trim()
+  && (!session.value.file || imageAllowed.value))
+const messages = ref<HTMLElement>()
+const composer = ref<{ focus(): void }>()
+function scrollToEnd() {
+  nextTick(() => { if (messages.value) messages.value.scrollTop = messages.value.scrollHeight })
 }
+watch(() => [mode.value, current.value?.id], scrollToEnd)
 
-function callName(call: ModelStreamToolCall | unknown) {
-  const item = call as ModelStreamToolCall
-  return item?.name || `tool#${item?.index ?? '?'}`
+function resetSettings() {
+  session.value.system = ''
+  session.value.temperature = undefined
+  session.value.maxTokens = undefined
 }
-
-function callId(call: ModelStreamToolCall | unknown) {
-  return (call as ModelStreamToolCall)?.id
+async function fetchModels() {
+  const response = await getModelInstances()
+  return normalizeActiveModelInstances(response.data).filter(item => isSupportedModelType(item.modelType))
 }
-
-function callType(call: ModelStreamToolCall | unknown) {
-  return (call as ModelStreamToolCall)?.type
-}
-
-function formatArgs(call: ModelStreamToolCall | unknown) {
-  return formatToolArguments(String((call as ModelStreamToolCall)?.arguments || ''))
-}
-
-function incompleteLabel(msg: ModelChatMessage) {
-  if (msg.incompleteReason === 'aborted') return '已停止生成'
-  if (msg.incompleteReason === 'interrupted' || msg.errorCode === MODEL_STREAM_INTERRUPTED) {
-    return msg.errorMessage || '模型流中断，结果可能不完整'
-  }
-  if (msg.errorCode || msg.errorMessage) {
-    return `${msg.errorCode ? `[${msg.errorCode}] ` : ''}${msg.errorMessage || '生成失败'}`
-  }
-  return '生成未完整结束'
-}
-
-function onProviderChange() {
-  config.modelInstanceId = ''
-  config.model = ''
-}
-
-function onInstanceChange() {
-  const selected = selectableLlmInstances.value.find((item) => item.id === config.modelInstanceId)
-  if (selected) {
-    config.provider = selected.provider
-    config.model = selected.modelName
-  }
-}
-
-function scrollToBottom() {
-  nextTick(() => {
-    if (messagesRef.value) {
-      messagesRef.value.scrollTop = messagesRef.value.scrollHeight
+async function refreshModels() {
+  if (busy.value) return
+  const version = generation
+  refreshing.value = true
+  try {
+    const updated = await fetchModels()
+    if (version !== generation) return
+    const ids = new Set(updated.filter(item => item.modelType === 'LLM').map(item => item.id))
+    for (const id of sessions.keys()) if (!ids.has(id)) sessions.delete(id)
+    for (const key of Object.keys(selected.value) as ModelType[]) {
+      const chosen = selected.value[key] || []
+      if (chosen.some(id => !updated.some(item => item.id === id && item.modelType === key))) {
+        selected.value[key] = []
+      }
     }
-  })
+    instances.value = updated
+  } catch (e) {
+    if (version === generation) ElMessage.error('刷新模型失败，仍显示上次列表。' + requestError(e))
+  } finally {
+    if (version === generation) refreshing.value = false
+  }
 }
 
-function handleKeydown(e: KeyboardEvent) {
-  if (e.ctrlKey && e.key === 'Enter') {
+async function load() {
+  const version = ++generation
+  stop()
+  refreshing.value = false
+  sending.value = false
+  labBusy.value = false
+  reading.value = false
+  settings.value = false
+  loading.value = true
+  loadError.value = ''
+  selected.value = {}
+  sessions.clear()
+  instances.value = []
+  const requested = String(route.query.instance || '')
+  try {
+    const updated = await fetchModels()
+    if (version !== generation) return
+    instances.value = updated
+    const initial = requested ? instances.value.find(item => item.id === requested)
+      : instances.value.find(item => item.modelType === 'LLM') || instances.value[0]
+    type.value = initial?.modelType || 'LLM'
+    mode.value = type.value !== 'LLM' || route.query.mode === 'probe' ? 'compare'
+      : route.query.mode === 'verify' ? 'verify' : 'chat'
+    if (initial) selected.value[type.value] = [initial.id]
+    else if (requested) selected.value[type.value] = []
+  } catch (e) {
+    if (version === generation) loadError.value = requestError(e)
+  } finally {
+    if (version === generation) loading.value = false
+  }
+}
+watch([() => route.query.instance, () => route.query.mode], load, { immediate: true })
+onBeforeUnmount(() => { generation++; stop() })
+
+function fillExample(prompt: string) {
+  session.value.text = [session.value.text, prompt].filter(Boolean).join('\n')
+  composer.value?.focus()
+}
+function keydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
     e.preventDefault()
-    handleSend()
+    if (canSend.value) void send()
   }
 }
-
-function buildMessages(): ModelChatMessage[] {
-  const result: ModelChatMessage[] = []
-  if (config.systemPrompt.trim()) {
-    result.push({ role: 'system', content: config.systemPrompt.trim() })
-  }
-  for (const msg of messages.value) {
-    result.push({
-      role: msg.role,
-      content: msg.content,
-      reasoningContent: msg.reasoningContent,
-      toolCalls: msg.toolCalls,
-      toolCallId: msg.toolCallId,
-      name: msg.name,
+async function clearChat() {
+  const target = session.value
+  try {
+    await ElMessageBox.confirm('将清空当前模型的对话，保留系统提示词和参数。', '清空对话？', {
+      confirmButtonText: '清空对话', cancelButtonText: '取消',
     })
-  }
-  return result
+    if (!busy.value && session.value === target) target.turns = []
+  } catch { /* 已取消 */ }
 }
 
-function commitAssistantFromState(state: ModelStreamState) {
-  const assistant: ModelChatMessage = {
-    role: 'assistant',
-    content: state.content || '',
+async function send(retry = false) {
+  const model = current.value
+  const draft = session.value
+  if (!model || mode.value !== 'chat' || busy.value || (!retry && !canSend.value)) return
+  const previous = draft.turns[draft.turns.length - 1]
+  if (retry && !(previous?.failure || previous?.stopped)) return
+  const input: ModelChatMessage = retry ? draft.turns.pop()!.input : {
+    role: 'user', content: draft.text.trim(), ...(draft.file ? { imageUrls: [draft.file.url] } : {}),
   }
-  if (state.reasoningContent) assistant.reasoningContent = state.reasoningContent
-  if (state.toolCalls.length) assistant.toolCalls = state.toolCalls.map((item) => ({ ...item }))
-  if (state.finishReason) assistant.finishReason = state.finishReason
-  if (state.terminal === 'aborted') {
-    assistant.incompleteReason = 'aborted'
-  } else if (state.terminal === 'interrupted') {
-    assistant.incompleteReason = 'interrupted'
-    assistant.errorCode = state.errorCode || MODEL_STREAM_INTERRUPTED
-    assistant.errorMessage = state.errorMessage || undefined
-  } else if (state.terminal === 'error') {
-    assistant.incompleteReason = 'error'
-    assistant.errorCode = state.errorCode || undefined
-    assistant.errorMessage = state.errorMessage || undefined
+  const history: ModelChatMessage[] = draft.system.trim() ? [{ role: 'system', content: draft.system.trim() }] : []
+  for (const turn of draft.turns) {
+    if (turn.output && !turn.failure && !turn.stopped) history.push(turn.input, turn.output)
   }
-  messages.value.push(assistant)
-  if (state.usage) lastUsage.value = state.usage
-}
-
-async function handleSend() {
-  const text = userInput.value.trim()
-  if (!text || streaming.value || sending.value) return
-
-  messages.value.push({ role: 'user', content: text })
-  userInput.value = ''
-  scrollToBottom()
-
-  const allMessages = buildMessages()
-
-  if (config.stream) {
-    await startStream(
-      {
-        modelInstanceId: config.modelInstanceId,
-        messages: allMessages,
-      },
-      {
-        onEvent: () => {
-          if (!isUnmounted) scrollToBottom()
-        },
-        onTerminal(state) {
-          if (isUnmounted) return
-          commitAssistantFromState(state)
-          if (state.terminal === 'error' && state.errorCode !== MODEL_STREAM_INTERRUPTED) {
-            ElMessage.error(state.errorMessage || '模型流失败')
-          } else if (state.terminal === 'interrupted') {
-            ElMessage.warning(state.errorMessage || '模型流中断')
-          }
-          scrollToBottom()
-        },
-      },
-    )
-    return
+  const options = {
+    ...(draft.temperature != null ? { temperature: draft.temperature } : {}),
+    ...(draft.maxTokens != null ? { max_tokens: draft.maxTokens } : {}),
   }
-
+  const request = { modelInstanceId: model.id, messages: [...history, input],
+    ...(Object.keys(options).length ? { options } : {}) }
+  const turn = reactive<Turn>({ input })
+  draft.turns.push(turn)
+  if (!retry) { draft.text = ''; draft.file = undefined }
+  const stream = draft.stream && streamAllowed.value
+  const version = generation
+  const started = performance.now()
   sending.value = true
+  scrollToEnd()
   try {
-    const { data } = await modelChat({
-      modelInstanceId: config.modelInstanceId,
-      messages: allMessages,
-    })
-    if (isUnmounted) return
-    const resp = (data?.data ?? data) as ModelChatResponse
-    const assistantMsg: ModelChatMessage = {
-      role: 'assistant',
-      content: resp.content || '',
+    if (stream) {
+      await start(request, { onEvent: scrollToEnd, onTerminal(result) {
+        if (version !== generation) return
+        turn.output = { role: 'assistant', content: result.content,
+          reasoningContent: result.reasoningContent || undefined,
+          toolCalls: result.toolCalls.length ? result.toolCalls : undefined }
+        turn.usage = result.usage
+        turn.stopped = result.terminal === 'aborted'
+        if (result.terminal === 'error' || result.terminal === 'interrupted') {
+          turn.failure = [result.errorCode, result.errorMessage || '生成未完整结束'].filter(Boolean).join(' · ')
+        }
+      } })
+    } else {
+      const { data: result } = await modelChat(request)
+      if (version !== generation) return
+      turn.output = { role: 'assistant', content: result.content || '', reasoningContent: result.reasoningContent,
+        toolCalls: result.toolCalls == null ? undefined : Array.isArray(result.toolCalls) ? result.toolCalls : [result.toolCalls] }
+      turn.usage = result.usage
     }
-    if (resp.reasoningContent) assistantMsg.reasoningContent = resp.reasoningContent
-    if (resp.toolCalls != null) {
-      const calls = Array.isArray(resp.toolCalls) ? resp.toolCalls : [resp.toolCalls]
-      assistantMsg.toolCalls = calls as ModelStreamToolCall[]
-    }
-    if (resp.finishReason) assistantMsg.finishReason = resp.finishReason
-    messages.value.push(assistantMsg)
-    lastUsage.value = resp.usage || null
-  } catch (err) {
-    if (isUnmounted) return
-    ElMessage.error(err instanceof Error ? err.message : '请求失败')
+  } catch (e) {
+    turn.failure = requestError(e)
   } finally {
-    sending.value = false
-    if (!isUnmounted) scrollToBottom()
-  }
-}
-
-function handleStop() {
-  stopStream()
-}
-
-function handleClear() {
-  messages.value = []
-  lastUsage.value = null
-}
-
-async function fetchInstances() {
-  const seq = ++instancesReqSeq
-  llmInstancesLoading.value = true
-  llmInstancesLoadError.value = false
-  try {
-    const { data } = await getModelInstances({ modelType: 'LLM' })
-    if (seq !== instancesReqSeq || isUnmounted) return
-    llmInstances.value = normalizeActiveModelInstances(data, 'LLM')
-    const allowed = new Set(selectableLlmInstances.value.map((i) => i.id))
-    if (config.modelInstanceId && !allowed.has(config.modelInstanceId)) {
-      config.modelInstanceId = ''
-      config.provider = ''
-      config.model = ''
-    } else if (config.modelInstanceId) {
-      onInstanceChange()
-    }
-  } catch {
-    if (seq !== instancesReqSeq || isUnmounted) return
-    llmInstances.value = []
-    llmInstancesLoadError.value = true
-    config.modelInstanceId = ''
-    config.provider = ''
-    config.model = ''
-  } finally {
-    if (seq === instancesReqSeq && !isUnmounted) {
-      llmInstancesLoading.value = false
+    if (version === generation) {
+      turn.elapsed = Math.round(performance.now() - started)
+      record({ action: '对话调试', model: model.name, elapsed: turn.elapsed, usage: turn.usage,
+        error: turn.failure, stopped: turn.stopped,
+        settings: [stream ? '流式' : '非流式', draft.system.trim() && '有系统提示词', input.imageUrls && '图片输入',
+          ...Object.entries(options).map(([key, value]) => key + ' = ' + value)].filter(Boolean).join(' · ') })
+      sending.value = false
+      scrollToEnd()
+      nextTick(() => composer.value?.focus())
     }
   }
 }
 
-function handleModelSelectVisible(visible: boolean) {
-  if (visible) void fetchInstances()
+function toolInfo(raw: unknown) {
+  type Tool = { name?: string, arguments?: string, id?: string, type?: string, function?: Tool }
+  const call = raw as Tool
+  const fn = call?.function || call
+  return { label: [fn?.name || '工具调用', call?.type, call?.id].filter(Boolean).join(' · '),
+    args: formatToolArguments(fn?.arguments || '') }
 }
-
-onMounted(async () => {
-  await fetchInstances()
-})
-
-onBeforeUnmount(() => {
-  isUnmounted = true
-  instancesReqSeq += 1
-  stopStream()
-})
+function response(turn: Turn) {
+  return turn.output || (turn.elapsed === undefined && streaming.value ? state.value : undefined)
+}
+const wave = [3, 5, 9, 14, 8, 4, 9, 21, 30, 16, 8, 12, 23, 42, 28, 14, 9, 18, 30, 16, 8, 4]
+const exampleIcons = [Document, Grid, Search]
 </script>
+
+<template>
+  <div class="playground page-container">
+    <PageHeader variant="standard" presentation="plain" action-presentation="inline" domain="platform" title="模型调试台">
+      <template #actions>
+        <LiquidGlassButton link source="wallpaper" :icon="Clock" @click="tools?.openHistory()">调试记录</LiquidGlassButton>
+        <LiquidGlassButton link source="wallpaper" :icon="Files" @click="tools?.openSdk()">SDK 示例</LiquidGlassButton>
+      </template>
+    </PageHeader>
+
+    <LiquidGlassCard v-if="loading" source="wallpaper" aria-busy="true" aria-label="正在读取模型"><el-skeleton animated :rows="5" /></LiquidGlassCard>
+    <LiquidGlassEmptyState v-else-if="loadError" source="wallpaper" title="读取模型失败" :description="loadError">
+      <LiquidGlassButton :icon="Refresh" @click="load">重试</LiquidGlassButton>
+    </LiquidGlassEmptyState>
+    <LiquidGlassEmptyState v-else-if="!instances.length" source="wallpaper" title="当前没有可调试的模型"
+      description="请在模型中心检查模型的启用状态和访问权限。">
+      <LiquidGlassButton @click="$router.push('/model/instances')">前往模型中心</LiquidGlassButton>
+      <LiquidGlassButton :icon="Refresh" @click="load">刷新</LiquidGlassButton>
+    </LiquidGlassEmptyState>
+
+    <template v-else>
+      <div class="workspace-tools">
+        <LiquidGlassNav aria-label="调试方式" source="wallpaper" class="modes">
+          <button v-for="tab in modes" :key="tab.id" type="button" :aria-pressed="mode === tab.id"
+            :disabled="busy" @click="mode = tab.id">
+            <el-icon aria-hidden="true"><component :is="tab.icon" /></el-icon>{{ tab.label }}
+          </button>
+        </LiquidGlassNav>
+        <LiquidGlassButton link :icon="Refresh" source="wallpaper" :disabled="busy" :loading="refreshing" @click="refreshModels">刷新模型</LiquidGlassButton>
+      </div>
+      <LiquidGlassNotice v-if="missing" source="wallpaper" type="warning" title="指定的模型已停用或不可访问，请重新选择模型。" />
+      <LiquidGlassCard v-if="mode === 'chat'" source="wallpaper" class="chat" aria-label="调试对话">
+        <div class="chat-header">
+          <PlaygroundTarget :item="current" :disabled="busy" @pick="tools?.openPicker(0)" />
+          <div v-if="current" class="chat-controls">
+            <label><el-switch :model-value="session.stream && streamAllowed" @change="session.stream = Boolean($event)" :disabled="busy || !streamAllowed" aria-label="流式输出" />流式输出</label>
+            <LiquidGlassButton link :icon="Setting" :disabled="busy" @click="settings = true">参数设置</LiquidGlassButton>
+            <LiquidGlassButton link :icon="Delete" :disabled="busy || !session.turns.length" @click="clearChat">清空对话</LiquidGlassButton>
+          </div>
+        </div>
+        <LiquidGlassEmptyState v-if="!current" compact :title="options.length ? '选择要调试的模型' : '没有可用的对话模型'">
+          <LiquidGlassButton v-if="options.length" @click="tools?.openPicker(0)">选择对话模型</LiquidGlassButton>
+          <LiquidGlassButton v-else @click="mode = 'compare'">测试其他类型</LiquidGlassButton>
+        </LiquidGlassEmptyState>
+        <template v-else>
+          <div ref="messages" class="messages">
+            <div v-if="!session.turns.length" class="welcome">
+              <div class="wave" aria-hidden="true">
+                <span v-for="side in 2" class="wave-bars" :key="side">
+                  <i v-for="(height, index) in wave" :key="index" :style="{ height: height + 'px' }" />
+                </span>
+                <ModelProviderIcon :provider="current.provider" :size="58" />
+              </div>
+              <h2>与 {{ current.name }} 对话</h2>
+              <div class="features">
+                <span v-for="tag in capabilityTags(current).slice(0, 4)" :key="tag.label" :title="tag.detail">
+                  {{ tag.label }}{{ tag.state === 'OK' ? ' ✓' : '' }}
+                </span>
+              </div>
+              <div class="examples">
+                <button v-for="(item,i) in examples" :key="item.title" type="button" @click="fillExample(item.prompt)">
+                  <el-icon><component :is="exampleIcons[i]" /></el-icon>{{ item.title }}
+                </button>
+              </div>
+            </div>
+            <article v-for="(turn,index) in session.turns" :key="index" class="turn">
+              <div class="question">
+                <img v-for="url in turn.input.imageUrls" :key="url.length" :src="url" alt="本轮输入的图片" />
+                {{ turn.input.content }}
+              </div>
+              <div class="reply">
+                <ModelProviderIcon :provider="current.provider" :size="32" aria-hidden="true" />
+                <div class="reply-body">
+                  <strong>{{ current.name }}</strong>
+                  <details v-if="response(turn)?.reasoningContent" :open="turn.elapsed === undefined">
+                    <summary>思考过程</summary>
+                    <pre>{{ response(turn)?.reasoningContent }}</pre>
+                  </details>
+                  <p v-if="response(turn)?.content" class="text">{{ response(turn)?.content }}</p>
+                  <details v-for="(call,i) in response(turn)?.toolCalls" :key="i">
+                    <summary>{{ toolInfo(call).label }}</summary>
+                    <pre>{{ toolInfo(call).args }}</pre>
+                  </details>
+                  <p v-if="turn.failure" class="failed" role="alert">{{ turn.failure }}</p>
+                  <small v-else-if="turn.stopped">已停止生成</small>
+                  <small v-else-if="turn.elapsed === undefined" role="status">生成中…</small>
+                  <small v-else-if="!turn.output?.content && !turn.output?.toolCalls?.length">模型未返回正文</small>
+                  <div v-if="turn.elapsed !== undefined" class="reply-footer">
+                    <span>{{ timeLabel(turn.elapsed) }}</span>
+                    <span v-if="turn.usage">{{ usageLabel(turn.usage) }}</span>
+                    <LiquidGlassButton v-if="turn.output?.content" link :icon="CopyDocument" aria-label="复制回答"
+                      title="复制回答" @click="copyResult(turn.output.content)" />
+                    <LiquidGlassButton v-if="(turn.stopped || turn.failure) && index === session.turns.length - 1"
+                      link type="primary" :icon="Refresh" :disabled="busy" @click="send(true)">重试</LiquidGlassButton>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+          <div class="composer">
+            <el-input ref="composer" v-model="session.text" type="textarea" resize="none" aria-label="对话消息"
+              :autosize="{ minRows: 2, maxRows: 5 }" placeholder="输入消息，开始调试…" @keydown="keydown" />
+            <div class="composer-actions">
+              <PlaygroundSample v-if="imageAllowed || session.file" :key="current.id" v-model="session.file" v-model:reading="reading"
+                :accept="imageTypes" label="添加图片" :disabled="sending || streaming || refreshing" />
+              <small v-if="session.file && !imageAllowed" role="alert">当前模型不支持图片，请移除附件。</small>
+              <LiquidGlassButton link :icon="EditPen" :disabled="busy" @click="settings = true">
+                {{ session.system.trim() ? '已设系统提示词' : '系统提示词' }}
+              </LiquidGlassButton>
+              <div class="submit">
+                <small v-if="!sending">Ctrl / ⌘ + Enter</small>
+                <LiquidGlassButton v-if="streaming" :icon="SwitchButton" @click="stop">停止生成</LiquidGlassButton>
+                <LiquidGlassButton v-else type="primary" :icon="Position" :loading="sending" :disabled="!canSend" @click="send()">发送</LiquidGlassButton>
+              </div>
+            </div>
+          </div>
+        </template>
+      </LiquidGlassCard>
+      <ModelLab v-show="mode !== 'chat'" v-model:busy="labBusy" :type="service" :targets="targets"
+        :locked="refreshing" :verify="mode === 'verify'" :available="options.length" @type="switchType" @pick="tools?.openPicker($event)"
+        @remove="remove" @record="record" />
+    </template>
+
+    <PlaygroundTools v-if="!loading" ref="tools" :type="service" :options="instances" :targets="mode === 'chat' ? targets.slice(0,1) : targets"
+      :records="records" @clear="records = []" @select="select" />
+
+    <AppDrawer v-model="settings" title="对话参数" size="min(440px, 100vw)" destroy-on-close>
+      <el-form v-if="current" label-position="top" class="preferences" @submit.prevent>
+        <strong>{{ current.name }}</strong>
+        <p>设置仅用于本页该模型的后续对话，留空沿用实例默认值。</p>
+        <el-form-item label="系统提示词">
+          <el-input v-model="session.system" type="textarea" aria-label="系统提示词" :rows="6" placeholder="设定角色、目标和回复格式" />
+        </el-form-item>
+        <el-form-item label="随机性（temperature）">
+          <el-input-number v-model="session.temperature" :min="0" :max="2" :step="0.1" placeholder="默认" />
+        </el-form-item>
+        <el-form-item label="最大 Token 数（max_tokens）">
+          <el-input-number v-model="session.maxTokens" :min="1" :precision="0" placeholder="默认" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <div class="preferences-actions">
+          <LiquidGlassButton @click="resetSettings">恢复默认</LiquidGlassButton>
+          <LiquidGlassButton type="primary" @click="settings = false">完成</LiquidGlassButton>
+        </div>
+      </template>
+    </AppDrawer>
+  </div>
+</template>
 
 <style scoped lang="scss">
 .playground {
   display: flex;
+  flex-direction: column;
+  gap: var(--layout-page-gap);
   width: 100%;
   height: 100%;
   min-height: 0;
-  flex-direction: column;
-  gap: var(--layout-page-gap);
-  box-sizing: border-box;
-  overflow: hidden;
   padding: var(--layout-page-start) var(--layout-content-inline) var(--layout-page-end);
+  overflow: auto;
+  container-type: inline-size;
 }
-
-.playground-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  gap: 16px;
-}
-
-.config-panel {
-  width: 320px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  overflow-y: auto;
-}
-
-.config-section {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-
-  & + & {
-    padding-top: 16px;
-    border-top: 1px solid var(--border-divider);
-  }
-}
-
-.config-section__title {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: 14px;
-  font-weight: 650;
-}
-
-.usage-list {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0;
-
-  > div {
-    display: grid;
-    gap: 2px;
-    padding: 8px 10px;
-    border: 1px solid var(--border-glass-edge);
-    border-radius: var(--radius-md);
-    background: var(--surface-glass-inset);
-  }
-
-  dt {
-    color: var(--text-muted);
-    font-size: 11.5px;
-  }
-
-  dd {
-    margin: 0;
-    color: var(--text-primary);
-    font-size: 15px;
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-  }
-}
-
-.system-prompt-card {
-  :deep(textarea) {
-    font-family: 'Cascadia Code', 'Consolas', monospace;
-    font-size: 13px;
-  }
-}
-
-.chat-area {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 0;
-  overflow: hidden;
-}
-
-.messages-area {
-  flex: 1;
-  overflow-y: auto;
-  padding: 20px;
-}
-
-.chat-empty {
+.workspace-tools, .chat-header, .chat-controls, .composer-actions, .submit, .reply-footer, .preferences-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.workspace-tools, .chat-header { justify-content: space-between; }
+.modes button:disabled { opacity: .7; cursor: default; }
+.modes .el-icon { font-size: 16px; }
+.chat {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  flex: 1 0 430px;
+  min-height: 0;
+  overflow: hidden;
+}
+.chat-header { padding: 12px 22px 12px 14px; border-bottom: 1px solid var(--border-divider); }
+.chat-controls label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.messages { flex: 1; overflow: auto; padding: 0 24px; }
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
-  height: 100%;
-  color: var(--text-secondary, var(--text-secondary));
-  font-size: 14px;
+  min-height: 100%;
+  gap: 14px;
+  padding-block: 18px;
+  text-align: center;
+  h2 { font-size: clamp(18px, 2cqi, 24px); line-height: 1.4; letter-spacing: -.02em; overflow-wrap: anywhere; }
 }
-
-.msg-block {
-  margin-bottom: 16px;
-
-  .msg-role {
-    font-size: 12px;
-    color: var(--text-muted, var(--text-muted));
-    margin-bottom: 4px;
-  }
-
-  .msg-text {
-    padding: 10px 14px;
-    border-radius: 8px;
-    font-size: 14px;
-    line-height: 1.6;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-
-  .msg-text--pending {
-    color: var(--text-muted, var(--text-muted));
-    font-style: italic;
-  }
-
-  &.user .msg-text {
-    background: color-mix(in srgb, var(--brand-on-surface) 14%, var(--surface-glass-inset));
-    color: var(--text-primary);
-  }
-
-  &.assistant .msg-text {
-    border: 1px solid var(--border-glass-edge);
+.wave, .wave .wave-bars, .examples, .examples button, .features {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.wave {
+  gap: 14px;
+  width: 100%;
+  overflow: hidden;
+  margin-bottom: 5px;
+  .wave-bars { flex: 0 1 auto; gap: 4px; mask-image: linear-gradient(90deg, transparent, var(--text-primary)); }
+  .wave-bars:nth-child(2) { order: 1; transform: scaleX(-1); }
+  i { width: 3px; flex: none; border-radius: var(--radius-pill); background: var(--brand-primary); opacity: .65; }
+}
+.features {
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-secondary);
+  span + span::before { content: '·'; padding: 0 10px; }
+}
+.examples {
+  gap: 10px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+  button {
+    gap: 8px;
     background: var(--surface-glass-inset);
-    color: var(--text-primary);
-  }
-}
-
-.msg-reasoning {
-  margin-bottom: 8px;
-  border: 1px solid var(--border-glass, var(--border-readable));
-  border-radius: 8px;
-  background: var(--surface-glass-inset);
-  padding: 8px 10px;
-
-  summary {
+    border: 1px solid var(--border-readable);
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
     cursor: pointer;
-    color: var(--text-secondary, var(--text-muted));
-    font-size: 12px;
-    font-weight: 600;
+    color: var(--text-primary);
+    font: 13px var(--font-family-sans);
+    &:hover { background: var(--surface-reading-hover); border-color: var(--border-focus); }
+    &:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
   }
-
-  pre {
-    margin: 8px 0 0;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-size: 12px;
-    color: var(--text-secondary, var(--text-muted));
-    line-height: 1.5;
-  }
+  .el-icon { font-size: 16px; color: var(--brand-on-surface); }
 }
-
-.msg-tools {
+.turn, .composer { width: min(100%, 960px); margin-inline: auto; }
+.turn { padding: 22px 0; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; }
+.question {
+  width: fit-content;
+  max-width: 80%;
+  margin-left: auto;
+  padding: 10px 16px;
+  white-space: pre-wrap;
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-sm) var(--radius-lg);
+  background: var(--surface-reading-current);
+  img { display: block; max-width: min(220px,100%); max-height: 160px; margin-bottom: 6px; }
+}
+.reply { display: flex; align-items: flex-start; gap: 12px; margin-top: 18px; }
+.reply-body {
+  min-width: 0;
+  flex: 1;
   display: grid;
   gap: 8px;
-  margin-top: 8px;
+  strong { line-height: 32px; }
+  .text, pre { white-space: pre-wrap; }
+  details { color: var(--text-secondary); font-size: 13px; }
+  summary { cursor: pointer; }
+  pre { font: 13px/1.65 var(--font-family-mono); margin-top: 6px; }
+  .failed { color: var(--status-danger); }
 }
-
-.msg-tool {
-  border: 1px dashed var(--border-glass, var(--border-readable));
-  border-radius: 8px;
-  padding: 8px 10px;
-  background: var(--surface-glass-inset);
-
-  &__meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--text-secondary, var(--text-muted));
-  }
-
-  pre {
-    margin: 6px 0 0;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-size: 12px;
+.submit, .preferences-actions { margin-left: auto; justify-content: flex-end; }
+.reply-footer, .reply-body small, .submit small { font-size: 12px; color: var(--text-secondary); }
+.composer {
+  width: min(960px, calc(100% - 40px));
+  border: 1px solid var(--border-readable);
+  padding: 12px 16px;
+  margin-block: 10px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-glass-control);
+  &:focus-within { border-color: var(--border-focus); }
+  :deep(.el-textarea__inner) {
+    background: transparent;
+    box-shadow: none;
+    padding: 4px;
+    font-size: 15px;
+    line-height: 1.65;
     color: var(--text-primary);
   }
 }
-
-.msg-flag {
-  margin-top: 6px;
-  color: var(--el-color-warning);
-  font-size: 12px;
+.composer-actions { margin-top: 12px; }
+.preferences p { margin: 10px 0 18px; font-size: 13px; line-height: 1.6; color: var(--text-secondary); }
+@container (max-width: 700px) {
+  .chat { flex-basis: 560px; }
+  .chat-header { padding: 10px 14px; gap: 6px; }
+  .messages { padding-inline: 14px; }
+  .submit small, .modes .el-icon, .wave .wave-bars { display: none; }
+  .workspace-tools, .chat-controls, .composer-actions { gap: 8px; }
+  .composer { width: calc(100% - 20px); margin-bottom: 10px; padding: 10px; }
+  .examples { gap: 6px; }
+  .examples button { padding: 8px; }
 }
-
-.input-area {
-  padding: 16px;
-  border-top: 1px solid var(--border-divider);
-}
-
-.input-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-@media (max-width: 860px) {
-  .playground {
-    overflow-y: auto;
-  }
-
-  .playground-body {
-    flex-direction: column;
-    flex: 0 0 auto;
-  }
-
-  .config-panel {
-    width: auto;
-    overflow: visible;
-  }
-
-  .chat-area {
-    min-height: 480px;
-  }
+@container (max-width: 400px) {
+  .modes :deep(.liquid-glass-nav__items > button) { padding: 5px 6px; font-size: 12px; }
+  .workspace-tools { justify-content: flex-end; }
+  .modes { margin-right: auto; }
 }
 </style>

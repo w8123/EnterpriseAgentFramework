@@ -88,7 +88,6 @@ export function useWorkspace(
     sidebar = ref(!options.hideAssistant),
     showRevisions = ref(true)
   const selected = ref<Anchor>(),
-    focusId = ref(''),
     layout = shallowRef<LayoutInfo>()
   const activeRun = shallowRef<{ controller: AbortController; reply: Reply }>()
   const busy = ref(false),
@@ -258,7 +257,6 @@ export function useWorkspace(
     layout.value = undefined
     temporary.value = []
     skill.value = undefined
-    focusId.value = ''
     suggestionFilter.value = 'pending'
     tab.value = 'assistant'
     openedId = d.id
@@ -588,7 +586,6 @@ export function useWorkspace(
   }
   function locate(a: string | Anchor) {
     if (typeof a !== 'string' && !validAnchor(current().content, a)) throw Error('原文已调整，请重新定位')
-    focusId.value = typeof a === 'string' ? a : a.blockId
     editor.value?.locate(a)
   }
   function resolveEdits(content: DocContent, ids: string[], accept: boolean) {
@@ -650,7 +647,6 @@ export function useWorkspace(
     reviewId.value = id
     if (sidebar.value && tab.value !== 'assistant') tab.value = item ? 'reviews' : 'comments'
     if (item) suggestionFilter.value = item.status === 'pending' ? 'pending' : 'handled'
-    focusId.value = n.blockId
   }
   watch([running, candidate, busy], () => {
     if (
@@ -944,7 +940,6 @@ export function useWorkspace(
     sidebar,
     showRevisions,
     selected,
-    focusId,
     layout,
     busy,
     running,

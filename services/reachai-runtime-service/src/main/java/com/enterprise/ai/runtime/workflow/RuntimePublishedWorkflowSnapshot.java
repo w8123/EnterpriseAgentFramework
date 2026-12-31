@@ -22,13 +22,6 @@ public record RuntimePublishedWorkflowSnapshot(
         String defaultResourceConfigJson,
         SdkOutput sdkOutput) {
 
-    public RuntimePublishedWorkflowSnapshot(String workflowId, Long versionId, String graphSpecJson,
-            String workflowKind, Long projectId, String projectCode, String defaultModelInstanceId,
-            String defaultResourceConfigJson) {
-        this(workflowId, versionId, graphSpecJson, workflowKind, projectId, projectCode, defaultModelInstanceId,
-                defaultResourceConfigJson, null);
-    }
-
     public record SdkOutput(String workflowCode, JsonNode schema, String contract, Set<String> exits) { }
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -49,7 +42,7 @@ public record RuntimePublishedWorkflowSnapshot(
                 throw invalid("发布快照缺少执行配置，请重新发布 Workflow");
             }
             String snapshotId = optionalText(snapshot, "id");
-            if (snapshotId != null && !version.getWorkflowId().equals(snapshotId)) {
+            if (!version.getWorkflowId().equals(snapshotId)) {
                 throw invalid("发布快照与 Workflow 不匹配");
             }
             Long projectId = null;
@@ -96,7 +89,43 @@ public record RuntimePublishedWorkflowSnapshot(
                     || access.path("bindings").isEmpty()) {
                 throw invalid("SDK Workflow 资源缺少项目授权绑定，请重新登记并发布");
             }
+            if ("KNOWLEDGE_RETRIEVAL".equals(type)) {
+                requireSdkRetrievalBindings(config, access.path("bindings"), projectCode);
+            }
         }
+    }
+
+    private static void requireSdkRetrievalBindings(JsonNode config, JsonNode bindings, String projectCode) {
+        JsonNode codes = config.path("knowledgeBaseCodes");
+        JsonNode bases = config.path("sdkKnowledgeBindings");
+        if (!codes.isArray() || codes.isEmpty() || !bases.isArray() || codes.size() != bases.size()) {
+            throw invalid("SDK 检索节点缺少知识库绑定，请重新登记并发布");
+        }
+        for (int i = 0; i < codes.size(); i++) {
+            JsonNode base = bases.get(i);
+            if (!projectCode.equals(base.path("projectCode").textValue())
+                    || !codes.get(i).isTextual() || !codes.get(i).equals(base.path("code"))
+                    || base.path("baseId").asLong(-1) <= 0
+                    || !hasBinding(bindings, "KNOWLEDGE", base.path("baseId").asText(), base.path("workspaceId").textValue())) {
+                throw invalid("SDK 检索节点与知识库授权不匹配，请重新登记并发布");
+            }
+        }
+        // A rewrite must not fall back to the caller's model when the release only pinned a knowledge base.
+        if (config.path("queryRewriteEnabled").asBoolean(false)) {
+            String model = config.path("queryRewriteModelInstanceId").textValue();
+            if (model == null || model.isBlank() || !hasBinding(bindings, "MODEL", model, null)) {
+                throw invalid("SDK 查询改写缺少匹配的模型授权，请重新登记并发布");
+            }
+        }
+    }
+
+    private static boolean hasBinding(JsonNode bindings, String kind, String target, String workspace) {
+        for (JsonNode pin : bindings) {
+            if (kind.equals(pin.path("kind").textValue()) && target.equals(pin.path("target").textValue())
+                    && !pin.path("alias").asText("").isBlank()
+                    && java.util.Objects.equals(workspace, pin.path("workspaceId").textValue())) return true;
+        }
+        return false;
     }
 
     private static SdkOutput sdkOutput(JsonNode snapshot, String graph) throws Exception {

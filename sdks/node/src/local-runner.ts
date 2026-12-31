@@ -1,7 +1,9 @@
+import { invalidNodeField } from './graph-config';
 import { extractHtmlText } from './html-text';
 import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 import { ReachGraph } from './workflow';
+import { validateVariableAssign, variableTarget } from './variable-assign';
 
 const MAX_STEPS = 256;
 const WHILE_HARD_MAX_ITERATIONS = 50;
@@ -107,9 +109,10 @@ export type ToolAwareLlmBridge = (
   context: Record<string, unknown>,
 ) => LocalLlmTurn | string | Promise<LocalLlmTurn | string>;
 export type KnowledgeBridge = (
-  knowledgeBaseId: string,
+  knowledgeBaseCode: string,
   query: string,
   topK: number,
+  similarityThreshold: number | undefined,
 ) => unknown | Promise<unknown>;
 export type MockHttpHandler = (
   method: string,
@@ -219,6 +222,8 @@ export class LocalGraphRunner {
       };
     }
 
+    const invalid = validateNodeConfigs(runId, nodes);
+    if (invalid) return invalid;
     const byId = new Map<string, Record<string, unknown>>();
     for (const n of nodes) {
       const id = text(n?.id);
@@ -289,6 +294,8 @@ export class LocalGraphRunner {
     }
     const cp = waitingResult.checkpoint;
     const spec = deepClone(cp.spec);
+    const invalid = validateNodeConfigs(waitingResult.runId, spec.nodes);
+    if (invalid) return invalid;
     const byId = new Map<string, Record<string, unknown>>();
     for (const n of (spec.nodes as Array<Record<string, unknown>>) || []) {
       const id = text(n?.id);
@@ -355,6 +362,8 @@ export class LocalGraphRunner {
   ): Promise<LocalGraphRunResult> {
     const runId = randomUUID();
     const spec = graph instanceof ReachGraph ? graph.toJSON() : deepClone(graph);
+    const invalid = validateNodeConfigs(runId, spec.nodes);
+    if (invalid) return invalid;
     const byId = new Map<string, Record<string, unknown>>();
     for (const n of (spec.nodes as Array<Record<string, unknown>>) || []) {
       const id = text(n?.id);
@@ -525,7 +534,10 @@ export class LocalGraphRunner {
       }
       const nodeId = String(node.id).trim();
       const type = firstText(node.type, '').toUpperCase();
-      if (PLATFORM_ONLY_TYPES.has(type) && !this.isMockEnabled(type)) {
+      const cfg = isRecord(node.config) ? node.config : {};
+      // Market HTTP is resolved by the platform. Never send it to the generic HTTP mock.
+      if ((type === 'HTTP_REQUEST' && Object.hasOwn(cfg, 'httpConfig')) ||
+          (PLATFORM_ONLY_TYPES.has(type) && !this.isMockEnabled(type))) {
         return {
           success: false,
           waiting: false,
@@ -557,7 +569,6 @@ export class LocalGraphRunner {
         };
       }
       visited.push(nodeId);
-      const rawCfg = isRecord(node.config) ? node.config : {};
       let route: string | undefined;
       let forcedNext: string | undefined;
       let stopAfterAnswer = false;
@@ -566,64 +577,62 @@ export class LocalGraphRunner {
       try {
         switch (type) {
           case 'USER_INPUT':
-            output = execUserInput(mergedCfg(rawCfg, 'userInputConfig'), context);
+            output = execUserInput(cfg, context);
             break;
           case 'VARIABLE_ASSIGN':
-            output = execVariableAssign(rawCfg, context);
+            output = execVariableAssign(cfg, context);
             break;
           case 'VARIABLE_AGGREGATOR':
-            output = execVariableAggregator(mergedCfg(rawCfg, 'aggregateConfig'), context);
+            output = execVariableAggregator(cfg, context);
             break;
           case 'IF_ELSE':
-            route = execIfElse(mergedCfg(rawCfg, 'conditionConfig'), context);
+            route = execIfElse(cfg, context);
             output = { route };
             break;
           case 'TEMPLATE':
-            output = render(firstText(rawCfg.template, rawCfg.content), context);
+            output = render(text(cfg.template), context);
             break;
           case 'ANSWER': {
-            const ansCfg = mergedCfg(rawCfg, 'answerConfig');
-            const tpl = firstText(ansCfg.template, ansCfg.answer, ansCfg.content);
+            const tpl = firstText(cfg.template, cfg.answer, cfg.content);
             output = tpl ? render(tpl, context) : firstText(context.input, '');
             lastAnswer = String(output);
-            stopAfterAnswer = !ansCfg.continueAfterAnswer;
+            stopAfterAnswer = !cfg.continueAfterAnswer;
             break;
           }
           case 'LIST_OPERATOR':
-            output = execListOperator(mergedCfg(rawCfg, 'listConfig'), context);
+            output = execListOperator(cfg, context);
             break;
           case 'CODE': {
-            const codeRes = await this.execCode(nodeId, mergedCfg(rawCfg, 'codeConfig'), context, progressEvents);
+            const codeRes = await this.execCode(nodeId, cfg, context, progressEvents);
             if (isSubpathStop(codeRes)) return codeRes;
             output = codeRes;
             break;
           }
           case 'HTTP_REQUEST':
-            output = await this.execMockHttp(mergedCfg(rawCfg, 'httpConfig'), context);
+            output = await this.execMockHttp(cfg, context);
             break;
           case 'MCP_CALL':
-            output = await this.execMockMcp(node, mergedCfg(rawCfg, 'mcpConfig'), context);
+            output = await this.execMockMcp(node, cfg, context);
             break;
           case 'SUB_WORKFLOW':
-            output = await this.execMockSubWorkflow(mergedCfg(rawCfg, 'subWorkflowConfig'), context);
+            output = await this.execMockSubWorkflow(cfg, context);
             break;
           case 'INTERACTION': {
-            const ixRes = execInteraction(node, mergedCfg(rawCfg, 'interactionConfig'), context);
+            const ixRes = execInteraction(node, cfg, context);
             if (ixRes.waiting || !ixRes.success) return ixRes;
             output = ixRes.output;
             if (isRecord(output) && text(output.route)) route = text(output.route);
             break;
           }
           case 'HUMAN_APPROVAL': {
-            const apRes = execHumanApproval(node, mergedCfg(rawCfg, 'approvalConfig'), context);
+            const apRes = execHumanApproval(node, cfg, context);
             if (apRes.waiting || !apRes.success) return apRes;
             output = apRes.output;
             if (isRecord(output) && text(output.route)) route = text(output.route);
             break;
           }
           case 'DOCUMENT_EXTRACT': {
-            const docCfg = mergedCfg(rawCfg, 'documentExtractConfig');
-            const srcExpr = firstText(docCfg.sourceExpression, docCfg.source, 'lastOutput');
+            const srcExpr = firstText(cfg.sourceExpression);
             const rawDoc = resolveInputValue(srcExpr, context);
             if (isPlatformFileRef(rawDoc)) {
               return {
@@ -633,12 +642,11 @@ export class LocalGraphRunner {
                 errorMessage: `DOCUMENT_EXTRACT node '${nodeId}' references a platform-managed file`,
               };
             }
-            output = execDocumentExtract(docCfg, rawDoc);
+            output = execDocumentExtract(cfg, rawDoc);
             break;
           }
           case 'PARAMETER_EXTRACT': {
-            const paramCfg = mergedCfg(rawCfg, 'parameterConfig');
-            const mode = firstText(paramCfg.extractMode, paramCfg.mode, 'expression').toLowerCase();
+            const mode = cfg.extractMode;
             if (mode === 'llm') {
               if (!this.llmBridge) {
                 return {
@@ -648,21 +656,20 @@ export class LocalGraphRunner {
                   errorMessage: `PARAMETER_EXTRACT node '${nodeId}' requires llmBridge`,
                 };
               }
-              const sysP = render(firstText(paramCfg.systemPrompt, ''), context);
+              const sysP = render(firstText(cfg.systemPrompt, ''), context);
               const usrP = render(
-                firstText(paramCfg.userPrompt, `{{${firstText(paramCfg.inputExpression, 'input')}}}`),
+                firstText(cfg.userPrompt, `{{${firstText(cfg.inputExpression, 'input')}}}`),
                 context,
               );
-              const rawJson = await this.llmBridge(text(paramCfg.modelInstanceId), sysP, usrP, deepClone(context));
+              const rawJson = await this.llmBridge(text(cfg.modelInstanceId), sysP, usrP, deepClone(context));
               output = parseJsonOrRaw(rawJson);
             } else {
-              output = execParameterExtract(paramCfg, context);
+              output = execParameterExtract(cfg, context);
             }
             break;
           }
           case 'INTENT_CLASSIFIER': {
-            const clsCfg = mergedCfg(rawCfg, 'classifierConfig');
-            const strategy = firstText(clsCfg.strategy, 'KEYWORD').toUpperCase();
+            const strategy = firstText(cfg.strategy, 'KEYWORD').toUpperCase();
             if (strategy === 'LLM' && !this.llmBridge) {
               return {
                 success: false,
@@ -671,7 +678,7 @@ export class LocalGraphRunner {
                 errorMessage: `INTENT_CLASSIFIER node '${nodeId}' requires llmBridge`,
               };
             }
-            const intentRes = await this.execIntentClassifier(clsCfg, strategy, context);
+            const intentRes = await this.execIntentClassifier(cfg, strategy, context);
             route = intentRes.route;
             output = intentRes.output;
             break;
@@ -682,7 +689,7 @@ export class LocalGraphRunner {
               byId,
               globalExits,
               node,
-              mergedCfg(rawCfg, 'loopConfig'),
+              cfg,
               context,
               visited,
               progressEvents,
@@ -697,7 +704,7 @@ export class LocalGraphRunner {
               byId,
               globalExits,
               node,
-              mergedCfg(rawCfg, 'parallelConfig'),
+              cfg,
               context,
               visited,
               progressEvents,
@@ -708,7 +715,7 @@ export class LocalGraphRunner {
             break;
           }
           case 'TOOL':
-            output = await this.execTool(node, mergedCfg(rawCfg, 'toolConfig'), context);
+            output = await this.execTool(node, cfg, context);
             break;
           case 'LLM': {
             if (!this.llmBridge && !this.toolAwareLlmBridge) {
@@ -719,10 +726,21 @@ export class LocalGraphRunner {
                 errorMessage: `LLM node '${nodeId}' requires llmBridge or toolAwareLlmBridge`,
               };
             }
-            output = await this.execLlm(node, mergedCfg(rawCfg, 'llmConfig'), context, progressEvents);
+            output = await this.execLlm(node, cfg, context, progressEvents);
             break;
           }
           case 'KNOWLEDGE_RETRIEVAL': {
+            const policy = cfg.evidencePolicy;
+            if (policy !== 'REQUIRED' && policy !== 'OPTIONAL') {
+              return { success: false, waiting: false, code: 'LOCAL_GRAPH_INVALID', errorMessage: 'Invalid evidencePolicy for ' + nodeId };
+            }
+            if (policy === 'REQUIRED') {
+              for (const branch of ['evidence', 'no_evidence']) {
+                if (!resolveNextEdge((spec.edges as Array<Record<string, unknown>>) || [], nodeId, branch, true)) {
+                  return { success: false, waiting: false, code: 'LOCAL_GRAPH_INVALID', errorMessage: 'Missing route:' + branch + ' for ' + nodeId };
+                }
+              }
+            }
             if (!this.knowledgeBridge) {
               return {
                 success: false,
@@ -731,21 +749,17 @@ export class LocalGraphRunner {
                 errorMessage: `KNOWLEDGE_RETRIEVAL node '${nodeId}' requires knowledgeBridge`,
               };
             }
-            const kbCfg = mergedCfg(rawCfg, 'knowledgeConfig');
-            const codes = resolveKbCodes(kbCfg);
-            const query = resolveInputString(firstText(kbCfg.query, '{{ input }}'), context);
-            const topK = Number(kbCfg.topK ?? 5);
-            if (codes.length <= 1) {
-              output = await this.knowledgeBridge(codes[0] || '', query, topK);
-            } else {
-              const parts: unknown[] = [];
-              for (const c of codes) {
-                parts.push(await this.knowledgeBridge(c, query, topK));
-              }
-              output = parts.every(Array.isArray) ? parts.flat() : parts;
+            const codes = resolveKbCodes(cfg);
+            const query = resolveInputString(firstText(cfg.query, '{{ input }}'), context);
+            const topK = Number(cfg.topK ?? 5);
+            const parts: unknown[] = [];
+            for (const code of codes) {
+              parts.push(await this.knowledgeBridge(code, query, topK, typeof cfg.similarityThreshold === 'number' ? cfg.similarityThreshold : undefined));
             }
-            if (firstText(kbCfg.evidencePolicy, '').toUpperCase() === 'REQUIRED') {
-              route = isEmptyValue(output) ? 'no_evidence' : 'evidence';
+            // Preserve the public output shape. A response envelope alone is not a hit.
+            output = parts.length === 1 ? parts[0] : parts.every(Array.isArray) ? parts.flat() : parts;
+            if (policy === 'REQUIRED') {
+              route = parts.every(isEmptyValue) ? 'no_evidence' : 'evidence';
             }
             break;
           }
@@ -768,7 +782,7 @@ export class LocalGraphRunner {
 
       (context.nodeOutput as Record<string, unknown>)[nodeId] = output;
       lastOutput = output;
-      const alias = text(rawCfg.outputAlias);
+      const alias = text(cfg.outputAlias);
       if (alias && !(type === 'USER_INPUT' && alias === 'params')) {
         (context.var as Record<string, unknown>)[alias] = output;
       }
@@ -862,7 +876,7 @@ export class LocalGraphRunner {
     progressEvents: Array<Record<string, unknown>>,
   ): Promise<unknown> {
     const rawLang = text(cfg.language);
-    const lang = rawLang ? rawLang.toLowerCase() : text(cfg.code) ? 'javascript' : 'expression';
+    const lang = rawLang ? rawLang.toLowerCase() : 'expression';
     if (lang === 'expression') {
       const out: Record<string, unknown> = {};
       if (isRecord(cfg.outputs)) {
@@ -883,7 +897,7 @@ export class LocalGraphRunner {
     let rawOut: unknown;
     if (this.codeRunner) {
       rawOut = await this.codeRunner(lang, src, codeInputs);
-    } else if ((lang === 'javascript' || lang === 'js') && this.allowJavaScriptCode) {
+    } else if (lang === 'javascript' && this.allowJavaScriptCode) {
       const sandbox = vm.createContext({ __inputs: deepClone(codeInputs), JSON, Math, Number, String, Boolean, Array, Object });
       rawOut = vm.runInContext(`${src}\n;main(__inputs);`, sandbox, { timeout: 5000 });
       rawOut = deepClone(rawOut);
@@ -943,26 +957,23 @@ export class LocalGraphRunner {
     const refName = isRecord(node.ref) ? text(node.ref.name) : undefined;
     const toolName = firstText(cfg.toolName, refName, '');
     const args: Record<string, unknown> = {};
-    for (const key of ['inputMapping', 'arguments', 'args']) {
-      const m = cfg[key];
-      if (isRecord(m)) {
-        for (const [k, v] of Object.entries(m)) args[k] = resolveAssignedValue(v, context);
-      }
+    if (isRecord(cfg.inputMapping)) {
+      for (const [k, v] of Object.entries(cfg.inputMapping)) args[k] = resolveAssignedValue(v, context);
     }
     return this.mockMcp!(server, toolName, args);
   }
 
   private async execMockSubWorkflow(cfg: Record<string, unknown>, context: Record<string, unknown>): Promise<unknown> {
-    const wfId = firstText(cfg.workflowId, cfg.workflowCode, '');
+    const wfId = firstText(cfg.workflowId);
     const verId = cfg.versionId !== undefined && cfg.versionId !== null ? Number(cfg.versionId) : undefined;
     const inputs: Record<string, unknown> = {};
-    for (const key of ['inputs', 'inputMapping']) {
-      const m = cfg[key];
-      if (isRecord(m)) {
-        for (const [k, v] of Object.entries(m)) inputs[k] = resolveAssignedValue(v, context);
-      }
+    if (isRecord(cfg.inputs)) {
+      for (const [k, v] of Object.entries(cfg.inputs)) inputs[k] = resolveAssignedValue(v, context);
     }
-    if (this.subWorkflows[wfId]) {
+    if (Object.hasOwn(this.subWorkflows, wfId)) {
+      if (verId !== undefined && this.subWorkflows[wfId].versionId !== verId) {
+        throw new Error('SUB_WORKFLOW versionId mismatch');
+      }
       const childRes = await this.run(this.subWorkflows[wfId], inputs);
       if (!childRes.success) {
         throw new Error(`Mock SUB_WORKFLOW '${wfId}' failed: ${childRes.errorMessage || childRes.code}`);
@@ -1022,19 +1033,16 @@ export class LocalGraphRunner {
     context: Record<string, unknown>,
   ): Promise<unknown> {
     const ref = isRecord(node.ref) ? node.ref : {};
-    const qn = firstText(ref.qualifiedName, cfg.qualifiedName, ref.name);
-    const shortName = text(ref.name);
-    const handler = (qn && this.readOnlyTools[qn]) || (shortName && this.readOnlyTools[shortName]);
+    const qn = firstText(ref.qualifiedName, ref.name);
+    const handler = qn && Object.hasOwn(this.readOnlyTools, qn) ? this.readOnlyTools[qn] : undefined;
     if (!handler) {
       throw new Error(`Unbound read-only TOOL '${qn || String(node.id)}' in LocalGraphRunner`);
     }
     const args: Record<string, unknown> = {};
-    for (const key of ['inputMapping', 'arguments', 'args']) {
-      const m = cfg[key];
-      if (isRecord(m)) {
-        for (const [k, v] of Object.entries(m)) {
-          args[k] = typeof v === 'string' ? (v.includes('{{') ? render(v, context) : resolvePath(v, context) ?? v) : v;
-        }
+    const mapping = isRecord(cfg.inputMapping) && Object.keys(cfg.inputMapping).length ? cfg.inputMapping : cfg.args;
+    if (isRecord(mapping)) {
+      for (const [k, v] of Object.entries(mapping)) {
+        args[k] = typeof v === 'string' ? (v.includes('{{') ? render(v, context) : resolvePath(v, context) ?? v) : v;
       }
     }
     return handler(args);
@@ -1048,8 +1056,15 @@ export class LocalGraphRunner {
   ): Promise<unknown> {
     const nodeId = String(node.id).trim();
     const modelId = text(cfg.modelInstanceId);
-    const sysPrompt = render(firstText(cfg.systemPrompt, ''), context);
-    const userPrompt = render(firstText(cfg.userPrompt, cfg.prompt, '{{ input }}'), context);
+    const messages: Array<Record<string, unknown>> = [];
+    for (const message of Array.isArray(cfg.messages) ? cfg.messages : []) {
+      if (!isRecord(message) || message.enabled === false) continue;
+      const content = render(text(message.content), context);
+      if (content) messages.push({ role: firstText(message.role, 'user'), content });
+    }
+    if (!messages.some(m => m.role === 'user')) messages.push({ role: 'user', content: render('{{ input }}', context) });
+    const sysPrompt = messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+    const userPrompt = messages.filter(m => m.role === 'user').map(m => m.content).join('\n');
 
     const allowedTools: string[] = [];
     if (Array.isArray(cfg.agentTools)) {
@@ -1061,10 +1076,6 @@ export class LocalGraphRunner {
         }
       }
     }
-
-    const messages: Array<Record<string, unknown>> = [];
-    if (sysPrompt) messages.push({ role: 'system', content: sysPrompt });
-    messages.push({ role: 'user', content: userPrompt });
 
     const rawReply = await this.runLlmTurns(
       nodeId,
@@ -1200,17 +1211,9 @@ export class LocalGraphRunner {
   }
 
   private resolveAgentTool(requested: string, allowedTools: string[]): ReadOnlyToolHandler | undefined {
-    const reqNorm = requested.trim().replace(/[^A-Za-z0-9_-]/g, '_');
-    for (const allowed of allowedTools) {
-      if (allowed === requested || allowed.replace(/[^A-Za-z0-9_-]/g, '_') === reqNorm) {
-        if (this.readOnlyTools[allowed]) return this.readOnlyTools[allowed];
-        const colon = allowed.indexOf(':');
-        if (colon >= 0 && this.readOnlyTools[allowed.slice(colon + 1)]) {
-          return this.readOnlyTools[allowed.slice(colon + 1)];
-        }
-      }
-    }
-    return undefined;
+    const matches = allowedTools.filter((name) =>
+      name === requested || name.replace(/[^A-Za-z0-9_-]/g, '_') === requested);
+    return matches.length === 1 && Object.hasOwn(this.readOnlyTools, matches[0]) ? this.readOnlyTools[matches[0]] : undefined;
   }
 
   private async execLoop(
@@ -1290,8 +1293,10 @@ export class LocalGraphRunner {
           progressEvents,
         );
         if (!sub.success) {
-          if (firstText(cfg.errorMode, 'TERMINATE').toUpperCase() === 'CONTINUE') continue;
-          return sub;
+          const mode = firstText(cfg.errorMode, 'TERMINATE').toUpperCase();
+          if (sub.waiting || sub.code !== 'LOCAL_GRAPH_NODE_FAILED' || mode === 'TERMINATE') return sub;
+          if (mode === 'KEEP') results.push({ index: idx, error: sub.code, message: 'Loop item failed' });
+          continue;
         }
         results.push(resolveInputValue(bodyOutputExpr, context));
         progressEvents.push({ nodeId, nodeType: 'LOOP', phase: 'loop.iteration.completed', iteration: idx + 1 });
@@ -1542,21 +1547,81 @@ function firstText(...vals: unknown[]): string {
   return '';
 }
 
-function mergedCfg(raw: Record<string, unknown>, nestedKey: string): Record<string, unknown> {
-  const nested = raw[nestedKey];
-  if (!isRecord(nested) || !Object.keys(nested).length) return raw;
-  const merged: Record<string, unknown> = { ...nested };
-  for (const [k, v] of Object.entries(raw)) {
-    if (k !== nestedKey && v !== undefined && v !== null) merged[k] = v;
+const RETIRED_CONFIG_FIELDS: Record<string, string | string[]> = {
+  USER_INPUT: 'userInputConfig', VARIABLE_AGGREGATOR: 'aggregateConfig', IF_ELSE: 'conditionConfig',
+  ANSWER: 'answerConfig', LIST_OPERATOR: 'listConfig', CODE: 'codeConfig',
+  HTTP_REQUEST: 'httpConfig', MCP_CALL: ['mcpConfig', 'arguments', 'args'], SUB_WORKFLOW: ['subWorkflowConfig', 'workflowCode', 'inputMapping'],
+  INTERACTION: ['mode', 'type', 'renderer', 'actionKey', 'interactionConfig'], DOCUMENT_EXTRACT: 'documentExtractConfig',
+  HUMAN_APPROVAL: 'approvalConfig',
+  PARAMETER_EXTRACT: 'parameterConfig', INTENT_CLASSIFIER: 'classifierConfig',
+  LOOP: ['itemExpression', 'loopKey', 'loopConfig'],
+  PARALLEL: 'parallelConfig', TOOL: ['qualifiedName', 'ref', 'toolName', 'arguments', 'toolConfig'],
+  LLM: ['llmConfig', 'systemPrompt', 'userPrompt', 'prompt', 'options', 'temperature', 'maxTokens', 'topP'],
+  KNOWLEDGE_RETRIEVAL: ['knowledgeConfig', 'knowledgeBaseGroupId', 'knowledgeBaseId'], FILE_INPUT: 'fileConfig', FILE_OUTPUT: 'fileConfig',
+  SKILL: 'skillConfig', PAGE_ACTION: ['route', 'confirmRequired', 'pageActionConfig'],
+  KNOWLEDGE_WRITE: 'knowledgeWriteConfig',
+};
+
+function validateNodeConfigs(runId: string, nodes: unknown): LocalGraphRunResult | undefined {
+  if (!Array.isArray(nodes)) return;
+  for (const node of nodes) {
+    const cfg = isRecord(node?.config) ? node.config : {};
+    const type = firstText(node?.type, '').toUpperCase();
+    if (type === 'VARIABLE_ASSIGN') {
+      try {
+        validateVariableAssign(cfg);
+      } catch (error) {
+        return {
+          runId, success: false, waiting: false, code: 'LOCAL_GRAPH_INVALID',
+          nodeOutputs: {}, visitedNodeIds: [], progressEvents: [], stepCheckpoints: [],
+          errorMessage: "Node '" + node.id + "': " + (error as Error).message,
+        };
+      }
+    }
+    const fields = RETIRED_CONFIG_FIELDS[type];
+    let field = Array.isArray(fields) ? fields.find((k) => Object.hasOwn(cfg, k)) : fields;
+    if (type === 'HTTP_REQUEST') {
+      if (Object.hasOwn(cfg, 'marketRef')) field = 'marketRef';
+      else if (Object.hasOwn(cfg, 'marketBinding')) field = 'marketBinding';
+      else if (isRecord(cfg.httpConfig) && Object.hasOwn(cfg.httpConfig, 'marketBinding')) continue;
+    }
+    if (type === 'HUMAN_APPROVAL' && Object.hasOwn(cfg, 'onTimeout') && cfg.onTimeout !== 'fail' && cfg.onTimeout !== 'route_timeout') {
+      field = 'onTimeout';
+    }
+    if (type === 'PAGE_ACTION') {
+      if (Object.hasOwn(cfg, 'confirm') && typeof cfg.confirm !== 'boolean') field = 'confirm';
+      if (Object.hasOwn(cfg, 'routePattern') && typeof cfg.routePattern !== 'string') field = 'routePattern';
+    }
+    if (type === 'INTERACTION' && Object.hasOwn(cfg, 'interactionType') && typeof cfg.interactionType !== 'string') {
+      field = 'interactionType';
+    }
+    if (type === 'TOOL' || type === 'PAGE_ACTION') {
+      if (Object.hasOwn(cfg, 'inputMapping') && !isRecord(cfg.inputMapping)) field = 'inputMapping';
+      if (Object.hasOwn(cfg, 'args') && !isRecord(cfg.args)) field = 'args';
+    }
+    if (field && !Object.hasOwn(cfg, field)) field = undefined;
+    field ??= invalidNodeField(type, cfg);
+    if (!field && type === 'LOOP' && !['SKIP', 'KEEP', 'TERMINATE'].includes(firstText(cfg.errorMode, 'TERMINATE').toUpperCase())) field = 'errorMode';
+    if (!field && type === 'MCP_CALL' && Object.hasOwn(cfg, 'inputMapping') && !isRecord(cfg.inputMapping)) field = 'inputMapping';
+    if (!field && type === 'SUB_WORKFLOW') {
+      if (typeof cfg.workflowId !== 'string' || !cfg.workflowId.trim()) field = 'workflowId';
+      else if (cfg.versionId != null && (typeof cfg.versionId !== 'number' || !Number.isSafeInteger(cfg.versionId) || cfg.versionId < 1)) field = 'versionId';
+      else if (Object.hasOwn(cfg, 'inputs') && !isRecord(cfg.inputs)) field = 'inputs';
+    }
+    if (field) {
+      return {
+        runId, success: false, waiting: false, code: 'LOCAL_GRAPH_INVALID',
+        nodeOutputs: {}, visitedNodeIds: [], progressEvents: [], stepCheckpoints: [],
+        errorMessage: "Node '" + node.id + "' uses unsupported config." + field,
+      };
+    }
   }
-  return merged;
 }
 
 function resolvePath(expr: string | undefined, context: Record<string, unknown>): unknown {
   if (!expr || !expr.trim()) return undefined;
   let clean = expr.trim().replace(INDEX_RE, '.$1');
   if (clean.startsWith('{{') && clean.endsWith('}}')) clean = clean.slice(2, -2).trim();
-  else if (clean.startsWith('${') && clean.endsWith('}')) clean = clean.slice(2, -1).trim();
   let cur: unknown = context;
   for (const seg of clean.split('.')) {
     if (!seg) continue;
@@ -1627,12 +1692,16 @@ function resolveInputString(raw: string, context: Record<string, unknown>): stri
   return raw;
 }
 
-function readTargetVar(context: Record<string, unknown>, target: string): unknown {
-  if (target.startsWith('conversation.')) {
-    return (context.conversation as Record<string, unknown>)[target.slice('conversation.'.length)];
+function writeAssignment(context: Record<string, unknown>, target: string, value: unknown): void {
+  const path = target.split('.');
+  let cursor = context[path[0]] as Record<string, unknown>;
+  for (const key of path.slice(1, -1)) {
+    const child = Object.hasOwn(cursor, key) ? cursor[key] : undefined;
+    const next = isRecord(child) ? { ...child } : {};
+    cursor[key] = next;
+    cursor = next;
   }
-  const key = target.startsWith('var.') ? target.slice(4) : target;
-  return (context.var as Record<string, unknown>)[key];
+  cursor[path.at(-1)!] = value;
 }
 
 function writeTargetVar(context: Record<string, unknown>, target: string, value: unknown): void {
@@ -1679,54 +1748,72 @@ function execUserInput(cfg: Record<string, unknown>, context: Record<string, unk
 }
 
 function execVariableAssign(cfg: Record<string, unknown>, context: Record<string, unknown>): Record<string, unknown> {
-  if (isRecord(cfg.assignments)) {
-    for (const [target, expr] of Object.entries(cfg.assignments)) {
-      writeTargetVar(context, target.trim(), resolveAssignedValue(expr, context));
-    }
-  }
-  if (Array.isArray(cfg.operations)) {
-    for (const op of cfg.operations as Array<Record<string, unknown>>) {
-      const target = text(op?.target);
-      if (!target) continue;
+  // Snapshot assignments see the original context. Only committed steps are visible to later nodes.
+  const working = {
+    ...context,
+    var: { ...(context.var as Record<string, unknown>) },
+    conversation: { ...(context.conversation as Record<string, unknown>) },
+  };
+  if (Array.isArray(cfg.operations) && cfg.operations.length) {
+    for (const op of cfg.operations) {
+      const target = variableTarget(op.target);
       const operator = firstText(op.operator, 'set').toLowerCase();
-      const cur = readTargetVar(context, target);
-      const val = operator === 'clear' ? undefined : resolveAssignedValue(op.value, context);
-      if (operator === 'clear') {
-        if (Array.isArray(cur)) writeTargetVar(context, target, []);
-        else if (isRecord(cur)) writeTargetVar(context, target, {});
-        else if (typeof cur === 'string') writeTargetVar(context, target, '');
-        else writeTargetVar(context, target, undefined);
-      } else if (operator === 'append') {
-        const lst = Array.isArray(cur) ? [...cur] : [];
-        lst.push(val);
-        writeTargetVar(context, target, lst);
-      } else if (operator === 'extend') {
-        const lst = Array.isArray(cur) ? [...cur] : [];
-        if (Array.isArray(val)) lst.push(...val);
-        else if (val !== undefined && val !== null) lst.push(val);
-        writeTargetVar(context, target, lst);
-      } else if (['increment', 'add', 'decrement', 'subtract', 'multiply', 'divide'].includes(operator)) {
-        const curNum = toNumber(cur, 0);
-        const delta = toNumber(val, ['increment', 'decrement', 'add', 'subtract'].includes(operator) ? 1 : 0);
-        let next = curNum;
-        if (operator === 'increment' || operator === 'add') next = curNum + delta;
-        else if (operator === 'decrement' || operator === 'subtract') next = curNum - delta;
-        else if (operator === 'multiply') next = curNum * delta;
-        else {
-          if (delta === 0) throw new Error('Division by zero in VARIABLE_ASSIGN');
-          next = curNum / delta;
-        }
-        writeTargetVar(context, target, next);
-      } else {
-        writeTargetVar(context, target, val);
-      }
+      const current = resolvePath(target, working);
+      const value = operator === 'clear' ? null : resolveAssignedValue(op.value, working);
+      writeAssignment(working, target, applyAssignment(operator, current, value));
+    }
+  } else if (isRecord(cfg.assignments)) {
+    for (const [target, expr] of Object.entries(cfg.assignments)) {
+      writeAssignment(working, variableTarget(target), resolveAssignedValue(expr, context));
     }
   }
-  return deepClone(context.var as Record<string, unknown>);
+  context.var = working.var;
+  context.conversation = working.conversation;
+  return deepClone(working.var);
+}
+
+function assignmentNumber(value: unknown): number {
+  const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+  if (typeof number !== 'number' || !Number.isFinite(number)) {
+    throw new Error('VARIABLE_ASSIGN requires numeric values');
+  }
+  return number;
+}
+
+function applyAssignment(operator: string, current: unknown, value: unknown): unknown {
+  if (operator === 'set') return value ?? null;
+  if (operator === 'clear') {
+    if (Array.isArray(current)) return [];
+    if (isRecord(current)) return {};
+    return typeof current === 'string' ? '' : null;
+  }
+  if (operator === 'append' || operator === 'extend') {
+    const list = Array.isArray(current) ? [...current] : current == null ? [] : [current];
+    if (operator === 'append') list.push(value ?? null);
+    else if (Array.isArray(value)) list.push(...value);
+    else if (value != null) list.push(value);
+    return list;
+  }
+  const left = assignmentNumber(current ?? 0);
+  const unitDefault = operator !== 'multiply' && operator !== 'divide';
+  const right = assignmentNumber(value == null && unitDefault ? 1 : value);
+  let next: number;
+  switch (operator) {
+    case 'increment': next = left + right; break;
+    case 'decrement': next = left - right; break;
+    case 'multiply': next = left * right; break;
+    case 'divide':
+      if (right === 0) throw new Error('Division by zero in VARIABLE_ASSIGN');
+      next = left / right;
+      break;
+    default: throw new Error('Invalid VARIABLE_ASSIGN operator: ' + operator);
+  }
+  if (!Number.isFinite(next)) throw new Error('VARIABLE_ASSIGN result must be finite');
+  return next;
 }
 
 function execVariableAggregator(cfg: Record<string, unknown>, context: Record<string, unknown>): unknown {
-  const mode = firstText(cfg.aggregateMode, cfg.mode, 'object').toLowerCase();
+  const mode = firstText(cfg.aggregateMode, 'object').toLowerCase();
   const items = Array.isArray(cfg.items) ? cfg.items : [];
   const resolvedMap: Record<string, unknown> = {};
   const resolvedList: unknown[] = [];
@@ -1757,7 +1844,7 @@ function execVariableAggregator(cfg: Record<string, unknown>, context: Record<st
 
 function execIfElse(cfg: Record<string, unknown>, context: Record<string, unknown>): string {
   const defaultRoute = firstText(cfg.defaultRoute, 'else');
-  const groups = cfg.conditionGroups ?? cfg.groups;
+  const groups = cfg.conditionGroups;
   if (Array.isArray(groups)) {
     for (const grp of groups as Array<Record<string, unknown>>) {
       const gid = firstText(grp?.id, 'true');
@@ -1765,12 +1852,6 @@ function execIfElse(cfg: Record<string, unknown>, context: Record<string, unknow
       if (Array.isArray(grp?.conditions) && grp.conditions.length && evalConditions(grp.conditions, logic, context, false)) {
         return gid;
       }
-    }
-    return defaultRoute;
-  }
-  if (Array.isArray(cfg.conditions)) {
-    for (const cond of cfg.conditions as Array<Record<string, unknown>>) {
-      if (evalSingleCondition(cond, context, false)) return firstText(cond.route, 'true');
     }
   }
   return defaultRoute;
@@ -1833,13 +1914,13 @@ function execInteraction(
   context: Record<string, unknown>,
 ): SubpathResult {
   const nodeId = String(node.id).trim();
-  const ixType = firstText(cfg.interactionType, 'COLLECT_INPUT').toUpperCase();
-  if (ixType === 'CUSTOM') {
+  const ixType = firstText(cfg.interactionType, 'COLLECT_INPUT').replace(/-/g, '_').toUpperCase();
+  if (!['COLLECT_INPUT', 'CONFIRM_ACTION', 'USER_CHOICE', 'REVIEW_EDIT', 'PRESENT_OUTPUT'].includes(ixType)) {
     return {
       success: false,
       waiting: false,
       code: 'LOCAL_GRAPH_NODE_FAILED',
-      errorMessage: 'CUSTOM interaction variant is not enabled',
+      errorMessage: 'Unsupported interaction type: ' + ixType,
     };
   }
   const dataExpr = text(cfg.dataExpression);
@@ -2255,18 +2336,9 @@ function parseJsonOrRaw(raw: string): unknown {
 }
 
 function resolveKbCodes(cfg: Record<string, unknown>): string[] {
-  const codes: string[] = [];
-  if (Array.isArray(cfg.knowledgeBaseCodes)) {
-    for (const c of cfg.knowledgeBaseCodes) {
-      const t = text(c);
-      if (t && !codes.includes(t)) codes.push(t);
-    }
-  }
-  if (!codes.length) {
-    const legacy = firstText(cfg.knowledgeBaseCode, cfg.knowledgeBaseGroupId, cfg.knowledgeBaseId);
-    if (legacy) codes.push(legacy);
-  }
-  return codes;
+  const values = cfg.knowledgeBaseCodes;
+  if (!Array.isArray(values) || values.some((value) => typeof value !== 'string' || !value.trim())) return [];
+  return [...new Set<string>(values.map((value) => value.trim()))];
 }
 
 function resolveInteractionData(expr: string, context: Record<string, unknown>): unknown {
@@ -2336,6 +2408,7 @@ function resolveNextEdge(
   edges: Array<Record<string, unknown>>,
   fromId: string,
   route: string | undefined,
+  requireMatch = false,
 ): Record<string, unknown> | undefined {
   const outgoing = edges
     .filter((e) => text(e?.from) === fromId && text(e?.to))
@@ -2350,7 +2423,7 @@ function resolveNextEdge(
         return e;
       }
     }
-    if (NEGATIVE_ROUTES.has(route.trim().toLowerCase())) {
+    if (requireMatch || NEGATIVE_ROUTES.has(route.trim().toLowerCase())) {
       return undefined;
     }
   }
@@ -2370,7 +2443,7 @@ function buildMainAdjacency(
   const loopBodies = new Set<string>();
   for (const n of byId.values()) {
     if (firstText(n.type, '').toUpperCase() === 'LOOP') {
-      const lc = mergedCfg(isRecord(n.config) ? n.config : {}, 'loopConfig');
+      const lc = isRecord(n.config) ? n.config : {};
       if (Array.isArray(lc.bodyNodeIds)) {
         for (const bid of lc.bodyNodeIds) if (text(bid)) loopBodies.add(String(bid).trim());
       }

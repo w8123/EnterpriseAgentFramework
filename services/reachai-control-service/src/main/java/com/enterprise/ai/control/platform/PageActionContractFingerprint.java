@@ -44,6 +44,7 @@ final class PageActionContractFingerprint {
         fields.put("actionType", action.actionType());
         fields.put("riskLevel", action.riskLevel());
         fields.put("confirmRequired", action.confirmRequired());
+        if (action.submitPolicy() != null) fields.put("submitPolicy", action.submitPolicy());
         fields.put("permissionKey", action.permissionKey());
         fields.put("inputSchema", action.inputSchema());
         fields.put("outputSchema", action.outputSchema());

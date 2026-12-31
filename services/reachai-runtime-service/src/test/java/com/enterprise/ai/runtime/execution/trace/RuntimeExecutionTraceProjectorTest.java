@@ -101,9 +101,7 @@ class RuntimeExecutionTraceProjectorTest {
                                         Instant at,
                                         String code,
                                         Map<String, Object> attributes) {
-        Long duration = attributes.get("elapsedMs") instanceof Number number
-                ? number.longValue()
-                : (type == RuntimeExecutionEventType.NODE_COMPLETED ? 25L : null);
+        Long duration = type == RuntimeExecutionEventType.NODE_COMPLETED ? 25L : null;
         return new RuntimeExecutionEvent(
                 1, "event-" + sequence, sequence, type,
                 "run-1", "trace-1", "workflow-1", 7L,

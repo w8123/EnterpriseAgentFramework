@@ -41,13 +41,15 @@ public class SdkResourceGrantInternalController {
         if (request == null || request.bindings() == null || request.bindings().isEmpty()
                 || request.bindings().size() > 256) throw ProjectResourceGrants.denied();
         var project = grants.require(request.projectId(), request.projectCode());
+        var definitionModels = project.definitionModels();
+        var definitionKnowledge = project.definitionKnowledge();
         var checkedModels = new HashSet<String>();
         for (var pin : request.bindings()) {
             if (pin == null || pin.kind() == null || pin.alias() == null || pin.alias().isBlank()
                     || pin.target() == null || pin.target().isBlank()) throw ProjectResourceGrants.denied();
             switch (pin.kind()) {
                 case "MODEL", "MODEL_OCR", "MODEL_TTS", "MODEL_ASR" -> {
-                    if (pin.workspaceId() != null || !pin.target().equals(project.getModels().get(pin.alias())))
+                    if (pin.workspaceId() != null || !pin.target().equals(definitionModels.get(pin.alias())))
                         throw ProjectResourceGrants.denied();
                     if (checkedModels.add(pin.kind() + ":" + pin.target())) {
                         try {
@@ -58,7 +60,7 @@ public class SdkResourceGrantInternalController {
                     }
                 }
                 case "KNOWLEDGE" -> {
-                    Long baseId = project.getKnowledge().get(pin.alias());
+                    Long baseId = definitionKnowledge.get(pin.alias());
                     if (baseId == null || baseId <= 0 || !pin.target().equals(Long.toString(baseId))
                             || !Objects.equals(project.getWorkspaceId(), pin.workspaceId())) throw ProjectResourceGrants.denied();
                 }

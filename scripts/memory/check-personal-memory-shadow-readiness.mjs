@@ -1,26 +1,16 @@
 #!/usr/bin/env node
 
 import { fileURLToPath } from 'node:url'
+import { gauge, measurement } from './actuator-measurement.mjs'
 
 const METRIC_PREFIX = 'reachai.personal_memory.retrieval'
 const OUTBOX_METRIC_PREFIX = 'reachai.personal_memory.outbox'
 
-function measurement(payload, statistic) {
-  const match = payload?.measurements?.find(item => item.statistic === statistic)
-  return Number(match?.value || 0)
-}
-
 function average(payload) {
   const count = measurement(payload, 'COUNT')
-  return count > 0 ? measurement(payload, 'TOTAL') / count : null
-}
-
-function gauge(payload) {
-  if (!payload) return null
-  const value = payload.measurements?.find(item => item.statistic === 'VALUE')?.value
-    ?? payload.measurements?.[0]?.value
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : null
+  const total = measurement(payload, 'TOTAL')
+  return Number.isInteger(count) && count > 0 && total != null && total >= 0 && total <= count
+    ? total / count : null
 }
 
 async function metric(baseUrl, name, tags, fetchImpl) {
@@ -61,10 +51,11 @@ export async function evaluateShadowReadiness({
     metric(baseUrl, `${OUTBOX_METRIC_PREFIX}.oldest_unpublished_seconds`, {}, fetchImpl),
   ])
 
-  const sampleCount = requests ? measurement(requests, 'COUNT') : 0
-  const successCount = successfulRequests ? measurement(successfulRequests, 'COUNT') : 0
-  const errorRatio = sampleCount > 0
-    ? Math.max(0, sampleCount - successCount) / sampleCount
+  const sampleCount = measurement(requests, 'COUNT')
+  const successCount = measurement(successfulRequests, 'COUNT')
+  const errorRatio = Number.isInteger(sampleCount) && sampleCount > 0
+      && Number.isInteger(successCount) && successCount >= 0 && successCount <= sampleCount
+    ? (sampleCount - successCount) / sampleCount
     : null
   const values = {
     sampleCount,
@@ -87,7 +78,7 @@ export async function evaluateShadowReadiness({
     maxOutboxAgeSeconds,
   }
   const issues = []
-  if (sampleCount < minSamples) issues.push('INSUFFICIENT_SAMPLES')
+  if (!Number.isInteger(sampleCount) || sampleCount < minSamples) issues.push('INSUFFICIENT_SAMPLES')
   if (values.errorRatio == null || values.errorRatio > maxErrorRatio) issues.push('QUERY_ERROR_RATIO')
   if (values.canonicalCoverage == null || values.canonicalCoverage < minCanonicalCoverage) {
     issues.push('CANONICAL_COVERAGE')

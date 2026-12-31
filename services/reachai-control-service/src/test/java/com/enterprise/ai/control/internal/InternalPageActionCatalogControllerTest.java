@@ -45,9 +45,9 @@ class InternalPageActionCatalogControllerTest {
                 new InternalPageActionCatalogController(newVerifier(), pageCatalog);
 
         MockHttpServletRequest request = signedRuntimeGet(
-                "/internal/control/page-actions/demo/orders/open");
+                "/internal/control/page-actions/lookup");
         ResponseEntity<InternalPageActionCatalogController.PageActionCatalogEntry> response =
-                controller.getPageAction(request, "demo", "orders", "open");
+                controller.lookup(request, "demo", "orders", "open");
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         InternalPageActionCatalogController.PageActionCatalogEntry body = response.getBody();
@@ -103,12 +103,6 @@ class InternalPageActionCatalogControllerTest {
         PageCatalogApplicationService pageCatalog = mock(PageCatalogApplicationService.class);
         InternalPageActionCatalogController controller =
                 new InternalPageActionCatalogController(newVerifier(), pageCatalog);
-
-        ResponseStatusException getEx = assertThrows(ResponseStatusException.class, () ->
-                controller.getPageAction(
-                        new MockHttpServletRequest("GET", "/internal/control/page-actions/demo/orders/open"),
-                        "demo", "orders", "open"));
-        assertEquals(HttpStatus.UNAUTHORIZED, getEx.getStatusCode());
 
         ResponseStatusException lookupEx = assertThrows(ResponseStatusException.class, () ->
                 controller.lookup(

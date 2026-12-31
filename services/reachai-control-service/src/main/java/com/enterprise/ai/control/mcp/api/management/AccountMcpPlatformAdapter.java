@@ -9,6 +9,7 @@ import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformDelegatedRequestScope;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformAccountPort;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
@@ -34,9 +35,25 @@ class AccountMcpPlatformAdapter implements McpPlatformAccountPort {
                     query.get("limit") instanceof Integer limit ? limit : 100);
             case UPDATE_USER -> accounts.updateUser(request, id, json.convertValue(body, AccountUserUpdateCommand.class));
             case REVOKE_SESSIONS -> accounts.revokeUserSessions(request, id);
-            case REPLACE_GRANTS -> accounts.saveUserGrants(request, id, List.of(json.convertValue(body, RoleGrantCommand[].class)));
             case CREATE_ROLE -> accounts.createRole(request, json.convertValue(body, RoleCreateCommand.class));
             case UPDATE_ROLE -> accounts.updateRole(request, id, json.convertValue(body, RoleUpdateCommand.class));
         });
+    }
+
+    @Override
+    public ResponseEntity<?> replaceGrants(PlatformAuthenticatedSession actor, long userId, String approvedRevision,
+                                           List<Map<String, Object>> commands) {
+        if (approvedRevision == null || approvedRevision.isBlank()) {
+            throw new IllegalArgumentException("Approved directory revision required");
+        }
+        return scope.run(actor, request -> accounts.saveUserGrants(new HttpServletRequestWrapper(request) {
+            @Override public String getHeader(String name) {
+                return DIRECTORY_REVISION.equalsIgnoreCase(name) ? approvedRevision : super.getHeader(name);
+            }
+            @Override public java.util.Enumeration<String> getHeaders(String name) {
+                return DIRECTORY_REVISION.equalsIgnoreCase(name)
+                        ? java.util.Collections.enumeration(List.of(approvedRevision)) : super.getHeaders(name);
+            }
+        }, userId, List.of(json.convertValue(commands, RoleGrantCommand[].class))));
     }
 }

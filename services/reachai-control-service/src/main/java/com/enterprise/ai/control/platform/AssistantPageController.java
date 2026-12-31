@@ -8,7 +8,7 @@ import com.enterprise.ai.common.page.TrustedPageDraftInputContract;
 import com.enterprise.ai.control.governance.ControlToolAclDecisionService;
 import com.enterprise.ai.control.internalauth.ControlInternalServiceAuthVerifier;
 import com.enterprise.ai.control.mcp.application.employee.BusinessHybridSearch;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService;
 import com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageView;
@@ -32,7 +32,7 @@ public class AssistantPageController {
     private final ControlInternalServiceAuthVerifier auth;
     private final ObjectMapper mapper;
     private final PlatformEmbedSessionMapper sessions;
-    private final McpEmployeeProtocolService employees;
+    private final EmployeeOperationService employees;
     private final ControlToolAclDecisionService acl;
     private final PageCatalogApplicationService catalog;
     private final AssistantPageDirectory directory;
@@ -40,7 +40,7 @@ public class AssistantPageController {
     private final BusinessHybridSearch ranking;
     private final PlatformPageBridgeCommandService bridge;
 
-    @PostMapping({"/search", "/scoped-search"})
+    @PostMapping("/scoped-search")
     public List<Candidate> search(HttpServletRequest request, @RequestBody byte[] body) throws IOException {
         auth.requireRuntime(request, body);
         return search(mapper.readValue(body, Search.class));
@@ -54,9 +54,10 @@ public class AssistantPageController {
         List<Pin> pins = new ArrayList<>();
         List<String> names = new ArrayList<>();
         Map<String, List<AssistantPageDirectory.Row>> byPage = new LinkedHashMap<>();
+        var groups = directory.groups(caller, access.projectId());
         for (var row : directory.inventory(caller, access.projectId(), access.roles())) {
             if (!row.visible() || StringUtils.hasText(search.pageKey()) && !search.pageKey().equals(row.page().pageKey())
-                    || !inScope(caller, row.page(), row.action(), row.review().getEffect(), search.pagesOnly())) continue;
+                    || !inScope(caller, row.page(), row.action(), row.review().getEffect(), search.pagesOnly(), row.pin(), groups)) continue;
             byPage.computeIfAbsent(row.page().pageKey(), ignored -> new ArrayList<>()).add(row);
         }
         for (var rows : byPage.values()) {
@@ -97,7 +98,7 @@ public class AssistantPageController {
         return result;
     }
 
-    @PostMapping({"/call", "/scoped-call"})
+    @PostMapping("/scoped-call")
     public Result call(HttpServletRequest request, @RequestBody byte[] body) throws IOException {
         auth.requireRuntime(request, body);
         return call(mapper.readValue(body, Call.class));
@@ -113,7 +114,7 @@ public class AssistantPageController {
         var action = catalog.findAction(caller.projectCode(), pin.pageKey(), pin.actionKey()).orElse(null);
         var page = action == null ? null : catalog.findPageForAction(action.id()).orElse(null);
         if (!AssistantPageDirectory.allowed(caller, page, action, approval.effect())
-                || !inScope(caller, page, action, approval.effect(), call.navigationOnly())
+                || !inScope(caller, page, action, approval.effect(), call.navigationOnly(), pin, directory.groups(caller, access.projectId()))
                 || !pin.catalogHash().equals(PageActionContractFingerprint.of(action, page, mapper)))
             return new Result(false, "PAGE_ACTION_FORBIDDEN", null);
         var permissions = StringUtils.hasText(action.permissionKey())
@@ -165,7 +166,7 @@ public class AssistantPageController {
                 || session.getExpiresAt() == null || !session.getExpiresAt().isAfter(LocalDateTime.now()))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         var system = employees.assistantSession(caller.tenantId(), caller.projectCode(), caller.externalUserId())
-                .flatMap(s -> s.systems().stream().filter(t -> caller.projectCode().equals(t.access().projectCode())
+                .flatMap(s -> s.systems().stream().filter(t -> t.pagesEnabled() && caller.projectCode().equals(t.access().projectCode())
                         && caller.externalUserId().equals(t.account().externalUserId())).findFirst())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN));
         return new Access(session, system.access().projectId(), system.account().roles());

@@ -55,7 +55,7 @@ function studioRelease() {
   })
   const publishing = ref(false)
   const publishDialogOpen = ref(true)
-  const publishForm = { version: 'v1.1.0', rolloutPercent: 100, note: '保留发布说明' }
+  const publishForm = { version: 'v1.1.0', note: '保留发布说明' }
   const loadStudio = vi.fn()
   const syncPublishedPageAssistant = vi.fn()
   const actions = useWorkflowStudioRelease({
@@ -105,7 +105,7 @@ describe('Studio publication through real request interceptors', () => {
     expect(publishConfig.headers.get(PLATFORM_CSRF_HEADER)).toBe(sessionView.sessionId)
     expect(actions.publishDialogOpen.value).toBe(true)
     expect(actions.publishing.value).toBe(false)
-    expect(actions.publishForm).toEqual({ version: 'v1.1.0', rolloutPercent: 100, note: '保留发布说明' })
+    expect(actions.publishForm).toEqual({ version: 'v1.1.0', note: '保留发布说明' })
     expect(actions.loadStudio).not.toHaveBeenCalled()
     expect(actions.syncPublishedPageAssistant).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -215,11 +215,11 @@ describe('Studio publication through real request interceptors', () => {
     expect(vi.mocked(ElMessage.error).mock.calls).toEqual([['发布 Workflow 失败：DOWNSTREAM_UNAUTHORIZED']])
   })
 
-  it('retains global feedback for the versions-page two-argument publication API', async () => {
+  it('retains global feedback for the two-argument publication API without local feedback', async () => {
     const adapter = rejectPublication(400, 'HTTP_API_SOURCE_NOT_READY')
 
     await expect(publishWorkflowVersion('wf-orders', {
-      version: 'v2', rolloutPercent: 100, note: '', baseRevision: 'revision-1',
+      version: 'v2', note: '', baseRevision: 'revision-1',
     })).rejects.toMatchObject({ response: { status: 400 } })
 
     expect(vi.mocked(ElMessage.error).mock.calls).toEqual([['HTTP_API_SOURCE_NOT_READY']])
@@ -232,7 +232,7 @@ describe('Studio publication through real request interceptors', () => {
     rejectPublication(401, 'PLATFORM_SESSION_INVALID', { 'x-reachai-auth-failure': 'PLATFORM_SESSION_INVALID' })
 
     await expect(publishWorkflowVersion('wf-orders', {
-      version: 'v2', rolloutPercent: 100, note: '', baseRevision: 'revision-1',
+      version: 'v2', note: '', baseRevision: 'revision-1',
     })).rejects.toMatchObject({ response: { status: 401 } })
 
     expect(platformSessionState.value).toBe('ANONYMOUS')
@@ -244,7 +244,7 @@ describe('Studio publication through real request interceptors', () => {
     const adapter = rejectPublication(400, 'unused')
     adapter.mockImplementationOnce(async config =>
       response(config, 200, { code: 200, data: { valid: true, errors: [], warnings: [] } }))
-      .mockImplementationOnce(async config => response(config, 200, { code: 0, data: { version: 'v1.1.0' } }))
+      .mockImplementationOnce(async config => response(config, 200, { code: 200, data: { version: 'v1.1.0' } }))
     const actions = studioRelease()
 
     await actions.handlePublishWorkflow()

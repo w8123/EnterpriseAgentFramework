@@ -9,7 +9,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.net.URI;
@@ -24,10 +23,11 @@ import java.util.function.Supplier;
 /** Calls Workflow and business-method publications using their MCP tool name. */
 public final class ReachAiPublishedTools {
     static final String WORKFLOW_CALL = "reachai/workflows/call";
-    private static final ObjectMapper TYPED_JSON = JsonMapper.builder()
+    // Use the ObjectMapper available on Jackson 2.9 as well as newer hosts.
+    private static final ObjectMapper TYPED_JSON = new ObjectMapper()
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
-            .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS).build();
+            .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS);
 
     private final PublicationHttp http;
     private final String path;
@@ -90,8 +90,6 @@ public final class ReachAiPublishedTools {
             CallResult result;
             try {
                 result = callResult(WORKFLOW_CALL, params);
-            } catch (UnsupportedWorkflowBinding unsupported) {
-                return ReachWorkflowResult.failure("MCP_WORKFLOW_BINDING_UNSUPPORTED", null, null, unsupported);
             } catch (IOException failure) {
                 return ReachWorkflowResult.failure("MCP_TRANSPORT_ERROR", null, null, failure);
             }
@@ -161,15 +159,10 @@ public final class ReachAiPublishedTools {
         }
         if (response.hasNonNull("error")) {
             int code = response.path("error").path("code").asInt();
-            if (code == -32601 && WORKFLOW_CALL.equals(method)) throw new UnsupportedWorkflowBinding();
             throw new IOException("ReachAI JSON-RPC error " + code);
         }
         if (!response.path("result").isObject()) throw new IOException("Missing ReachAI JSON-RPC result");
         return response.get("result");
-    }
-
-    private static final class UnsupportedWorkflowBinding extends IOException {
-        UnsupportedWorkflowBinding() { super("This Control service does not support typed Workflow bindings"); }
     }
 
     public static final class CallResult {

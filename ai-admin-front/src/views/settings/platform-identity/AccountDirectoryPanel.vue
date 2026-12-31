@@ -66,7 +66,8 @@
         </el-table-column>
         <el-table-column label="直接授权" min-width="165">
           <template #default="{ row }">
-            <div v-if="grantSummaries(row).length" class="tag-list">
+            <span v-if="!hasGrantSnapshot(row)" class="muted">授权数据不完整，请刷新</span>
+            <div v-else-if="row.grants.length" class="tag-list">
               <el-tag
                 v-for="grant in grantSummaries(row)"
                 :key="`${grant.roleId}-${grant.scopeType}`"
@@ -92,7 +93,7 @@
         <el-table-column label="操作" width="148" fixed="right" align="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="emit('inspect', row)">详情</el-button>
-            <el-button v-if="!audit" link type="primary" @click="openGrants(row)">授权</el-button>
+            <el-button v-if="!audit" link type="primary" :disabled="!canOpenGrants(row)" @click="openGrants(row)">授权</el-button>
             <el-button v-else link type="danger" @click="revokeSessions(row)">撤销</el-button>
             <el-dropdown trigger="click" @command="handleAccountCommand($event, row)">
               <el-button link :icon="MoreFilled" aria-label="更多账号操作" />
@@ -197,6 +198,9 @@
           </el-form-item>
         </div>
 
+        <ResourceImpactPanel v-if="deactivating && editingAccountId" subject-type="USER" :subject-id="editingAccountId"
+          @checked="handoffClear = $event" />
+        <el-alert v-if="accountError" type="warning" :closable="false" :title="accountError" />
         <template v-if="accountDialogMode === 'create'">
           <el-divider content-position="left">初始角色授权（可选）</el-divider>
           <PlatformGrantEditor v-model="accountGrants" :roles="roles" />
@@ -204,7 +208,7 @@
       </el-form>
       <template #footer>
         <LiquidGlassButton @click="accountDialogOpen = false">取消</LiquidGlassButton>
-        <LiquidGlassButton type="primary" :loading="saving" @click="submitAccount">
+        <LiquidGlassButton type="primary" :disabled="deactivating && !handoffClear" :loading="saving" @click="submitAccount">
           {{ accountDialogMode === 'create' ? '创建账号' : '保存资料' }}
         </LiquidGlassButton>
       </template>
@@ -223,13 +227,19 @@
         title="停用账号不能调整授权；请先启用账号。"
         source="backdrop"
       />
+      <LiquidGlassNotice
+        v-else-if="!canSaveGrants"
+        type="warning"
+        title="授权数据已变化或不完整，请刷新后重新编辑。"
+        source="backdrop"
+      />
       <PlatformGrantEditor v-else v-model="editingGrants" :roles="roles" />
       <template #footer>
         <LiquidGlassButton @click="grantDialogOpen = false">取消</LiquidGlassButton>
         <LiquidGlassButton
           type="primary"
           :loading="saving"
-          :disabled="grantAccount?.status !== 'ACTIVE'"
+          :disabled="!canSaveGrants"
           @click="saveGrants"
         >保存授权</LiquidGlassButton>
       </template>
@@ -282,13 +292,15 @@ import {
   type PlatformAccountUserView,
   type PlatformRoleManagementView,
 } from '@/api/platformAuth'
-import { platformSessionUser } from '@/auth/platformSession'
+import ResourceImpactPanel from '../personnel/ResourceImpactPanel.vue'
+import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import { passwordPolicyIssues } from '@/auth/platformAccountManagement'
 import { useProjectStore } from '@/store/project'
 import {
   editorRowsToCommands,
   grantsToEditorRows,
   groupGrantsForDisplay,
+  supportsIndependentScope,
   type PlatformGrantEditorRow,
 } from '@/utils/platformUserGrants'
 import { directoryIndex, type Directory } from '../personnel/directory'
@@ -356,6 +368,21 @@ const accountForm = reactive<AccountFormState>({
   loginProvider: '',
   loginSubject: '',
 })
+const startedActive = ref(false)
+const handoffClear = ref(false)
+const accountError = ref('')
+const deactivating = computed(() => accountDialogOpen.value && accountDialogMode.value === 'edit'
+  && startedActive.value && accountForm.status === 'INACTIVE')
+watch([editingAccountId, deactivating], () => {
+  handoffClear.value = false
+  accountError.value = ''
+}, { flush: 'sync' })
+watch(platformSessionId, () => {
+  accountDialogOpen.value = false
+  grantDialogOpen.value = false
+  grantAccount.value = null
+  editingGrants.value = []
+}, { flush: 'sync' })
 const ssoOptions = ref<BusinessSsoProviderView[]>([])
 
 async function loadSsoOptions() {
@@ -418,6 +445,7 @@ function openCreate() {
 function openEdit(account: PlatformAccountUserView) {
   accountDialogMode.value = 'edit'
   editingAccountId.value = account.id
+  startedActive.value = account.status === 'ACTIVE'
   Object.assign(accountForm, {
     username: account.username,
     displayName: account.displayName || account.username,
@@ -431,10 +459,29 @@ function openEdit(account: PlatformAccountUserView) {
   accountDialogOpen.value = true
 }
 
+function hasGrantSnapshot(account: PlatformAccountUserView) {
+  return Array.isArray(account.grants) && account.grants.every(grant =>
+    Number.isSafeInteger(grant?.roleId) && grant.roleId > 0
+    && typeof grant.scopeType === 'string' && !!grant.scopeType.trim()
+    && typeof grant.scopeValue === 'string' && !!grant.scopeValue.trim())
+}
+
+function canOpenGrants(account: PlatformAccountUserView) {
+  const revision = props.directory.revision
+  return !props.audit && !props.loading && typeof revision === 'string' && !!revision.trim() && hasGrantSnapshot(account)
+}
+
+const canSaveGrants = computed(() => {
+  const account = props.accounts.find(item => item.id === grantAccount.value?.id)
+  return grantDialogOpen.value && grantRevision.value === props.directory.revision
+    && grantAccount.value?.status === 'ACTIVE' && account?.status === 'ACTIVE' && canOpenGrants(account)
+})
+
 function openGrants(account: PlatformAccountUserView) {
+  if (!canOpenGrants(account)) return
   grantAccount.value = account
   grantRevision.value = props.directory.revision
-  editingGrants.value = grantsToEditorRows(account.grants || [], projectStore.projects)
+  editingGrants.value = grantsToEditorRows(account.grants, projectStore.projects)
   grantDialogOpen.value = true
 }
 
@@ -445,27 +492,44 @@ function openPasswordReset(account: PlatformAccountUserView) {
 }
 
 function grantSummaries(account: PlatformAccountUserView) {
-  return groupGrantsForDisplay(account.grants || [], projectStore.projects)
+  return groupGrantsForDisplay(account.grants, projectStore.projects)
 }
 
-function validateGrants(rows: PlatformGrantEditorRow[]): boolean {
+function grantCommands(rows: PlatformGrantEditorRow[]) {
+  if (rows.some(row => row.preservedGrants?.length)) {
+    ElMessage.warning('存在冲突或不支持的角色范围，请先核对并处理原授权')
+    return
+  }
   if (rows.some((row) => !row.roleId)) {
     ElMessage.warning('每条授权都需要选择角色')
-    return false
+    return
   }
   if (rows.some((row) => row.scopeType === 'PROJECT' && !row.projectIds.length)) {
     ElMessage.warning('指定项目的授权至少需要选择一个项目')
-    return false
+    return
+  }
+  if (rows.some(row => row.scopeType === 'INDEPENDENT'
+    && !supportsIndependentScope(props.roles.find(role => role.id === row.roleId)))) {
+    ElMessage.warning('独立资源仅支持权限匹配的自定义角色，请检查角色权限。')
+    return
   }
   const roleIds = rows.map((row) => row.roleId)
   if (new Set(roleIds).size !== roleIds.length) {
     ElMessage.warning('同一角色请只添加一次；多个项目可在同一行多选')
-    return false
+    return
   }
-  return true
+  try {
+    return editorRowsToCommands(rows, projectStore.projects)
+  } catch (error) {
+    ElMessage.warning(error instanceof Error ? error.message : '请检查授权项目编码')
+  }
 }
 
 async function submitAccount() {
+  if (!accountDialogOpen.value || saving.value || (deactivating.value && !handoffClear.value)) return
+  const session = platformSessionId.value
+  const targetId = editingAccountId.value
+  accountError.value = ''
   if (!accountForm.displayName.trim()) return ElMessage.warning('请输入姓名或显示名')
   if (accountDialogMode.value === 'create') {
     if (!accountForm.username.trim()) return ElMessage.warning('请输入用户名')
@@ -475,12 +539,13 @@ async function submitAccount() {
     } else if (passwordIssues.value.length) {
       return ElMessage.warning(passwordIssues.value[0])
     }
-    if (!validateGrants(accountGrants.value)) return
   }
 
   saving.value = true
   try {
     if (accountDialogMode.value === 'create') {
+      const grants = grantCommands(accountGrants.value)
+      if (!grants) return
       await createPlatformAccount({
         username: accountForm.username,
         displayName: accountForm.displayName,
@@ -488,7 +553,7 @@ async function submitAccount() {
         mobile: accountForm.mobile || undefined,
         password: accountForm.loginMode === 'SSO' ? undefined : accountForm.password,
         status: accountForm.status,
-        grants: editorRowsToCommands(accountGrants.value, projectStore.projects),
+        grants,
         loginProvider: accountForm.loginMode === 'SSO' ? accountForm.loginProvider : undefined,
         loginSubject: accountForm.loginMode === 'SSO' ? accountForm.loginSubject.trim() : undefined,
         wecomUserId: accountForm.wecomUserId.trim() || undefined,
@@ -504,22 +569,32 @@ async function submitAccount() {
         wecomUserId: accountForm.wecomUserId.trim(),
         feishuUserId: accountForm.feishuUserId.trim(),
       })
+      if (session !== platformSessionId.value || targetId !== editingAccountId.value) return
       ElMessage.success('账号资料已保存')
     }
     accountDialogOpen.value = false
     emit('changed')
+  } catch (cause) {
+    if (session !== platformSessionId.value || targetId !== editingAccountId.value) return
+    const status = (cause as { response?: { status?: number } })?.response?.status
+    if (deactivating.value && status === 409) {
+      handoffClear.value = false
+      accountError.value = '停用未完成，请重新检查负责的独立资源并核对账号状态。'
+    } else accountError.value = '无法确认账号保存结果，请刷新人员列表核对。'
   } finally {
     saving.value = false
   }
 }
 
 async function saveGrants() {
-  if (!grantAccount.value || !validateGrants(editingGrants.value)) return
+  if (saving.value || !grantAccount.value || !canSaveGrants.value) return
+  const grants = grantCommands(editingGrants.value)
+  if (!grants) return
   saving.value = true
   try {
     await savePlatformUserRoleGrants(
       grantAccount.value.id,
-      editorRowsToCommands(editingGrants.value, projectStore.projects),
+      grants,
       grantRevision.value,
     )
     ElMessage.success('角色授权已更新')

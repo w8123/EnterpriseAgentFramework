@@ -34,11 +34,6 @@ public class ActivityService {
     private final String anonymizeSecret;
     private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
-    public ActivityService(ActivityEventMapper events, ActivitySettingMapper settings) {
-        this(events, settings, "", "");
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired
     public ActivityService(
             ActivityEventMapper events,
             ActivitySettingMapper settings,
@@ -126,8 +121,9 @@ public class ActivityService {
         event.setPagePath(ActivitySanitizer.path(item.path("page").asText(null)));
         event.setKeyword(keyword);
         String outcome = item.path("outcome").asText("SUCCESS").trim().toUpperCase(Locale.ROOT);
-        boolean failed = "FAILED".equals(outcome) || "FAILURE".equals(outcome) || "ERROR".equals(outcome);
-        event.setOutcome(failed ? "FAILED" : "SUCCESS");
+        if (!"SUCCESS".equals(outcome) && !"FAILED".equals(outcome)) return null;
+        boolean failed = "FAILED".equals(outcome);
+        event.setOutcome(outcome);
         event.setErrorMessage(failed ? ActivitySanitizer.text(item.path("error").asText(null), 300) : null);
         if (item.path("durationMs").canConvertToInt()) {
             int duration = item.path("durationMs").asInt();
@@ -218,9 +214,7 @@ public class ActivityService {
         Map<String, Object> result = new LinkedHashMap<>();
         if (row == null) return result;
         row.forEach((key, value) -> {
-            if (value instanceof java.math.BigDecimal decimal) {
-                result.put(key, decimal.longValue());
-            } else if (value instanceof Number number) {
+            if (value instanceof Number number) {
                 result.put(key, number.longValue());
             } else if (value instanceof java.sql.Timestamp timestamp) {
                 result.put(key, timestamp.toLocalDateTime().truncatedTo(ChronoUnit.SECONDS).toString());

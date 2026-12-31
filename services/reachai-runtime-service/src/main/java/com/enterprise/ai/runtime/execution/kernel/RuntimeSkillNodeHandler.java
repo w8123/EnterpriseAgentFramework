@@ -176,7 +176,10 @@ final class RuntimeSkillNodeHandler {
             return failure("RUNTIME_GRAPH_SKILL_INPUT_INVALID", invalidInput.getMessage(), node.getId());
         }
 
-        try (MaterializedWorkflowSkill prepared = materializer.prepare(snapshot, workflowProjectCode)) {
+        try (MaterializedWorkflowSkill prepared = "INDEPENDENT".equalsIgnoreCase(snapshot.visibility())
+                ? materializer.prepareForWorkflow(snapshot, workflowProjectCode,
+                        identity.projectId() == null ? identity.workflowId() : null)
+                : materializer.prepare(snapshot, workflowProjectCode)) {
             if (cancel.isCancelled()) {
                 return cancelled(node.getId());
             }
@@ -488,7 +491,7 @@ final class RuntimeSkillNodeHandler {
             if (execution.cancellation().isCancelled()) {
                 return cancelled(node.getId());
             }
-            if (chatRes != null && chatRes.getCode() != 0 && chatRes.getCode() != 200 && chatRes.getData() == null) {
+            if (chatRes != null && chatRes.getCode() != 200) {
                 return failure("RUNTIME_GRAPH_SKILL_AI_MODEL_FAILED",
                         firstText(chatRes.getMessage(), "Model service returned status " + chatRes.getCode()),
                         node.getId());
@@ -532,7 +535,7 @@ final class RuntimeSkillNodeHandler {
                                 allowedScripts, environmentId, workspaceState, argsMap, scriptCalls, logs, roundsUsed);
                     }
                 } else if (TOOL_READ_FILE.equals(fnName) && !referenceFiles.isEmpty()) {
-                    toolResultJson = support.readBundledReferenceFile(prepared.skillRoot(), manifestFiles, argsMap);
+                    toolResultJson = support.readBundledReferenceFile(prepared.skillRoot(), manifestFiles, referenceFiles, argsMap);
                 } else {
                     toolResultJson = support.toJsonString(Map.of(
                             "ok", false,
@@ -742,10 +745,9 @@ final class RuntimeSkillNodeHandler {
     }
 
     private String resolveModelInstanceId(Map<String, Object> config, Map<String, Object> context) {
-        return firstText(
-                text(config.get("modelInstanceId")),
-                text(context.get("workflowDefaultModelInstanceId")),
-                text(context.get("modelInstanceId")));
+        String defaultModel = context.containsKey("workflowDefaultModelInstanceId")
+                ? text(context.get("workflowDefaultModelInstanceId")) : text(context.get("modelInstanceId"));
+        return firstText(text(config.get("modelInstanceId")), defaultModel);
     }
 
     private RuntimeGraphSpecExecutionResult cancelled(String nodeId) {

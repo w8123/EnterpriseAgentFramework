@@ -39,6 +39,7 @@ public class JacksonA2aRemoteCardParser implements A2aRemoteCardParser {
     public JacksonA2aRemoteCardParser(ObjectMapper objectMapper, A2aOutboundTargetPolicy targetPolicy) {
         this.mapper = objectMapper.copy()
                 .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                 .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
         this.targetPolicy = targetPolicy;
     }
@@ -255,16 +256,25 @@ public class JacksonA2aRemoteCardParser implements A2aRemoteCardParser {
             throw invalid("securityRequirements must be an array with at most 20 entries");
         }
         for (JsonNode requirement : requirements) {
-            if (!requirement.isObject() || requirement.size() > 10) {
-                throw invalid("securityRequirements entries must be bounded objects");
+            JsonNode alternative = requirement.path("schemes");
+            if (requirement.size() != 1 || !alternative.isObject() || alternative.size() > 10) {
+                throw invalid("securityRequirements entries must declare bounded schemes");
             }
-            Iterator<Map.Entry<String, JsonNode>> fields = requirement.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = alternative.fields();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 if (schemes == null || !schemes.isObject() || !schemes.has(entry.getKey())) {
                     throw invalid("securityRequirements references an unknown security scheme");
                 }
-                strings(entry.getValue(), "securityRequirements.scopes", 100, false, false);
+                JsonNode scopes = entry.getValue().path("list");
+                if (entry.getValue().size() != 1 || !scopes.isArray() || scopes.size() > 100) {
+                    throw invalid("securityRequirements scopes must declare a bounded list");
+                }
+                for (JsonNode scope : scopes) {
+                    if (!scope.isTextual() || scope.textValue().isBlank() || scope.textValue().length() > 200) {
+                        throw invalid("securityRequirements scopes must be bounded strings");
+                    }
+                }
             }
         }
     }

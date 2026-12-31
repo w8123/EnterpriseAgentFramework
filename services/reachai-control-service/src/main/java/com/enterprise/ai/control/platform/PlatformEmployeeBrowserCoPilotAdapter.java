@@ -7,9 +7,9 @@ import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingCl
 import com.enterprise.ai.control.governance.ControlToolAclDecisionService;
 import com.enterprise.ai.control.identity.BusinessUserSyncService;
 import com.enterprise.ai.control.identity.BusinessUserSyncService.BusinessSystemAccount;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeCallResult;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeSession;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.SystemSession;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeCallResult;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeSession;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.SystemSession;
 import com.enterprise.ai.control.mcp.application.port.McpEmployeeBrowserCoPilotPort;
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService.McpToolCallResult;
 import com.enterprise.ai.control.mcp.domain.employee.AiToolConnection;
@@ -238,18 +238,19 @@ public class PlatformEmployeeBrowserCoPilotAdapter implements McpEmployeeBrowser
                 List<Map<String, Object>> avList = new ArrayList<>();
                 for (ActionView act : pageActions) {
                     if (!"ACTIVE".equalsIgnoreCase(act.status())) continue;
-                    totalPageActions++;
                     Map<String, Object> av = new LinkedHashMap<>();
                     av.put("actionKey", act.actionKey());
                     av.put("title", act.title());
                     av.put("riskLevel", act.riskLevel());
-                    String explicitPolicy = act.id() == null ? null : submitPolicies.get(act.id());
-                    String policy = StringUtils.hasText(explicitPolicy)
-                            ? explicitPolicy
-                            : (act.confirmRequired() ? "PAGE_CONFIRM" : "AUTO");
-                    av.put("submitPolicy", policy);
-                    av.put("confirmRequired", !"AUTO".equalsIgnoreCase(policy) && act.confirmRequired());
+                String explicitPolicy = act.id() == null ? null : submitPolicies.get(act.id());
+                Boolean floor = PageActionRiskFloor.requiresConfirmation(act);
+                if (floor == null) continue;
+                boolean confirm = requiresConfirmation(act, explicitPolicy, floor);
+                av.put("submitPolicy", "DRAFT_APPROVAL".equalsIgnoreCase(explicitPolicy)
+                        ? "DRAFT_APPROVAL" : confirm ? "PAGE_CONFIRM" : "AUTO");
+                av.put("confirmRequired", confirm);
                     avList.add(av);
+                totalPageActions++;
                 }
                 if (avList.isEmpty() && "AI_SCAN".equalsIgnoreCase(page.sourceType())) {
                     // Scanned-only un-onboarded pages stay visible in admin workbench, not in employee AI tools
@@ -394,10 +395,12 @@ public class PlatformEmployeeBrowserCoPilotAdapter implements McpEmployeeBrowser
                 ? (Map<String, Object>) m
                 : Map.of();
 
-        boolean confirmRequired = !"AUTO".equals(submitPolicy)
-                && ("PAGE_CONFIRM".equals(submitPolicy)
-                        || action.confirmRequired()
-                        || !"READ".equalsIgnoreCase(action.riskLevel()));
+        Boolean floor = PageActionRiskFloor.requiresConfirmation(action);
+        if (floor == null) {
+            return new EmployeeCallResult(refusal("PAGE_BRIDGE_RISK_UNVERIFIED", "页面动作风险未确认"),
+                    target.systemSession(), page.projectId(), projectCode);
+        }
+        boolean confirmRequired = requiresConfirmation(action, submitPolicy, floor);
 
         int waitSec = parseWaitSeconds(args.get("waitSeconds"), confirmRequired ? 25 : 15);
         int timeoutMs = waitSec * 1000;
@@ -660,7 +663,7 @@ public class PlatformEmployeeBrowserCoPilotAdapter implements McpEmployeeBrowser
         try {
             Map<String, Object> raw = capabilityClient.getProjectByCode(projectCode);
             if (raw != null) {
-                Object idVal = raw.getOrDefault("projectId", raw.get("id"));
+                Object idVal = raw.get("projectId");
                 Long pid = idVal instanceof Number n ? n.longValue() : defaultId;
                 String name = firstNonBlank(str(raw.get("name")), defaultName);
                 String url = str(raw.get("businessPageUrl"));
@@ -698,6 +701,11 @@ public class PlatformEmployeeBrowserCoPilotAdapter implements McpEmployeeBrowser
             }
         }
         return count;
+    }
+
+    private static boolean requiresConfirmation(ActionView action, String policy, boolean riskFloor) {
+        return riskFloor || action.confirmRequired()
+                || (StringUtils.hasText(policy) && !"AUTO".equalsIgnoreCase(policy.trim()));
     }
 
     private static int parseWaitSeconds(Object raw, int defaultSeconds) {

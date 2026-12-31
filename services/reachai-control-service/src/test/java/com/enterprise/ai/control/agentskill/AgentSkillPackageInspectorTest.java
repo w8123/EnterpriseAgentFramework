@@ -22,7 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AgentSkillPackageInspectorTest {
 
     private final AgentSkillPackageInspector inspector = new AgentSkillPackageInspector(
-            1024 * 1024, 2 * 1024 * 1024, 1024 * 1024, 100);
+            1024 * 1024, 2 * 1024 * 1024, 1024 * 1024, 100,
+                64L << 20, 256L << 20, 64L << 20, 8192);
 
     @Test
     void bindsOnlyDeclaredPackageScriptsAndContractFields() throws IOException {

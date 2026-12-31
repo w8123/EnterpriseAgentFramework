@@ -3,9 +3,9 @@ package com.enterprise.ai.capability.catalog.httpapi;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
+import com.enterprise.ai.common.capability.HttpApiRequestPolicy;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -50,7 +50,10 @@ public class HttpApiCatalogService {
             + "LEFT JOIN capability_http_api_inventory_member m ON m.binding_id = b.id "
             + "LEFT JOIN capability_scan_project p ON p.id = b.project_id "
             + "WHERE b.asset_id = capability_http_api_asset.id AND b.status <> 'REMOVED' "
-            + "AND (i.id IS NULL OR i.supported IS NULL OR i.supported <> 1 "
+                + "AND (b.source_kind IS NULL OR b.source_kind NOT IN ('STARTER_MVC','OPENAPI_SCAN','MANUAL') "
+                + "OR b.source_key IS NULL OR TRIM(b.source_key) = '' OR LOWER(TRIM(b.source_key)) LIKE 'market:%' "
+                + "OR LOWER(capability_http_api_asset.qualified_name) LIKE 'http-api:%:%:market:%' "
+                + "OR i.id IS NULL OR i.supported IS NULL OR i.supported <> 1 "
             + "OR m.id IS NULL OR i.inventory_token <> m.inventory_token "
             + "OR (b.source_kind = 'OPENAPI_SCAN' "
             + "AND (p.id IS NULL OR LOWER(p.status) = 'failed')) "
@@ -69,32 +72,15 @@ public class HttpApiCatalogService {
     private final ScanProjectMapper projects;
     private final ObjectMapper json;
     private final HttpApiContractCanonicalizer contracts;
-    private com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService marketBindings;
+    private HttpApiSemanticHintReader semanticHints;
 
-    @org.springframework.beans.factory.annotation.Autowired
-    public void setMarketBindings(com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService marketBindings) {
-        this.marketBindings = marketBindings;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSemanticHints(HttpApiSemanticHintReader semanticHints) {
+        this.semanticHints = semanticHints;
     }
 
     public ApiPage list(long projectId, String environment, String keyword, String method,
                         String sourceStatus, int current, int size) {
-        return list(projectId, environment, keyword, method, sourceStatus, current, size, null);
-    }
-
-    public ApiPage list(long projectId, String environment, String keyword, String method,
-                        String sourceStatus, int current, int size, List<Long> selectedIds) {
-        return list(projectId, environment, keyword, method, sourceStatus, current, size, selectedIds, null);
-    }
-
-    public ApiPage listFiltered(long projectId, String environment, String keyword, String method,
-                               String sourceStatus, int current, int size,
-                               com.enterprise.ai.capability.catalog.enrichment.CatalogGroupSelection.Filter filter) {
-        return list(projectId, environment, keyword, method, sourceStatus, current, size, null, filter);
-    }
-
-    private ApiPage list(long projectId, String environment, String keyword, String method,
-                         String sourceStatus, int current, int size, List<Long> selectedIds,
-                         com.enterprise.ai.capability.catalog.enrichment.CatalogGroupSelection.Filter filter) {
         if (projectId <= 0) throw new IllegalArgumentException("projectId must be positive");
         int page = Math.max(1, current);
         int pageSize = Math.min(100, Math.max(1, size));
@@ -102,8 +88,6 @@ public class HttpApiCatalogService {
                 .eq(HttpApiAssetEntity::getProjectId, projectId)
                 .eq(StringUtils.hasText(environment), HttpApiAssetEntity::getEnvironment, trim(environment))
                 .eq(StringUtils.hasText(method), HttpApiAssetEntity::getHttpMethod, upper(method));
-        if (selectedIds != null) query.in(HttpApiAssetEntity::getId, selectedIds.isEmpty() ? List.of(-1L) : selectedIds);
-        if (filter != null) filter.apply(query, "capability_http_api_asset", "HTTP_API");
         String term = trim(keyword).toLowerCase(java.util.Locale.ROOT);
         if (!term.isEmpty()) {
             String escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_");
@@ -111,44 +95,6 @@ public class HttpApiCatalogService {
                     + "LIKE {0} ESCAPE '!'", "%" + escaped + "%");
         }
         String requestedStatus = upper(sourceStatus);
-        if (!requestedStatus.isEmpty() && marketBindings != null && assets.selectCount(
-                Wrappers.<HttpApiAssetEntity>lambdaQuery().eq(HttpApiAssetEntity::getProjectId, projectId)
-                        .apply("EXISTS (SELECT 1 FROM capability_http_api_source_binding market "
-                                + "WHERE market.asset_id = capability_http_api_asset.id "
-                                + "AND market.source_kind = 'API_MARKET_OPERATION' AND market.status <> 'REMOVED')")) > 0) {
-            // A market selection is confirmed by its current owner facts, not scanner inventory.
-            // Filter the authoritative summaries before counting/paging; never label READY as accepted.
-            // Owner freshness may latch an invalid market selection. Scan bounded batches so exact
-            // status totals do not materialize the entire project or perform a query per row.
-            query.orderByDesc(HttpApiAssetEntity::getUpdatedAt).orderByDesc(HttpApiAssetEntity::getId);
-            var confirmation = new com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService.ConfirmationSession();
-            long offset = (long)(page - 1) * pageSize;
-            long matched = 0;
-            long scanned = 0;
-            List<ApiSummary> summaries = new ArrayList<>();
-            while (true) {
-                List<HttpApiAssetEntity> batch = assets.selectList(query.last("LIMIT 100 OFFSET " + scanned));
-                if (batch.isEmpty()) break;
-                CatalogFacts facts = readFacts(batch, confirmation);
-                for (HttpApiAssetEntity row : batch) {
-                    summaries.add(detail(row, facts).summary());
-                }
-                scanned += batch.size();
-                if (batch.size() < 100) break;
-            }
-            List<ApiSummary> records = new ArrayList<>(pageSize);
-            // A later broken operation must invalidate earlier rows from that integration too.
-            // Retain only light summaries; contracts and owner tables are read once per batch.
-            for (ApiSummary observed : summaries) {
-                ApiSummary summary = observed.sourceConfirmed() && confirmation.invalidated(observed.id())
-                        ? unconfirmed(observed) : observed;
-                if (!requestedStatus.equals(summary.sourceStatus())) continue;
-                if (matched >= offset && records.size() < pageSize) records.add(summary);
-                matched++;
-            }
-            return new ApiPage(List.copyOf(records), matched, page, pageSize,
-                    (matched + pageSize - 1) / pageSize);
-        }
         if (!requestedStatus.isEmpty()) {
             if ("SOURCE_UNCONFIRMED".equals(requestedStatus)) {
                 query.in(HttpApiAssetEntity::getStatus, HttpApiAssetStatus.DISCOVERED.name(),
@@ -177,6 +123,225 @@ public class HttpApiCatalogService {
     public ApiDetail detail(long id) {
         HttpApiAssetEntity asset = assets.selectById(id);
         return asset == null ? null : detail(asset);
+    }
+
+    public ApiDetail detailByQualifiedName(String qualifiedName) {
+        if (!StringUtils.hasText(qualifiedName)) return null;
+        String target = qualifiedName.trim();
+        HttpApiAssetEntity asset = assets.selectOne(Wrappers.<HttpApiAssetEntity>lambdaQuery()
+                .eq(HttpApiAssetEntity::getQualifiedName, target));
+        return asset == null || !Objects.equals(target, asset.getQualifiedName()) ? null : detail(asset);
+    }
+
+    public com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpContractView mcpContract(String qualifiedName) {
+        ApiDetail detail = detailByQualifiedName(qualifiedName);
+        if (detail == null) return null;
+        ApiSummary summary = detail.summary();
+        HttpApiSemanticHintReader.Hints hints = semanticHints == null
+                ? HttpApiSemanticHintReader.Hints.EMPTY
+                : semanticHints.read(summary.projectId(), summary.projectCode(), summary.qualifiedName());
+        return mcpContract(detail, hints);
+    }
+
+    public Map<String, com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpContractView> mcpContracts(
+            long projectId, String projectCode, List<String> names) {
+        if (names.isEmpty()) return Map.of();
+        var rows = assets.selectList(Wrappers.<HttpApiAssetEntity>lambdaQuery()
+                .eq(HttpApiAssetEntity::getProjectId, projectId).eq(HttpApiAssetEntity::getProjectCode, projectCode)
+                .in(HttpApiAssetEntity::getQualifiedName, names));
+        var hints = semanticHints == null ? Map.<String,HttpApiSemanticHintReader.Hints>of()
+                : semanticHints.readBatch(projectId, projectCode, names);
+        return details(rows).values().stream().filter(d -> names.contains(d.summary().qualifiedName())
+                        && projectCode.equals(d.summary().projectCode()))
+                .collect(Collectors.toMap(d -> d.summary().qualifiedName(), d -> mcpContract(d,
+                        hints.getOrDefault(d.summary().qualifiedName(), HttpApiSemanticHintReader.Hints.EMPTY))));
+    }
+
+    private com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpContractView mcpContract(
+            ApiDetail detail, HttpApiSemanticHintReader.Hints hints) {
+        ApiSummary summary = detail.summary();
+        String mcpUnsupported = com.enterprise.ai.common.capability.HttpApiRequestPolicy.unsupportedReason(detail.acceptedContract());
+        boolean starterMvcActive = hasConfirmedStarterMvcSource(detail);
+        return new com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpContractView(
+                com.enterprise.ai.common.capability.HttpApiConsoleContracts.VERSION,
+                summary.id(), summary.qualifiedName(), summary.projectId(), summary.projectCode(),
+                summary.environment(), summary.httpMethod(), summary.routeTemplate(),
+                summary.sourceConfirmed(), summary.sourceStatus(), summary.sourceReason(),
+                summary.candidateContractHash(), summary.acceptedContractHash(), summary.sourceSetRevision(),
+                detail.acceptedContract(), mcpUnsupported == null, mcpUnsupported,
+                starterMvcActive, hints.domainName(), hints.summary(), hints.parameterDescriptions());
+    }
+
+    public com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpExecutionContext mcpExecutionContext(
+            String qualifiedName, String expectedProjectCode) {
+        if (!StringUtils.hasText(expectedProjectCode)) return null;
+        ApiDetail detail = detailByQualifiedName(qualifiedName);
+        if (detail == null) return null;
+        ApiSummary summary = detail.summary();
+        if (!Objects.equals(summary.projectCode(), expectedProjectCode.trim())) return null;
+        String firstUnsupported = com.enterprise.ai.common.capability.HttpApiFirstCallPolicy.unsupportedReason(detail.acceptedContract());
+        String consoleUnsupported = HttpApiRequestPolicy.unsupportedReason(detail.acceptedContract());
+        var owner = new com.enterprise.ai.common.capability.HttpApiConsoleContracts.ExecutionContext(
+                com.enterprise.ai.common.capability.HttpApiConsoleContracts.VERSION,
+                summary.id(), summary.qualifiedName(), summary.projectId(), summary.projectCode(),
+                summary.environment(), summary.httpMethod(), summary.routeTemplate(),
+                summary.sourceConfirmed(), summary.sourceStatus(), summary.sourceReason(),
+                summary.candidateContractHash(), summary.acceptedContractHash(), summary.sourceSetRevision(),
+                detail.acceptedContract(), firstUnsupported == null, firstUnsupported,
+                consoleUnsupported == null, consoleUnsupported);
+        return new com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpExecutionContext(
+                owner, hasConfirmedStarterMvcSource(detail));
+    }
+
+    /** Only Starter MVC operations have a direct invocation route through Capability. */
+    public List<ApiDetail> readyStarterTools(ScanProjectEntity project) {
+        String environment = ScanProjectEntity.normalizeEnvironment(project.getEnvironment());
+        var rows = assets.selectList(Wrappers.<HttpApiAssetEntity>lambdaQuery()
+                .eq(HttpApiAssetEntity::getProjectId, project.getId())
+                .eq(HttpApiAssetEntity::getProjectCode, project.getProjectCode())
+                .eq(HttpApiAssetEntity::getEnvironment, environment)
+                .isNotNull(HttpApiAssetEntity::getAcceptedContractHash)
+                .apply("EXISTS (SELECT 1 FROM capability_http_api_source_binding src "
+                        + "WHERE src.asset_id = capability_http_api_asset.id "
+                        + "AND src.source_kind = 'STARTER_MVC' AND src.status <> 'REMOVED')")
+                .orderByAsc(HttpApiAssetEntity::getId));
+        var byId = details(rows);
+        return rows.stream().map(row -> byId.get(row.getId()))
+                .filter(HttpApiCatalogService::hasCurrentAcceptance)
+                .filter(HttpApiCatalogService::hasConfirmedStarterMvcSource)
+                .filter(api -> HttpApiRequestPolicy.unsupportedReason(api.acceptedContract()) == null)
+                .toList();
+    }
+
+    public static boolean hasCurrentAcceptance(ApiDetail detail) {
+        return detail != null && detail.summary().sourceConfirmed()
+                && "ACCEPTED".equals(detail.summary().sourceStatus())
+                && detail.acceptedContract() != null
+                && Objects.equals(detail.summary().acceptedContractHash(), detail.summary().candidateContractHash());
+    }
+
+    public static boolean hasConfirmedStarterMvcSource(ApiDetail detail) {
+        return detail != null && detail.summary().sourceConfirmed() && detail.sources().stream()
+                .anyMatch(source -> HttpApiSourceKind.STARTER_MVC.name().equals(source.sourceKind())
+                        && !"REMOVED".equals(source.status())
+                        && source.confirmedInLatestInventory());
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public BatchAcceptResult batchAccept(long projectId, BatchAcceptRequest request, String actor) {
+        if (projectId <= 0 || !StringUtils.hasText(actor) || actor.length() > 128) {
+            throw new IllegalArgumentException("projectId and actor are required");
+        }
+        BatchAcceptRequest spec = request == null
+                ? new BatchAcceptRequest(null, null, null, null, null, null) : request;
+        if (spec.apiIds() != null && (spec.apiIds().isEmpty() || spec.apiIds().size() > 2000
+                || spec.apiIds().stream().anyMatch(id -> id == null || id <= 0))) {
+            throw new IllegalArgumentException("apiIds must contain 1..2000 positive ids");
+        }
+        int maxItems = spec.limit() == null ? 500 : Math.min(2000, Math.max(1, spec.limit()));
+        boolean explicitIds = spec.apiIds() != null;
+        boolean readOnlyOnly = !explicitIds || !Boolean.FALSE.equals(spec.readOnlyOnly());
+
+        projects.lockCapabilityChanges(projectId);
+        ScanProjectEntity project = projects.selectById(projectId);
+        if (project == null) {
+            return null;
+        }
+        var query = Wrappers.<HttpApiAssetEntity>lambdaQuery()
+                .eq(HttpApiAssetEntity::getProjectId, projectId)
+                .eq(StringUtils.hasText(spec.environment()), HttpApiAssetEntity::getEnvironment, trim(spec.environment()))
+                .eq(StringUtils.hasText(spec.method()), HttpApiAssetEntity::getHttpMethod, upper(spec.method()));
+        if (explicitIds) {
+            query.in(HttpApiAssetEntity::getId, spec.apiIds().stream().distinct().toList());
+        }
+        String term = trim(spec.keyword()).toLowerCase(java.util.Locale.ROOT);
+        if (!term.isEmpty()) {
+            String escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+            query.apply("LOWER(CONCAT(http_method, ' ', route_template, ' ', qualified_name)) "
+                    + "LIKE {0} ESCAPE '!'", "%" + escaped + "%");
+        }
+        List<HttpApiAssetEntity> candidates = assets.selectList(query
+                .orderByAsc(HttpApiAssetEntity::getId)
+                .last("LIMIT " + maxItems));
+        if (candidates.isEmpty()) {
+            return new BatchAcceptResult(projectId, project.getProjectCode(), 0, 0, 0, 0, 0, readOnlyOnly, List.of(), List.of());
+        }
+
+        int scanned = 0;
+        int acceptedCount = 0;
+        int alreadyAccepted = 0;
+        int skippedUnconfirmed = 0;
+        int skippedWriteProtected = 0;
+        List<Long> acceptedIds = new ArrayList<>();
+        List<String> acceptedNames = new ArrayList<>();
+        LocalDateTime now = LocalDateTime.now().withNano(0);
+
+        for (int offset = 0; offset < candidates.size(); offset += 200) {
+            List<HttpApiAssetEntity> chunk = candidates.subList(offset, Math.min(candidates.size(), offset + 200));
+            CatalogFacts facts = readFacts(chunk);
+            for (HttpApiAssetEntity row : chunk) {
+                scanned++;
+                ApiDetail observed = detail(row, facts);
+                ApiSummary summary = observed.summary();
+                if (!summary.sourceConfirmed() || observed.contract() == null
+                        || !StringUtils.hasText(summary.candidateContractHash())) {
+                    skippedUnconfirmed++;
+                    continue;
+                }
+                String sideEffect = observed.contract().path("sideEffect").asText("");
+                if (HttpApiImportRisk.REVIEW.equals(sideEffect) || readOnlyOnly && !Set.of("NONE", "READ_ONLY").contains(sideEffect)) {
+                    skippedWriteProtected++;
+                    continue;
+                }
+                if ("ACCEPTED".equals(summary.sourceStatus())
+                        && Objects.equals(row.getAcceptedContractHash(), summary.candidateContractHash())) {
+                    alreadyAccepted++;
+                    continue;
+                }
+                HttpApiAssetEntity locked = assets.selectByIdForUpdate(row.getId());
+                if (locked == null || !Objects.equals(projectId, locked.getProjectId())) {
+                    skippedUnconfirmed++;
+                    continue;
+                }
+                ApiDetail rechecked = detail(locked);
+                if (!rechecked.summary().sourceConfirmed() || rechecked.contract() == null
+                        || !StringUtils.hasText(rechecked.summary().candidateContractHash())) {
+                    skippedUnconfirmed++;
+                    continue;
+                }
+                String currentEffect = rechecked.contract().path("sideEffect").asText("");
+                if (HttpApiImportRisk.REVIEW.equals(currentEffect) || readOnlyOnly && !Set.of("NONE", "READ_ONLY").contains(currentEffect)) {
+                    skippedWriteProtected++;
+                    continue;
+                }
+                String candidateHash = rechecked.summary().candidateContractHash();
+                if (Objects.equals(locked.getAcceptedContractHash(), candidateHash)
+                        && HttpApiAssetStatus.ACCEPTED.name().equals(locked.getStatus())) {
+                    alreadyAccepted++;
+                    continue;
+                }
+                HttpApiAcceptanceEntity acceptance = new HttpApiAcceptanceEntity();
+                acceptance.setAssetId(locked.getId());
+                acceptance.setSourceSetRevision(rechecked.summary().sourceSetRevision());
+                acceptance.setBeforeContractHash(locked.getAcceptedContractHash());
+                acceptance.setAcceptedContractHash(candidateHash);
+                acceptance.setAcceptedBy(actor.trim());
+                acceptance.setAcceptedAt(now);
+                acceptances.insert(acceptance);
+
+                locked.setAcceptedContractHash(candidateHash);
+                locked.setAcceptedContractJson(activeSourceContractJson(locked.getId(), candidateHash));
+                locked.setStatus(HttpApiAssetStatus.ACCEPTED.name());
+                locked.setUpdatedAt(now);
+                assets.updateById(locked);
+                acceptedCount++;
+                acceptedIds.add(locked.getId());
+                acceptedNames.add(locked.getQualifiedName());
+            }
+        }
+        return new BatchAcceptResult(projectId, project.getProjectCode(), scanned, acceptedCount,
+                alreadyAccepted, skippedUnconfirmed, skippedWriteProtected, readOnlyOnly,
+                List.copyOf(acceptedIds), List.copyOf(acceptedNames));
     }
 
     public ApiIdentity identity(long id) {
@@ -226,6 +391,9 @@ public class HttpApiCatalogService {
                 || !StringUtils.hasText(observed.summary().candidateContractHash())) {
             throw new Conflict("HTTP_API_SOURCE_UNCONFIRMED", observed.summary().sourceReason());
         }
+        if (HttpApiImportRisk.REVIEW.equals(observed.contract().path("sideEffect").asText())) {
+            throw new Conflict("HTTP_API_SIDE_EFFECT_REVIEW_REQUIRED", "请先在来源核实操作性质并重新同步或导入，再接纳该接口");
+        }
         HttpApiAcceptanceEntity latest = latestAcceptance(id);
         if (!Objects.equals(locked.getAcceptedContractHash(), observed.summary().candidateContractHash())
                 || latest == null || !expectedSourceSetRevision.equals(latest.getSourceSetRevision())) {
@@ -252,22 +420,9 @@ public class HttpApiCatalogService {
         return detail(asset, readFacts(List.of(asset)));
     }
 
-    private ApiSummary unconfirmed(ApiSummary summary) {
-        return new ApiSummary(summary.id(), summary.qualifiedName(), summary.projectId(), summary.projectCode(),
-                summary.environment(), summary.httpMethod(), summary.routeTemplate(), "SOURCE_UNCONFIRMED", false,
-                "市场接入已停用或项目/环境不一致，请核对接入选择", summary.candidateContractHash(),
-                summary.acceptedContractHash(), summary.sourceSetRevision(), summary.activeSourceCount(),
-                summary.sourceKinds(), summary.acceptedBy(), summary.acceptedAt());
-    }
-
     /** Request-local owner facts. Execution/acceptance still re-read immediately at their boundary. */
     private CatalogFacts readFacts(List<HttpApiAssetEntity> rows) {
-        return readFacts(rows, new com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService.ConfirmationSession());
-    }
-
-    private CatalogFacts readFacts(List<HttpApiAssetEntity> rows,
-                                  com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService.ConfirmationSession confirmation) {
-        if (rows.isEmpty()) return new CatalogFacts(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+        if (rows.isEmpty()) return new CatalogFacts(Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
         List<Long> assetIds = rows.stream().map(HttpApiAssetEntity::getId).distinct().toList();
         List<Long> projectIds = rows.stream().map(HttpApiAssetEntity::getProjectId).distinct().toList();
         List<HttpApiSourceBindingEntity> sourceRows = bindings.selectList(Wrappers.<HttpApiSourceBindingEntity>lambdaQuery()
@@ -291,10 +446,8 @@ public class HttpApiCatalogService {
                         .stream().collect(Collectors.toMap(HttpApiInventoryMemberEntity::getBindingId, Function.identity()));
         Map<Long, HttpApiAcceptanceEntity> latest = acceptances.selectLatestByAssetIds(assetIds).stream()
                 .collect(Collectors.toMap(HttpApiAcceptanceEntity::getAssetId, Function.identity()));
-        Map<Long, String> marketReasons = marketBindings == null ? Map.of()
-                : marketBindings.confirmationReasons(rows, active, projectRows, confirmation);
         return new CatalogFacts(sourceRows.stream().collect(Collectors.groupingBy(HttpApiSourceBindingEntity::getAssetId)),
-                projectRows, inventoryRows, memberRows, latest, marketReasons);
+                projectRows, inventoryRows, memberRows, latest);
     }
 
     private ApiDetail detail(HttpApiAssetEntity asset, CatalogFacts facts) {
@@ -312,11 +465,15 @@ public class HttpApiCatalogService {
                 .put("httpMethod", asset.getHttpMethod()).put("routeTemplate", asset.getRouteTemplate());
         var revisionSources = revisionMaterial.putArray("activeSources");
         String reason = null;
+        JsonNode firstContract = null;
         for (HttpApiSourceBindingEntity binding : sourceRows) {
+            JsonNode sourceContract = contracts.readStoredContract(asset, binding.getSourceContractHash(),
+                    binding.getSourceContractJson());
             if (HttpApiSourceBindingStatus.REMOVED.name().equals(binding.getStatus())) {
-                sources.add(source(binding, false, "来源已移除", null, null));
+                sources.add(source(binding, false, "来源已移除", null, null, sourceContract));
                 continue;
             }
+            if (active.isEmpty()) firstContract = sourceContract;
             active.add(binding);
             hashes.add(binding.getSourceContractHash());
             HttpApiInventoryStateEntity inventory = facts.inventories().get(InventoryScope.of(binding));
@@ -329,23 +486,22 @@ public class HttpApiCatalogService {
                     : inventory == null ? "来源尚未经过当前清单确认，请重新扫描或同步"
                     : StringUtils.hasText(inventory.getReason()) ? inventory.getReason()
                     : "本次清单未确认该 API，请重新扫描或同步";
-            if (HttpApiSourceKind.API_MARKET_OPERATION.name().equals(binding.getSourceKind())) {
-                sourceReason = marketBindings == null ? "市场来源确认服务不可用，请稍后重试"
-                        : facts.marketReasons().getOrDefault(binding.getId(), "市场来源确认事实缺失，请刷新后重试");
-                confirmed = sourceReason == null;
+            if (!HttpApiSourceKind.supported(binding.getSourceKind()) || !HttpApiSourceKind.validKey(binding.getSourceKey())) {
+                confirmed = false;
+                sourceReason = "来源类型或标识不受支持";
             }
-            if (sourceContract(binding) == null) {
+            if (sourceContract == null) {
                 confirmed = false;
                 sourceReason = "来源契约缺失、损坏或与指纹不一致，请重新扫描或同步";
             }
             if (reason == null && sourceReason != null) reason = sourceReason;
-            sources.add(source(binding, confirmed, sourceReason, inventory, member));
+            sources.add(source(binding, confirmed, sourceReason, inventory, member, sourceContract));
             revisionSources.addObject().put("bindingId", binding.getId()).put("assetId", binding.getAssetId())
                     .put("projectId", binding.getProjectId()).put("projectCode", binding.getProjectCode())
                     .put("environment", binding.getEnvironment()).put("sourceKind", binding.getSourceKind())
                     .put("sourceKey", binding.getSourceKey()).put("sourceLocation", binding.getSourceLocation())
                     .put("contractHash", binding.getSourceContractHash()).put("confirmed", confirmed)
-                    // Starter's revision is syncId. Market/scanner revisions protect real owner content/selection.
+                    // Starter revisions are sync IDs, independent of the operation contract.
                     .put("sourceRevision", HttpApiSourceKind.STARTER_MVC.name().equals(binding.getSourceKind())
                             ? null : binding.getSourceRevision());
         }
@@ -354,7 +510,7 @@ public class HttpApiCatalogService {
         else if (hashes.size() > 1) reason = "活动来源契约不一致，请先处理来源冲突";
         boolean confirmed = comparable && reason == null;
         String candidateHash = comparable ? active.get(0).getSourceContractHash() : null;
-        JsonNode contract = comparable ? sourceContract(active.get(0)) : null;
+        JsonNode contract = comparable ? firstContract : null;
         if (comparable && contract == null) {
             confirmed = false;
             reason = "来源契约无法读取，请重新扫描或同步";
@@ -396,32 +552,19 @@ public class HttpApiCatalogService {
     }
 
     private SourceView source(HttpApiSourceBindingEntity binding, boolean confirmed, String reason,
-                              HttpApiInventoryStateEntity inventory, HttpApiInventoryMemberEntity member) {
+                              HttpApiInventoryStateEntity inventory, HttpApiInventoryMemberEntity member, JsonNode contract) {
         return new SourceView(binding.getId(), binding.getSourceKind(), binding.getSourceKey(),
                 binding.getSourceLocation(), binding.getSourceRevision(), binding.getSourceContractHash(),
                 binding.getStatus(), binding.getObservedAt(), confirmed, reason,
                 inventory == null ? null : inventory.getObservedAt(),
                 inventory != null && Boolean.TRUE.equals(inventory.getComplete()),
-                member == null ? null : member.getObservedAt(), sourceContract(binding));
+                member == null ? null : member.getObservedAt(), contract);
     }
 
     private HttpApiAcceptanceEntity latestAcceptance(long assetId) {
         return acceptances.selectOne(Wrappers.<HttpApiAcceptanceEntity>lambdaQuery()
                 .eq(HttpApiAcceptanceEntity::getAssetId, assetId)
                 .orderByDesc(HttpApiAcceptanceEntity::getId).last("LIMIT 1"));
-    }
-
-    private JsonNode parse(String value) {
-        if (!StringUtils.hasText(value)) return null;
-        try { return json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(value); }
-        catch (Exception invalid) { return null; }
-    }
-
-    private JsonNode sourceContract(HttpApiSourceBindingEntity binding) {
-        String raw = binding.getSourceContractJson();
-        JsonNode contract = parse(raw);
-        return contract != null && contract.isObject() && Objects.equals(binding.getSourceContractHash(), digest(raw))
-                ? contract : null;
     }
 
     private boolean isScan(String kind) {
@@ -444,8 +587,7 @@ public class HttpApiCatalogService {
                                 Map<Long, ScanProjectEntity> projects,
                                 Map<InventoryScope, HttpApiInventoryStateEntity> inventories,
                                 Map<Long, HttpApiInventoryMemberEntity> members,
-                                Map<Long, HttpApiAcceptanceEntity> acceptances,
-                                Map<Long, String> marketReasons) { }
+            Map<Long, HttpApiAcceptanceEntity> acceptances) { }
     private record InventoryScope(Long projectId, String projectCode, String environment, String sourceKind) {
         static InventoryScope of(HttpApiSourceBindingEntity row) {
             return new InventoryScope(row.getProjectId(), row.getProjectCode(), row.getEnvironment(), row.getSourceKind());
@@ -456,6 +598,12 @@ public class HttpApiCatalogService {
     }
 
     public record ApiPage(List<ApiSummary> records, long total, long current, long size, long pages) { }
+    public record BatchAcceptRequest(String environment, String method, String keyword,
+                                     List<Long> apiIds, Boolean readOnlyOnly, Integer limit) { }
+    public record BatchAcceptResult(Long projectId, String projectCode, int scanned, int accepted,
+                                    int alreadyAccepted, int skippedUnconfirmed, int skippedWriteProtected,
+                                    boolean readOnlyOnly, List<Long> acceptedApiIds,
+                                    List<String> acceptedQualifiedNames) { }
     public record ApiIdentity(Long id, Long projectId, String projectCode, String qualifiedName, String environment) { }
     public record ApiSummary(Long id, String qualifiedName, Long projectId, String projectCode,
                              String environment, String httpMethod, String routeTemplate,

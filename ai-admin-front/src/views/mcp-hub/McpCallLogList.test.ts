@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   listMcpCallLogs: vi.fn(),
   listMcpClients: vi.fn(),
   listMcpPublications: vi.fn(),
+  push: vi.fn(),
   routeQuery: {} as Record<string, string>,
 }))
 
@@ -18,7 +19,10 @@ vi.mock('@/api/mcp', () => ({
   listMcpPublications: (...args: unknown[]) => mocks.listMcpPublications(...args),
 }))
 
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: mocks.routeQuery }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: mocks.routeQuery }),
+  useRouter: () => ({ push: mocks.push }),
+}))
 
 const wrappers: VueWrapper[] = []
 
@@ -166,10 +170,12 @@ describe('MCP 调用流水', () => {
     expect(wrapper.text()).toContain('只看员工连接 #5 的调用')
   })
 
-  it('从链接直接打开指定调用，正文已清理时仍能核对失败记录', async () => {
+  it('从链接直接打开指定调用，正文已清理时仍能核对失败记录并跳转运行详情', async () => {
     mocks.routeQuery = { id: '27' }
     mocks.listMcpCallLogs.mockResolvedValue({ data: { items: [], total: 0, limit: 50, offset: 0 } })
-    mocks.getMcpCallLog.mockResolvedValue({ data: { id: 27, success: false, toolName: 'erp_query', requestBody: null, responseBody: null } })
+    mocks.getMcpCallLog.mockResolvedValue({
+      data: { id: 27, success: false, toolName: 'erp_query', traceId: 'trace-99', runId: 'run-99', requestBody: null, responseBody: null },
+    })
 
     const wrapper = mountCallLogs()
     await flushPromises()
@@ -179,6 +185,11 @@ describe('MCP 调用流水', () => {
     expect(detail).toContain('erp_query')
     expect(detail).toContain('失败')
     expect(detail).toContain('请求和响应正文未记录或已清理')
+
+    const traceBtn = wrapper.findAll('.app-dialog-stub button').find((btn) => btn.text() === 'trace-99')
+    expect(traceBtn).toBeDefined()
+    await traceBtn!.trigger('click')
+    expect(mocks.push).toHaveBeenCalledWith('/runops/trace-99')
   })
 
   it('切换链接时忽略迟到的详情响应，返回列表时关闭详情', async () => {

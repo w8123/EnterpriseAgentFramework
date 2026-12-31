@@ -37,6 +37,7 @@ class PlatformAiConnectionPersistenceTest {
         var source = new DriverManagerDataSource("jdbc:h2:mem:platform_ai_" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         jdbc = new JdbcTemplate(source);
+        PlatformAiReviewSessionPersistenceTest.createReviewTable(jdbc);
         jdbc.execute("""
                 CREATE TABLE control_platform_ai_connection (
                   id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL,
@@ -102,6 +103,25 @@ class PlatformAiConnectionPersistenceTest {
 
         assertEquals("EXPIRED", service.list(session(user(7L))).get(0).status());
         assertTrue(service.authenticate(created.token()).isEmpty());
+    }
+
+    @Test
+    void reEnablingTheConnectionCannotReactivateAnyPreviousReviewSession() {
+        var owner = session(user(7L));
+        var first = service.create(owner, new PlatformAiConnectionService.CreateConnection("Codex", "CODEX", 7));
+        var other = service.create(session(user(8L)), new PlatformAiConnectionService.CreateConnection("Other", "OTHER", 7));
+        var insert = "INSERT INTO control_platform_ai_review_session"
+                + " (connection_id, owner_user_id, login_session_id, credential_hash, expires_at, created_at)"
+                + " VALUES (?, ?, 2, ?, ?, ?)";
+        for (var item : List.of(first, other)) {
+            jdbc.update(insert, item.connection().id(), item == first ? 7L : 8L, "a".repeat(64),
+                    LocalDateTime.now().plusMinutes(10), LocalDateTime.now());
+        }
+        service.revoke(owner, first.connection().id());
+        service.enable(owner, first.connection().id());
+        assertEquals(8L, jdbc.queryForObject("SELECT owner_user_id FROM control_platform_ai_review_session", Long.class));
+        service.revokeForUser(8L);
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM control_platform_ai_review_session", Integer.class));
     }
 
     @Test

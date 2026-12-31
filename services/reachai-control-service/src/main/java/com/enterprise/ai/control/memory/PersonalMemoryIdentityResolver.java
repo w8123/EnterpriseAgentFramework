@@ -69,7 +69,7 @@ public class PersonalMemoryIdentityResolver {
                 user.getUsername(), platformSessionId);
     }
 
-    private static String normalizeTenant(String value, String fallback) {
+    static String normalizeTenant(String value, String fallback) {
         String tenant = StringUtils.hasText(value) ? value.trim() : fallback;
         if (!StringUtils.hasText(tenant) || tenant.length() > 96
                 || !tenant.matches("[A-Za-z0-9._:-]+")) {
@@ -85,16 +85,16 @@ public class PersonalMemoryIdentityResolver {
             String username,
             String platformSessionId,
             String ownerDomain) {
-        public static final String LEGACY_DOMAIN = "LEGACY";
+        public static final String PLATFORM_DOMAIN = "PLATFORM";
 
         public PersonalMemoryPrincipal(String tenantId, String runtimeUserId, Long platformUserId,
                                        String username, String platformSessionId) {
-            this(tenantId, runtimeUserId, platformUserId, username, platformSessionId, LEGACY_DOMAIN);
+            this(tenantId, runtimeUserId, platformUserId, username, platformSessionId, PLATFORM_DOMAIN);
         }
 
         public PersonalMemoryPrincipal {
             if (!StringUtils.hasText(ownerDomain) || ownerDomain.length() > 128
-                    || !(LEGACY_DOMAIN.equals(ownerDomain) || ownerDomain.matches("BUSINESS:[a-z0-9._:-]{1,96}"))) {
+                    || !(PLATFORM_DOMAIN.equals(ownerDomain) || ownerDomain.matches("BUSINESS:[a-z0-9._:-]{1,96}"))) {
                 throw new IllegalArgumentException("invalid personal memory owner domain");
             }
         }

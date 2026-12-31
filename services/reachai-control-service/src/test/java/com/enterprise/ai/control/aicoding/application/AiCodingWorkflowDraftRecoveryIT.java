@@ -14,6 +14,7 @@ import com.enterprise.ai.control.aicoding.security.AiCodingSensitiveJsonSanitize
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.client.model.ControlModelCatalogClient;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
+import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
 import com.enterprise.ai.control.config.pageworkbench.PageWorkbenchClientAdapter;
 import com.enterprise.ai.control.config.pageworkbench.PageWorkbenchClientConfiguration;
 import com.enterprise.ai.control.pageworkbench.application.*;
@@ -72,6 +73,7 @@ class AiCodingWorkflowDraftRecoveryIT {
             .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private static final boolean MYSQL = Boolean.getBoolean("reachai.mysql.workflowRecoveryVerification");
+    private static final String TEST_SERVICE_SECRET = UUID.randomUUID().toString();
     private static Process runtime;
     private static String runtimeUrl;
     private static Path evidence;
@@ -85,7 +87,8 @@ class AiCodingWorkflowDraftRecoveryIT {
         assertFalse(classpath.isBlank());
         Path ready = evidence.resolve("ready.json");
         runtime = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(),
-                "-Dfile.encoding=UTF-8", "-Dreachai.mysql.workflowRecoveryVerification=" + MYSQL, "-cp", classpath,
+                "-Dfile.encoding=UTF-8", "-Dreachai.mysql.workflowRecoveryVerification=" + MYSQL,
+                "-Dreachai.internal.service-secret=" + TEST_SERVICE_SECRET, "-cp", classpath,
                 "com.enterprise.ai.runtime.workflow.RuntimeWorkflowDraftRecoveryTestHost", ready.toString())
                 .directory(root.resolve("services/reachai-runtime-service").toFile())
                 .redirectErrorStream(true).redirectOutput(evidence.resolve("runtime.log").toFile()).start();
@@ -378,6 +381,7 @@ class AiCodingWorkflowDraftRecoveryIT {
                         "spring.cloud.openfeign.client.config.default.connectTimeout=3000",
                         "spring.cloud.openfeign.client.config.default.readTimeout=5000")
                 .withBean(Client.class, () -> new Client.Default(null, null))
+                .withBean(InternalServiceAuthSigner.class, () -> new InternalServiceAuthSigner(TEST_SERVICE_SECRET))
                 .withBean(CapabilityProjectOnboardingClient.class, () -> mock(CapabilityProjectOnboardingClient.class))
                 .withBean(ControlModelCatalogClient.class, () -> mock(ControlModelCatalogClient.class))
                 .run(clientContext -> {
@@ -465,10 +469,15 @@ class AiCodingWorkflowDraftRecoveryIT {
                            access_mode,execution_status,result_contract_key,result_contract_version,context_snapshot_json)
                         VALUES (?,7,'orders',?,?,'CODEX','Recovery','Recover submission',?,'RUNNING',?,?,'{}')
                         """, taskId, contract.capabilityKey(), provider.kind(), contract.accessMode(), contract.resultContractKey(), contract.resultContractVersion());
+                String snapshot = "RUNTIME_RUN".equals(targetType) ? JSON.writeValueAsString(Map.of(
+                        "schema", TraceWorkflowCandidateEligibility.ELIGIBILITY_SCHEMA,
+                        "traceId", targetKey, "projectCode", "orders", "sourceWorkflowId", "wf-source",
+                        "sourceWorkflowVersionId", 22L, "sourceWorkflowVersion", "v1.0.1",
+                        "eligibilityFacts", Map.of())) : "{}";
                 jdbc.update("""
                         INSERT INTO control_ai_coding_task_target (task_id,target_type,target_key,target_role,access_mode,snapshot_json)
-                        VALUES (?,?,?,'PRIMARY',?,'{}')
-                        """, taskId, targetType, targetKey, contract.accessMode());
+                        VALUES (?,?,?,'PRIMARY',?,?)
+                        """, taskId, targetType, targetKey, contract.accessMode(), snapshot);
             } catch (Exception | Error failure) {
                 try { close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
                 throw failure;
@@ -489,7 +498,7 @@ class AiCodingWorkflowDraftRecoveryIT {
                 }
                 return new ArtifactEnvelope(AiCodingTaskValues.ARTIFACT_SCHEMA, "draft-submission", "workflow-draft",
                         new ArtifactContractRef(provider.contract().resultContractKey(), provider.contract().resultContractVersion()),
-                        payload, null);
+                        payload);
             }
         }
 
@@ -497,14 +506,15 @@ class AiCodingWorkflowDraftRecoveryIT {
             var catalog = mock(PageCatalogApplicationService.class);
             when(catalog.findAction("orders", "orders.detail", "getPageState")).thenReturn(Optional.of(
                     new PageWorkbenchContract.ActionView(11L, 1L, 7L, "orders", "orders.detail", "getPageState",
-                            "读取页面状态", "读取当前页面状态", "QUERY", "LOW", false, null, JSON.createObjectNode(),
+                            "读取页面状态", "读取当前页面状态", "QUERY", "READ", false, null, JSON.createObjectNode(),
                             JSON.createObjectNode(), JSON.createObjectNode(), List.of(), "src/views/orders/Detail.vue",
-                            "MANUAL", "ACTIVE", JSON.createObjectNode(), null)));
-            return new PageWorkbenchTaskProviderConfiguration().workflowEngineeringTaskProvider(catalog,
+                            "MANUAL", "ACTIVE", JSON.createObjectNode(), null, "AUTO")));
+            return new PageWorkbenchTaskProviderConfiguration(catalog,
                     mock(PageAnalysisApplicationService.class), mock(PageWorkbenchProjectPort.class),
                     mock(PageWorkbenchModelPort.class), runtimePort, mock(PageWorkbenchBrowserReadinessApplicationService.class),
                     mock(PageWorkbenchAgentModelReadinessApplicationService.class), mock(PageWorkbenchWorkflowTraceReadinessApplicationService.class),
-                    mock(PageWorkbenchReleaseReadinessApplicationService.class), JSON, new AiCodingContractResourceLoader(JSON));
+                    mock(PageWorkbenchReleaseReadinessApplicationService.class), JSON, new AiCodingContractResourceLoader(JSON))
+                    .workflowEngineeringTaskProvider();
         }
 
         int count(String table) { return jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class); }

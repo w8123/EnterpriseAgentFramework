@@ -20,8 +20,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class OpenAiCompatibleRuntimeClientEmbeddingTest {
+    @Test
+    void embeddingSendsProviderOptionsWithoutRoutingMetadata() {
+        var model = ModelInstanceRuntime.builder().modelName("embedding")
+                .defaultOptions(Map.of("reachai", Map.of("space", "local"),
+                        "fallbackInstanceIds", List.of("backup"), "dimensions", 128)).build();
+        var body = client.buildEmbeddingBody(model, List.of("sample"));
+        assertEquals(128, body.path("dimensions").asInt());
+        org.junit.jupiter.api.Assertions.assertFalse(body.has("reachai"));
+        org.junit.jupiter.api.Assertions.assertFalse(body.has("fallbackInstanceIds"));
+    }
+
     private final ObjectMapper json = new ObjectMapper();
-    private final OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(json);
+    private final OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(json);
     private final List<Integer> sizes = new CopyOnWriteArrayList<>();
     private HttpServer server;
     private volatile boolean dropLast;

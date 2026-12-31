@@ -18,7 +18,8 @@ class ControlProjectAgentProvisioningServiceTest {
     private final ControlModelCatalogClient models = mock(ControlModelCatalogClient.class);
     private final ControlProjectAgentProvisioningDraftGateway gateway = mock(ControlProjectAgentProvisioningDraftGateway.class);
     private final ControlProjectAgentProvisioningDraftGateway.Drafts drafts = mock(ControlProjectAgentProvisioningDraftGateway.Drafts.class);
-    private final ControlProjectAgentProvisioningService service = new ControlProjectAgentProvisioningService(projects, runtime, models, gateway);
+    private final ControlProjectAgentProvisioningService service = new ControlProjectAgentProvisioningService(
+            projects, runtime, models, gateway, new com.fasterxml.jackson.databind.ObjectMapper());
     @BeforeEach void setUp() {
         when(projects.getOnboardingProjectById(7L)).thenReturn(Map.of("id", 7L, "projectCode", "orders", "name", "Orders"));
         when(gateway.open(7L, "orders")).thenReturn(drafts);
@@ -38,6 +39,23 @@ class ControlProjectAgentProvisioningServiceTest {
         assertEquals("flash", service.resolveSupervisorModelInstanceId(null));
         assertEquals("pro", service.resolveSupervisorModelInstanceId("pro"));
     }
+    @Test void initialChatDoesNotPinAnyBusinessResourcesOrAlterAnExistingAssistant() {
+        String revision = "a".repeat(64);
+        String saved = "b".repeat(64);
+        var active = Map.<String, Object>of("id", 20L, "agentId", "agent-1", "status", "ACTIVE");
+        when(drafts.context("agent-1")).thenReturn(context(null, revision), context(active, saved));
+        when(drafts.save(eq("agent-1"), eq(revision), anyMap())).thenReturn(context(Map.of("id", 20L), saved));
+        when(drafts.publish("agent-1", saved, 20L)).thenReturn(context(active, saved));
+        for (int i = 0; i < 2; i++) {
+            assertEquals(active, service.provision(7L, Map.of("embeddedChatOnly", true)).get("supervisorConfig"));
+        }
+        verify(drafts).save(eq("agent-1"), eq(revision), argThat(body ->
+                "ALLOW_LIST".equals(body.get("toolCatalogMode"))
+                        && !body.containsKey("tools") && !body.get("configJson").toString().contains("businessDiscovery")));
+        verify(drafts, times(2)).context("agent-1");
+        verify(drafts).publish("agent-1", saved, 20L);
+        verifyNoMoreInteractions(drafts);
+    }
     @Test void existingUnpublishedDraftCannotBeOverwrittenOrPublishedByProvisioning() {
         when(drafts.context("agent-1")).thenReturn(context(Map.of("id", 21L, "status", "DRAFT"), "a".repeat(64)));
         when(drafts.versions("agent-1")).thenReturn(Map.of("versions", List.of()));
@@ -51,10 +69,38 @@ class ControlProjectAgentProvisioningServiceTest {
         assertEquals(active, service.provision(7L, Map.of()).get("supervisorConfig"));
         verify(drafts).context("agent-1"); verify(drafts).versions("agent-1"); verifyNoMoreInteractions(drafts);
     }
+    @Test void provisioningReportsAnEmptyPublishedScopeWithoutExpandingItOrOverwritingOldRules() {
+        String scope = "{\"businessDiscovery\":{\"scope\":{\"projectCode\":\"orders\",\"mode\":\"ALL\",\"pins\":%s}}}";
+        String pin = "{\"PAGE:orders\":[\"" + "a".repeat(64) + "\"]}";
+        var cases = Map.of("{}", "EMPTY", "invalid", "UNKNOWN", "null", "UNKNOWN",
+                scope.formatted("{}"), "EMPTY", scope.formatted(pin), "PINNED",
+                scope.formatted(pin).replace("\"orders\"", "\"other\""), "UNKNOWN",
+                scope.formatted("{\"PAGE:orders\":[\"v1\"]}"), "UNKNOWN",
+                scope.formatted(pin).replace("\"scope\"", "\"sourceVersion\":2,\"ownerEnabled\":false,\"scope\""), "EMPTY");
+        for (var entry : cases.entrySet()) {
+            var active = Map.<String, Object>of("id", 20L, "agentId", "agent-1", "status", "ACTIVE",
+                    "toolCatalogMode", "PROJECT_CAPABILITIES", "configJson", entry.getKey());
+            when(drafts.context("agent-1")).thenReturn(context(active, "a".repeat(64)));
+            var result = service.provision(7L, Map.of());
+            assertEquals(entry.getValue(), result.get("businessScopeStatus"));
+            assertEquals("EMPTY".equals(entry.getValue()), result.containsKey("businessScopeNotice"));
+            if ("EMPTY".equals(entry.getValue())) {
+                assertEquals(0, result.get("businessScopeSize"));
+                String notice = result.get("businessScopeNotice").toString();
+                assertTrue(notice.contains("内部应用工具"));
+                assertTrue(notice.contains("允许内部应用使用"));
+                assertTrue(notice.contains("授权本系统助手"));
+                assertTrue(notice.contains("按当前目录重新选择"));
+            }
+            assertEquals(active, result.get("supervisorConfig"));
+        }
+        verify(drafts, times(cases.size())).context("agent-1");
+        verifyNoMoreInteractions(drafts);
+    }
     @Test void concurrentEditConflictCannotRefreshRevisionAndRetryInitialization() {
         when(drafts.context("agent-1")).thenReturn(context(null, "a".repeat(64)));
         when(drafts.save(eq("agent-1"), eq("a".repeat(64)), anyMap())).thenThrow(new ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT));
-        assertThrows(ResponseStatusException.class, () -> service.provision(7L, Map.of("requestedBy", "forged-human")));
+        assertThrows(ResponseStatusException.class, () -> service.provision(7L, Map.of()));
         verify(drafts, times(1)).context("agent-1"); verify(drafts, times(1)).save(eq("agent-1"), eq("a".repeat(64)), anyMap());
         verifyNoMoreInteractions(drafts);
     }

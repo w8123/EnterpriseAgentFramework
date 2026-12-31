@@ -37,7 +37,7 @@ class PersonalMemoryIndexOutboxServiceTest {
             row.setId(42L);
             return 1;
         }).when(mapper).insert(any(PersonalMemoryOutboxEntity.class));
-        PersonalMemoryIndexOutboxService service = new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper());
+        PersonalMemoryIndexOutboxService service = new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper(), true);
         PersonalMemoryEntity item = item("长期偏好内容");
 
         service.enqueueUpsert(principal(), item);
@@ -47,8 +47,24 @@ class PersonalMemoryIndexOutboxServiceTest {
         verify(mapper).updateById(updated.capture());
         JsonNode payload = new ObjectMapper().readTree(updated.getValue().getPayloadJson());
         assertEquals(42L, payload.path("sourceVersion").asLong());
+        assertEquals("personal", payload.path("scopeKey").asText());
+        assertEquals(item.getRevisionKey(), payload.path("revisionKey").asText());
         assertEquals("user-1", payload.path("runtimeUserId").asText());
+        assertEquals("PLATFORM", payload.path("ownerDomain").asText());
         assertEquals("长期偏好内容", payload.path("content").asText());
+    }
+
+    @Test
+    void rejectsProjectionWithoutScopeOrRevisionBeforeInsert() {
+        var mapper = mock(PersonalMemoryOutboxMapper.class);
+        var service = new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper(), true);
+        var missingScope = item("内容");
+        missingScope.setScopeKey(null);
+        var missingRevision = item("内容");
+        missingRevision.setRevisionKey(" ");
+        assertThrows(IllegalArgumentException.class, () -> service.enqueueUpsert(principal(), missingScope));
+        assertThrows(IllegalArgumentException.class, () -> service.enqueueUpsert(principal(), missingRevision));
+        org.mockito.Mockito.verifyNoInteractions(mapper);
     }
 
     @Test
@@ -56,7 +72,7 @@ class PersonalMemoryIndexOutboxServiceTest {
         var mapper = mock(PersonalMemoryOutboxMapper.class);
         doAnswer(invocation -> { invocation.<PersonalMemoryOutboxEntity>getArgument(0).setId(42L); return 1; })
                 .when(mapper).insert(any(PersonalMemoryOutboxEntity.class));
-        var service = new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper());
+        var service = new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper(), true);
         service.enqueueUpsert(PersonalMemoryPrincipal.business("default", "user-1", "erp-a"), item("内容"));
         var saved = ArgumentCaptor.forClass(PersonalMemoryOutboxEntity.class);
         verify(mapper).updateById(saved.capture());
@@ -71,7 +87,7 @@ class PersonalMemoryIndexOutboxServiceTest {
             row.setId(43L);
             return 1;
         }).when(mapper).insert(any(PersonalMemoryOutboxEntity.class));
-        PersonalMemoryIndexOutboxService service = new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper());
+        PersonalMemoryIndexOutboxService service = new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper(), true);
 
         service.enqueueDelete(principal(), 9L, null);
 
@@ -85,6 +101,7 @@ class PersonalMemoryIndexOutboxServiceTest {
         assertEquals(9L, payload.path("memoryId").asLong());
         assertEquals("default", payload.path("tenantId").asText());
         assertEquals("user-1", payload.path("runtimeUserId").asText());
+        assertEquals("PLATFORM", payload.path("ownerDomain").asText());
         assertEquals(43L, payload.path("sourceVersion").asLong());
         assertFalse(payload.has("deletedContentSha256"));
         assertFalse(payload.has("content"));
@@ -98,6 +115,23 @@ class PersonalMemoryIndexOutboxServiceTest {
         assertFalse(historicalReceipt.getValue().contains("9"));
         assertFalse(historicalReceipt.getValue().contains("abc123"));
         assertFalse(historicalReceipt.getValue().contains("原始私密内容"));
+    }
+
+    @Test
+    void disabledUpsertsStillScrubAndDeliverDeletesOnlyForHistoricalProjections() {
+        PersonalMemoryOutboxMapper mapper = mock(PersonalMemoryOutboxMapper.class);
+        var service = new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper(), false);
+        doAnswer(call -> 1).when(mapper).scrubAndSupersedePersonalMemory(eq("9"), any(), any());
+        doAnswer(call -> {
+            call.<PersonalMemoryOutboxEntity>getArgument(0).setId(101L);
+            return 1;
+        }).when(mapper).insert(any(PersonalMemoryOutboxEntity.class));
+        service.enqueueUpsert(principal(), item("仅本地"));
+        assertEquals(0L, service.enqueueDelete(principal(), 8L, null));
+        assertEquals(101L, service.enqueueDelete(principal(), 9L, null));
+        var captured = ArgumentCaptor.forClass(PersonalMemoryOutboxEntity.class);
+        verify(mapper).insert(captured.capture());
+        assertEquals("PERSONAL_MEMORY_DELETE", captured.getValue().getEventType());
     }
 
     @Test
@@ -127,7 +161,7 @@ class PersonalMemoryIndexOutboxServiceTest {
             return 1;
         }).when(mapper).insert(any(PersonalMemoryOutboxEntity.class));
         PersonalMemoryIndexOutboxService service =
-                new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper());
+                new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper(), true);
 
         long outboxId = service.enqueueDelete(principal(), 9L, "erase-request-42");
 
@@ -143,7 +177,7 @@ class PersonalMemoryIndexOutboxServiceTest {
     void invalidCorrelationIsRejectedBeforeOutboxInsert() {
         PersonalMemoryOutboxMapper mapper = mock(PersonalMemoryOutboxMapper.class);
         PersonalMemoryIndexOutboxService service =
-                new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper());
+                new PersonalMemoryIndexOutboxService(mapper, new ObjectMapper(), true);
 
         assertThrows(IllegalArgumentException.class,
                 () -> service.enqueueDelete(principal(), 9L, "bad owner value"));
@@ -154,6 +188,8 @@ class PersonalMemoryIndexOutboxServiceTest {
     private static PersonalMemoryEntity item(String content) {
         PersonalMemoryEntity item = new PersonalMemoryEntity();
         item.setId(9L);
+        item.setScopeKey("personal");
+        item.setRevisionKey(java.util.UUID.randomUUID().toString());
         item.setMemoryType("PREFERENCE");
         item.setContent(content);
         return item;

@@ -25,7 +25,12 @@ final class RuntimeAutomationReplayPolicy {
         if (current == null || pinned == null || !Objects.equals(current.getAutomationId(), pinned.getAutomationId())) {
             return false;
         }
-        return Objects.equals(RuntimeAutomationRunAs.authorizedBy(current), RuntimeAutomationRunAs.authorizedBy(pinned))
-                && (!Boolean.TRUE.equals(current.getRequireEmployee()) || Boolean.TRUE.equals(pinned.getRequireEmployee()));
+        return RuntimeAutomationRunAs.pinned(current) && RuntimeAutomationRunAs.pinned(pinned)
+                && Objects.equals(RuntimeAutomationRunAs.authorizedBy(current), RuntimeAutomationRunAs.authorizedBy(pinned))
+                && Objects.equals(current.getPrincipalId(), pinned.getPrincipalId())
+                && Objects.equals(current.getRequireEmployee(), pinned.getRequireEmployee())
+                && Objects.equals(current.getTargetType(), pinned.getTargetType())
+                && Objects.equals(current.getTargetId(), pinned.getTargetId())
+                && Objects.equals(current.getTargetVersionId(), pinned.getTargetVersionId());
     }
 }

@@ -6,7 +6,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.util.Map;
 
-@RestControllerAdvice(assignableTypes = ExternalApiCatalogController.class)
+@RestControllerAdvice(assignableTypes = {ExternalApiCatalogController.class, ApiMarketExecutionController.class})
 public class ExternalApiCatalogExceptionHandler {
 
     @ExceptionHandler(ExternalApiCatalogException.class)

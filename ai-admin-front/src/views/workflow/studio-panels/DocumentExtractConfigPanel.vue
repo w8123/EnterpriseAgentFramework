@@ -38,9 +38,9 @@
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableSelect from './StudioVariableSelect.vue'
-import { computed } from 'vue'
-import type { CanvasNodeData, DocumentExtractNodeConfig, StudioFieldSchema, StudioVariableOption } from '@/types/studio'
-import { addField } from './panelUtils'
+import { defaultDocumentExtractConfig } from '@/utils/studio/defaults'
+import type { CanvasNodeData, DocumentExtractNodeConfig, StudioVariableOption } from '@/types/studio'
+import { addField, useEditableConfig } from './panelUtils'
 
 const props = defineProps<{
   data: CanvasNodeData
@@ -48,12 +48,9 @@ const props = defineProps<{
 }>()
 const formatOptions = ['text', 'markdown', 'json']
 
-const config = computed<DocumentExtractNodeConfig>(() => {
-  props.data.documentExtractConfig ||= {
-    sourceExpression: 'lastOutput',
-    format: 'text',
-    fields: [] as StudioFieldSchema[],
-  }
-  return props.data.documentExtractConfig
-})
+const config = useEditableConfig<DocumentExtractNodeConfig>(
+  () => props.data.documentExtractConfig,
+  value => { props.data.documentExtractConfig = value },
+  defaultDocumentExtractConfig,
+)
 </script>

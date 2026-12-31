@@ -59,10 +59,21 @@ export function useWorkflowListPresentation(
   workflows: Ref<WorkflowWorkingCopy[]>,
   appliedKeyword: Ref<string>,
 ) {
+  const visibleWorkflows = computed(() =>
+    workflows.value.filter(workflow => {
+      if (!workflow.extraJson || appliedKeyword.value.trim()) return true
+      try {
+        return JSON.parse(workflow.extraJson)?.source !== 'KNOWLEDGE_QA'
+      } catch {
+        return true
+      }
+    }),
+  )
+
   const filteredWorkflows = computed(() => {
     const text = appliedKeyword.value.trim().toLowerCase()
-    if (!text) return workflows.value
-    return workflows.value.filter((workflow) => [
+    if (!text) return visibleWorkflows.value
+    return visibleWorkflows.value.filter((workflow) => [
       workflow.name,
       workflow.keySlug,
       workflow.description,
@@ -77,18 +88,19 @@ export function useWorkflowListPresentation(
   })
 
   const metricItems = computed<MetricStripItem[]>(() => {
-    const total = workflows.value.length
-    const activeCount = workflows.value.filter((w) => workflowStatusKey(w.status) === 'ACTIVE').length
-    const draftCount = workflows.value.filter((w) => workflowStatusKey(w.status) === 'DRAFT').length
-    const pageAssistantCount = workflows.value.filter((w) => workflowKindKey(effectiveWorkflowKind(w)) === 'PAGE_ASSISTANT').length
-    const sdkManagedCount = workflows.value.filter((w) => definitionAuthorityKey(w.definitionAuthority) === 'SDK').length
-    const projectCount = new Set(workflows.value.map((w) => w.projectCode).filter(Boolean)).size
-    const userManagedCount = workflows.value.filter((w) => definitionAuthorityKey(w.definitionAuthority) === 'USER').length
+    const list = visibleWorkflows.value
+    const total = list.length
+    const activeCount = list.filter((w) => workflowStatusKey(w.status) === 'ACTIVE').length
+    const draftCount = list.filter((w) => workflowStatusKey(w.status) === 'DRAFT').length
+    const pageAssistantCount = list.filter((w) => workflowKindKey(effectiveWorkflowKind(w)) === 'PAGE_ASSISTANT').length
+    const sdkManagedCount = list.filter((w) => definitionAuthorityKey(w.definitionAuthority) === 'SDK').length
+    const projectCount = new Set(list.map((w) => w.projectCode).filter(Boolean)).size
+    const userManagedCount = list.filter((w) => definitionAuthorityKey(w.definitionAuthority) === 'USER').length
     const raw = [
       {
         label: 'Workflow 总数',
         value: total,
-        caption: '可执行图资产',
+        caption: '编排流程',
         delta: projectCount ? `${projectCount} 个项目` : '',
         iconKey: 'workflow-total',
         tone: 'brand' as const,
@@ -96,24 +108,24 @@ export function useWorkflowListPresentation(
       {
         label: '已发布数量',
         value: activeCount,
-        caption: '可进入运行时',
+        caption: '线上可用',
         delta: draftCount ? `${draftCount} 个草稿` : '',
         iconKey: 'workflow-published',
         tone: 'success' as const,
       },
       {
-        label: '页面助手 / SDK 管理',
+        label: '页面助手 / 代码定义',
         value: `${pageAssistantCount} / ${sdkManagedCount}`,
-        caption: '业务形态与定义权威',
-        delta: pageAssistantCount || sdkManagedCount ? '语义已分维度' : '',
+        caption: '页面交互与 SDK 声明',
+        delta: '',
         iconKey: 'workflow-sources',
         tone: 'info' as const,
       },
       {
-        label: '用户维护',
+        label: '控制台维护',
         value: userManagedCount,
-        caption: 'Studio 与 AI Coding',
-        delta: total ? `${Math.max(total - userManagedCount, 0)} 个托管` : '',
+        caption: 'Studio 与 AI 编排',
+        delta: total > userManagedCount ? `${total - userManagedCount} 个托管` : '',
         iconKey: 'workflow-manual',
         tone: 'warning' as const,
       },

@@ -23,7 +23,6 @@ export const PLATFORM_PERMISSION_A2A_HUB_READ = 'a2a-hub:read'
 export const PLATFORM_PERMISSION_BUSINESS_USER_READ = 'identity:business-user:read'
 export const PLATFORM_PERMISSION_BUSINESS_USER_MANAGE = 'identity:business-user:manage'
 export const PLATFORM_PERMISSION_MEMORY_ERASURE_MANAGE = 'context:memory:erasure:manage'
-export const PLATFORM_PERMISSION_RUNTIME_USER_MAPPING_MANAGE = 'context:runtime-user:mapping:manage'
 export const PLATFORM_PERMISSION_AUTOMATION_READ = 'automation:read'
 export const PLATFORM_PERMISSION_AUTOMATION_WRITE = 'automation:write'
 export const PLATFORM_PERMISSION_AUTOMATION_OPERATE = 'automation:operate'
@@ -51,6 +50,11 @@ export function normalizeRequiredPermissions(value: unknown): string[] {
     (permission): permission is string => typeof permission === 'string' && permission.length > 0,
   )
 }
+
+export const AI_USAGE_PERMISSIONS = [
+  PLATFORM_PERMISSION_RUNOPS_READ,
+  PLATFORM_PERMISSION_MCP_HUB_READ,
+]
 
 export function hasPlatformPermission(
   grantedPermissions: readonly string[] | null | undefined,

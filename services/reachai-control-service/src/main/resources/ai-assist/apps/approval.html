@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>ReachAI · 我的审批</title>
+<style>
+:root{color-scheme:light dark;--fg:#172b37;--muted:#516678;--line:#dce5ec;--soft:#f2f7fa;--paper:#fff;--accent:#006f64;--alert:#a53422}
+@media(prefers-color-scheme:dark){:root{--fg:#e4eef4;--muted:#b5c5d2;--line:#384750;--soft:#1a2a32;--paper:#142028;--accent:#60d9c2;--alert:#ffaaa0}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--fg);background:var(--paper);overflow-wrap:anywhere}
+main{padding:16px;max-width:800px;margin:auto}header,footer,.controls,.actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px}
+header b{font-size:17px;letter-spacing:-.4px}header b::before{content:"";display:inline-block;width:12px;height:12px;border-radius:4px;background:var(--accent);transform:rotate(30deg);margin-right:10px}
+#who{margin-left:auto;color:var(--muted);font-size:12px}h1{margin:0 0 5px;font-size:17px}
+small,p,summary{margin:5px 0;color:var(--muted);font-size:13px}summary{cursor:pointer;color:var(--accent);width:fit-content}
+button,input{font:inherit}button{cursor:pointer;background:var(--paper);border:1px solid var(--line);color:inherit;border-radius:9px;padding:7px 15px;font-weight:550}
+button.primary{background:#007369;color:white;border-color:#007369}button.danger,.error{color:var(--alert)}
+button:disabled{opacity:.48;cursor:default}a,button.link{font-size:13px;color:var(--accent);border:0;padding:4px 0}
+#notice{font-weight:550;margin:8px 0}#pair,#confirm{background:var(--soft);padding:12px;border-radius:10px}
+input[type=password]{max-width:100%;min-width:0;flex:1 1 200px;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--paper);color:inherit}
+input[type=checkbox]{accent-color:#007369;width:16px;height:16px;flex:none;margin:0}
+article{padding:10px 0;border-bottom:1px solid var(--line)}article:first-child{padding-top:2px}label{display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer}
+#items{max-height:360px;overflow:auto;margin:10px 0}pre{margin:6px 0;padding:10px;white-space:pre-wrap;word-break:break-word;font:12px/1.55 ui-monospace,monospace;background:var(--soft);border-radius:7px}
+#scope{font-variant-numeric:tabular-nums}#confirm{margin-top:10px}.actions{margin-top:12px;justify-content:flex-end}
+footer{justify-content:space-between;margin-top:12px}#review{min-height:40px}ul{padding-left:20px;margin:4px 0;font-size:13px}
+[hidden]{display:none!important}button:hover:not(:disabled){border-color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+<header><b>ReachAI</b><span>本人审批</span><span id="who"></span></header>
+<div id="notice" role="status" aria-live="polite">正在读取原申请…</div>
+<section id="pair" hidden>
+<h1>连接我的审批卡片</h1>
+<p id="scope"></p>
+<p>在「平台 AI 接入 → 访问凭据」找到对应连接，打开「对话审批」生成一次性配对码。仅在此处输入，请勿发送到聊天框。配对不会批准任何申请。</p>
+<button id="credentials" type="button" class="link">前往访问凭据生成配对码 ↗</button>
+<form class="controls" autocomplete="off"><input id="code" type="password" required autocomplete="off" maxlength="36" placeholder="粘贴一次性配对码" aria-label="一次性配对码"><button type="submit" class="primary">配对并查看</button></form>
+</section>
+<section id="review" hidden>
+<h1 id="heading"></h1>
+<p id="explain"></p>
+<div id="items"></div>
+<div class="controls" id="pick"><button type="button" class="link" id="all">全选本批</button><span id="count"></span></div>
+<section id="confirm" hidden>
+<strong id="statement"></strong>
+<p id="consequence"></p>
+<div class="actions"><button type="button" id="back">返回核对</button><button type="button" id="commit" class="primary">确认</button></div>
+</section>
+<div id="choices" class="actions">
+<button type="button" class="danger" id="reject">拒绝</button><button type="button" class="primary" id="approve">批准</button>
+</div>
+</section>
+<footer><button class="link" id="web" type="button" hidden>在 ReachAI 查看 ↗</button><button class="link" id="reload" type="button" hidden>刷新状态</button><button class="link" id="forget" type="button" hidden>清除此处配对</button></footer>
+<p id="fallback" hidden></p>
+</main>
+<script>
+'use strict';
+const base = __REACHAI_REVIEW_BASE__;
+const trusted = __REACHAI_REVIEW_ORIGINS__;
+const $ = id => document.getElementById(id);
+const show = (id, visible) => { $(id).hidden = !visible };
+const text = (id, value) => { $(id).textContent = value };
+const note = (value, error = false) => { text('notice',value); $('notice').classList.toggle('error', error) };
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const version = '2026-01-26';
+let parentOrigin, capabilities, connection, ids, storageKey, session, timer;
+let managed, managedPreview;
+let generation = 0, selected = new Set(), rows = [], intent, serial = 10, active = false;
+const send = (message) => parent.postMessage({jsonrpc:'2.0', ...message}, parentOrigin && parentOrigin !== 'null' ? parentOrigin : '*');
+const notify = (method, params={}) => send({method, params});
+const request = (method,params) => send({method,params,id:++serial});
+function clearReview(){
+  selected.clear(); rows=[]; intent=null; managedPreview=null; $('items').replaceChildren();
+  show('review',false); show('confirm',false); show('choices',true);
+  text('statement',''); text('who',connection ? '连接 #'+connection : '');
+}
+function forget(revokeLocal=true) {
+  ++generation; clearTimeout(timer); clearReview(); $('code').value='';
+  if(revokeLocal && session){
+    // Another card may already have replaced an expired pairing in this tab.
+    try { if(JSON.parse(sessionStorage.getItem(storageKey))?.token===session.token)sessionStorage.removeItem(storageKey) } catch {}
+  }
+  session=null;
+  show('forget',false); show('reload',false); show('pair',active);
+}
+function restore(value) {
+  if (!value || !/^rpr_[\w-]{43}$/.test(value.token) || value.connectionId!==connection
+      || !Number.isFinite(value.until) || value.until<=Date.now()) return false;
+  session=value; clearTimeout(timer);
+  timer=setTimeout(()=>{forget();note('配对已到期，请重新配对。')},value.until-Date.now());
+  show('pair',false); show('fallback',false); show('forget',true); show('reload',true);
+  return true;
+}
+async function post(action, authorization, body) {
+  const response=await fetch(base+'/api/ai-review/'+action,{
+    method:'POST',credentials:'omit',mode:'cors',cache:'no-store',redirect:'error',
+    referrerPolicy:'no-referrer',signal:AbortSignal.timeout(15000),
+    headers:{'Content-Type':'application/json',Authorization:authorization},
+    body:JSON.stringify({connectionId:connection,...body})
+  });
+  if(!response.ok) throw response.status;
+  return response.json();
+}
+function unavailable(message){
+  active=false;forget(false);show('pair',false);note(message,true);
+  text('fallback',managed?'请打开 ReachAI 原任务，核对托管执行和待处理请求。':'请在 ReachAI「消息与待办 → 待我处理」核对原申请。');
+  show('fallback',true);
+}
+function needPair(){show('pair',true);text('scope',new URL(base).host+' · 连接 #'+connection+' · '+(managed?'托管任务 '+managed.taskId:ids.length+' 项申请'));note('')}
+function failed(error,writing=false){
+  clearReview();
+  if(error===401){forget(); needPair();note('配对码已使用、已过期或配对已解除。请重新配对。',true);return}
+  if(managed && error===409) return unavailable('这次请求已变化、已处理或已过期。请回读原任务，本卡片不会重试。');
+  if(managed && error===422) return unavailable('无法在卡片中完整展示本次操作。请前往原任务核对。');
+  if([403,404,422].includes(error)) return unavailable('此申请或客户端无法使用卡片审批。');
+  note(writing ? '结果尚未核实。请刷新原申请，不要重复提交。' : '无法读取原申请。请刷新或前往工作台核对。',true);
+  show('reload',!!session);
+}
+function add(parentNode,tag,value){
+  const el=document.createElement(tag);el.textContent=value;parentNode.append(el);return el;
+}
+const titles={TOOL_ACL_CHANGE:'角色调用权限',REGISTRY_ENROLLMENT:'签发项目接入令牌',
+  CAPABILITY_CHANGE_REVIEW:'审核业务方法',AGENT_PUBLISH:'发布智能体',WORKFLOW_PUBLISH:'发布工作流'};
+function describe(row){
+  const a=row.arguments, after=a.after || {}, before=a.before || {}, c=a.change || {};
+  switch(row.action){
+    case 'REGISTRY_ENROLLMENT':return [a.projectCode, (a.name || '未指定名称')+' · '+(a.sdkLanguage || '未指定 SDK')+' · 有效期 '+a.ttlHours+' 小时',a.baseUrl || '未指定后端地址'];
+    case 'TOOL_ACL_CHANGE': {
+      const target=a.after || before;
+      const op=({BATCH_GRANT:'批量授权',CREATE:'新建',UPDATE:'修改',DELETE:'删除',TOGGLE:after.enabled?'启用':'停用'})[a.operation];
+      const limit=target.projectCode || before.projectCode || (target.projectId?'项目 #'+target.projectId:'未限定项目编码，请核对范围');
+      const actions=(after.targets || [target]).map(x=>(x.kind==='ALL' || x.targetKind==='ALL'?'全部 · ':'')+(x.name || x.targetName || before.targetName || ''));
+      return [op+' · '+(target.roleCode || before.roleCode)+' · '+limit,
+        (target.permission==='ALLOW'?'允许':target.permission==='DENY'?'拒绝':'变更')+' '+actions.length+' 项'+(a.overwritten?'，覆盖 '+a.overwritten.length+' 条现有规则':''),
+        ...actions];
+    }
+    case 'CAPABILITY_CHANGE_REVIEW':return [({APPLY:'接纳',ROLLBACK:'回滚',IGNORE:'忽略'})[a.action]+' · '+(c.name || c.qualifiedName),
+      a.projectCode+' · '+c.qualifiedName+' · '+c.changeType, a.note || ''];
+    case 'AGENT_PUBLISH':return [a.identity.name+' · 配置 #'+a.configVersionId,(a.projectCode || '未指定项目')+' · '+a.identity.visibility,
+      '替换线上配置 '+(a.activeConfigVersionId || '无'),...(a.businessReview?.writes || []).map(name=>'写入 · '+name)];
+    case 'WORKFLOW_PUBLISH':return [a.definition.name || a.workflowId, (a.projectCode || '未指定项目')+' · 版本 '+a.version, a.note || ''];
+    default:throw 422;
+  }
+}
+function choices(){
+  intent=null; show('confirm',false);show('choices',true);
+  if(managed){$('approve').disabled=$('reject').disabled=!managedPreview;return}
+  text('count','已选 '+selected.size+' / '+rows.length+' 项');
+  text('all',selected.size===rows.length?'取消全选':'全选本批');
+  $('approve').disabled=$('reject').disabled=!selected.size;
+}
+function outcome(items) {
+  const counts=new Map();
+  for(const {status} of items)if(status!=='PENDING')counts.set(status,(counts.get(status)||0)+1);
+  const labels={APPROVED:'已批准', REJECTED:'已拒绝', EXPIRED:'已过期', EXECUTING:'执行中',
+    SUCCEEDED:'执行成功',FAILED:'执行失败',UNKNOWN:'执行结果未知，请核对实际状态'};
+  return [...counts].map(([status,count])=>(labels[status]||'请在工作台核对')+' '+count+' 项'+
+    (status==='APPROVED'?'，等待原连接执行。':'。')).join(' ');
+}
+function render(preview,message) {
+  if(!Array.isArray(preview.items)||preview.items.length!==ids.length
+      ||preview.items.some((r,i)=>r.id!==ids[i]||r.connectionId!==connection)) throw 403;
+  clearReview();
+  text('who',preview.username+' · 连接 #'+connection);
+  rows=preview.items.filter(r=>r.status==='PENDING');
+  note(message+outcome(preview.items));
+  if(!rows.length)return;
+  const many=ids.length>1;
+  const title=titles[rows[0].action];
+  if(!title || rows.some(r=>!r.arguments || !/^[a-f0-9]{64}$/.test(r.requestDigest) ||
+     (many && r.action!=='CAPABILITY_CHANGE_REVIEW'))) throw 422;
+  text('heading',many?'审核新增业务方法 · '+rows.length+' 项':title);
+  text('explain',({
+    TOOL_ACL_CHANGE:'规则生效后将影响角色的调用权限。请逐项核对角色、目标和覆盖范围。',
+    REGISTRY_ENROLLMENT:'批准后原连接可签发注册令牌。请核对目标项目和后端地址。',
+    CAPABILITY_CHANGE_REVIEW:'变更能力契约会影响引用它的智能体与工作流。不会调用业务方法或自动授权员工。',
+    AGENT_PUBLISH:'发布会改变线上可用配置。请核对访问范围、绑定的工具和版本。',
+    WORKFLOW_PUBLISH:'发布会改变线上执行流程。请核对节点、版本与写入影响。'
+  })[rows[0].action]);
+  show('pick',many);
+  for(const row of rows){
+    const article=add($('items'),'article','');
+    const [heading,detail,...rest]=describe(row);
+    if(many){
+      const label=add(article,'label','');
+      const check=add(label,'input','');check.type='checkbox';check.value=row.id;
+      check.onchange=()=>{if(check.checked)selected.add(row.id);else selected.delete(row.id);choices()};
+      add(label,'span',heading);
+    }else{add(article,'strong',heading);selected.add(row.id)}
+    add(article,'p',detail);
+    const extras=rest.filter(Boolean);
+    if(extras.length){const list=add(article,'ul','');extras.forEach(value=>add(list,'li',value))}
+    const details=add(article,'details','');
+    add(details,'summary','查看完整变更与申请信息');
+    add(details,'p',row.subject+' · 到期 '+String(row.expiresAt || '').replace('T',' '));
+    add(details,'p','申请编号 '+row.id);
+    add(details,'pre',JSON.stringify(row.arguments,null,2));
+  }
+  choices();show('review',true);
+}
+function renderManaged(preview){
+  const ui=preview?.uiRequest;
+  if(preview?.connectionId!==connection || preview.taskId!==managed.taskId || preview.projectCode!==managed.projectCode
+      || preview.executionId!==managed.executionId || preview.interactionId!==managed.interactionId
+      || typeof preview.approvalRequestId!=='string' || !preview.approvalRequestId.trim()
+      || ui?.schema!=='reachai.managed-executor.approval-ui.v1'
+      || ui.executionId!==preview.executionId || ui.interactionId!==preview.interactionId
+      || ui.approvalRequestId!==preview.approvalRequestId)throw 403;
+  if(preview.status!=='WAITING_USER')throw 409;
+  if(!/^[a-f0-9]{64}$/.test(preview.expectedDigest) || !preview.expiresAt
+      || ui.approvalKind!=='COMMAND' || !Array.isArray(ui.command) || !ui.command.length
+      || ui.command.some(arg=>typeof arg!=='string'||!arg.trim()||/\p{Cf}/u.test(arg)))throw 422;
+  clearReview();
+  managedPreview=preview;
+  text('who',preview.username+' · 连接 #'+connection);
+  text('heading','核对托管命令 · '+preview.projectCode);
+  text('explain','批准仅对本次命令有效。等待期间暂停执行计时，执行器收到决定后会继续原任务。');
+  note('请在 '+String(preview.expiresAt).replace('T',' ')+'（平台时间）前决定。');
+  const article=add($('items'),'article','');
+  add(article,'strong','命令及参数');
+  add(article,'pre',JSON.stringify(ui.command,null,2));
+  if(ui.reason)add(article,'p','执行器说明 · '+ui.reason);
+  add(article,'p','任务 '+preview.taskId);
+  add(article,'p','执行 '+preview.executionId+' · 本次请求 '+preview.approvalRequestId);
+  show('pick',false);text('approve','仅批准这一次');
+  choices();show('review',true);
+}
+async function reload(message=''){
+  if(!active||!session||intent?.writing)return;
+  const n=++generation;
+  clearReview();note('正在核对申请…');
+  try {
+    if(managed){
+      const preview=await post('managed/preview','Review '+session.token,managed.target);
+      if(generation===n)renderManaged(preview);
+      return;
+    }
+    const preview=await post('preview','Review '+session.token,{approvalIds:ids});
+    if(generation===n)render(preview,message);
+  } catch(e){if(n===generation)failed(e)}
+}
+$('pair').querySelector('form').onsubmit=async event=>{
+  event.preventDefault();
+  if(!active || session || !event.isTrusted)return;
+  const code=$('code').value.trim();$('code').value='';
+  if(!/^rpc_[\w-]{32}$/.test(code)){note('请使用对应连接的一次性配对码。',true);return}
+  const n=++generation; show('pair',false);note('正在核对连接…');
+  try {
+    const a=await post('exchange','Pair '+code,{});
+    if(n!==generation)return;
+    if(!restore({connectionId:a.connectionId,token:a.token,until:Date.now()+Math.min(a.ttlSeconds,1800)*1000}))throw 401;
+    try{sessionStorage.setItem(storageKey,JSON.stringify(session))}catch{}
+    await reload();
+  } catch(e){if(n===generation){needPair();failed(e)}}
+};
+$('all').onclick=()=>{
+  const on=selected.size!==rows.length;
+  for(const el of $('items').querySelectorAll('input')){el.checked=on; if(on)selected.add(el.value);else selected.delete(el.value)}
+  choices();
+};
+function confirm(approve){
+  if(!session || !active || intent)return;
+  if(managed){
+    if(!managedPreview)return;
+    intent={approve,expectedDigest:managedPreview.expectedDigest,requestId:managedPreview.approvalRequestId};
+    text('statement',(approve?'仅批准':'拒绝')+'本次命令 · '+managed.projectCode+' · '+managed.taskId);
+    text('consequence',approve?'确认后，原执行器可运行上面的命令一次。':'本次命令不会执行，原任务可能改用其他方式或结束。');
+  }else{
+    if(!selected.size)return;
+    const chosen=rows.filter(r=>selected.has(r.id));
+    intent={approve, selected:chosen.map(r=>({id:r.id,expectedDigest:r.requestDigest}))};
+    text('statement',(approve?'批准':'拒绝')+' '+chosen.length+' 项 · '+describe(chosen[0])[0]+(chosen.length>1?' 等':''));
+    text('consequence',approve?'仅允许原连接按审核内容执行一次。尚未生效。':'所选申请将停止，未选项继续等待。');
+  }
+  text('commit',approve?'确认批准':'确认拒绝');
+  $('commit').className=approve?'primary':'danger';
+  show('choices',false); show('confirm',true);$('back').focus();
+}
+$('approve').onclick=e=>{if(e.isTrusted)confirm(true)};
+$('reject').onclick=e=>{if(e.isTrusted)confirm(false)};
+$('back').onclick=choices;
+async function submitManaged(action,n){
+  const result=await post(action.approve?'managed/approve':'managed/reject','Review '+session.token,
+    {...managed.target,expectedDigest:action.expectedDigest});
+  if(n!==generation)return;
+  if(result?.executionId!==managed.executionId || result.interactionId!==managed.interactionId
+      || result.approvalRequestId!==action.requestId || typeof result.expired!=='boolean'
+      || result.decision!==(action.approve&&!result.expired?'accept':'decline')
+      || !Number.isSafeInteger(result.commandSequence) || result.commandSequence<1)throw 409;
+  active=false;forget(false);
+  note(result.expired?'本次请求已过期，命令未获批准。':action.approve
+    ?'已批准本次命令。请回读原任务，核对执行器是否已继续。':'已拒绝本次命令。请回读原任务确认后续状态。');
+  if(capabilities?.message)request('ui/message',{role:'user',content:[{type:'text',
+    text:'托管请求状态已更新，请用 reachai_managed_review 回读原任务 '+managed.taskId+'。不要代执行或重新启动任务。'}]});
+}
+$('commit').onclick=async event=>{
+  if(!event.isTrusted||!active||!intent||intent.writing||!session)return;
+  const n=++generation;const action=intent;
+  action.writing=true; show('review',false);show('reload',false);note('正在提交所选决定…');
+  try{
+    if(managed){await submitManaged(action,n);return}
+    const result=await post(action.approve?'approve':'reject','Review '+session.token,{selected:action.selected});
+    if(n!==generation)return;
+    if(!Array.isArray(result)||result.length!==action.selected.length||!action.selected.every(item=>result.some(r=>
+      r.id===item.id && r.connectionId===connection && r.status===(action.approve?'APPROVED':'REJECTED'))))throw 409;
+    intent=null;
+    if(capabilities?.message)request('ui/message',{role:'user',content:[{type:'text',text:'ReachAI 审批状态已更新，请用原连接回读这些申请。仅按服务端已批准的内容继续。'}]});
+    await reload();
+  }catch(e){
+    if(n!==generation)return;
+    if(e===409&&!managed){
+      intent=null;
+      await reload('申请已变化，请核对最新状态。本次未重复提交。');
+    }else failed(e,true);
+  }
+  finally{if(active&&session)show('reload',true)}
+};
+$('forget').onclick=()=>{forget();needPair();note('本地配对已清除。若需撤销其他窗口的配对，请在访问凭据中断开。')};
+$('reload').onclick=()=>reload();
+function openConsole(path){
+  const url=base+path;
+  if(capabilities?.openLinks)request('ui/open-link',{url});
+  text('fallback',url); show('fallback',true);
+}
+$('credentials').onclick=()=>openConsole('/me/ai-connections?tab=credentials');
+$('web').onclick=()=>openConsole(managed
+  ?'/registry/projects/'+managed.projectCode+'/sdk-access?workTask='+managed.taskId
+  :'/me/work?tab=todo&reviews='+ids.join(','));
+function locateManaged(data){
+  if(!Number.isSafeInteger(data?.connectionId)||data.connectionId<1
+      ||typeof data.taskId!=='string'||!/^ait_[0-9a-f]{24}$/.test(data.taskId)
+      ||typeof data.executionId!=='string'||!/^mex_[0-9a-f]{32}$/.test(data.executionId)
+      ||typeof data.projectCode!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(data.projectCode))throw 403;
+  const {taskId,executionId,interactionId,projectCode}=data;
+  managed={taskId,executionId,interactionId,projectCode,target:{taskId,executionId,interactionId}};
+  ids=[];connection=data.connectionId;
+  text('web','在 ReachAI 查看原任务 ↗');show('web',true);
+  if(data.status!=='WAITING_APPROVAL'||typeof interactionId!=='string'||!/^mei_[0-9a-f]{32}$/.test(interactionId)){
+    const labels={REQUESTED:'已请求',QUEUED:'排队中',PROVISIONING:'准备中',RUNNING:'执行中',
+      WAITING_USER:'等待本人补充信息',FINALIZING:'正在核验产物',
+      CANCELLING:'正在取消',CANCELLED:'已取消',SUCCEEDED:'已完成',FAILED:'执行失败',TIMED_OUT:'已超时'};
+    note('托管任务 '+taskId+' · '+(Object.hasOwn(labels,data.status)?labels[data.status]:'请回读原任务')+'。本卡片没有可提交的请求。');
+    return false;
+  }
+  return true;
+}
+function start(params){
+  const output=params?.structuredContent;
+  if(ids){
+    if(managed && active && (params?.isError || output?.kind!=='MANAGED_EXECUTION'
+        || output.data?.status!=='WAITING_APPROVAL' || output.data.connectionId!==connection
+        || output.data.taskId!==managed.taskId || output.data.executionId!==managed.executionId
+        || output.data.projectCode!==managed.projectCode || output.data.interactionId!==managed.interactionId))
+      unavailable('请求已变化。请重新打开原任务核对。');
+    return;
+  }
+  if(params?.isError)return unavailable('无法验证申请，未提交任何决定。');
+  if(output?.kind==='MANAGED_EXECUTION'){
+    if(!locateManaged(output.data))return;
+  }else{
+    const data=output?.items?.map(x=>x.data) || [output?.data];
+    if(!data.length || data.length>20 || !Number.isSafeInteger(data[0]?.connectionId)
+      || data[0].connectionId<1 || data.some(r=>r?.connectionId!==data[0].connectionId || !uuid.test(r.id))
+      || new Set(data.map(r=>r.id)).size!==data.length) return unavailable('无法验证申请，未提交任何决定。');
+    ids=data.map(r=>r.id); connection=data[0].connectionId;
+  }
+  text('who','连接 #'+connection);show('web',true);
+  if(!trusted.includes(self.origin) || !window.isSecureContext || window===parent) return unavailable('当前宿主未启用可信卡片。');
+  active=true;
+  storageKey='reachai.review.v1:'+base+':'+connection;
+  try { if(restore(JSON.parse(sessionStorage.getItem(storageKey)))){reload();return} } catch{}
+  needPair();
+}
+window.addEventListener('message',event=>{
+  const data=event.data;
+  if(event.source!==parent || parent===self || !data || data.jsonrpc!=='2.0') return;
+  if(parentOrigin===undefined){
+    if(data.id!==1 || data.result?.protocolVersion!==version)return;
+    parentOrigin=event.origin;capabilities=data.result.hostCapabilities;
+    notify('ui/notifications/initialized');return;
+  }
+  if(event.origin!==parentOrigin)return;
+  if(data.method==='ui/notifications/tool-result') {try{start(data.params)}catch{unavailable('无法读取当前申请。')}}
+  if(data.method==='ui/resource-teardown'){
+    active=false;forget(false);send({id:data.id,result:{}});
+  }
+});
+if(parent!==self){
+  send({id:1,method:'ui/initialize',params:{appInfo:{name:'ReachAI',version:'1.0.0'},appCapabilities:{},protocolVersion:version}});
+  new ResizeObserver(()=>{if(parentOrigin!==undefined)notify('ui/notifications/size-changed',{height:document.querySelector('main').offsetHeight})}).observe(document.querySelector('main'));
+}
+setTimeout(()=>{if(!ids)unavailable('未收到有效的卡片结果。')},15000);
+</script>
+</body>
+</html>

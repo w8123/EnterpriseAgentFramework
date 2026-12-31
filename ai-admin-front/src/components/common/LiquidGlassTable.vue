@@ -29,7 +29,6 @@ const attrs = useAttrs()
     :surface="props.presentation === 'collection' ? 'none' : 'panel'"
     :class="['liquid-glass-table', { 'glass-surface-frost': props.presentation === 'panel', 'glass-workspace-adaptive': source === 'wallpaper', 'liquid-glass-table--cards': props.bodyLayout === 'cards', 'liquid-glass-table--collection': props.presentation === 'collection' }, $attrs.class]"
     :style="$attrs.style"
-    :total="0"
   >
     <template v-if="$slots.toolbar" #toolbar>
       <div class="liquid-glass-table__toolbar-inner"><slot name="toolbar" /></div>

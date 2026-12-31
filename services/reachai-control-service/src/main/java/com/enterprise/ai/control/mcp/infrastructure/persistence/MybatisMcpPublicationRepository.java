@@ -9,6 +9,7 @@ import com.enterprise.ai.control.mcp.domain.publication.McpPublicationItemKind;
 import com.enterprise.ai.control.mcp.domain.publication.McpPublicationRevision;
 import com.enterprise.ai.control.mcp.domain.publication.McpPublicationStatus;
 import com.enterprise.ai.control.mcp.domain.publication.McpToolProjection;
+import com.enterprise.ai.control.mcp.infrastructure.runtime.McpPublishedMethodAvailability;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,6 +30,7 @@ public class MybatisMcpPublicationRepository implements McpPublicationRepository
     private final McpPublicationItemMapper itemMapper;
     private final McpPublicationRevisionMapper revisionMapper;
     private final ObjectMapper objectMapper;
+    private final McpPublishedMethodAvailability availability;
 
     @Override
     public Optional<McpPublication> findById(long id) {
@@ -175,17 +177,19 @@ public class MybatisMcpPublicationRepository implements McpPublicationRepository
                                 .eq(McpPublicationRevisionEntity::getPublicationId, publicationId)
                                 .eq(McpPublicationRevisionEntity::getId, revisionId)
                                 .last("LIMIT 1")))
-                .map(this::toDomain);
+                .map(this::toDomain)
+                .map(availability::current);
     }
 
     @Override
     public List<McpPublicationRevision> findRevisions(long publicationId) {
-        return revisionMapper.selectList(Wrappers.<McpPublicationRevisionEntity>lambdaQuery()
+        var revisions = revisionMapper.selectList(Wrappers.<McpPublicationRevisionEntity>lambdaQuery()
                         .eq(McpPublicationRevisionEntity::getPublicationId, publicationId)
                         .orderByDesc(McpPublicationRevisionEntity::getRevisionNo))
                 .stream()
                 .map(this::toDomain)
                 .toList();
+        return availability.current(revisions);
     }
 
     private McpPublication toDomain(McpPublicationEntity entity) {
@@ -290,7 +294,7 @@ public class MybatisMcpPublicationRepository implements McpPublicationRepository
                     .stream().filter(row -> row.getPublicationId().equals(current.get(row.getId())))
                     .map(this::toDomain).forEach(result::add);
         }
-        return result;
+        return availability.current(result);
     }
 
 }

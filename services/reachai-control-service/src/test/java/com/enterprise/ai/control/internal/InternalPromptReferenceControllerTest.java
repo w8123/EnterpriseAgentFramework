@@ -11,11 +11,13 @@ import com.enterprise.ai.control.prompt.ControlPromptRegistryService;
 import com.enterprise.ai.control.prompt.ControlPromptRegistryService.PromptMessageItem;
 import com.enterprise.ai.control.prompt.ControlPromptRegistryService.PromptVersionView;
 import com.enterprise.ai.control.prompt.ControlPromptRegistryService.PublishPromptCommand;
+import com.enterprise.ai.control.prompt.PromptRegistryFixture;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.FeignException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -57,6 +59,9 @@ class InternalPromptReferenceControllerTest {
     private static final String PATH = "/internal/control/prompts/resolve";
     private static final String TEST_SECRET = "0123456789abcdef0123456789abcdef";
 
+    @RegisterExtension
+    final PromptRegistryFixture prompts = new PromptRegistryFixture();
+
     private ObjectMapper objectMapper;
     private ControlInternalServiceAuthVerifier authVerifier;
     private CapabilityProjectOnboardingClient capabilityProjectClient;
@@ -70,7 +75,7 @@ class InternalPromptReferenceControllerTest {
         authVerifier = mock(ControlInternalServiceAuthVerifier.class);
         doNothing().when(authVerifier).requireRuntime(any(), any(byte[].class));
         capabilityProjectClient = mock(CapabilityProjectOnboardingClient.class);
-        promptRegistryService = new ControlPromptRegistryService(null, null, objectMapper);
+        promptRegistryService = prompts.service(objectMapper);
         controller = new InternalPromptReferenceController(
                 authVerifier, capabilityProjectClient, promptRegistryService, objectMapper);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
@@ -79,9 +84,35 @@ class InternalPromptReferenceControllerTest {
     }
 
     @Test
+    void independentReferencesRequireApplicationUseAndDoNotResolveByAliasOrProject() {
+        var resources = mock(com.enterprise.ai.control.identity.ResourceAccessService.class);
+        var registry = mock(ControlPromptRegistryService.class);
+        controller = new InternalPromptReferenceController(authVerifier, capabilityProjectClient, registry, objectMapper);
+        controller.setResources(resources);
+        String body = """
+                {"appKind":"AGENT","appId":"app-1","references":[{"key":"local","templateId":23,"label":"production"}]}
+                """;
+        assertThrows(ResponseStatusException.class, () -> resolveRaw(body));
+        verifyNoInteractions(registry);
+        when(resources.allowsUse("AGENT", "app-1", "PROMPT", "23")).thenReturn(true);
+        when(registry.getIndependent(23L, null, "production"))
+                .thenReturn(new ControlPromptRegistryService.IndependentVersion(23L,
+                        view(null, "different-key", 7, "production", Map.of("production", 7), null, "content", null)));
+        assertEquals(List.of(new ResolvedPromptSnippet("local", 7, "content")), resolveRaw(body).getBody());
+        assertThrows(ResponseStatusException.class, () -> resolveRaw(body.replace("production", "latest")));
+        assertThrows(ResponseStatusException.class, () -> resolveRaw("""
+                {"appKind":"AGENT","appId":"app-1","references":[{"key":"local","templateId":23}]}
+                """));
+        assertThrows(ResponseStatusException.class, () -> resolveRaw("""
+                {"appKind":"AGENT","appId":"app-1","projectId":1,"references":[{"key":"local","templateId":23,"version":7}]}
+                """));
+        verifyNoInteractions(capabilityProjectClient);
+    }
+
+    @Test
     void resolvesPinnedVersionAndProductionLabelInRequestOrderUsingExactRawBytes() throws Exception {
         when(capabilityProjectClient.getProjectById(123L))
-                .thenReturn(Map.of("id", 123, "projectCode", "orders"));
+                .thenReturn(Map.of("projectId", 123, "projectCode", "orders"));
 
         publish("orders", "ab", "v1 system", "v1 user", null, null);
         publish("orders", "ab", "Static system snippet for ab", "ignored {{ user_var }}", null, null);
@@ -219,7 +250,7 @@ class InternalPromptReferenceControllerTest {
     @Test
     void enforcesReferenceCountBoundsOneToSixtyFour() throws Exception {
         when(capabilityProjectClient.getProjectById(123L))
-                .thenReturn(Map.of("id", 123, "projectCode", "orders"));
+                .thenReturn(Map.of("projectId", 123, "projectCode", "orders"));
         publish("orders", "ab", "Static text", "fallback", null, List.of("production"));
 
         List<Map<String, Object>> sixtyFour = new ArrayList<>();
@@ -245,9 +276,9 @@ class InternalPromptReferenceControllerTest {
     @Test
     void enforcesProjectIsolationAndSanitizesProjectLookupErrors() {
         when(capabilityProjectClient.getProjectById(10L))
-                .thenReturn(Map.of("id", 10, "projectCode", "alpha"));
+                .thenReturn(Map.of("projectId", 10, "projectCode", "alpha"));
         when(capabilityProjectClient.getProjectById(20L))
-                .thenReturn(Map.of("id", 20, "projectCode", "beta"));
+                .thenReturn(Map.of("projectId", 20, "projectCode", "beta"));
         publish("beta", "secret.prompt", "TOP_SECRET_BETA_PROMPT", "fallback", null, List.of("production"));
 
         ResponseStatusException crossProject = assertThrows(ResponseStatusException.class,
@@ -257,11 +288,23 @@ class InternalPromptReferenceControllerTest {
 
         // Mismatched projectId returned by capability is rejected.
         when(capabilityProjectClient.getProjectById(30L))
-                .thenReturn(Map.of("id", 999, "projectCode", "alpha"));
+                .thenReturn(Map.of("projectId", 999, "projectCode", "alpha"));
         ResponseStatusException mismatch = assertThrows(ResponseStatusException.class,
                 () -> resolveRaw("{\"projectId\":30,\"references\":[{\"key\":\"ab\",\"version\":1}]}"));
         assertEquals(403, mismatch.getStatusCode().value());
         assertSanitized(mismatch, "999", "alpha");
+
+        for (var malformed : List.of(Map.<String, Object>of("id", 30, "projectCode", "alpha"),
+                Map.<String, Object>of("projectCode", "alpha"),
+                Map.<String, Object>of("projectId", "30", "projectCode", "alpha"),
+                Map.<String, Object>of("projectId", 30.5, "projectCode", "alpha"),
+                Map.<String, Object>of("projectId", java.math.BigInteger.ONE.shiftLeft(64).add(java.math.BigInteger.valueOf(30)), "projectCode", "alpha"))) {
+            when(capabilityProjectClient.getProjectById(30L)).thenReturn(malformed);
+            ResponseStatusException refused = assertThrows(ResponseStatusException.class,
+                    () -> resolveRaw("{\"projectId\":30,\"references\":[{\"key\":\"ab\",\"version\":1}]}"));
+            assertEquals(503, refused.getStatusCode().value());
+            assertSanitized(refused, "alpha");
+        }
 
         // Capability 404 / 500 errors must not leak internal URLs or upstream bodies.
         FeignException notFoundFeign = mock(FeignException.class);
@@ -299,7 +342,7 @@ class InternalPromptReferenceControllerTest {
     @Test
     void rejectsNullVersionWithoutProductionLabelAndNeverFallsBackToLatest() {
         when(capabilityProjectClient.getProjectById(123L))
-                .thenReturn(Map.of("id", "123", "projectCode", "orders"));
+                .thenReturn(Map.of("projectId", 123, "projectCode", "orders"));
         publish("orders", "no.prod", "v1 system", "v1 user", null, null);
         publish("orders", "no.prod", "v2 staging system", "v2 user", null, List.of("staging"));
 
@@ -330,7 +373,7 @@ class InternalPromptReferenceControllerTest {
     @Test
     void enforcesStaticSnippetRulesAndSizeLimitsWithoutLeakingTemplateContent() throws Exception {
         when(capabilityProjectClient.getProjectById(123L))
-                .thenReturn(Map.of("id", 123, "projectCode", "orders"));
+                .thenReturn(Map.of("projectId", 123, "projectCode", "orders"));
 
         // 1. Non-empty messagesTemplate is rejected even if systemTemplate is non-empty.
         publish("orders", "chat.messages", "Static sys", "Static user",

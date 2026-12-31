@@ -1,11 +1,7 @@
 import type { ConversationEventEnvelope } from '../conversationEvents'
-import { createEvent } from '../conversationEvents'
+import { createEvent, unconfirmedTurn } from '../conversationEvents'
 import { isBlockingUiRequest } from '../normalizeUiRequest'
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  return value as Record<string, unknown>
-}
+import { asPayload as asRecord, completionProblem, isCompletion, matchesBlockingRequest } from './streamOutcome'
 
 function textFromDelta(data: unknown): string {
   const record = asRecord(data)
@@ -67,13 +63,6 @@ export function extractAgentPublicMetadata(
   return publicMeta
 }
 
-function isExplicitFailure(record: Record<string, unknown> | null): boolean {
-  if (!record) return false
-  if (record.success === false) return true
-  if (String(record.success).toLowerCase() === 'false') return true
-  return false
-}
-
 function toFailedEvent(
   record: Record<string, unknown> | null,
   data: unknown,
@@ -93,6 +82,8 @@ function toFailedEvent(
     message,
     error: message,
     code: publicMeta.code,
+    ...(String(publicMeta.code).startsWith('AGENT_INPUT_')
+      ? { retryable: publicMeta.code === 'AGENT_INPUT_INVALID' } : {}),
     sessionId,
     traceId,
     result: data,
@@ -135,14 +126,23 @@ export function adaptAgentStreamEvent(
         uiRequest: record?.uiRequest ?? data,
       }, { sessionId, turnId: extras.turnId })
 
+    case 'turn.waiting': {
+      if (!record || !['WAITING_USER', 'SUSPENDED'].includes(String(record.status))
+        || !matchesBlockingRequest(record.interactionId, asRecord(record.uiRequest))) return null
+      return createEvent('turn.waiting', {
+        sessionId, uiRequest: record.uiRequest, result: record,
+        metadata: { interactionPending: true, interactionId: record.interactionId, status: record.status },
+      }, { sessionId, turnId: extras.turnId })
+    }
+
     case 'execution.completed': {
-      // 兼容旧后端：success=false 仍发 completed → 必须转为 turn.failed
-      if (isExplicitFailure(record)) {
-        return toFailedEvent(record, data, extras, 'Agent 执行失败')
-      }
+      if (!isCompletion(record)) return unconfirmedTurn(sessionId, 'AGENT_OUTCOME_UNCONFIRMED')
+      const publicMeta = extractAgentPublicMetadata(record)
+      const problem = completionProblem(record, publicMeta)
+      if (problem === 'unconfirmed') return unconfirmedTurn(sessionId, 'AGENT_OUTCOME_UNCONFIRMED')
+      if (problem === 'failed') return toFailedEvent(record, data, extras, 'Agent 执行失败')
       const answer = record?.answer != null ? String(record.answer) : undefined
       const uiRequest = record?.uiRequest
-      const publicMeta = extractAgentPublicMetadata(record)
       const traceId = asString(publicMeta.traceId) || asString(record?.traceId)
       if (uiRequest) {
         return [
@@ -167,6 +167,7 @@ export function adaptAgentStreamEvent(
     }
 
     case 'execution.error':
+      if (!record) return unconfirmedTurn(sessionId, 'AGENT_OUTCOME_UNCONFIRMED')
       return toFailedEvent(record, data, extras, 'Agent 执行失败')
 
     default:

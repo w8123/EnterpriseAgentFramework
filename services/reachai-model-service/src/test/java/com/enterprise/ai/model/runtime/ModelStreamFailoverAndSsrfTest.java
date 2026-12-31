@@ -68,7 +68,7 @@ class ModelStreamFailoverAndSsrfTest {
             }
 
             ModelInstanceService instanceService = mock(ModelInstanceService.class);
-            OpenAiCompatibleRuntimeClient runtimeClient = new OpenAiCompatibleRuntimeClient(objectMapper);
+            OpenAiCompatibleRuntimeClient runtimeClient = ModelRuntimeTestSupport.client(objectMapper);
             ModelRoutingService routing = new ModelRoutingService(
                     instanceService,
                     new ModelInstanceRuntimeCache(ModelInstanceRuntimeCache.DEFAULT_TTL_MS),
@@ -110,7 +110,7 @@ class ModelStreamFailoverAndSsrfTest {
                      "data: {\"choices\":[{\"delta\":{\"content\":\"should-not-run\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")) {
 
             ModelInstanceService instanceService = mock(ModelInstanceService.class);
-            OpenAiCompatibleRuntimeClient runtimeClient = new OpenAiCompatibleRuntimeClient(objectMapper);
+            OpenAiCompatibleRuntimeClient runtimeClient = ModelRuntimeTestSupport.client(objectMapper);
             ModelRoutingService routing = new ModelRoutingService(
                     instanceService,
                     new ModelInstanceRuntimeCache(ModelInstanceRuntimeCache.DEFAULT_TTL_MS),
@@ -156,7 +156,7 @@ class ModelStreamFailoverAndSsrfTest {
              HttpFixture backup = HttpFixture.fixed(503, "application/json", "{\"error\":\"" + backupSecret + "\"}")) {
 
             ModelInstanceService instanceService = mock(ModelInstanceService.class);
-            OpenAiCompatibleRuntimeClient runtimeClient = new OpenAiCompatibleRuntimeClient(objectMapper);
+            OpenAiCompatibleRuntimeClient runtimeClient = ModelRuntimeTestSupport.client(objectMapper);
             ModelRoutingService routing = new ModelRoutingService(
                     instanceService,
                     new ModelInstanceRuntimeCache(ModelInstanceRuntimeCache.DEFAULT_TTL_MS),
@@ -193,7 +193,7 @@ class ModelStreamFailoverAndSsrfTest {
     @Timeout(10)
     void cancellingDownstreamSubscriptionImmediatelyClosesUpstreamHttpStream() throws Exception {
         try (HangingSseProvider provider = new HangingSseProvider()) {
-            OpenAiCompatibleRuntimeClient runtimeClient = new OpenAiCompatibleRuntimeClient(objectMapper);
+            OpenAiCompatibleRuntimeClient runtimeClient = ModelRuntimeTestSupport.client(objectMapper);
             ModelInstanceRuntime runtime = ModelInstanceRuntime.builder()
                     .id("cancel-fixture")
                     .provider("fixture")
@@ -226,7 +226,7 @@ class ModelStreamFailoverAndSsrfTest {
                 "::ffff:100.100.100.200",
                 "64:ff9b::169.254.169.254")) {
             InetAddress resolved = InetAddress.getByName(deniedResolvedIp);
-            OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(
+            OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(
                     objectMapper, host -> new InetAddress[]{resolved});
             ModelInstanceRuntime runtime = ModelInstanceRuntime.builder()
                     .id("ssrf-dns")
@@ -241,9 +241,9 @@ class ModelStreamFailoverAndSsrfTest {
 
         // 2) ReachAI internal service ports (18601..18605, 18608) must be rejected on ANY IP (loopback or LAN/container IP)
         InetAddress lanAddress = InetAddress.getByName("192.168.10.25");
-        OpenAiCompatibleRuntimeClient lanClient = new OpenAiCompatibleRuntimeClient(
+        OpenAiCompatibleRuntimeClient lanClient = ModelRuntimeTestSupport.client(
                 objectMapper, host -> new InetAddress[]{lanAddress});
-        for (int port : List.of(18601, 18602, 18603, 18604, 18605, 18608)) {
+        for (int port : List.of(18601, 18602, 18603, 18604, 18605, 18608, 18609)) {
             ModelInstanceRuntime runtime = ModelInstanceRuntime.builder()
                     .id("ssrf-port-" + port)
                     .provider("custom")
@@ -275,7 +275,7 @@ class ModelStreamFailoverAndSsrfTest {
         });
         redirector.start();
         try {
-            OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(objectMapper);
+            OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(objectMapper);
             ModelInstanceRuntime runtime = ModelInstanceRuntime.builder()
                     .id("redirect-fixture")
                     .provider("custom")
@@ -302,6 +302,8 @@ class ModelStreamFailoverAndSsrfTest {
         when(service.getActiveEntity(id)).thenReturn(entity);
         ModelInstanceRuntime runtime = ModelInstanceRuntime.builder()
                 .id(id)
+                .revision("revision-" + id)
+                .capabilities(java.util.Set.of("chat", "stream"))
                 .provider("fixture")
                 .modelName("fixture-model")
                 .modelType(ModelType.LLM.name())

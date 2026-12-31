@@ -112,11 +112,11 @@ describe('ModelOnboardingDialog provider-first flow', () => {
   })
 
   it('asks for a key when the provider has no account, verifies it, then lists live models', async () => {
-    api.getProviderAccounts.mockResolvedValue({ data: { data: [] } })
-    api.discoverProviderModelsDraft.mockResolvedValue({ data: { data: models } })
-    api.createProviderAccount.mockResolvedValue({ data: { data: account } })
+    api.getProviderAccounts.mockResolvedValue({ data: [] })
+    api.discoverProviderModelsDraft.mockResolvedValue({ data: models })
+    api.createProviderAccount.mockResolvedValue({ data: account })
     api.createProviderAccountInstances.mockResolvedValue({
-      data: { data: { created: [{ id: 'm-1', name: 'qwen3.8-max' }], skipped: [] } },
+      data: { created: [{ id: 'm-1', name: 'qwen3.8-max' }], skipped: [] },
     })
     const wrapper = mountDialog()
     await wrapper.setProps({ modelValue: true })
@@ -128,7 +128,12 @@ describe('ModelOnboardingDialog provider-first flow', () => {
       .toBe('https://dashscope.aliyuncs.com/compatible-mode/v1')
 
     await wrapper.get('input[placeholder="在厂商控制台创建的 API Key"]').setValue('sk-real-key-123456')
-    await button(wrapper, '验证并获取模型').trigger('click')
+    const key = wrapper.get('input[placeholder="在厂商控制台创建的 API Key"]')
+    key.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }))
+    await key.trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+    expect(api.discoverProviderModelsDraft).not.toHaveBeenCalled()
+    await key.trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     expect(api.discoverProviderModelsDraft).toHaveBeenCalledWith({
@@ -147,13 +152,36 @@ describe('ModelOnboardingDialog provider-first flow', () => {
       models: [{ modelName: 'qwen3.8-max', modelType: 'LLM' }],
     })
     expect(api.messageSuccess).toHaveBeenCalledWith('已接入 1 个模型')
-    expect(wrapper.emitted('created')?.[0]?.[0]).toMatchObject({ id: 'm-1' })
+    expect(wrapper.emitted('created')).toEqual([[]])
+  })
+
+  it('separates account selection from editing and indicates the active model filter', async () => {
+    api.getProviderAccounts.mockResolvedValue({ data: [account, { ...account, id: 'acct-2' }] })
+    api.getProviderAccountModels.mockResolvedValue({ data: models })
+    const wrapper = mountDialog()
+    await wrapper.setProps({ modelValue: true })
+    await wrapper.get('.pick-provider').trigger('click')
+    await flushPromises()
+    const second = wrapper.findAll('input[type=radio]')[1]
+    expect(second.element.closest('label')?.querySelector('button')).toBeNull()
+    await second.setValue(true)
+    expect(wrapper.findAll('.onboarding-account__item')[1].classes()).toContain('is-active')
+    await button(wrapper, '获取模型').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.onboarding-models__pill').attributes('aria-pressed')).toBe('true')
+    const manual = wrapper.get('input[placeholder*="手动填写模型名称"]')
+    await manual.setValue('model-manual')
+    manual.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }))
+    await manual.trigger('keyup', { key: 'Enter' })
+    expect(wrapper.text()).not.toContain('model-manual')
+    await manual.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.text()).toContain('model-manual')
   })
 
   it('does not save the account when the provider rejects the key', async () => {
-    api.getProviderAccounts.mockResolvedValue({ data: { data: [] } })
+    api.getProviderAccounts.mockResolvedValue({ data: [] })
     api.discoverProviderModelsDraft.mockResolvedValue({
-      data: { data: { ...models, success: false, message: 'API Key 无效或没有权限（HTTP 401）', models: [] } },
+      data: { ...models, success: false, message: 'API Key 无效或没有权限（HTTP 401）', models: [] },
     })
     const wrapper = mountDialog()
     await wrapper.setProps({ modelValue: true })
@@ -169,13 +197,11 @@ describe('ModelOnboardingDialog provider-first flow', () => {
   })
 
   it('reuses an existing account and marks already connected models', async () => {
-    api.getProviderAccounts.mockResolvedValue({ data: { data: [{ ...account, instanceCount: 1 }] } })
+    api.getProviderAccounts.mockResolvedValue({ data: [{ ...account, instanceCount: 1 }] })
     api.getProviderAccountModels.mockResolvedValue({
       data: {
-        data: {
-          ...models,
-          connected: [{ modelName: 'qwen-plus', modelType: 'LLM', instanceId: 'm-0', instanceName: 'qwen-plus' }],
-        },
+        ...models,
+        connected: [{ modelName: 'qwen-plus', modelType: 'LLM', instanceId: 'm-0', instanceName: 'qwen-plus' }],
       },
     })
     const wrapper = mountDialog()
@@ -195,8 +221,8 @@ describe('ModelOnboardingDialog provider-first flow', () => {
     expect(checks.filter((item) => (item.element as HTMLInputElement).disabled)).toHaveLength(1)
   })
   it('edits an existing account without resubmitting a saved key', async () => {
-    api.getProviderAccounts.mockResolvedValue({ data: { data: [account] } })
-    api.updateProviderAccount.mockResolvedValue({ data: { data: account } })
+    api.getProviderAccounts.mockResolvedValue({ data: [account] })
+    api.updateProviderAccount.mockResolvedValue({ data: account })
     const wrapper = mountDialog()
     await wrapper.setProps({ modelValue: true })
     await wrapper.get('.pick-provider').trigger('click')
@@ -208,5 +234,39 @@ describe('ModelOnboardingDialog provider-first flow', () => {
       name: account.name,
       connection: { baseUrl: account.connection.baseUrl },
     })
+  })
+
+  it('clears the edit target on return and keeps a failed account directory distinct from an empty list', async () => {
+    api.getProviderAccounts.mockResolvedValueOnce({ data: [account] }).mockRejectedValueOnce(new Error('目录不可用'))
+    const wrapper = mountDialog()
+    await wrapper.setProps({ modelValue: true })
+    await wrapper.get('.pick-provider').trigger('click')
+    await flushPromises()
+    await button(wrapper, '修改地址或 Key').trigger('click')
+    await button(wrapper, '上一步').trigger('click')
+    await wrapper.get('.pick-provider').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('目录不可用')
+    expect(wrapper.text()).not.toContain('保存账号')
+    expect(wrapper.text()).not.toContain('验证并获取模型')
+    expect(api.updateProviderAccount).not.toHaveBeenCalled()
+  })
+
+  it('never creates an account from a stale verification after closing', async () => {
+    api.getProviderAccounts.mockResolvedValue({ data: [] })
+    let finish!: (result: unknown) => void
+    api.discoverProviderModelsDraft.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountDialog()
+    await wrapper.setProps({ modelValue: true })
+    await wrapper.get('.pick-provider').trigger('click')
+    await flushPromises()
+    await wrapper.get('input[placeholder="在厂商控制台创建的 API Key"]').setValue('temporary')
+    await button(wrapper, '验证并获取模型').trigger('click')
+    await wrapper.setProps({ modelValue: false })
+    await wrapper.setProps({ modelValue: true })
+    finish({ data: models })
+    await flushPromises()
+    expect(api.createProviderAccount).not.toHaveBeenCalled()
+    expect(wrapper.find('.pick-provider').exists()).toBe(true)
   })
 })

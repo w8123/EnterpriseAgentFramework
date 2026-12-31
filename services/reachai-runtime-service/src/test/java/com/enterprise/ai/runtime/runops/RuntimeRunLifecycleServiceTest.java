@@ -42,6 +42,29 @@ class RuntimeRunLifecycleServiceTest {
     }
 
     @Test
+    void durableWriteClaimDoesNotMistakeDuplicateOrFailedInsertionForADispatchPermit() {
+        var mapper = mock(RuntimeRunMapper.class);
+        var lifecycle = new RuntimeRunLifecycleService(mapper, new ObjectMapper());
+        var employee = WorkflowExecutionIdentity.fromMcpEmployee("east", 8L, "orders", "alice");
+        when(mapper.insert(any(RuntimeRunEntity.class))).thenAnswer(call -> {
+            RuntimeRunEntity run = call.getArgument(0);
+            run.setId(19L);
+            assertEquals("BUSINESS_WRITE", run.getRunType());
+            assertEquals("PERSONAL_APP", run.getEntryType());
+            assertEquals("east", run.getTenantId());
+            assertEquals("orders", run.getProjectCode());
+            assertTrue(run.getSnapshotJson().contains("execution-7"));
+            return 1;
+        }).thenThrow(new org.springframework.dao.DuplicateKeyException("duplicate")).thenReturn(0);
+        var trace = "1".repeat(64);
+        java.util.function.Supplier<Long> claim = () -> lifecycle.claimBusinessWrite(
+                trace, "execution-7", "bot", 97L, "CAPABILITY", "orders.create", employee);
+        assertEquals(19L, claim.get());
+        org.junit.jupiter.api.Assertions.assertThrows(org.springframework.dao.DuplicateKeyException.class, claim::get);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, claim::get);
+    }
+
+    @Test
     void finishSuccessWritesTokenCostAndTerminalFieldsWithoutNullTokenCost() {
         FinishCapture capture = finishCapture(1);
         LocalDateTime startedAt = LocalDateTime.of(2026, 7, 14, 9, 30, 0);
@@ -51,7 +74,7 @@ class RuntimeRunLifecycleServiceTest {
                 startedAt,
                 agent(),
                 publishedConfig(),
-                Map.of("entryType", "EMBED", "sessionId", "session-before", "message", "hi"));
+                Map.of("entryType", "EMBED", "sessionId", "session-before", "message", "hi"), null);
 
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("sessionId", "session-final");
@@ -94,7 +117,7 @@ class RuntimeRunLifecycleServiceTest {
                 startedAt,
                 agent(),
                 publishedConfig(),
-                Map.of("entryType", "API", "message", "hi"));
+                Map.of("entryType", "API", "message", "hi"), null);
 
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("planCount", 0);
@@ -131,7 +154,7 @@ class RuntimeRunLifecycleServiceTest {
                 startedAt,
                 agent(),
                 publishedConfig(),
-                Map.of("message", "请执行高风险操作", "sessionId", "session-approval"));
+                Map.of("message", "请执行高风险操作", "sessionId", "session-approval"), null);
 
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("planCount", 1);
@@ -146,7 +169,7 @@ class RuntimeRunLifecycleServiceTest {
                 "SUPERVISOR_CONFIRMATION_REQUIRED",
                 "需要人工确认后继续",
                 metadata,
-                startedAt.plusSeconds(2));
+                startedAt.plusSeconds(2), null);
 
         Map<String, Object> sets = capture.lastSetValues();
         assertEquals("SUSPENDED", sets.get("status"));
@@ -211,7 +234,7 @@ class RuntimeRunLifecycleServiceTest {
     void persistsTrustedIdentityUserIdAndIgnoresAttackerBodyUserId() {
         FinishCapture capture = finishCapture(1);
         LocalDateTime startedAt = LocalDateTime.of(2026, 7, 19, 12, 0, 0);
-        WorkflowExecutionIdentity identity = WorkflowExecutionIdentity.fromAgent(7L, "orders", "42");
+        WorkflowExecutionIdentity identity = WorkflowExecutionIdentity.fromAgent("default", 7L, "orders", "42");
         capture.service().beginAgent(
                 "trace-trusted",
                 "span-root",
@@ -227,7 +250,7 @@ class RuntimeRunLifecycleServiceTest {
     }
 
     @Test
-    void mapsWorkflowInteractionWaitingToWaitingUserWithoutEndingRun() {
+    void mapsWorkflowInteractionWaitingToSuspendedWithoutEndingRun() {
         FinishCapture capture = finishCapture(1);
         capture.service().beginWorkflow(
                 "trace-wfi",

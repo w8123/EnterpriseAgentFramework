@@ -6,6 +6,7 @@ import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchObservat
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchObservationPort.ConversationEvidence;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchObservationPort.SessionObservation;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchObservationPort.TraceCandidate;
+import com.enterprise.ai.control.pageworkbench.domain.PageWorkbenchValues.PageActionResultStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -19,17 +20,6 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class PlatformPageWorkbenchObservationAdapter
         implements PageWorkbenchObservationPort {
-
-    private static final List<String> OBSERVABLE_ACTION_STATUSES = List.of(
-            "SUCCESS",
-            "NO_DATA",
-            "PRECONDITION_FAILED",
-            "USER_CANCELLED",
-            "FAILED",
-            "CANCELLED",
-            "ACTION_NOT_FOUND",
-            "FORBIDDEN",
-            "TIMEOUT");
 
     private final PlatformEmbedSessionMapper sessionMapper;
     private final PlatformPageActionEventMapper actionEventMapper;
@@ -123,7 +113,7 @@ public class PlatformPageWorkbenchObservationAdapter
                                 pageKey)
                         .in(
                                 PlatformPageActionEventEntity::getStatus,
-                                OBSERVABLE_ACTION_STATUSES)
+                                PageActionResultStatus.NAMES)
                         .orderByDesc(
                                 PlatformPageActionEventEntity::getCompletedAt)
                         .last("LIMIT 1"));
@@ -156,7 +146,7 @@ public class PlatformPageWorkbenchObservationAdapter
                                 actionKeys)
                         .in(
                                 PlatformPageActionEventEntity::getStatus,
-                                OBSERVABLE_ACTION_STATUSES)
+                                PageActionResultStatus.NAMES)
                         .orderByDesc(
                                 PlatformPageActionEventEntity::getCompletedAt)
                         .last("LIMIT 1"));

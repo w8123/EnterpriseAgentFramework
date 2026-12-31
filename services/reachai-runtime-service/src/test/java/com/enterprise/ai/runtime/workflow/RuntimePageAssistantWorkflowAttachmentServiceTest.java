@@ -22,6 +22,19 @@ import static org.mockito.Mockito.when;
 class RuntimePageAssistantWorkflowAttachmentServiceTest {
 
     @Test
+    void absentToolNameUsesTheSameSlugRulesAsTheSupervisor() {
+        var port = mock(RuntimeWorkflowAgentAttachmentPort.class);
+        var service = new RuntimePageAssistantWorkflowAttachmentService(port);
+        when(port.attachPageAssistantOnly(eq("wf"), any())).thenReturn(new AttachmentResult(
+                "workflow-tool-attachment.v1", 7L, "orders", new AgentRef("a", "copilot"),
+                new WorkflowRef("wf", " 42--order/lookup ", "PAGE_ASSISTANT"),
+                new ActiveConfigRef(1L, 1, "ACTIVE"), null, true, false, null));
+        assertEquals("workflow_42_order_lookup", service.attachPublishedPageWorkflow("wf", null).toolName());
+        assertEquals("workflow_tool", RuntimeWorkflowAgentAttachmentPort.fallbackToolName("a"));
+        assertEquals(128, RuntimeWorkflowAgentAttachmentPort.fallbackToolName("long".repeat(40)).length());
+    }
+
+    @Test
     void delegatesPageAssistantAttachToGenericService() {
         RuntimeAgentSupervisorWorkflowAttachmentService generic =
                 mock(RuntimeAgentSupervisorWorkflowAttachmentService.class);
@@ -37,11 +50,11 @@ class RuntimePageAssistantWorkflowAttachmentServiceTest {
                         new ActiveConfigRef(21L, 2, "ACTIVE"),
                         "orders_page_assistant",
                         true,
-                        false));
+                        false, null));
 
         RuntimePageAssistantWorkflowAttachment result = service.attachPublishedPageWorkflow("wf-1",
                 new RuntimePageAssistantWorkflowAttachRequest(
-                        null, "orders", "agent-1", "model-1", "wizard"));
+                        null, "orders", "agent-1", "model-1", "wizard", null));
 
         assertEquals("agent-1", result.agentId());
         assertEquals("orders-page-copilot", result.agentKeySlug());
@@ -68,7 +81,7 @@ class RuntimePageAssistantWorkflowAttachmentServiceTest {
         AiCodingAttachmentException ex = assertThrows(AiCodingAttachmentException.class,
                 () -> service.attachPublishedPageWorkflow("wf-1",
                         new RuntimePageAssistantWorkflowAttachRequest(
-                                null, "orders", "agent-1", "model-1", "wizard")));
+                                null, "orders", "agent-1", "model-1", "wizard", null)));
         assertEquals("WORKFLOW_KIND_NOT_SUPPORTED", ex.code());
     }
 }

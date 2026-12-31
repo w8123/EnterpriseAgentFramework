@@ -36,9 +36,9 @@ class TracePersistenceBoundaryTest {
 
     @BeforeAll
     static void initMybatisPlusLambdaCache() {
-        TableInfoHelper.initTableInfo(
-                new MapperBuilderAssistant(new MybatisConfiguration(), ""),
-                RuntimeRunEntity.class);
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, RuntimeRunEntity.class);
+        TableInfoHelper.initTableInfo(assistant, RuntimeTraceSpanEntity.class);
     }
 
     @Test
@@ -79,15 +79,16 @@ class TracePersistenceBoundaryTest {
         RuntimeRunLifecycleService lifecycle = new RuntimeRunLifecycleService(runMapper, json);
         com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor executor =
                 mock(com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor.class);
+        List<Map<String, Object>> traces = List.of(Map.of(
+                "nodeId", "http", "nodeType", "HTTP_REQUEST", "status", "FAILED",
+                "traceSummary", Map.of("url", "https://example.test/a?q=" + query,
+                        "body", httpBody, "headers", Map.of("authorization", token))));
         when(executor.execute(org.mockito.ArgumentMatchers.anyString(),
                 org.mockito.ArgumentMatchers.<Map<String, Object>>any(), any(), any(), any(), any())).thenReturn(
                 new RuntimeGraphSpecExecutionResult(
-                false, "RUNTIME_GRAPH_FAILED", answer, "http", "HTTP_REQUEST",
-                List.of(Map.of("nodeId", "http", "nodeType", "HTTP_REQUEST", "status", "FAILED",
-                        "traceSummary", Map.of("url", "https://example.test/a?q=" + query,
-                                "body", httpBody, "headers", Map.of("authorization", token)))),
-                Map.of("answer", answer, "uiRequest", Map.of("card", uiRequest),
-                        "headers", Map.of("x-secret", header), "hits", List.of(Map.of("content", hit)))));
+                        false, "RUNTIME_GRAPH_FAILED", answer, "http", "HTTP_REQUEST", traces,
+                        Map.of("workflowNodeTraces", traces, "answer", answer, "uiRequest", Map.of("card", uiRequest),
+                                "headers", Map.of("x-secret", header), "hits", List.of(Map.of("content", hit)))));
         var definitions = mock(RuntimeWorkflowDefinitionService.class);
         var workflow = new RuntimeWorkflowDefinitionEntity();
         workflow.setId("wf-1");
@@ -121,6 +122,11 @@ class TracePersistenceBoundaryTest {
         ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<RuntimeRunEntity>> runUpdates =
                 ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
         verify(spanMapper, org.mockito.Mockito.atLeast(2)).insert(spanInserts.capture());
+        var httpSpan = spanInserts.getAllValues().stream()
+                .filter(span -> span.getParentSpanId() != null && "http".equals(span.getNodeId()))
+                .findFirst().orElseThrow();
+        assertEquals("FAILED", httpSpan.getStatus());
+        assertTrue(httpSpan.getMetadataJson().contains("\"nodeType\":\"HTTP_REQUEST\""));
         verify(spanMapper, org.mockito.Mockito.atLeastOnce()).update(org.mockito.ArgumentMatchers.isNull(), spanUpdates.capture());
         verify(runMapper).insert(runInserts.capture());
         verify(runMapper).update(org.mockito.ArgumentMatchers.isNull(), runUpdates.capture());
@@ -232,9 +238,9 @@ class TracePersistenceBoundaryTest {
 
         lifecycle.beginAgent("agent-trace", "span", java.time.LocalDateTime.now(), agent,
                 new RuntimeRunSnapshots.AgentConfiguration(config.getId(), config.getVersionNo(), RuntimeAgentConfigSnapshot.ENGINE, 0, List.of()),
-                Map.of("message", metadataSecret, "userId", metadataSecret));
+                Map.of("message", metadataSecret, "userId", metadataSecret), null);
         lifecycle.finishAgent("agent-trace", false, "FAILED", answer,
-                Map.of("uiRequest", Map.of("defaults", metadataSecret), "planCount", 1), null);
+                Map.of("uiRequest", Map.of("defaults", metadataSecret), "planCount", 1), null, null);
         assertFalse(strings(List.of(saved.get())).contains(answer));
         assertFalse(strings(List.of(saved.get())).contains(metadataSecret));
         verify(mapper).update(any(), any());

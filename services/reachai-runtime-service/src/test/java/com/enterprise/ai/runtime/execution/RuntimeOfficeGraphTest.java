@@ -38,8 +38,8 @@ class RuntimeOfficeGraphTest {
     @BeforeEach
     void setUp() {
         executor = new RuntimeGraphSpecExecutor(objectMapper, mock(RuntimeModelServiceClient.class),
-                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class));
-        store = new OfficeWorkspaceStore(objectMapper, tempDir.toString());
+                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class), null, null, null);
+        store = new OfficeWorkspaceStore(objectMapper, tempDir.toString(), "local", java.util.Optional.empty());
         executor.setOfficeWorkspaceStore(store);
     }
 
@@ -50,6 +50,30 @@ class RuntimeOfficeGraphTest {
                           {"id":"answer","type":"ANSWER","config":{"template":"%s"}}],
                  "edges":[{"from":"export","to":"answer","condition":"always"}]}
                 """.formatted(answerTemplate);
+    }
+
+    /** Emulate the worker's live delivery scope. The real lease, receipt and revalidation path is
+     * exercised by RuntimeAutomationDeliveryTest; these fixtures test the GraphSpec outputs. */
+    private RuntimeGraphSpecExecutionResult scheduled(String graph, Map<String, Object> input,
+                                                       WorkflowExecutionIdentity identity) {
+        return OfficeReports.during(identity, (recipient, file, skill, runId) -> {
+            assertEquals(OfficeReports.scope(identity), recipient);
+            assertEquals("workflow", skill);
+            return store.publish(recipient, List.of(file), skill, runId, List.of()).get(0);
+        }, () -> executor.execute(graph, input, identity));
+    }
+
+    @Test
+    void employeeIdentityAloneCannotPublishAfterTheDeliveryScopeEnds() {
+        var identity = WorkflowExecutionIdentity.fromAutomationEmployee("tenant", 1L, "erp", "user", List.of());
+        var graph = fileOutputGraph("{{report.name}}");
+        Map<String, Object> input = Map.of("runId", "run-sched-expired", "projectCode", "erp",
+                "params", Map.of("rows", List.of(Map.of("orderNo", "SO-1", "amount", 100))));
+        assertFalse(executor.execute(graph, input, identity).success());
+        assertTrue(store.list(OfficeReports.scope(identity)).isEmpty());
+        assertTrue(scheduled(graph, input, identity).success());
+        assertFalse(executor.execute(graph, input, identity).success());
+        assertEquals(1, store.list(OfficeReports.scope(identity)).size());
     }
 
     @Test
@@ -68,7 +92,7 @@ class RuntimeOfficeGraphTest {
         List<Map<String, Object>> rows = List.of(
                 Map.of("orderNo", "SO-1001", "amount", 1200), Map.of("orderNo", "SO-1002", "amount", 850));
         String template = "{{report.name}}|{{report.id}}|{{report.kind}}|{{report.version}}|{{report.size}}|{{report.text}}";
-        RuntimeGraphSpecExecutionResult result = executor.execute(fileOutputGraph(template),
+        RuntimeGraphSpecExecutionResult result = scheduled(fileOutputGraph(template),
                 Map.of("runId", "run-sched-1", "projectCode", "erp", "params", Map.of("rows", rows)), identity);
         assertTrue(result.success(), result::answer);
         List<OfficeWorkspaceStore.Artifact> artifacts = store.list(OfficeReports.scope(identity));
@@ -133,11 +157,11 @@ class RuntimeOfficeGraphTest {
         String graph = """
                 {"schemaVersion":2,"entryNodeId":"export","exitNodeIds":["answer"],
                  "nodes":[{"id":"export","type":"FILE_OUTPUT","config":{"fileName":"report.txt","sourceExpression":"params.summary","outputAlias":"report"}},
-                          {"id":"archive","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"faq","title":"{{ var.report.name }}","content":"{{ var.report.text }}","outputAlias":"saved"}},
+                          {"id":"archive","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"faq","titleExpression":"{{ var.report.name }}","contentExpression":"{{ var.report.text }}","outputAlias":"saved"}},
                           {"id":"answer","type":"ANSWER","config":{"template":"{{ var.saved.written }}"}}],
                  "edges":[{"from":"export","to":"archive","condition":"always"},{"from":"archive","to":"answer","condition":"always"}]}
                 """;
-        var result = executor.execute(graph, Map.of("projectCode", "erp", "runId", "run-weekly",
+        var result = scheduled(graph, Map.of("projectCode", "erp", "runId", "run-weekly",
                 "params", Map.of("summary", "本周销售额 1200 元")),
                 WorkflowExecutionIdentity.fromAutomationEmployee("tenant", 1L, "erp", "user", List.of()));
         assertTrue(result.success(), result::answer);

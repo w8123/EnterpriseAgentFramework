@@ -1,4 +1,4 @@
-import { Document, DocumentChecked, House, Memo, Monitor } from '@element-plus/icons-vue'
+import { Document, ChatDotRound, House, Memo, Monitor } from '@element-plus/icons-vue'
 import { filterSidebarMenu, sidebarMenu, type SidebarEntry } from './sidebarMenu'
 
 export type SidebarWorkspaceKey = 'developer' | 'manager' | 'admin' | 'project' | 'all' | 'my'
@@ -19,32 +19,27 @@ export interface SidebarWorkspace {
 
 export const PLATFORM_ADMIN_ROLE = 'PLATFORM_ADMIN'
 export const PLATFORM_AI_CONNECTIONS_PATH = '/me/ai-connections'
-/** 「待办与审核」：指派给我的工作流人工确认，以及 AI 申请的写操作（自己平台 AI 的，管理人员还有员工的）。 */
-export const AI_APPROVALS_PATH = '/me/ai-approvals'
-
-const myHomeEntry: SidebarEntry = { kind: 'item', index: '/me', label: '我的首页', icon: House }
+const myHomeEntry: SidebarEntry = { kind: 'item', index: '/me', label: '我的工作台', icon: House }
 const myDocumentsEntry: SidebarEntry = { kind: 'item', index: '/me/documents', label: '文档工作台', icon: Document }
-const aiConnectionsEntry: SidebarEntry = { kind: 'item', index: PLATFORM_AI_CONNECTIONS_PATH, label: 'AI 工具接入', icon: Monitor }
-const aiApprovalsEntry: SidebarEntry = { kind: 'item', index: AI_APPROVALS_PATH, label: '待办与审核', icon: DocumentChecked }
+const aiConnectionsEntry: SidebarEntry = { kind: 'item', index: PLATFORM_AI_CONNECTIONS_PATH, label: '平台 AI 接入', icon: Monitor }
+const myChatsEntry: SidebarEntry = { kind: 'item', index: '/me/conversations', label: '我的对话', icon: ChatDotRound }
 const myMemoriesEntry: SidebarEntry = { kind: 'item', index: '/me/memories', label: '我的记忆', icon: Memo }
 
-/** 完整菜单也提供个人 AI 连接入口，放在概览之后。 */
+/** 完整菜单也提供个人平台 AI 接入入口，放在概览之后。 */
 const fullWorkspaceMenu: SidebarEntry[] = sidebarMenu.flatMap(item =>
   item.kind === 'item' && item.index === '/dashboard' ? [item, aiConnectionsEntry] : [item],
 )
 
-/** 平台管理员额外展示个人体验与待办入口，让新用户登录后无需切角色即可了解、体验和管理全部功能。 */
+/** 平台管理员额外展示个人体验入口，让新用户登录后无需切角色即可了解、体验和管理全部功能。 */
 const adminPersonalMenuEntries: SidebarEntry[] = [
   myHomeEntry,
+  myChatsEntry,
   myDocumentsEntry,
-  aiApprovalsEntry,
   myMemoriesEntry,
 ]
 
 const adminWorkspaceMenu: SidebarEntry[] = [
-  ...fullWorkspaceMenu.map(item => item.kind === 'item' && item.index === '/identity-group'
-    ? { ...item, children: item.children?.filter(child => !['/settings/business-users', '/settings/runtime-user-mappings'].includes(child.index)) }
-    : item),
+  ...fullWorkspaceMenu,
   { kind: 'group', label: '个人空间' },
   ...adminPersonalMenuEntries,
 ]
@@ -62,6 +57,7 @@ function entry(index: string, label?: string): SidebarEntry {
         label: label ?? child.label,
         icon: candidate.icon,
         requiredPermissions: [...(candidate.requiredPermissions ?? []), ...(child.requiredPermissions ?? [])],
+        anyPermissions: child.anyPermissions ?? candidate.anyPermissions,
       }
     }
   }
@@ -75,7 +71,6 @@ function group(label: string): SidebarEntry {
 /**
  * 按身份拆分的工作台菜单。切换工作台只改变菜单和概览视图，不改变权限：
  * 每个入口仍按当前账号的全部权限过滤，路由守卫和后端校验保持不变。
- * 平台管理员拥有全部权限，默认看完整菜单；切到其他身份只是预览该身份的菜单。
  */
 export const sidebarWorkspaces: SidebarWorkspace[] = [
   {
@@ -87,19 +82,18 @@ export const sidebarWorkspaces: SidebarWorkspace[] = [
     menu: [
       entry('/dashboard'),
       aiConnectionsEntry,
-      aiApprovalsEntry,
       group('接入与能力'),
       entry('/registry/projects'),
       entry('/settings/project-members'),
-      entry('/business-capabilities'),
       group('智能体开发'),
       entry('/agent'),
       entry('/workflows'),
+      entry('/evolution'),
       entry('/prompts'),
       entry('/skills'),
-      entry('/knowledge'),
-      group('开放与互联'),
       entry('/api-market'),
+      entry('/knowledge'),
+      group('集成与开放'),
       entry('/plugins'),
       entry('/mcp-hub'),
       entry('/a2a-hub'),
@@ -118,10 +112,9 @@ export const sidebarWorkspaces: SidebarWorkspace[] = [
       entry('/dashboard'),
       aiConnectionsEntry,
       group('使用与审批'),
-      aiApprovalsEntry,
       entry('/evolution'),
       entry('/usage'),
-      entry('/mcp-hub', '员工连接与审批'),
+      entry('/mcp-hub'),
       entry('/run-center'),
       entry('/automations'),
       group('智能体'),
@@ -129,6 +122,7 @@ export const sidebarWorkspaces: SidebarWorkspace[] = [
       entry('/workflows'),
       entry('/prompts'),
       entry('/skills'),
+      entry('/api-market'),
       entry('/knowledge'),
       group('员工与权限'),
       entry('/settings/project-members'),
@@ -148,11 +142,14 @@ export const sidebarWorkspaces: SidebarWorkspace[] = [
       entry('/registry/projects'),
       entry('/settings/project-members'),
       aiConnectionsEntry,
-      aiApprovalsEntry,
       group('项目资源'),
-      entry('/business-capabilities'),
       entry('/agent'),
       entry('/workflows'),
+      entry('/evolution'),
+      entry('/prompts'),
+      entry('/skills'),
+      entry('/api-market'),
+      entry('/knowledge'),
       entry('/run-center'),
     ],
   },
@@ -163,36 +160,34 @@ export const sidebarWorkspaces: SidebarWorkspace[] = [
     label: '平台管理员',
     description: '全部功能：安装平台、管理账号、认证、模型与个人体验',
     menu: adminWorkspaceMenu,
-    referenceIndexes: ['/me', '/me/documents', AI_APPROVALS_PATH, '/me/memories'],
+    referenceIndexes: ['/me', '/me/documents', '/me/conversations', '/me/memories', '/settings/business-users'],
   },
 ]
 
-/** 人人都有的「我的」：普通用户的个人空间，也是没有管理端角色的账号的落脚点。 */
+/** 人人都有的「个人空间」：普通用户的个人落脚点，支持查看待办审批、文档工作台和个人记忆。 */
 export const mySidebarWorkspace: SidebarWorkspace = {
   key: 'my',
   roleCode: '',
   home: '/me',
   label: '个人空间',
-  description: '普通用户：在业务系统里用 AI、我的 AI 连接和记忆',
+  description: '个人工作台：处理待办审批、使用文档工作台和管理个人记忆',
   menu: [
     myHomeEntry,
+    myChatsEntry,
     myDocumentsEntry,
     aiConnectionsEntry,
-    aiApprovalsEntry,
     myMemoriesEntry,
   ],
 }
 
-/** 只有自定义角色的账号：按权限看完整菜单。 */
+/** 含有自定义角色的账号：按权限看完整菜单。 */
 const customRoleWorkspace: SidebarWorkspace = {
   key: 'all',
   roleCode: '',
   home: '/dashboard',
   label: '全部功能',
   description: '按你的权限显示全部菜单',
-  menu: fullWorkspaceMenu.flatMap(item =>
-    item === aiConnectionsEntry ? [item, aiApprovalsEntry] : [item],
-  ),
+  menu: fullWorkspaceMenu,
 }
 
 export function findSidebarWorkspace(key: unknown): SidebarWorkspace | undefined {
@@ -200,25 +195,26 @@ export function findSidebarWorkspace(key: unknown): SidebarWorkspace | undefined
 }
 
 /**
- * 账号能进入的工作台：按内置角色给出，平台管理员可进入全部；只有自定义角色时给「全部功能」。
- * 「我的」人人都有，放在最后。
+ * 账号能进入的工作台：按内置角色给出，平台管理员可进入全部；
+ * 只有自定义角色，或内置非超管角色叠加了额外自定义角色时，同时给「全部功能」以防自定义权限菜单被吞没。
  */
 export function availableSidebarWorkspaces(
   roles: readonly string[] = [],
   permissions: readonly string[] = [],
 ): SidebarWorkspace[] {
-  const builtIn = roles.includes(PLATFORM_ADMIN_ROLE)
+  const isAdmin = roles.includes(PLATFORM_ADMIN_ROLE)
+  const builtIn = isAdmin
     ? sidebarWorkspaces
     : sidebarWorkspaces.filter(workspace =>
         roles.includes(workspace.roleCode) || workspace.additionalRoles?.some(role => roles.includes(role)),
       )
-  const projectWithCustomRole = builtIn.length === 1 && builtIn[0].key === 'project'
-    && roles.some(role => role !== builtIn[0].roleCode && !builtIn[0].additionalRoles?.includes(role))
-  const other = permissions.length && (!builtIn.length || projectWithCustomRole) ? [customRoleWorkspace] : []
+  const coveredRoles = new Set(builtIn.flatMap(workspace => [workspace.roleCode, ...(workspace.additionalRoles ?? [])]))
+  const hasUncoveredCustomRole = !isAdmin && roles.some(role => Boolean(role) && !coveredRoles.has(role))
+  const other = permissions.length && (!builtIn.length || hasUncoveredCustomRole) ? [customRoleWorkspace] : []
   return [...builtIn, ...other, mySidebarWorkspace]
 }
 
-/** 默认工作台：平台管理员进入完整菜单，其余按开发、管理的顺序取第一个；没有任何权限的账号进入「我的」。 */
+/** 默认工作台：平台管理员进入完整菜单，其余按开发、管理的顺序取第一个；没有任何权限的账号进入「个人空间」。 */
 export function defaultSidebarWorkspace(
   roles: readonly string[] = [],
   permissions: readonly string[] = [],
@@ -238,8 +234,7 @@ export function workspaceMenuIndexes(entries: readonly SidebarEntry[]): Set<stri
 }
 
 /**
- * 页面不在当前工作台时，找到第一个能看到它的工作台。概览、个人中心等
- * 不属于某个工作台的页面返回 undefined，保持当前工作台不变。
+ * 页面不在当前工作台时，找到第一个能看到它的工作台。
  */
 export function resolveWorkspaceForMenu(
   activeMenu: string,
@@ -253,4 +248,12 @@ export function resolveWorkspaceForMenu(
   if (current && contains(current)) return current
   const candidates = available.filter(contains)
   return candidates.find(workspace => !workspace.referenceIndexes?.includes(activeMenu)) ?? candidates[0]
+}
+
+export function workspaceMenuGroup(menu: readonly SidebarEntry[], index: string): string | undefined {
+  let group: string | undefined
+  for (const entry of menu) {
+    if (entry.kind === 'group') group = entry.label
+    else if (entry.index === index || entry.children?.some(child => child.index === index)) return group
+  }
 }

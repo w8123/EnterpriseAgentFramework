@@ -71,30 +71,12 @@ function toggleStep(index: number) {
 </script>
 
 <style scoped lang="scss">
-.agent-header-meta,
-.toolbar-title,
-.toolbar-actions,
-.run-state,
-.message-meta,
-.tool-chip,
-.elapsed-chip,
-.trace-link,
-.detail-header-actions,
-.insight-summary,
-.execution-state,
-.approval-title,
-.approval-meta,
-.approval-policy {
+.execution-state {
   display: flex;
   align-items: center;
 }
 
-.header-copy-button,
-.toolbar-icon-button,
-.detail-action-button,
-.trace-link,
-.execution-step > button,
-.approval-meta button {
+.execution-step > button {
   appearance: none;
   border: 0;
   font: inherit;
@@ -147,8 +129,7 @@ function toggleStep(index: number) {
   animation: icon-spin 1s linear infinite;
 }
 
-.execution-panel,
-.approval-panel {
+.execution-panel {
   padding: 0 2px 12px;
 }
 
@@ -317,11 +298,20 @@ function toggleStep(index: number) {
   }
 }
 
+@keyframes icon-spin {
+  to { transform: rotate(1turn); }
+}
+
+@keyframes status-pulse {
+  0% { box-shadow: 0 0 0 0 currentColor; }
+
+  70% { box-shadow: 0 0 0 7px transparent; }
+
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spin-icon,
-    .run-state.active i,
-    .execution-state.is-running i {
-      animation: none !important;
-    }
+  .execution-state.is-running i { animation: none !important; }
 }
 </style>

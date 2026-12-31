@@ -10,6 +10,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class A2aPublicationAddressTest {
 
     @Test
+    void keepsExactlyOnePairOfIpv6Brackets() {
+        var address = A2aPublicationAddress.of("https://[2001:db8::1]:8443", "[2001:db8::1]:8443",
+                A2aEnvironment.PRODUCTION);
+        assertEquals("https://[2001:db8::1]:8443", address.publicOrigin());
+        assertEquals("[2001:db8::1]:8443", address.publicHost());
+    }
+
+    @Test
     void normalizesAHostBasedHttpsOrigin() {
         A2aPublicationAddress address = A2aPublicationAddress.of(
                 "https://Agent.Example.com:8443/", "AGENT.EXAMPLE.COM:8443",

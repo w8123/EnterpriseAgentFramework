@@ -92,7 +92,7 @@ public final class WorkflowCheckpointCodec {
                                     String graphSpecJson,
                                     String suspendedNodeId) {
         if (json == null || json.trim().isEmpty()) {
-            return new DecodedCheckpoint(Map.of(), 0, "LEGACY", true);
+            throw new WorkflowCheckpointException("RUNTIME_CHECKPOINT_INVALID", "Workflow checkpoint payload is missing");
         }
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         ensureSize(bytes.length);
@@ -104,13 +104,7 @@ public final class WorkflowCheckpointCodec {
                     "RUNTIME_CHECKPOINT_INVALID",
                     "Workflow checkpoint JSON is invalid: " + bounded(ex.getMessage()));
         }
-        Integer envelopeVersion = integer(raw.get("checkpointSchemaVersion"));
-        boolean legacy = (storedSchemaVersion == null || storedSchemaVersion <= 0)
-                && envelopeVersion == null;
-        if (legacy) {
-            return new DecodedCheckpoint(sanitizeMap(raw), 0, "LEGACY", true);
-        }
-        if (envelopeVersion == null || envelopeVersion != SCHEMA_VERSION
+        if (raw == null || !Integer.valueOf(SCHEMA_VERSION).equals(raw.get("checkpointSchemaVersion"))
                 || storedSchemaVersion == null || storedSchemaVersion != SCHEMA_VERSION) {
             throw new WorkflowCheckpointException(
                     "RUNTIME_CHECKPOINT_VERSION_UNSUPPORTED",
@@ -143,8 +137,7 @@ public final class WorkflowCheckpointCodec {
                     "Workflow checkpoint does not match the persisted GraphSpec snapshot");
         }
         String envelopeNodeId = text(raw.get("suspendedNodeId"));
-        if (suspendedNodeId != null && !suspendedNodeId.trim().isEmpty()
-                && !suspendedNodeId.trim().equals(envelopeNodeId)) {
+        if (suspendedNodeId == null || suspendedNodeId.isBlank() || !suspendedNodeId.trim().equals(envelopeNodeId)) {
             throw new WorkflowCheckpointException(
                     "RUNTIME_CHECKPOINT_NODE_MISMATCH",
                     "Workflow checkpoint does not match the suspended node");
@@ -155,7 +148,7 @@ public final class WorkflowCheckpointCodec {
                     "Workflow checkpoint state must be a JSON object");
         }
         Map<String, Object> state = map(raw.get("state"));
-        return new DecodedCheckpoint(sanitizeMap(state), SCHEMA_VERSION, ENGINE_VERSION, false);
+        return new DecodedCheckpoint(sanitizeMap(state), SCHEMA_VERSION, ENGINE_VERSION);
     }
 
     private Map<String, Object> sanitizeMap(Map<String, Object> source) {
@@ -205,16 +198,6 @@ public final class WorkflowCheckpointCodec {
         return result;
     }
 
-    private static Integer integer(Object value) {
-        if (value instanceof Number number) return number.intValue();
-        try {
-            String parsed = text(value);
-            return parsed == null ? null : Integer.parseInt(parsed);
-        } catch (NumberFormatException ignored) {
-            return null;
-        }
-    }
-
     private static String text(Object value) {
         if (value == null) return null;
         String result = String.valueOf(value).trim();
@@ -251,7 +234,6 @@ public final class WorkflowCheckpointCodec {
 
     public record DecodedCheckpoint(Map<String, Object> state,
                                     int schemaVersion,
-                                    String engineVersion,
-                                    boolean legacy) {
+                                    String engineVersion) {
     }
 }

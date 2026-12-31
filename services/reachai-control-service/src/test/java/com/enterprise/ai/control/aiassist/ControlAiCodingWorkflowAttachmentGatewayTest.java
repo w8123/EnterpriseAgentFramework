@@ -23,11 +23,12 @@ class ControlAiCodingWorkflowAttachmentGatewayTest {
         var actor = VerifiedAiCodingProject.fromVerifiedKey(7L, "fixture-key");
         request.setAttribute(VerifiedAiCodingProject.REQUEST_ATTRIBUTE, actor);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
-        gateway.attach(7L, Map.of("id", 7L, "projectCode", "orders"), Map.of("workflowId", "wf-1", "toolName", "订单查询", "baseRevision", "a".repeat(64)));
+        gateway.attach(7L, Map.of("id", 7L, "projectCode", "orders"), Map.of("agentId", "agent-1", "workflowId", "wf-1", "toolName", "订单查询", "baseRevision", "a".repeat(64)));
         var body = org.mockito.ArgumentCaptor.forClass(byte[].class);
         @SuppressWarnings("unchecked") var headers = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(runtime).attachProjectWorkflowToolSigned(eq(7L), headers.capture(), body.capture());
         @SuppressWarnings("unchecked") Map<String, String> signed = headers.getValue();
+        assertEquals("agent-1", json.readTree(body.getValue()).path("agentId").asText());
         assertEquals("订单查询", json.readTree(body.getValue()).path("toolName").asText());
         assertEquals("a".repeat(64), json.readTree(body.getValue()).path("baseRevision").asText());
         assertEquals(actor.actorId(), signed.get(InternalServiceAuthHeaders.IDENTITY_USER_ID));

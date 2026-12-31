@@ -1,7 +1,6 @@
-import { computed, watch, type Ref } from 'vue'
+import { computed, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { ScanProject } from '@/types/scanProject'
-import { BUSINESS_METHOD_CATALOG_PATH, projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 
 export interface UseRegistryProjectDetailNavigationDeps {
   project: Ref<ScanProject | null>
@@ -13,38 +12,10 @@ export function useRegistryProjectDetailNavigation(deps: UseRegistryProjectDetai
   const router = useRouter()
   const projectCode = deps.projectCode ?? computed(() => String(route.params.projectCode || ''))
 
-  const projectSection = computed(() => 'overview')
-  function selectProjectSection(section: string | number) {
-    if (section === 'source-changes') goCapabilitySync()
-  }
-  watch([() => route.query.section, () => deps.project.value?.id, projectCode], () => {
-    const project = deps.project.value
-    if (route.query.section !== 'source-changes' || !project?.id || project.projectCode !== projectCode.value) return
-    const base = projectCapabilityWorkspaceLocation(project)
-    void router.replace({ ...base, query: { ...route.query, ...base.query, section: undefined, sourceSection: undefined, changes: 'open' } })
-  }, { immediate: true })
-
-  function goBack() {
-    router.back()
-  }
-
   function goCapability(path: string) {
     if (deps.project.value) {
       router.push({ path, query: { projectId: deps.project.value.id } })
     }
-  }
-
-  function goCapabilitySources() {
-    if (!deps.project.value?.id) return
-    router.push({ path: BUSINESS_METHOD_CATALOG_PATH, query: {
-      projectId: String(deps.project.value.id), projectCode: deps.project.value.projectCode || undefined,
-    } })
-  }
-
-  function goCapabilitySync() {
-    if (!deps.project.value?.id) return
-    const base = projectCapabilityWorkspaceLocation(deps.project.value)
-    router.push({ ...base, query: { ...base.query, changes: 'open' } })
   }
 
   function goWorkflowList() {
@@ -53,39 +24,20 @@ export function useRegistryProjectDetailNavigation(deps: UseRegistryProjectDetai
     router.push({ name: 'WorkflowList', query: { projectCode: code } })
   }
 
-  function goPageActionGovernance() {
+  function goBusinessResources(tool?: 'changes') {
+    const code = deps.project.value?.projectCode
+    if (!code || code !== projectCode.value) return
     router.push({
-      name: 'EmbedOpsMonitor',
-      params: { projectCode: deps.project.value?.projectCode || projectCode.value },
+      name: 'ProjectBusinessResources',
+      params: { projectCode: code },
+      query: tool === 'changes' ? { tab: 'capabilities', tool } : undefined,
     })
   }
 
-  function goContextGovernance() {
-    router.push({
-      name: 'ContextGovernance',
-      query: {
-        projectId: deps.project.value?.id,
-        projectCode: deps.project.value?.projectCode || projectCode.value,
-      },
-    })
-  }
-
-  function goContextCandidateReview() {
-    router.push({
-      name: 'ContextGovernance',
-      query: {
-        tab: 'candidates',
-        projectId: deps.project.value?.id,
-        projectCode: deps.project.value?.projectCode || projectCode.value,
-      },
-    })
-  }
-
-  function goPageAssistantWizard() {
-    router.push({
-      name: 'PageAssistantWizard',
-      params: { projectCode: deps.project.value?.projectCode || projectCode.value },
-    })
+  function goBizIndexes() {
+    const code = deps.project.value?.projectCode
+    if (!code || code !== projectCode.value) return
+    router.push({ name: 'BizIndexList', query: { projectCode: code } })
   }
 
   function goSdkAccessWizard() {
@@ -102,19 +54,22 @@ export function useRegistryProjectDetailNavigation(deps: UseRegistryProjectDetai
     })
   }
 
+  function goProjectMembers() {
+    const code = deps.project.value?.projectCode || projectCode.value
+    if (!code) return
+    router.push({
+      path: '/settings/project-members',
+      query: { projectCode: code },
+    })
+  }
+
   return {
-    projectSection,
-    selectProjectSection,
-    goBack,
     goCapability,
-    goCapabilitySources,
-    goCapabilitySync,
     goWorkflowList,
-    goPageActionGovernance,
-    goContextGovernance,
-    goContextCandidateReview,
-    goPageAssistantWizard,
+    goBusinessResources,
+    goBizIndexes,
     goSdkAccessWizard,
     goCapabilityRetrofit,
+    goProjectMembers,
   }
 }

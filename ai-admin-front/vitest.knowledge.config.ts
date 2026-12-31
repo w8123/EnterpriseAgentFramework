@@ -12,6 +12,7 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     include: [
+      'src/views/biz-index/*.test.ts',
       'src/utils/documentImport.test.ts',
       'src/components/DocumentImportJobCard.test.ts',
       'src/views/knowledge/knowledgeDetailModel.test.ts',
@@ -19,6 +20,7 @@ export default defineConfig({
       'src/views/knowledge/KnowledgeSettingsTab.test.ts',
       'src/views/knowledge/KnowledgeFilesTab.test.ts',
       'src/views/knowledge/knowledgeDependencyNotices.test.ts',
+      'src/views/FileDetail.test.ts',
     ],
     css: false,
   },

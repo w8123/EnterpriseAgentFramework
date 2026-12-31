@@ -2,7 +2,7 @@ import { createEafChat, createEafPageBridge, type EafChatOptions } from './index
 
 async function example() {
   const bridge = createEafPageBridge({ pageInstanceId: 'page-001' })
-  bridge.registerAction('qmssmp.teamArchive.search', async (args) => args, {
+  bridge.registerAction('demoqa.teamArchive.search', async (args) => args, {
     title: '班组档案查询',
     description: '在当前业务页面填入筛选条件并触发查询',
     inputSchema: {
@@ -24,7 +24,7 @@ async function example() {
     metadata: { source: 'type-test' },
   })
   const registeredActions: string[] = bridge.registeredActions
-  registeredActions.includes('qmssmp.teamArchive.search')
+  registeredActions.includes('demoqa.teamArchive.search')
   const stopWatchingActions = bridge.onActionDefinitionsChange((definitions) => {
     definitions.map((definition) => definition.actionKey)
   })
@@ -32,15 +32,15 @@ async function example() {
 
   const guardedBridge = createEafPageBridge({
     pageInstanceId: 'page-confirm',
-    confirmAction: async (request) => request.actionKey === 'qmssmp.teamArchive.search',
+    confirmAction: async (request) => request.actionKey === 'demoqa.teamArchive.search',
   })
-  guardedBridge.registerAction('qmssmp.teamArchive.search', async (args) => args)
+  guardedBridge.registerAction('demoqa.teamArchive.search', async (args) => args)
 
   await bridge.handleEvent({
     type: 'page.action.requested',
     requestId: 'req-1',
     target: { pageInstanceId: 'page-001' },
-    actionKey: 'qmssmp.teamArchive.search',
+    actionKey: 'demoqa.teamArchive.search',
     args: { teamName: '一班' },
   })
 
@@ -48,7 +48,7 @@ async function example() {
     type: 'page.action.requested',
     requestId: 'req-2',
     target: { pageInstanceId: 'page-002' },
-    actionKey: 'qmssmp.teamArchive.search',
+    actionKey: 'demoqa.teamArchive.search',
   })
 
   const chatOptions: EafChatOptions = {

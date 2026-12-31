@@ -197,7 +197,7 @@ public class RuntimeAutomationLeaseRecoveryPersistenceTest {
         var attempt = attempts.selectById(401L);
         assertEquals(attemptStatus, attempt.getStatus());
         assertNotNull(attempt.getEndedAt());
-        assertFalse(attempt.getEndedAt().isAfter(databaseUtcTimestamp(6).plusSeconds(1)),
+        assertFalse(attempt.getEndedAt().isAfter(occurrences.databaseUtcNow().plusSeconds(1)),
                 "Attempt and occurrence timestamps must share the database clock");
         assertEquals("AUTOMATION_LEASE_EXPIRED", attempt.getErrorCode());
         assertEquals("FAILED", database.jdbc().queryForObject("SELECT status FROM runtime_run WHERE trace_id='old-trace'", String.class));
@@ -219,7 +219,7 @@ public class RuntimeAutomationLeaseRecoveryPersistenceTest {
                  fire_at,time_zone,misfire_policy,concurrency_policy,input_json,principal_type,principal_id,
                  principal_snapshot_json,fingerprint_sha256,created_by)
                 VALUES (201,101,1,'WORKFLOW','wf-recovery',1,'{}','ONCE',?,'UTC','SKIP','QUEUE','{}',
-                        'AUTOMATION_SERVICE_ACCOUNT','recovery-principal','{}',?,'test')
+                        'SERVICE_ACCOUNT','recovery-principal','{}',?,'test')
                 """, now, "a".repeat(64));
         database.jdbc().update("""
                 INSERT INTO runtime_automation_occurrence

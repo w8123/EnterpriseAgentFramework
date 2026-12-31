@@ -20,6 +20,16 @@ describe('agent embed helpers', () => {
     expect(policy.allAgents).toBe(false)
   })
 
+  it.each(['{', 'null', '[""]', '[1]', '{}'])('blocks invalid permission lists %s', json => {
+    const view = { id: 1, projectCode: 'shop', appKey: 'k', status: 'ACTIVE' }
+    for (const patch of [{ allowedAgentIdsJson: json }, { allowedOriginsJson: json }]) {
+      expect(toProjectEmbedPolicy({ ...view, ...patch }, agent)).toMatchObject({
+        invalidPolicy: true, agentAllowed: false, allAgents: false,
+      })
+    }
+    expect(toProjectEmbedPolicy({ ...view, allowedAgentIdsJson: '[]' }, agent).allAgents).toBe(true)
+  })
+
   it('keeps one credential per project, preferring the active one', () => {
     const policies = policiesByProject([
       { id: 1, projectCode: 'a', appKey: 'k1', status: 'REVOKED' },
@@ -36,16 +46,17 @@ describe('agent embed helpers', () => {
     })
   })
 
-  it('refuses switches that would silently widen or hide access', () => {
+  it('refuses switches that would silently widen access and supports explicit narrowing from allAgents', () => {
     const all = toProjectEmbedPolicy({ id: 1, projectCode: 'a', appKey: 'k', status: 'ACTIVE' }, agent)
     expect(nextAllowedAgentIds(all, agent, true)).toEqual({ ok: true, agentIds: [] })
     expect(nextAllowedAgentIds(all, agent, false).ok).toBe(false)
+    expect(nextAllowedAgentIds(all, agent, true, false)).toEqual({ ok: true, agentIds: ['erp-assistant'] })
 
     const onlyThis = toProjectEmbedPolicy({ id: 1, projectCode: 'a', appKey: 'k', status: 'ACTIVE', allowedAgentIdsJson: '["8e747bd7c1f1"]' }, agent)
     expect(nextAllowedAgentIds(onlyThis, agent, false).ok).toBe(false)
 
     const others = toProjectEmbedPolicy({ id: 1, projectCode: 'a', appKey: 'k', status: 'ACTIVE', allowedAgentIdsJson: '["other"]' }, agent)
-    expect(nextAllowedAgentIds(others, agent, true)).toEqual({ ok: true, agentIds: ['other', '8e747bd7c1f1'] })
+    expect(nextAllowedAgentIds(others, agent, true)).toEqual({ ok: true, agentIds: ['other', 'erp-assistant'] })
 
     const both = toProjectEmbedPolicy({ id: 1, projectCode: 'a', appKey: 'k', status: 'ACTIVE', allowedAgentIdsJson: '["other","erp-assistant"]' }, agent)
     expect(nextAllowedAgentIds(both, agent, false)).toEqual({ ok: true, agentIds: ['other'] })

@@ -1,7 +1,9 @@
 package com.enterprise.ai.runtime.internalauth;
 
+import com.enterprise.ai.common.workflow.TraceWorkflowCandidateDrafts;
 import com.enterprise.ai.common.internalauth.InternalHttpPathCanonicalizer;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
+import com.enterprise.ai.common.workflow.WorkflowDeletionReceipts;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,17 +28,29 @@ import java.util.Set;
 public class InternalServiceAuthFilter extends OncePerRequestFilter {
 
     private static final Set<String> PROTECTED_PATHS = Set.of(
+            com.enterprise.ai.common.agent.BusinessWriteContract.CHECK,
+            com.enterprise.ai.common.agent.BusinessWriteContract.EXECUTE,
+            com.enterprise.ai.common.agent.BusinessWriteContract.MARKET_PIN,
+            com.enterprise.ai.common.agent.BusinessWriteContract.MARKET_READ,
+            WorkflowDeletionReceipts.LIST_PATH,
+            WorkflowDeletionReceipts.ACK_PATH,
+            TraceWorkflowCandidateDrafts.PATH,
             "/internal/runtime/sandbox/admin",
             "/internal/runtime/office-files",
             "/internal/runtime/capability-references",
+            "/internal/runtime/project-module-references",
+            "/internal/runtime/project-removal-impact",
             "/internal/runtime/workflows/studio/read-only-trials",
+            "/internal/runtime/workflows/personal/run",
             "/internal/runtime/workflows/ai-coding/page-assistant/smoke-test",
+            "/internal/runtime/agents/execution-target",
+            "/internal/runtime/agents/chat-options",
             "/internal/runtime/agents/execute",
             "/internal/runtime/documents/execute",
             "/internal/runtime/agents/execute/stream");
 
     private static final java.util.regex.Pattern SDK_DEFINITION_SYNC_PATH =
-            java.util.regex.Pattern.compile("^/api/registry/projects/([^/]+)/(?:agent-graphs/sync|agents/sync|workflow-run-events)$");
+            java.util.regex.Pattern.compile("^/internal/runtime/registry/projects/([^/]+)/(?:agent-graphs/sync|agents/sync|workflow-run-events)$");
 
     private final InternalServiceAuthVerifier verifier;
     private final InternalServiceAuthProperties properties;
@@ -81,7 +95,7 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 && !isPageAssistantAttachmentPath(path)
                 && !isPlatformEgressHostPath(path)
                 && !isInternalEgressHostPath(path)
-                && !isLearnedFlowPath(path)
+                && !isFlowEvolutionPath(path)
                 && !isWorkflowCredentialPath(path)
                 && sdkDefinitionSyncProjectCode(path) == null
                 && !path.startsWith("/internal/runtime/agents/sessions/");
@@ -124,12 +138,15 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 || (capabilityCaller && !isInternalEgressHostPath(path))
                 || (("/internal/runtime/sandbox/admin".equals(path)
                 || "/internal/runtime/capability-references".equals(path)
+                || "/internal/runtime/project-module-references".equals(path)
+                || "/internal/runtime/project-removal-impact".equals(path)
                 || "/internal/runtime/workflows/studio/read-only-trials".equals(path)
+                || "/internal/runtime/workflows/personal/run".equals(path)
                 || isWorkflowReleasePath(path)
                 || isDebugSessionPath(path) || isConsoleCapabilityInvocationPath(path)
                 || isHttpApiConsolePath(path) || isAgentConfigDraftPath(path) || isRunOpsReplayPath(path)
                 || isWorkflowApprovalPath(path) || isPageAssistantAttachmentPath(path)
-                || isPlatformEgressHostPath(path) || isLearnedFlowPath(path)
+                || isPlatformEgressHostPath(path) || isFlowEvolutionPath(path)
                 || isWorkflowCredentialPath(path))
                 && !InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(verified.get().identitySource()))) {
             writeUnauthorized(response, path);
@@ -200,7 +217,7 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
     }
 
     private static boolean isDebugSessionPath(String path) {
-        return path.equals("/api/runtime/debug-sessions") || path.startsWith("/api/runtime/debug-sessions/");
+        return path.equals("/internal/runtime/debug-sessions") || path.startsWith("/internal/runtime/debug-sessions/");
     }
 
     private static boolean isConsoleCapabilityInvocationPath(String path) {
@@ -209,7 +226,10 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
     }
 
     private static boolean isHttpApiConsolePath(String path) {
-        return "/internal/runtime/http-api-connections".equals(path)
+        return "/internal/runtime/api-market/connections/list".equals(path)
+                || "/internal/runtime/api-market/connections/save".equals(path)
+                || "/internal/runtime/api-market/connections/options".equals(path)
+                || "/internal/runtime/http-api-connections".equals(path)
                 || "/internal/runtime/http-api-connections/project-default".equals(path)
                 || "/internal/runtime/http-api-connections/override-removals".equals(path)
                 || "/internal/runtime/http-api-invocations".equals(path)
@@ -263,12 +283,8 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
         return "/internal/runtime/http-egress-hosts".equals(path);
     }
 
-    private static boolean isLearnedFlowPath(String path) {
-        return "/api/learned-flows/pending".equals(path)
-                || "/api/flow-evolution/overview".equals(path)
-                || "/api/flow-evolution/crystallize".equals(path)
-                || path.startsWith("/api/flow-evolution/projects/")
-                || path.matches("/api/agents/[^/]+/learned-flows(?:/(?:draft|enable))?");
+    private static boolean isFlowEvolutionPath(String path) {
+        return path.startsWith("/api/flow-evolution/");
     }
 
     private static boolean isWorkflowCredentialPath(String path) {

@@ -48,10 +48,12 @@ class McpPlatformAutomationServiceTest {
     }
 
     @Test void runNowThatIsNotConfirmedIsUnknownAndNotResent() {
+        Map<String, Object> request = Map.of("requestId", "00000000-0000-0000-0000-000000000004", "expectedRevision", 4L);
         doReturn(ResponseEntity.status(503).body(Map.of("code", "AUTOMATION_RUNTIME_UNAVAILABLE")))
-                .when(automations).call(actor.session(), Operation.RUN, KEY, null, Map.of(), null);
-        assertEquals(202, service.operate(actor, Operation.RUN, KEY, null, null).getStatusCode().value());
-        verify(automations, times(1)).call(any(), any(), any(), any(), any(), any());
+                .when(automations).call(actor.session(), Operation.RUN, KEY, null, Map.of(), request);
+        assertEquals(202, service.operate(actor, Operation.RUN, KEY, null, request).getStatusCode().value());
+        verify(automations, times(1)).call(actor.session(), Operation.RUN, KEY, null, Map.of(), request);
+        verifyNoMoreInteractions(automations);
         assertThrows(IllegalArgumentException.class, () -> service.operate(actor, Operation.CREATE, null, null, Map.of()));
     }
 

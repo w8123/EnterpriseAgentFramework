@@ -40,7 +40,7 @@ final class AutomationManagementAccess {
 
     String projectCode(Object payload) {
         if (!(payload instanceof Map<?, ?> root)) return null;
-        Object summary = root.containsKey("automation") ? root.get("automation") : root.get("summary");
+        Object summary = root.get("automation");
         Map<?, ?> source = summary instanceof Map<?, ?> map ? map : root;
         Object value = source.get("projectCode");
         return value == null ? null : String.valueOf(value).trim();

@@ -18,16 +18,14 @@ public class RuntimeRouteEvaluationService {
         LocalDateTime from = LocalDateTime.now().minusDays(safeDays);
         var evidence = usageStatistics.summarizeSince(from);
         long traceCount = evidence.traceCount();
-        long retrievalTraceCount = evidence.retrievalTraceCount();
         Map<String, Long> intentCounts = evidence.intentCounts();
         Map<String, Long> agentCounts = evidence.agentCounts();
-        boolean intentClassifierReady = traceCount >= 1_000 && intentCounts.size() >= 2;
+        boolean intentClassifierReady = evidence.labeledTraceCount() >= 1_000 && intentCounts.size() >= 2;
 
         return new RuntimeRouteEvaluationView(
                 safeDays,
                 evidence.logCount(),
                 traceCount,
-                retrievalTraceCount,
                 intentCounts,
                 agentCounts,
                 intentClassifierReady,
@@ -36,7 +34,7 @@ public class RuntimeRouteEvaluationService {
 
     private String recommendation(boolean intentReady) {
         if (!intentReady) {
-            return "样本仍偏少，建议继续使用现有 LLM 意图识别与 RetrievalScope，优先积累 trace。";
+            return "带意图标签的运行样本仍偏少，建议继续收集并核对意图标签。";
         }
         return "意图标签样本已足够，可试点规则 + 小模型两阶段 IntentClassifier。";
     }

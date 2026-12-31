@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   listMcpEmployeeConnections: vi.fn(),
   revokeMcpEmployeeConnection: vi.fn(),
   push: vi.fn(),
+  query: {} as { projectCode?: string },
   confirm: vi.fn(),
 }))
 
@@ -16,7 +17,7 @@ vi.mock('@/api/mcp', () => ({
   listMcpEmployeeConnections: (...args: unknown[]) => mocks.listMcpEmployeeConnections(...args),
   revokeMcpEmployeeConnection: (...args: unknown[]) => mocks.revokeMcpEmployeeConnection(...args),
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }), useRoute: () => ({ query: mocks.query }) }))
 vi.mock('element-plus', () => ({
   ElMessage: { success: vi.fn(), error: vi.fn() },
   ElMessageBox: { confirm: (...args: unknown[]) => mocks.confirm(...args) },
@@ -88,7 +89,15 @@ describe('MCP 员工连接', () => {
   })
 
   afterEach(() => {
+    delete mocks.query.projectCode
     wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
+  })
+
+  it('从开始使用进入后先查同一项目的有效连接', async () => {
+    mocks.query.projectCode = 'yudao-erp'
+    mountList()
+    await flushPromises()
+    expect(mocks.listMcpEmployeeConnections).toHaveBeenCalledWith(expect.objectContaining({ state: 'ACTIVE', projectCode: 'yudao-erp' }))
   })
 
   it('默认只看使用中的连接，显示员工、AI 工具和接入的系统', async () => {

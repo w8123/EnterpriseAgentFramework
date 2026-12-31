@@ -3,7 +3,6 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it } from 'vitest'
 import { useCatalogQuery } from './useCatalogQuery'
-import { legacyCatalogQuery } from '@/views/capability/businessCapabilityRoutes'
 
 const wrappers: ReturnType<typeof mount>[] = []
 afterEach(() => wrappers.splice(0).forEach(wrapper => wrapper.unmount()))
@@ -49,15 +48,15 @@ describe('catalog URL state', () => {
     expect(methods.filters.value.keyword).toBe('尚未提交')
   })
 
-  it('clears a stale classification target in the same filter commit without submitting a keyword draft or clearing peer filters', async () => {
+  it('clears a stale method detail in the same filter commit without submitting a keyword draft or clearing peer filters', async () => {
     const { router, methods } = await setup({ scope: 'all', methodProjectId: '7', methodKeyword: '已提交', methodPage: '3',
-      classificationId: '4', classificationAction: 'description', apiGroupId: '9', apiPage: '5' })
+      methodAssetId: '4', methodDetail: 'description', apiMethod: 'POST', apiPage: '5' })
     methods.draft.keyword = '尚未提交'
     methods.draft.enabled = 'false'
-    await methods.applyFields(['enabled'], ['classificationId', 'classificationAction'])
+    await methods.applyFields(['enabled'], ['methodAssetId', 'methodDetail'])
     await flushPromises()
     expect(router.currentRoute.value.query).toEqual({ scope: 'all', methodProjectId: '7', methodKeyword: '已提交', methodEnabled: 'false',
-      methodPage: '1', apiGroupId: '9', apiPage: '5' })
+      methodPage: '1', apiMethod: 'POST', apiPage: '5' })
     expect(methods.draft.keyword).toBe('尚未提交')
     expect(methods.filters.value.keyword).toBe('已提交')
   })
@@ -145,10 +144,8 @@ describe('catalog URL state', () => {
     expect(methods.size.value).toBe(20)
   })
 
-  it('caps an oversized page and migrates only the legacy catalog fields into its namespace', async () => {
+  it('caps an oversized page size to 100', async () => {
     const { methods } = await setup({ methodSize: '500' })
     expect(methods.size.value).toBe(100)
-    expect(legacyCatalogQuery({ projectId: '7', keyword: '/orders', method: 'GET', page: '3', methodKeyword: '查询' }, 'api'))
-      .toEqual({ projectId: '7', apiKeyword: '/orders', apiMethod: 'GET', apiPage: '3', methodKeyword: '查询' })
   })
 })

@@ -93,7 +93,7 @@ public class ReachAiActivityInterceptor implements WebRequestInterceptor {
         User user = user(request);
         if (user == null) return null;
         String httpMethod = nativeString(request, true, "getMethod");
-        if (!StringUtils.hasText(httpMethod)) httpMethod = "GET";
+        if (!StringUtils.hasText(httpMethod)) return null;
         Map<String, Object> event = new LinkedHashMap<String, Object>();
         event.put("type", "OPERATION");
         event.put("operation", httpMethod.toUpperCase(java.util.Locale.ROOT) + " " + pattern);
@@ -120,10 +120,11 @@ public class ReachAiActivityInterceptor implements WebRequestInterceptor {
     }
 
     private boolean excluded(String pattern) {
+        if (pattern.startsWith("/reachai/")) return true;
         for (String exclude : settings.getExcludePaths()) {
-            if (StringUtils.hasText(exclude) && (matcher.match(exclude, pattern) || pattern.startsWith("/reachai/"))) return true;
+            if (StringUtils.hasText(exclude) && matcher.match(exclude, pattern)) return true;
         }
-        return pattern.startsWith("/reachai/");
+        return false;
     }
 
     private String failure(WebRequest request, Exception ex) {

@@ -178,7 +178,7 @@ class DocumentIndexReclaimerGraceWindowTest {
     private static PipelineContext standaloneContext(String executionId, String fileId, int count) {
         var c = new PipelineContext();
         c.setIndexExecutionId(executionId);
-        c.setIndexOperation("DIRECT");
+        c.setIndexOperation("WORKFLOW_UPSERT");
         c.setFileId(fileId);
         c.setKnowledgeBaseCode("kb");
         c.setKnowledgeBaseId(7L);

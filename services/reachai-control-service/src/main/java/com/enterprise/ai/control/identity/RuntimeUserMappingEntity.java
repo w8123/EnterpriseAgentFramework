@@ -22,14 +22,6 @@ public class RuntimeUserMappingEntity {
 
     private String runtimeUserId;
 
-    private String globalUserId;
-
-    private String externalUserId;
-
-    private Long projectId;
-
-    private String projectCode;
-
     private String status;
 
     /** Non-null only for the single active tenant/platform-user slot. */

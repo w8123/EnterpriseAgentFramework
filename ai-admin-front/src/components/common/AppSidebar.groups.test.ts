@@ -7,10 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppSidebar from './AppSidebar.vue'
 import { markPlatformSessionAnonymous, markPlatformSessionAuthenticated } from '@/auth/platformSession'
 
-vi.mock('@/api/scanProject', () => ({ getScanProjects: vi.fn().mockResolvedValue({ data: [] }) }))
 vi.mock('@/api/platformAuth', () => ({ logoutPlatform: vi.fn().mockResolvedValue(undefined) }))
-vi.mock('@/api/workflowApprovals', () => ({ countWorkflowApprovals: async () => ({ data: { count: 0 } }) }))
-vi.mock('@/api/platformAiApprovals', () => ({ countPlatformAiApprovals: async () => ({ data: { count: 1 } }) }))
 
 const wrappers: VueWrapper[] = []
 
@@ -87,13 +84,13 @@ describe('AppSidebar menu groups collapse behavior', () => {
     expect(wrapper.find('[data-sidebar-index="/automations"]').exists()).toBe(false)
     expect(wrapper.find('[data-sidebar-index="/me/documents"]').exists()).toBe(false)
 
-    // 展开「个人空间」后，平台管理员可直接进入「我的首页」「文档工作台」「待办与审核」「我的记忆」
+    // 展开「个人空间」后，平台管理员可直接进入「我的首页」「文档工作台」「我的对话」「我的记忆」
     await findGroup('个人空间').trigger('click')
     await settle()
     expect(wrapper.find('[data-sidebar-index="/me"]').exists()).toBe(true)
     expect(wrapper.find('[data-sidebar-index="/me/documents"]').exists()).toBe(true)
-    expect(wrapper.find('[data-sidebar-index="/me/ai-approvals"]').exists()).toBe(true)
-    expect(wrapper.find('[data-sidebar-index="/me/ai-approvals"] [aria-label="1 条待审批"]').exists()).toBe(true)
+    expect(wrapper.find('[data-sidebar-index="/me/conversations"]').exists()).toBe(true)
+    expect(wrapper.find('.work-bell').exists()).toBe(true)
     expect(wrapper.find('[data-sidebar-index="/me/memories"]').exists()).toBe(true)
   })
 
@@ -107,7 +104,7 @@ describe('AppSidebar menu groups collapse behavior', () => {
     await settle()
     expect(findGroup('AI 资产').attributes('aria-expanded')).toBe('true')
     expect(findGroup('AI 资产').find('.menu-group-arrow').exists()).toBe(false)
-    expect(wrapper.find('[data-sidebar-index="/business-capabilities"]').exists()).toBe(true)
+    expect(wrapper.find('[data-sidebar-index="/business-capabilities"]').exists()).toBe(false)
     expect(wrapper.find('[data-sidebar-index="/workflows"]').exists()).toBe(true)
 
     // 再次点击「AI 资产」折叠
@@ -115,7 +112,7 @@ describe('AppSidebar menu groups collapse behavior', () => {
     await settle()
     expect(findGroup('AI 资产').attributes('aria-expanded')).toBe('false')
     expect(findGroup('AI 资产').find('.menu-group-arrow').exists()).toBe(true)
-    expect(wrapper.find('[data-sidebar-index="/business-capabilities"]').exists()).toBe(false)
+    expect(wrapper.find('[data-sidebar-index="/workflows"]').exists()).toBe(false)
   })
 
   it('automatically keeps only the active group expanded when visiting a sub-route directly', async () => {
@@ -143,7 +140,7 @@ describe('AppSidebar menu groups collapse behavior', () => {
     const dev = await setup('/dashboard')
     expect(dev.wrapper.find('[data-sidebar-index="/dashboard"]').exists()).toBe(true)
     expect(dev.wrapper.find('[data-sidebar-index="/me/ai-connections"]').exists()).toBe(true)
-    for (const label of ['接入与能力', '智能体开发', '开放与互联', '平台资源']) {
+    for (const label of ['接入与能力', '智能体开发', '集成与开放', '平台资源']) {
       const button = dev.wrapper.findAll<HTMLButtonElement>('.menu-group-label').find(item => item.text().trim() === label)!
       expect(button, `developer group ${label} should exist`).toBeDefined()
       expect(button.attributes('aria-expanded')).toBe('false')
@@ -155,7 +152,7 @@ describe('AppSidebar menu groups collapse behavior', () => {
     const devAgentGroups = (label: string) => devAgent.wrapper.findAll<HTMLButtonElement>('.menu-group-label').find(item => item.text().trim() === label)!
     expect(devAgentGroups('智能体开发').attributes('aria-expanded')).toBe('true')
     expect(devAgentGroups('接入与能力').attributes('aria-expanded')).toBe('false')
-    expect(devAgentGroups('开放与互联').attributes('aria-expanded')).toBe('false')
+    expect(devAgentGroups('集成与开放').attributes('aria-expanded')).toBe('false')
     expect(devAgentGroups('平台资源').attributes('aria-expanded')).toBe('false')
 
     session(['MANAGER'], [
@@ -186,6 +183,8 @@ describe('AppSidebar menu groups collapse behavior', () => {
     expect(my.wrapper.findAll('.menu-group-label')).toHaveLength(0)
     expect(my.wrapper.find('[data-sidebar-index="/me"]').exists()).toBe(true)
     expect(my.wrapper.find('[data-sidebar-index="/me/documents"]').exists()).toBe(true)
+    expect(my.wrapper.find('[data-sidebar-index="/me/conversations"]').exists()).toBe(true)
+    expect(my.wrapper.find('[data-sidebar-index="/me/ai-connections"]').exists()).toBe(false)
     expect(my.wrapper.find('[data-sidebar-index="/me/memories"]').exists()).toBe(true)
 
     session(['CUSTOM'], ['knowledge:read'])

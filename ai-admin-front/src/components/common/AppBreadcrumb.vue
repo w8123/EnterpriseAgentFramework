@@ -14,6 +14,9 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
+import { resolveActiveMenu } from './sidebarMenu'
+import { workspaceMenuGroup } from './sidebarWorkspaces'
 import { useRoute, useRouter } from 'vue-router'
 import type { RouteLocationNormalizedLoaded, RouteLocationRaw } from 'vue-router'
 
@@ -25,18 +28,14 @@ interface AppBreadcrumbItem {
 const props = withDefaults(
   defineProps<{
     items?: AppBreadcrumbItem[]
-    homeLabel?: string
-    homeTo?: RouteLocationRaw
     separator?: string
-    showHome?: boolean
   }>(),
   {
-    homeLabel: '首页',
     separator: '/',
-    showHome: true,
   },
 )
 
+const { currentWorkspace, visibleMenu } = useSidebarWorkspace()
 const route = useRoute()
 const router = useRouter()
 
@@ -61,7 +60,16 @@ function resolveCrumbTitle(item: AppBreadcrumbItem): string {
 const breadcrumbItems = computed<AppBreadcrumbItem[]>(() => {
   if (props.items?.length) return props.items
   const configured = route.meta.breadcrumb as AppBreadcrumbItem[] | undefined
-  if (configured?.length) return configured
+  if (configured?.length) {
+    if (configured.length < 2 || configured[0].to
+      || !['developer', 'manager', 'project'].includes(currentWorkspace.value.key)) return configured
+    const group = workspaceMenuGroup(visibleMenu.value, resolveActiveMenu(route.path, route.meta.activeMenu))
+    if (!group) return configured
+    // Retain links to the actual resource and any dynamic title, dropping only static menu ancestors.
+    const tail = configured.slice(1)
+    while (tail.length > 1 && !tail[0].to && typeof tail[0].title === 'string') tail.shift()
+    return [{ title: group }, ...tail]
+  }
   const title = route.meta.title as string | undefined
   if (!title) return []
 

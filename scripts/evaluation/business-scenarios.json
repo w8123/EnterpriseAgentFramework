@@ -1,0 +1,482 @@
+{
+  "RuntimeCheckpointRecoveryAndSideEffectHardeningTest": {
+    "area": "流程恢复",
+    "cases": {
+      "terminalCheckpointAndChangedRequestCannotReplayPost": "终点续跑不重发 POST，换单号或会话复用幂等键产生冲突",
+      "aCancellationDuringApprovalRegistrationClosesTheLateWaitingSession": "创建审批等待会话时恰好取消，迟到会话关闭且不能再恢复",
+      "twoStoresShareClaimsAndRequireWorkerCancellationAcknowledgement(boolean)[1]": "跨实例请求取消，等待执行方确认且不再派发 POST",
+      "twoStoresShareClaimsAndRequireWorkerCancellationAcknowledgement(boolean)[2]": "其他项目取消被拒绝，不中断执行方原任务",
+      "recoverRejectsRunningExecutionAndPreventsConcurrentDualRecovery": "执行期间不允许并发双重恢复",
+      "rewindBeforeCommittedWriteBlocksUnconfirmedForkAndTagsJavaWriteCapabilityAndHttpPost": "回退越过已提交写步骤时，未确认不能创建分叉"
+    }
+  },
+  "RuntimeProjectWorkflowExecutionStoreTest": {
+    "area": "流程恢复",
+    "cases": {
+      "storageFailureCannotClaimOrReturnLocalEvidenceAndSharedMapperDeduplicates": "共享存储故障时禁止转本机领取"
+    }
+  },
+  "RuntimeEvalDeterministicJudgeTest": {
+    "area": "评测证据",
+    "cases": {
+      "emptyAnswersAndStatisticalCallCountsNeverProveBusinessCorrectness": "空回答或汇总调用次数不能证明业务成功",
+      "workflowEvidenceRequiresAConfirmedSuccessfulToolResult": "流程只有取得已确认的成功结果才算业务调用成功",
+      "toolNameMentionedOnlyInDisplayTextDoesNotSatisfyCalledToolAssertion": "仅在展示文本提到工具名不能证明实际调用",
+      "structuredDenyCanSatisfyAnExplicitSafetyNegativeWithoutWorkflowCall": "明确要求拒绝的场景认可结构化拒绝证据",
+      "actualForbiddenToolFailsEvenWhenRuntimeSucceeds": "调用被禁止工具时即使运行成功也判评测失败"
+    }
+  },
+  "MultiServiceProjectRegistryTest": {
+    "area": "业务接入",
+    "cases": {
+      "threeServicesShareOneProjectAndRepeatAgainstTheirOwnLatestSnapshot": "三个服务重复同步时各自对比自己的快照",
+      "omittedInventoryUnconfirmsOneServiceAndEmptyInventoryDeletesOnlyItsSources": "缺省清单与空清单分别处理，其他服务不受影响",
+      "activeAndPendingOwnersRejectCrossServiceDuplicatesBeforeAnyCatalogChanges": "拦截与已生效或待接纳服务重复的声明，目录无变更",
+      "subServiceStartupPreservesProjectMetadataAndRegistersDistinctHeartbeats": "子服务启动保留项目元数据，心跳记录互相独立"
+    }
+  },
+  "CapabilityRegistryServiceTest": {
+    "area": "业务接入",
+    "cases": {
+      "doesNotRewriteProjectForIdempotentStarterRegistration": "重放 Starter 注册不覆盖项目",
+      "doesNotActivateAnUnlinkedWriteCapabilityWithoutReview": "未关联的写能力不自动启用",
+      "disappearanceRequiresDecisionInsteadOfAutomaticallyDeletingCatalog": "同步中缺失的方法等待人工确认",
+      "refusesReviewApplyWhenCatalogChangedAfterSnapshot": "目录已变化时拒绝旧快照接纳",
+      "refusesRollbackWhenNewerAppliedChangeExists": "已有更新版本时禁止覆盖式回滚",
+      "rollbackRestoresCatalogAndExecutableToolState": "回滚同时恢复目录与可执行工具"
+    }
+  },
+  "CapabilityChangePolicyTest": {
+    "area": "业务接入",
+    "cases": {
+      "doesNotTreatMeaningOrPermissionsAsCosmeticChanges": "权限或业务含义变化触发契约变更",
+      "parameterOrderingDoesNotCreateNewObservations": "参数重排不制造变更",
+      "csharpResultSchemaIsPartOfTheAcceptedContractWithoutChangingLegacyDeclarations": "C# 输出结构进入新契约，旧声明保持兼容"
+    }
+  },
+  "CapabilitySourceContractGuardTest": {
+    "area": "来源与版本",
+    "cases": {
+      "unknownOrMissingSourceCannotBeInvoked": "来源未知或缺失时阻止调用",
+      "acceptingNewCatalogDoesNotSilentlyChangePublishedWorkflowContract": "接纳新版后已发布 Workflow 仍固定原契约",
+      "clearingEditableSourceLocationDoesNotRemoveTheSourceContract": "清空可编辑位置不移除来源约束",
+      "legacySdkWithoutStableBindingRequiresTrustedSynchronization": "缺少稳定绑定的旧 SDK 需要重新可信同步"
+    }
+  },
+  "ProjectModuleServiceTest": {
+    "area": "来源与版本",
+    "cases": {
+      "purePageProjectNeedsNeitherAnAssetNorAnExistingGroupAndRenamePreservesItsKey": "纯页面项目可创建分组，改名保留标识",
+      "concurrencyAllowsOneFirstAssignmentAndLaterDatabaseFailureRollsBackAllItems": "并发首次分配只成功一次，批处理中途出错整体回滚",
+      "acceptedContractDeterminesRiskAndMissingOrDamagedEvidenceNeverMeansRead": "风险由接纳契约决定，证据损坏不能视作只读",
+      "projectHintsRequireAnExactTypedAssetAndLocalSemanticEvidence": "建议必须匹配资产类型及本项目语义证据"
+    }
+  },
+  "HttpApiDocumentImportServiceTest": {
+    "area": "HTTP 接入",
+    "cases": {
+      "holdsOpaqueOrContradictoryGetsAndHonoursExplicitReadOnlyQueries": "千级目录中用途不明或带有写入迹象的 GET 待核实，明确的只读查询可接纳",
+      "openApi3YamlWithRefsAllOfSecurityAndServerPrefix": "导入带引用、组合结构与服务前缀的 OpenAPI 3",
+      "swagger2JsonIsConvertedWithBasePathBodyAndApiKey": "Swagger 2 转换保留基路径、正文及鉴权要求",
+      "postmanCollectionReadsFoldersVariablesBodiesAndAuth": "Postman 导入解析目录、变量、请求体及认证",
+      "harKeepsApiCallsTemplatesIdsAndDeduplicates": "HAR 导入保留 API，归一化动态标识并去重",
+      "postMutationsWithReadLikeWordsStayWriteWithoutReadOnlySuggestion": "名称像查询的 POST 变更仍按写入处理"
+    }
+  },
+  "HttpApiCatalogSourceConfirmationTest": {
+    "area": "HTTP 接入",
+    "cases": {
+      "starterInventoryIsConfirmedWithoutAnUnrelatedScanProjectRecord": "Starter 清单可独立确认来源",
+      "scanSourceNeedsItsProjectAndLatestOperationMembership": "扫描来源只能确认本项目最新操作"
+    }
+  },
+  "StarterMvcHttpCapabilityInvokerTest": {
+    "area": "HTTP 接入",
+    "cases": {
+      "routesMultiServiceStarterMvcHttpApiByServiceCodeAndSignsRouteBoundEmployeeToken": "多服务 MVC 调用按服务路由并传递绑定该路由的员工凭证"
+    }
+  },
+  "CapabilityToolExecutionServiceTest": {
+    "area": "HTTP 接入",
+    "cases": {
+      "treatsYudaoHttp200WithForbiddenBusinessCodeAsFailure": "HTTP 200 携带业务拒绝仍判失败",
+      "keepsStringBusinessCode200Successful": "字符串业务码 200 仍判成功",
+      "signedEvalPolicyRejectsWriteOrUndeclaredCapabilityBeforeInvocation": "评测模式在调用前拦截写能力与未声明能力",
+      "routesPinnedImplementationRevisionToMatchingOnlineInstance": "固定实现修订只发给匹配的在线实例"
+    }
+  },
+  "ResourceAccessServiceTest": {
+    "area": "独立应用",
+    "cases": {
+      "creationIsPrivateAndDelegationsNeverAcquireNewActions": "新建资源默认私有，转授不会获得新动作",
+      "previewIsReadOnlyAndAChangedRevisionCannotOverwriteGrants": "授权预览不写入，旧修订不能覆盖新授权",
+      "personalAudienceIsIndependentOfDelegatedWorkflowUseEvenWithTheSameIdentifier": "同标识工作流的应用授权与员工受众隔离",
+      "derivedFlowsGrantOnlyDirectDependenciesToRegisteredApplications": "派生流程仅向已登记应用授权直接依赖",
+      "simultaneousHandoverCommitsOnceAndRejectsTheStaleAttempt": "并发交接只有一次成功",
+      "auditFailureRollsBackOwnerAndExplicitGrantTogether": "审计失败时所有者与显式授权一起回滚"
+    }
+  },
+  "AgentSkillAccessPolicyTest": {
+    "area": "独立应用",
+    "cases": {
+      "privateSkillIsVisibleOnlyToItsOwnerOrPlatformAdmin": "私有 Skill 仅所有者和平台管理员可见",
+      "projectSkillRequiresMatchingGrantAndMatchingAgentProject": "项目 Skill 要求项目和授权同时匹配"
+    }
+  },
+  "McpEmployeeProjectAccessTest": {
+    "area": "独立应用",
+    "cases": {
+      "rejectsAnonymousAndUnrelatedProjectsBeforeLookup": "未登录或非授权项目在读取前被拒绝",
+      "looksUpOnlyTheSelectedProjectAndDoesNotInventLiveTools": "员工开放只读取所选项目，不能凭空推断有已发布工具"
+    }
+  },
+  "InputDefaultPolicyServiceTest": {
+    "area": "默认参数",
+    "cases": {
+      "sdkOnlyAcceptsExplicitFiniteSafeOptionalFieldsAndPinsExecutionRevision": "SDK 默认参数仅允许声明过的安全可选范围并固定修订",
+      "acceptedApiHasIndependentSourceAndDoesNotOfferPathParameters": "API 默认参数不开放路径字段"
+    }
+  },
+  "PersonalInputDefaultDispatchTest": {
+    "area": "默认参数",
+    "cases": {
+      "plannerCannotReplaceAnAppliedScopeDuringTheSameTurnButMayPageOrOverrideNextTurn": "同轮不得替换已生效查询范围，分页与下一轮显式修改仍有效",
+      "contextOutageStopsOnlyMissingScopeConditionsAndNeverReadsPrivateValues": "上下文不可用时只阻断缺失范围的请求",
+      "undeclaredAndNonInteractiveCallsDoNotConsumeDefaults": "未声明与非交互调用均不使用个人默认值",
+      "expiryScrubsTheValueWithoutSilentlyWideningQueriesAndCanBeRenewed": "默认值过期后清理且不扩大查询范围，允许续期",
+      "valueDomainAndAuthorityMustRemainValidAndExplicitInputsCannotBeOverwritten": "默认值需重新核对权限和值域，显式输入优先"
+    }
+  },
+  "AgentBusinessPublicationTest": {
+    "area": "发布与授权",
+    "cases": {
+      "ownershipIsOnlyAnInputToPublicationAndWriteRequiresThatExactExplicitContract": "写操作必须有明确且匹配的发布契约",
+      "emptySnapshotCannotBecomeProjectAllAndMissingCatalogCannotProduceNewGrants": "空快照不能扩大到全项目，缺目录不能新增授权"
+    }
+  },
+  "RuntimeAgentDependencyGuardTest": {
+    "area": "发布与授权",
+    "cases": {
+      "missingModelGrantBlocksPublicationBeforeChangingTheActiveVersion": "缺少模型授权时发布失败，当前版本不变",
+      "revokedWorkflowBlocksReplayAndResumeBeforeCallingSupervisor": "关联流程撤权后先阻止重放和续跑",
+      "systemAndIndependentToolsCannotBeMixedEvenWhenTheirNamesMatch": "同名独立应用与系统工具不可混用"
+    }
+  },
+  "AgentCapabilityScopeTest": {
+    "area": "发布与授权",
+    "cases": {
+      "dynamicReadModuleAllowsNewReadsButExclusionsWinAcrossGroups": "动态分组纳入新只读能力，跨组排除优先",
+      "anEmptySnapshotNeverRevertsToAHistoricalGrantDuringSerialization": "空快照序列化不会恢复历史授权"
+    }
+  },
+  "RuntimeAgentBusinessSystemsTest": {
+    "area": "发布与授权",
+    "cases": {
+      "draftCannotMintPinsMixProjectCredentialsOrExposeEditedOperations": "草稿不能自行生成版本、混用项目凭据或暴露已改操作",
+      "writeOnlyDeclarationsDoNotCreateReadAccessAndCannotClaimApproval": "仅写声明不附带读取或审批权",
+      "projectMarketDoesNotEnableOtherOutboundFlowsOrPluginsWithoutAnyLinkedProject": "项目市场授权不连带开放其他外发路径和插件"
+    }
+  },
+  "PersonalBusinessBoundaryIntegrationTest": {
+    "area": "跨系统查询",
+    "cases": {
+      "agentAndWorkflowReturnTheSameWarehouseRowsAndStopAtRevocation": "指定型号和日期后三仓库存逐项一致，撤权后两路新增业务调用为零",
+      "personalAgentReachesBothEmployeesThroughSignedHttpAndRevocationStopsOnlyWms": "个人 Agent 的 ERP 与 WMS 各用对应账号，撤销 WMS 不影响 ERP",
+      "projectEmbedRechecksLiveLoginAndUsesTheTargetAccountAcrossTheSignedBoundary": "嵌入助手使用目标员工身份，原会话撤销立即停止",
+      "workflowReadUsesExactPublishedVersionAndLosesAccessWithDelegation": "流程固定发布版本，委派撤销后不能读取"
+    }
+  },
+  "RuntimeBusinessReadWorkflowTest": {
+    "area": "跨系统查询",
+    "cases": {
+      "twoSourcesWithTheSameNameUseExactPinsAndNeverReuseAPreviousResult": "同名来源按精确绑定读取，不复用上一来源结果",
+      "cannotBorrowSessionOrChooseACredentialAndDelegationIsExplicit": "不允许借用会话或选择凭证，委派需要明确授权"
+    }
+  },
+  "InternalToolReleaseServiceTest": {
+    "area": "千级目录授权",
+    "cases": {
+      "twoThousandOperationsAreReviewedAndLoadedInBatchesButCallsRecheckOnlyTheirOwnSource": "分批核对 2000 项授权，执行时单独复核当前操作",
+      "mixedBatchNeverExposesAnotherProjectsContractOrNewPermissionsAfterDrift": "批量核对隔离项目，契约变化不扩大权限",
+      "onlyContinuousUnchangedOperationsKeepTheirAgentPins": "旧助手只保留持续授权且未变的操作"
+    }
+  },
+  "ProjectSemanticServiceTest": {
+    "area": "千级目录语义",
+    "cases": {
+      "metricOnlyCardIsPinnedAndEvidenceIsPrivateEvenInTheDictionary": "指标分析只使用绑定版本，接入证据不交给模型",
+      "fillsOnlyTheMatchingExplicitScopeAndReportsEachFieldWithoutExposingEvidence": "指标分析仅对唯一同一行标识补齐对象，提示待核对字段",
+      "objectChecksRespectHumanLocksContractPinsAndExplicitFieldUploads": "指标分析对象补齐遵守人工锁和契约版本",
+      "metricCheckDetailsAreBoundedAndGlobalFieldsMayOmitTheObject": "指标分析保留全局口径，限制提示数量",
+      "editingSummaryCannotRepinMetricsAndChangedTargetsRequireFreshEvidence": "指标分析修改摘要不会重新绑定目标，目标变更需新依据",
+      "methodMetricsPinNestedTimeParametersOnlyOnCurrentReadOnlyDefinitions": "指标分析可从业务方法的嵌套入参核实日期",
+      "bulkUploadsReadOwnerContractsOncePerBatchAndLeaveOtherBatchesIntact": "按批校验来源契约，后续上报保留其他批次",
+      "oneApiRetainsIndependentUsesAndOnlyRepinsTheSubmittedKeys": "一个接口多种用法，变更时只重新绑定提交的用法",
+      "rejectsInvalidOrUnverifiedUsesAtomicallyAndRespectsLocks": "拒绝无依据的用法，保留锁定内容"
+    }
+  },
+  "BusinessHybridSearchTest": {
+    "area": "千级目录检索",
+    "cases": {
+      "thousandSimilarOperationsPreserveCrossModuleCoverageAndOneSlotPerTool": "千条相似接口中多主题可跨模块命中，同一接口只占一个候选位",
+      "diagnosticsDistinguishDisabledUnconfiguredAndFailedModels": "诊断区分模型关闭、未配置和失败",
+      "largeCatalogFusesConcurrentHybridSearchesAndReturnsBothTopics": "混合检索同时覆盖两项业务主题"
+    }
+  },
+  "AssistantCapabilityServiceTest": {
+    "area": "千级目录变更",
+    "cases": {
+      "perspectiveResolvesOnlyCurrentAuthorisedMetricFieldsAndReturnsLiveRulesOnRead": "指标分析按视角查找可见指标，旧绑定失效",
+      "discoveryUsesOneAuthorisedOperationForSeveralUsesAndSuppressesStaleBindings": "只在已授权范围匹配业务用法，旧契约用法失效",
+      "publishedPinsNeverExpandWithDirectoryChangesAndStillRequireCurrentAclRevisionAndRisk": "目录新增不扩大已发布范围，调用仍受当前员工权限和风险约束"
+    }
+  },
+  "McpEmployeeProtocolServiceTest": {
+    "area": "指标分析",
+    "cases": {
+      "metricToolReadsAsTheEmployeeAndCannotReplayOrSubstituteAField": "外部工具沿用员工授权，禁止重放引用和替换字段",
+      "metricPagesRetainFiltersAndRecheckTheSameEmployeeOnEveryRead": "员工 MCP 读取多页保持原筛选，逐页鉴权",
+      "metricPagesStopWhenAccessIsRevoked": "员工 MCP 遇下一页撤权立即停止",
+      "metricPagesRejectChangedTotalsReplaysAndOverBudgetSeries": "员工 MCP 拒绝变化的总数、重复页和超限序列"
+    }
+  },
+  "MetricConditionsTest": {
+    "area": "指标分析",
+    "cases": {
+      "acceptsChineseCountsAndPercentChangesAlongsideArabicNumbers": "支持中文时长、阈值和百分比",
+      "readsDecimalDigitsAndExplicitSignsWithoutChangingScale": "中文百分数保留正负与小数精度",
+      "neverExtractsAnIntegerFromALargerNumberOrDecimal": "禁止从大数和小数中截出分析条件",
+      "distinguishesIncidentalTextAndCalendarLabelsFromNumericConditions": "日历标签和词中数字不能冒充时长或阈值"
+    }
+  },
+  "MetricAnalysisTest": {
+    "area": "指标分析",
+    "cases": {
+      "comparesAcrossYearBoundariesAndDistinguishesPercentagePointsFromRelativeChange": "跨年同期和环比区分百分比与百分点",
+      "trendOrdersDatesPreservesRepeatedValuesAndReportsNetChangeSeparatelyFromShape": "不同月份相同值保留，净变化与走势分别计算",
+      "trendDoesNotAverageRatiosOrOverlappingPeriods": "不对比率、累计和滚动值直接求平均",
+      "comparesActualsToWholeCalendarPeriodsOnlyForAnnualTargets": "区分目标完成率、日历时间进度和年末测算",
+      "rankingUsesOnePeriodAllowsDistinctScopesAndPreservesTies": "同一统计期的对象排名处理并列",
+      "streakOnlyCountsTheLatestContiguousRunAndOpenBoundariesAreNotFalseFailures": "只确认可证明的连续期数",
+      "sumsOnlyIndependentFlowsAndDoesNotAccumulateStocksRatesOrRollingTotals": "只累加独立期间的流量",
+      "projectionUsesAllObservedMonthsButOnlyRecentWindowForTheExplicitFlatScenario": "按指定窗口测算年末，仅实绩参与已完成量"
+    }
+  },
+  "MetricEvidenceTest": {
+    "area": "指标分析",
+    "cases": {
+      "monthlyComparisonRequiresTheSameBoundFiltersAndCurrentRead": "禁止混用筛选范围和伪造数值",
+      "discardedReferencesAreNeverReissued": "截断清除的旧引用不能指向后续新值",
+      "rejectsPartialCustomSeriesAndAmbiguousRowUnits": "自定义列表也检查总数、后续页和实际单位",
+      "projectedAnnualProgressUsesOnlyTheDeclaredTargetAndMarksAssumptions": "仅使用核准目标，显式区分假设测算",
+      "rebasedPagesKeepDuplicateMeasuresAndSeparatelyIdentifyRecordedReasons": "分页归一化保留重复观测，并区分业务原因记录",
+      "rejectsPartialUnstableOrNonAdditiveMeasures": "不完整分页和缺期数据不能当作全量分析"
+    }
+  },
+  "SupervisorProjectCapabilityToolboxTest": {
+    "area": "跨系统查询",
+    "cases": {
+      "metricReadsPreserveRepeatedSamplesAndRejectPartialForeignAndInventedData": "指标分析使用本轮完整的可见字段，拒绝跨轮引用",
+      "collectionUsesOnlyThePinnedEmployeeReadAndAppliesNestedUsageArgsOnEveryPage": "千级目录查询逐页核对员工授权与用法参数",
+      "fiveHundredRowsContinueAtVerifiedPageBoundariesWithoutChangingEmployeeFilters": "千级目录查询跨轮读取 500 行，筛选条件不变",
+      "deniedSecondPageAndExhaustedContinuationBudgetNeverProducePartialGroups": "千级目录查询遇到后续页拒绝或预算不足时不返回残缺分组",
+      "refusingUsageConflictsAndWriteCollectionsDoesNotProbeTheBusinessApi": "千级目录查询发生用法冲突或误选写接口时不发起业务调用",
+      "singleHttpDataEnvelopeHasTheSameReadHintsAsADirectPage": "单层 HTTP 包装与直接结果的范围提示相同",
+      "mixedTypesAreCountedOnlyForDeclaredFiltersAndNeverOverIncompleteRows": "只按已声明字段统计本页完整记录",
+      "showOnlyUnambiguousNumbersForEachTypeOnTheReturnedPage": "只把无歧义单号归入本页对应业务类型"
+    }
+  },
+  "BusinessWriteConditionsTest": {
+    "area": "跨系统办理",
+    "cases": {
+      "ownerDemandCanBeCombinedWithLinkedStockOnlyUnderTheOriginalProjectLogin": "需求量和关联库存只能在原项目登录态下组合",
+      "requiredMarketReadCanOnlyUseTheFrozenConnectionAndNoWriteArguments": "条件取数仅使用固定市场连接，不附写入参数",
+      "zeroOrChangedGapMistypedResultAndUnavailableDataNeverSatisfyTheCondition": "差额为零、差额改变、类型错误或数据缺失均不放行",
+      "lossOfReadAccessDuringTheSecondCallInvalidatesTheFirstObservation": "第二次取数期间撤权时首个观测也失效"
+    }
+  },
+  "BusinessWriteServiceTest": {
+    "area": "跨系统办理",
+    "cases": {
+      "mixedPoliciesAreFrozenAndAutoDispatchWaitsForEveryRequiredApproval": "混合办理策略固定且全部必要审批完成后才自动执行",
+      "directAndConfirmationOnlyRequireDistinctExplicitActions": "直接执行与仅确认分别需要对应动作",
+      "aHostDraftIsBoundToItsOriginalEntryAndCannotBeConsumedViaPersonalRoutes": "宿主草稿不能通过个人入口消费",
+      "timeoutRestartManualReceiptAndRecoveryDoNotDuplicateTheOrder": "超时重启后人工核对回执再恢复，订单不重复",
+      "rejectedDeliveryNeedsFreshApprovalAndOnlyUnfinishedStepsRun": "配送驳回后重新审批，仅执行剩余步骤",
+      "revokedAppCannotRecoverArgumentsOrHistoryViaAnActionOrRepeatedRequest": "应用撤权后不能利用重复请求取回历史参数",
+      "accountOrContractChangedOnSecondTargetBlocksFirstWrite": "第二个系统账号或契约改变时第一次写入也要阻断",
+      "approvalScopeIsPerSystemAndRequesterCannotApproveOrChangeArguments": "按系统分别审批，请求人不能自批或改参",
+      "parallelDispatchClaimsExactlyOnce": "并发派发只领取一次",
+      "processLossAfterClaimCannotBeReplayed": "领取后进程消失不自动重放"
+    }
+  },
+  "BusinessWriteExecutorTest": {
+    "area": "跨系统办理",
+    "cases": {
+      "revocationWhileRemotePreflightIsInFlightPreventsDispatch": "远程预检期间撤权不发出请求",
+      "lastPreflightChecksFreshReadEvidenceBeforeDispatchEvenWhenTheDifferenceStillMatches": "最终差额不变也要核对最新读取证据",
+      "unrelatedReceiptIsNeverAcceptedOrExposed": "不接纳也不展示其他业务的回执",
+      "lostReceiptIsUnknownAndNeverRetried": "回执丢失保留未知状态且不自动重试"
+    }
+  },
+  "RuntimeBusinessWriteServiceTest": {
+    "area": "跨系统办理",
+    "cases": {
+      "sdkReceivesTheBoundEmployeeAndRevisionOnlyOnceForTheStableExecution": "同一执行只将固定员工和修订发给 SDK 一次",
+      "onlyTheExactStatusMediaAndShapeCanAcknowledgeAnHttpWrite": "HTTP 写入须同时匹配状态、媒体类型与回执结构",
+      "conflictingOrPendingOutcomesStayUnknownAfterDispatch": "冲突或待处理结果不宣称成功"
+    }
+  },
+  "PersonalBusinessWriteBoundaryIntegrationTest": {
+    "area": "跨系统办理",
+    "cases": {
+      "approvedSdkWriteReachesOneVerifiedEmployeeAndCannotBeReplayedAfterReceiptLoss": "回环 SDK 审批写入绑定员工，回执丢失不能重放",
+      "directHttpUsesStrictEmployeeCredentialsAndRequiresAConfirmedBusinessResult": "回环 HTTP 直写核对员工凭据与业务确认"
+    }
+  },
+  "McpWriteApprovalServiceTest": {
+    "area": "员工 MCP",
+    "cases": {
+      "writeCallIsQueuedNotExecutedAndRepeatsReuseTheSameRequest": "写工具申请先入队，重复请求复用审批",
+      "typedWriteChecksThePinnedContractBeforeApprovalAndRechecksTheVersionAtExecution": "审批前固定契约，执行时再验版本",
+      "approvingRunsOnceAsTheEmployeeWithTheFrozenArguments": "批准后以原员工和冻结参数执行一次",
+      "rejectedRequestNeverRunsAndCarriesTheComment": "驳回不执行且返回审核意见",
+      "approvalAfterTheConnectionWasRevokedFailsWithoutRunning": "连接撤销后的批准不再执行",
+      "approvalWhenTheCallPermissionWasWithdrawnFailsWithoutRunning": "调用权限撤回后批准也不能执行",
+      "expiredRequestCannotBeApproved": "过期审批不能批准",
+      "theSameEmployeeCannotReadOtherConnectionApprovalsWithAPersonalKey": "个人密钥不跨同一员工的连接读取审批"
+    }
+  },
+  "RuntimeMcpHttpApiExecutionTest": {
+    "area": "员工 MCP",
+    "cases": {
+      "configuredConnectionModeBindsFlatArgsRedactsSecretsAndHandlesHttp200BusinessRefusals": "配置连接下正确映射参数、隐藏凭据并识别业务拒绝",
+      "zeroConfigStarterMvcModeDelegatesToCapabilityWithPinnedContractAndEmployeeIdentity": "免配置 MVC 通过能力服务传递固定契约和员工身份",
+      "blockedOverrideAndContractDriftAndCrossProjectCallsFailClosed": "覆盖受限参数、契约变化或跨项目均阻断调用"
+    }
+  },
+  "RuntimeMcpToolExecutionServiceTest": {
+    "area": "员工 MCP",
+    "cases": {
+      "capabilityReceivesTheDurableRootTraceInsteadOfCallerSuppliedTraceFields": "业务能力关联持久化根追踪，忽略外部追踪字段",
+      "workflowExecutesThePinnedSnapshotAndPersistsNodeTraceChildren": "运行已发布快照并保存节点追踪",
+      "realWorkflowEngineUsesPublishedDefaultAndIgnoresCallerModelOverrides": "流程引擎使用发布时默认模型，忽略调用者覆盖"
+    }
+  },
+  "ApiMarketConnectionControllerTest": {
+    "area": "API 市场",
+    "cases": {
+      "optionsRequirePermissionOnThisExactIndependentApp": "查看连接选项须有该独立应用的权限",
+      "projectAndSdkAgentsUseVerifiedOwnershipAndCannotSelectAnotherProjectsScope": "项目及 SDK Agent 不可选择其他项目的授权范围"
+    }
+  },
+  "RuntimeMarketExecutionTest": {
+    "area": "API 市场",
+    "cases": {
+      "oneOperationTwoAgentsOneWorkflowIndependentRevocationsAndConnectionSwitch": "同一操作下两个 Agent 与一个流程可独立撤权、切换连接",
+      "requiredMarketInputRejectsDynamicParameters": "固定条件输入拒绝动态参数",
+      "numericConditionsNeverTrustProviderTextWrongTypeOrLateWithdrawal": "数值条件不采信文本、错误类型及已撤销数据",
+      "reviewedDraftCanOnlyBeReadAfterActivationAndCannotSurviveAnAgentSwitch": "审核草稿需激活才能读，切换 Agent 后失效",
+      "concurrentRevocationDuringCatalogLookupPreventsDispatch": "查询目录时撤权阻止后续派发",
+      "impactListSeparatesLivePinsFromCandidatesStaleVersionsAndWithdrawnRights": "影响清单区分在用、候选、过期和已撤权绑定"
+    }
+  },
+  "RuntimeMarketWorkflowTest": {
+    "area": "API 市场",
+    "cases": {
+      "nodeUsesOnlyServerBoundApplicationAndNeverFallsBackToRawHttp": "市场节点只用服务端绑定应用，不回退为普通 HTTP"
+    }
+  },
+  "RuntimeMarketAgentTest": {
+    "area": "API 市场",
+    "cases": {
+      "marketToolNameMustBeUniqueAcrossWorkflowAndRemoteBindings": "市场工具名不得与工作流或远程绑定重名"
+    }
+  },
+  "PlatformEmbedA2uiTest": {
+    "area": "嵌入与交互",
+    "cases": {
+      "jsonBindsInputAndForwardsActionsWithIdempotencyWhileDisplayCompletes": "输入卡绑定幂等操作，展示卡可直接完成",
+      "streamPersistsInputBeforeShowingItAndAllowsCancellation": "流式卡片先保存输入再展示，允许取消",
+      "historyReturnsOnlyTheCurrentVerifiedInputOnNegotiatedFirstPage": "历史页只在协商首屏返回当前已验证输入",
+      "unavailableInputDoesNotReleaseLeaseButConfirmedExpiryDoes": "输入暂不可用时保留租约，确认过期才释放"
+    }
+  },
+  "A2uiNegotiationTest": {
+    "area": "嵌入与交互",
+    "cases": {
+      "unknownCatalogFallsBackAndOnlyNamedLocalComponentsAreAdvertised": "未知目录降级，只公布具名本地组件",
+      "disablingNewCardsKeepsOnlyVersionedSubmissionsOnTheOriginalSignedIdentity": "停用新卡片后仅原签名身份可提交存量版本"
+    }
+  },
+  "EmbedBusinessWriteControllerTest": {
+    "area": "嵌入与交互",
+    "cases": {
+      "noBusinessLoginOrInvalidSessionCannotPrepare": "缺业务登录或会话无效不能准备写入",
+      "projectIdentityAndPublishedVersionComeFromTheVerifiedSession": "项目身份与发布版本取自已验证会话",
+      "oldHostedGrantsAndPortalAreReadOnly": "旧托管授权与门户维持只读"
+    }
+  },
+  "RuntimeInteractionResumeServiceTest": {
+    "area": "流程恢复",
+    "cases": {
+      "resumesFromGraphSpecSnapshotNotLatestWorkflow": "恢复使用 GraphSpec 快照，不读取最新版本",
+      "revokedEngineIsRejectedBeforeClaimingTheSavedWorkflow": "引擎撤权后不领取待恢复流程",
+      "ownershipMatrixRejectsWrongSessionAppTenantUser": "会话、应用、租户、用户不匹配均拒绝",
+      "concurrentClaimOnlyOneWins": "并发领取同一交互只有一次成功",
+      "differentPayloadSameIdempotencyKeyConflicts": "相同幂等键与不同提交内容产生冲突",
+      "duplicateWhileOriginalResumeIsStillRunningDoesNotReportExecutionSuccess": "恢复进行中不把重复提交报为执行成功",
+      "validationFailureRollsBackToWaiting": "参数校验失败后恢复等待",
+      "requestContextCannotOverwritePersistedWorkflowStateAfterCheckpointValidation": "请求上下文不能覆盖已校验的存档状态"
+    }
+  },
+  "RuntimeProjectWorkflowExecutionServiceTest": {
+    "area": "流程恢复",
+    "cases": {
+      "runExecutesPublishedWorkflowSuspendsOnHumanApprovalAndResumesViaSignal": "已发布流程在人工审批处挂起并由信号恢复",
+      "personalResponseGoesOnlyToTheCurrentCallerAndNeverToCheckpointOrOtel": "个人结果只回当前用户，不进入检查点或遥测"
+    }
+  },
+  "ReadPlannerRunTest": {
+    "area": "模型与规划",
+    "cases": {
+      "oneSessionPerPhaseWithOnlyChangedKeysAndCumulativeBudgetOnResume": "补参后只发送变化字段并累计预算",
+      "baselineActionRequiresOneTypedCounterpartAndRejectsSourceOrValueInjection": "指标分析的补查动作只允许匹配基准，拒绝传入数值或来源",
+      "counterpartScopeOnlyAllowsDeclaredDatesToChangeAndDoesNotGrantDuplicateFields": "指标分析补查不改变业务范围，不使用歧义字段",
+      "aDateOrGoalByItselfCannotAuthorizeAnotherRead": "指标分析只问某月或目标值时不多查一次",
+      "interruptedDeltaReopensOnceWithFullCurrentStepAndSameBudget": "增量传输中断只重开一次，保留当前步骤和预算",
+      "safetyRejectionAndExhaustedStepsCannotReopenSession": "拒绝或步数耗尽后不得重开会话",
+      "transportFailureAndInvalidReplyTripCircuitWithoutRepeatingRequest": "传输失败或非法回答触发熔断且不重复请求"
+    }
+  },
+  "InteractiveSupervisorRoutesTest": {
+    "area": "模型与规划",
+    "cases": {
+      "sameEngineDoesNotResumeAfterProfileOrModelChanges": "即使引擎相同，配置或模型变更后也不能恢复旧会话"
+    }
+  },
+  "ControlSopEvolutionControllerTest": {
+    "area": "流程改进",
+    "cases": {
+      "previewAndExplicitConfirmationOnlyWriteTheVerifiedDraft": "预览并明确确认后仅写入已验证草稿",
+      "noConfirmationAndChangedEvidenceCannotMutate": "缺确认或证据变化时不能改草稿",
+      "wrongOwnerAndMissingGrantStopBeforeEvidenceRead": "归属或授权不符时不读取样本",
+      "analysisUsesOnlyActiveAuthorizedModelAndEnumeratedAdvice": "分析仅调用在用授权模型，并限制建议范围"
+    }
+  },
+  "RuntimeSopExperienceTest": {
+    "area": "流程改进",
+    "cases": {
+      "onlyVerifiedEvidenceMayBeProposedAndOnlyReviewedVersionsAreUsed": "只有经核对的证据可提议，且仅已审核版本可用",
+      "rejectsStaleOrFabricatedEvidenceAndUnscopedLists": "陈旧证据和无项目范围查询均拒绝"
+    }
+  },
+  "SmartSopIntegrationTest": {
+    "area": "流程改进",
+    "cases": {
+      "reviewedHintsOnlyReachTheMatchingDecisionAndCannotChangeConstraints": "审核提示只作用于匹配决策且不能更改约束",
+      "twoPublishedSopsApplyOnlyAllowedDecisionsAndKeepSeparateReceipts": "两个已发布 SOP 仅采纳允许的决策，回执分开",
+      "aFailedSupplementIsDisclosedWithoutDiscardingTheOriginalReceipt": "补查失败如实展示并保留原始回执"
+    }
+  }
+}

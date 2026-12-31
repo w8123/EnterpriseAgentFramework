@@ -9,16 +9,6 @@ import type {
   AutomationUpsertCommand,
 } from '@/types/automation'
 
-export function listAutomations(params?: {
-  tenantId?: string
-  projectCode?: string
-  status?: AutomationStatus | ''
-  keyword?: string
-  limit?: number
-}) {
-  return controlRequest.get<AutomationSummary[]>('/api/automations', { params })
-}
-
 export function getAutomationReadiness() {
   return controlRequest.get<AutomationReadiness>('/api/automations/readiness')
 }
@@ -67,16 +57,10 @@ export function runAutomationNow(automationKey: string, expectedRevision: number
   })
 }
 
-export function listAutomationOccurrences(automationKey: string, params?: { status?: string; limit?: number }) {
-  return controlRequest.get<AutomationOccurrence[]>(
-    `/api/automations/${encodeURIComponent(automationKey)}/occurrences`,
-    { params },
-  )
-}
-
-export function retryAutomationOccurrence(automationKey: string, occurrenceId: number) {
+export function retryAutomationOccurrence(automationKey: string, occurrenceId: number, deliveryId?: string) {
   return controlRequest.post<AutomationOccurrence>(
     `/api/automations/${encodeURIComponent(automationKey)}/occurrences/${occurrenceId}:retry`,
+    deliveryId === undefined ? undefined : { deliveryId },
   )
 }
 
@@ -107,7 +91,7 @@ export function automationPage(params: {
   return controlRequest.get<AutomationPage<AutomationSummary>>('/api/automations/page', { params })
 }
 
-export function occurrencePage(key: string, params: { status?: string; page: number; size: number }) {
+export function occurrencePage(key: string, params: { status?: string; occurrenceId?: string; page: number; size: number }) {
   return controlRequest.get<AutomationPage<AutomationOccurrence>>(
     `/api/automations/${encodeURIComponent(key)}/occurrences/page`,
     { params },
@@ -115,7 +99,7 @@ export function occurrencePage(key: string, params: { status?: string; page: num
 }
 
 export function previewAutomation(
-  data: Pick<AutomationUpsertCommand, 'target' | 'projectCode' | 'projectId' | 'schedule'>,
+  data: Pick<AutomationUpsertCommand, 'target' | 'projectCode' | 'projectId' | 'schedule'> & { executionPolicy: { requireEmployee: boolean } },
 ) {
   return controlRequest.post<AutomationPreview>('/api/automations/preview', data)
 }

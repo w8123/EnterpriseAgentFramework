@@ -5,8 +5,6 @@ import com.enterprise.ai.common.internalauth.InternalServiceHmac;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.env.MockEnvironment;
 
 import java.nio.charset.StandardCharsets;
@@ -30,9 +28,9 @@ class CapabilityInternalAuthVerifierTest {
 
     private CapabilityInternalAuthVerifier verifier;
 
-    @ParameterizedTest
-    @ValueSource(strings = {TOOL_PATH, INVOCATION_PATH})
-    void tenantScopedInvocationBindsExactBodyWithoutBusinessUserAndRejectsReplay(String path) throws Exception {
+    @Test
+    void tenantScopedInvocationBindsExactBodyWithoutBusinessUserAndRejectsReplay() throws Exception {
+        String path = INVOCATION_PATH;
         byte[] body = new ObjectMapper().writeValueAsBytes(Map.of("context", Map.of("tenantId", "tenant-a")));
         Signed signed = signTool(path, body, "RUNTIME_TRUSTED_TENANT", "tenant-a", "", SECRET);
         CapabilityVerifiedInternalServiceAuth verified = verifyTool(verifier, path, signed, body).orElseThrow();
@@ -65,7 +63,7 @@ class CapabilityInternalAuthVerifierTest {
     @BeforeEach
     void setUp() {
         CapabilityInternalAuthProperties properties = new CapabilityInternalAuthProperties(
-                SECRET, 300, 600, 10_000, 1_048_576);
+                SECRET, "", 300, 600, 10_000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
         properties.validate();
         Set<String> consumed = ConcurrentHashMap.newKeySet();
         CapabilityInternalAuthNonceStore nonceStore = (caller, nonce, nowMillis, ttlSeconds, maxEntries) ->
@@ -89,13 +87,13 @@ class CapabilityInternalAuthVerifierTest {
     }
 
     @Test
-    void canonicalInvocationPathUsesTheSameExactBodyIdentityBinding() {
+    void retiredToolExecutionIsRejectedEvenWithValidSignature() {
         byte[] body = json("tenant-a", "user-7", false);
-        Signed signed = signTool(INVOCATION_PATH, body,
+        Signed signed = signTool(TOOL_PATH, body,
                 InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_TRUSTED,
                 "tenant-a", "user-7", SECRET);
 
-        assertTrue(verifyTool(verifier, INVOCATION_PATH, signed, body).isPresent());
+        assertTrue(verifyTool(verifier, TOOL_PATH, signed, body).isEmpty());
     }
 
     @Test
@@ -189,20 +187,18 @@ class CapabilityInternalAuthVerifierTest {
                 "GET", path, InternalServiceAuthHeaders.CALLER_CONTROL,
                 InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "42",
                 timestamp, nonce, digest, signature, body, System.currentTimeMillis()).isPresent());
-        assertTrue(verifier.verifyCatalogRead(
-                "POST", path, InternalServiceAuthHeaders.CALLER_CONTROL,
-                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "42",
-                timestamp, UUID.randomUUID().toString(), digest,
-                InternalServiceHmac.sign(SECRET, InternalServiceHmac.canonical(
-                        "POST", path, InternalServiceAuthHeaders.CALLER_CONTROL,
-                        InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "42",
-                        timestamp, UUID.randomUUID().toString(), digest)),
-                body, System.currentTimeMillis()).isEmpty());
-        assertTrue(verifier.verifyCatalogRead(
-                "GET", "/api/tools/orders_read/extra", InternalServiceAuthHeaders.CALLER_CONTROL,
-                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "42",
-                timestamp, UUID.randomUUID().toString(), digest, signature,
-                body, System.currentTimeMillis()).isEmpty());
+        for (String method : java.util.List.of("POST", "GET")) {
+            String target = "GET".equals(method) ? "/api/tools/orders_read/extra" : path;
+            String otherNonce = UUID.randomUUID().toString();
+            String signedTarget = InternalServiceHmac.sign(SECRET, InternalServiceHmac.canonical(
+                    method, target, InternalServiceAuthHeaders.CALLER_CONTROL,
+                    InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "42",
+                    timestamp, otherNonce, digest));
+            assertTrue(verifier.verifyCatalogRead(
+                    method, target, InternalServiceAuthHeaders.CALLER_CONTROL,
+                    InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "42",
+                    timestamp, otherNonce, digest, signedTarget, body, System.currentTimeMillis()).isEmpty());
+        }
     }
 
     @Test
@@ -294,7 +290,7 @@ class CapabilityInternalAuthVerifierTest {
     void toolExecutionAcceptsPreviousSecretDuringRotation() {
         String previous = "capability-previous-internal-secret-32bytes";
         CapabilityInternalAuthProperties properties = new CapabilityInternalAuthProperties(
-                SECRET, previous, 300, 600, 10_000, 1_048_576);
+                SECRET, previous, 300, 600, 10_000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
         properties.validate();
         Set<String> consumed = ConcurrentHashMap.newKeySet();
         CapabilityInternalAuthVerifier rotatingVerifier = new CapabilityInternalAuthVerifier(
@@ -312,6 +308,10 @@ class CapabilityInternalAuthVerifierTest {
     @Test
     void productionProfileRejectsWeakVerificationRing() {
         MockEnvironment production = new MockEnvironment();
+        production.setDefaultProfiles("prod");
+        assertThrows(IllegalStateException.class, () -> new CapabilityInternalAuthProperties(
+                "short", "", 300, 600, 10_000, 1_048_576, production).validate());
+        production.setDefaultProfiles("default");
         production.setActiveProfiles("production");
 
         assertThrows(IllegalStateException.class,
@@ -332,7 +332,7 @@ class CapabilityInternalAuthVerifierTest {
 
     private java.util.Optional<CapabilityVerifiedInternalServiceAuth> verifyTool(
             CapabilityInternalAuthVerifier target, Signed signed, byte[] body) {
-        return verifyTool(target, TOOL_PATH, signed, body);
+        return verifyTool(target, INVOCATION_PATH, signed, body);
     }
 
     private java.util.Optional<CapabilityVerifiedInternalServiceAuth> verifyTool(
@@ -357,7 +357,7 @@ class CapabilityInternalAuthVerifierTest {
 
     private Signed signTool(byte[] body, String source, String tenantId, String userId,
                             String signingSecret) {
-        return signTool(TOOL_PATH, body, source, tenantId, userId, signingSecret);
+        return signTool(INVOCATION_PATH, body, source, tenantId, userId, signingSecret);
     }
 
     private Signed signTool(String path, byte[] body, String source, String tenantId, String userId,

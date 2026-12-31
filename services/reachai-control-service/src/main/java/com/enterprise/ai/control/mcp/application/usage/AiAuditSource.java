@@ -26,10 +26,6 @@ public interface AiAuditSource {
 
     record Run(LocalDateTime at, String traceId, String entryType, String status, String projectCode, String appId,
                String externalUserId, String agentName, String workflowName, String errorCode, long tokens, String tenantId, String globalUserId) {
-        public Run(LocalDateTime at, String trace, String entry, String status, String project, String app, String user,
-                   String agent, String workflow, String error, long tokens) {
-            this(at, trace, entry, status, project, app, user, agent, workflow, error, tokens, "default", null);
-        }
     }
 
     record Login(LocalDateTime at, String eventType, String username, String displayName, String detailsJson) {

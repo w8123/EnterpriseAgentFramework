@@ -57,11 +57,9 @@ public class RuntimeWorkflowVersionPublicController {
 
     private ResponseEntity<?> publishWorkflow(String workflowId, RuntimeWorkflowVersionPublishRequest request, String actor) {
         try {
-            int rollout = request == null || request.rolloutPercent() == null ? 100 : request.rolloutPercent();
             return ResponseEntity.ok(workflowManagementService.publish(
                     workflowId,
                     request == null ? null : request.version(),
-                    rollout,
                     request == null ? null : request.note(),
                     actor,
                     request == null ? null : request.baseRevision()));

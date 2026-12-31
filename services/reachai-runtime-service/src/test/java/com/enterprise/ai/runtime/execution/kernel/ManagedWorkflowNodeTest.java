@@ -24,7 +24,7 @@ class ManagedWorkflowNodeTest {
     @Test void untrustedWorkflowCannotSubmit() {
         handler.setManagedAnalysisPort(new ManagedWorkflowAnalysisPortAdapter(service));
         var result = handler.executeCode(node, new RuntimeNodeExecutionContext(null,
-                Map.of("userId", "u1", "projectCode", "A"), null, null));
+                Map.of("userId", "u1", "projectCode", "A"), null, null, 1));
         assertThat(result.code()).isEqualTo("GRAPH_MANAGED_FORBIDDEN");
         verifyNoInteractions(service);
     }
@@ -37,7 +37,7 @@ class ManagedWorkflowNodeTest {
         when(service.create(eq("tenant"), eq("user"), any())).thenReturn(new CreatedView(view));
         var result = handler.executeCode(node, new RuntimeNodeExecutionContext(null,
                 Map.of(RuntimeTrustedExecutionContexts.IDENTITY_CONTEXT_KEY,
-                        WorkflowExecutionIdentity.fromAgent("tenant", 2L, "PROJECT", "user")), null, null));
+                        WorkflowExecutionIdentity.fromAgent("tenant", 2L, "PROJECT", "user")), null, null, 1));
         assertThat(result.success()).isTrue();
         assertThat(result.metadata()).containsEntry("sideEffectCommitted", true)
                 .containsEntry("structuredOutput", Map.of("executionId","mex_example","status","QUEUED","executorProvider","CODEX"));

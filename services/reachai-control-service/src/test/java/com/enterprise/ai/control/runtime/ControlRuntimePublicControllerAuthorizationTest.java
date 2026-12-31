@@ -34,7 +34,7 @@ class ControlRuntimePublicControllerAuthorizationTest {
     private final RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
     private final PlatformRequestAuthorization requestAuthorization = mock(PlatformRequestAuthorization.class);
     private final CapabilityProjectOnboardingClient projectClient = mock(CapabilityProjectOnboardingClient.class);
-    private final ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+    private final ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
 
     @BeforeEach
     void setUp() {

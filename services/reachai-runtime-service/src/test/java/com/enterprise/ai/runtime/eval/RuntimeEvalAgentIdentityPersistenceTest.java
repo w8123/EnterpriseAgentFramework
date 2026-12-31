@@ -107,8 +107,8 @@ class RuntimeEvalAgentIdentityPersistenceTest {
             catalogRow(10L, "target-id");
             catalogRow(20L, "agent-a");
             List<Long> ids = "DATASETS".equals(entry)
-                    ? datasets.list("tenant-a", "target-id").stream().map(value -> value.id()).toList()
-                    : experiments.list("tenant-a", "target-id").stream().map(value -> value.id()).toList();
+                    ? datasets.list("tenant-a", "target-id", "AGENT").stream().map(value -> value.id()).toList()
+                    : experiments.list("tenant-a", "target-id", "AGENT").stream().map(value -> value.id()).toList();
             assertEquals(List.of(10L), ids);
         }
     }
@@ -131,8 +131,8 @@ class RuntimeEvalAgentIdentityPersistenceTest {
     void missingAgentDoesNotHideHistoricalCatalogRows() {
         catalogRow(10L, "deleted-agent");
         catalogRow(20L, "target-id");
-        assertEquals(List.of(10L), datasets.list("tenant-a", " deleted-agent ").stream().map(value -> value.id()).toList());
-        assertEquals(List.of(10L), experiments.list("tenant-a", " deleted-agent ").stream().map(value -> value.id()).toList());
+        assertEquals(List.of(10L), datasets.list("tenant-a", " deleted-agent ", "AGENT").stream().map(value -> value.id()).toList());
+        assertEquals(List.of(10L), experiments.list("tenant-a", " deleted-agent ", "AGENT").stream().map(value -> value.id()).toList());
     }
 
     @Test
@@ -150,8 +150,8 @@ class RuntimeEvalAgentIdentityPersistenceTest {
     void absentFilterDoesNotResolveAnAgentOrHideCatalogs(String filter) {
         catalogRow(10L, "target-id");
         catalogRow(20L, "deleted-agent");
-        assertEquals(2, datasets.list("tenant-a", filter).size());
-        assertEquals(2, experiments.list("tenant-a", filter).size());
+        assertEquals(2, datasets.list("tenant-a", filter, null).size());
+        assertEquals(2, experiments.list("tenant-a", filter, null).size());
         assertTrue(identities.find(filter).isEmpty());
         assertTrue(queries.queries().stream().noneMatch(query -> query.sql().toLowerCase(Locale.ROOT).contains("from runtime_agent")));
     }
@@ -178,10 +178,10 @@ class RuntimeEvalAgentIdentityPersistenceTest {
     void renamingAnAliasKeepsHistoricalTargetsOnTheirStableId() {
         catalogRow(10L, "target-id");
         database.jdbc().update("UPDATE runtime_agent SET key_slug='updated-alias' WHERE id='target-id'");
-        assertEquals(List.of(10L), datasets.list("tenant-a", "updated-alias").stream().map(value -> value.id()).toList());
-        assertEquals(List.of(10L), experiments.list("tenant-a", "target-id").stream().map(value -> value.id()).toList());
-        assertTrue(datasets.list("tenant-a", "real-agent").isEmpty());
-        assertTrue(experiments.list("tenant-a", "real-agent").isEmpty());
+        assertEquals(List.of(10L), datasets.list("tenant-a", "updated-alias", "AGENT").stream().map(value -> value.id()).toList());
+        assertEquals(List.of(10L), experiments.list("tenant-a", "target-id", "AGENT").stream().map(value -> value.id()).toList());
+        assertTrue(datasets.list("tenant-a", "real-agent", "AGENT").isEmpty());
+        assertTrue(experiments.list("tenant-a", "real-agent", "AGENT").isEmpty());
     }
 
     @Test
@@ -189,8 +189,8 @@ class RuntimeEvalAgentIdentityPersistenceTest {
         database.jdbc().execute("DROP TABLE runtime_agent");
         RuntimeException failure = assertThrows(RuntimeException.class, () -> datasets.create(request("target-id")));
         assertFalse(failure instanceof IllegalArgumentException);
-        assertThrows(RuntimeException.class, () -> datasets.list("tenant-a", "target-id"));
-        assertThrows(RuntimeException.class, () -> experiments.list("tenant-a", "target-id"));
+        assertThrows(RuntimeException.class, () -> datasets.list("tenant-a", "target-id", "AGENT"));
+        assertThrows(RuntimeException.class, () -> experiments.list("tenant-a", "target-id", "AGENT"));
         assertEquals(0L, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_eval_dataset", Long.class));
     }
 
@@ -208,8 +208,8 @@ class RuntimeEvalAgentIdentityPersistenceTest {
         String lookup = "missing' OR 1=1 --";
         catalogRow(10L, "target-id");
         assertTrue(identities.find(lookup).isEmpty());
-        assertTrue(datasets.list("tenant-a", lookup).isEmpty());
-        assertTrue(experiments.list("tenant-a", lookup).isEmpty());
+        assertTrue(datasets.list("tenant-a", lookup, "AGENT").isEmpty());
+        assertTrue(experiments.list("tenant-a", lookup, "AGENT").isEmpty());
         assertThrows(IllegalArgumentException.class, () -> datasets.create(request(lookup)));
         assertTrue(queries.queries().stream().noneMatch(query -> query.sql().contains(lookup)));
         assertEquals(1L, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_eval_dataset", Long.class));
@@ -224,9 +224,36 @@ class RuntimeEvalAgentIdentityPersistenceTest {
         database.jdbc().update("UPDATE runtime_eval_experiment SET tenant_id='tenant-b' WHERE id=20");
         database.jdbc().update("UPDATE runtime_eval_dataset SET status='ARCHIVED' WHERE id=30");
         database.jdbc().update("UPDATE runtime_eval_experiment SET status='CANCELLED' WHERE id=30");
-        assertEquals(List.of(10L), datasets.list("tenant-a", "real-agent").stream().map(value -> value.id()).toList());
-        assertEquals(Set.of(10L, 30L), experiments.list("tenant-a", "real-agent").stream()
+        assertEquals(List.of(10L), datasets.list("tenant-a", "real-agent", "AGENT").stream().map(value -> value.id()).toList());
+        assertEquals(Set.of(10L, 30L), experiments.list("tenant-a", "real-agent", "AGENT").stream()
                 .map(value -> value.id()).collect(Collectors.toSet()));
+    }
+
+    @Test
+    void workflowFilterNeverResolvesAnAgentAliasOrCombinesTargetTypes() {
+        catalogRow(10L, "target-id");
+        catalogRow(20L, "real-agent");
+        catalogRow(30L, "real-agent");
+        database.jdbc().update("UPDATE runtime_eval_dataset SET target_type='WORKFLOW' WHERE id=20");
+        database.jdbc().update("UPDATE runtime_eval_experiment SET target_type='WORKFLOW' WHERE id=20");
+        assertEquals(List.of(20L), datasets.list("tenant-a", "real-agent", "WORKFLOW").stream()
+                .map(RuntimeEvalDatasetSummaryView::id).toList());
+        assertEquals(List.of(20L), experiments.list("tenant-a", "real-agent", "WORKFLOW").stream()
+                .map(RuntimeEvalExperimentSummaryView::id).toList());
+        assertTrue(queries.queries().stream().noneMatch(q -> q.sql().toLowerCase(Locale.ROOT).contains("from runtime_agent")));
+    }
+
+    @org.junit.jupiter.api.Test
+    void refusesMixedTargetAndVersionFields() {
+        var mixed = Map.<String, Object>of("targetId", "target-id", "agentId", "other");
+        assertThrows(IllegalArgumentException.class, () -> datasets.create(mixed));
+        assertThrows(IllegalArgumentException.class, () -> experiments.create(mixed));
+        for (String type : List.of("WORKFLOW", "AGENT")) {
+            var invalid = Map.<String, Object>of("targetType", type, "targetId", "same",
+                    "baselineWorkflowVersionId", 12L, "baselineConfigVersionId", 15L);
+            var error = assertThrows(IllegalArgumentException.class, () -> experiments.create(invalid));
+            assertTrue(error.getMessage().contains("version fields"));
+        }
     }
 
     private Map<String, Object> request(String target) {

@@ -63,18 +63,21 @@ class RuntimeAgentWorkflowFreshnessPersistenceTest {
             }
             return result;
         });
-        configs = transactional(new RuntimeAgentConfigService(versions, tools,
+        var target = new RuntimeAgentConfigService(versions, tools,
                 database.mapper(RuntimeAgentSkillBindingMapper.class), database.mapper(RuntimeAgentRemoteBindingMapper.class),
-                agents, catalog, new ObjectMapper().findAndRegisterModules()));
+                agents, catalog, new ObjectMapper().findAndRegisterModules());
+        target.setDependencyGuard(new RuntimeAgentDependencyGuard(mock(com.enterprise.ai.runtime.client.ResourceUseClient.class)));
+        target.setDraftRevision(AgentDraftFixture.revisions());
+        configs = transactional(target);
         freshness = new RuntimeAgentWorkflowFreshnessService(agents, versions, tools, configs, catalog);
         database.jdbc().update("""
                 INSERT INTO runtime_agent (id, key_slug, name, project_id, project_code, enabled)
                 VALUES ('agent-1', 'orders-agent', '订单助手', 7, 'orders', true)
                 """);
-        var draft = configs.saveDraft("agent-1", new AgentConfigDraftRequest("approved prompt", "model-1",
+        var draft = AgentDraftFixture.orders(configs, "agent-1").edit(new AgentConfigDraftRequest("approved prompt", "model-1",
                 6, 4, 2, 300_000, 180_000, 30_000, true, "DEV_ALLOW_ALL", "ALLOW_LIST", null,
                 List.of(tool("workflow_one", true), tool("workflow_two", true), tool("workflow_off", false)), null, null, null));
-        initialActiveId = configs.publish("agent-1", draft.id(), "reviewer").id();
+        initialActiveId = AgentDraftFixture.orders(configs, "agent-1").approve(draft.id(), "reviewer").id();
     }
 
     @AfterEach
@@ -121,13 +124,13 @@ class RuntimeAgentWorkflowFreshnessPersistenceTest {
 
     @Test
     void draftReferencesAreNotReportedAsRunningAgents() {
-        configs.upsertWorkflowToolInDraft("agent-1", tool("draft_only", true));
+        AgentDraftFixture.orders(configs, "agent-1").editTools(List.of(tool("draft_only", true)));
         assertTrue(freshness.workflowReferences("draft_only").agents().isEmpty());
     }
 
     @Test
     void publishLatestMovesOnlyStaleToolsAndPreservesTheDraft() {
-        var draft = configs.saveDraft("agent-1", new AgentConfigDraftRequest("unreviewed prompt", null,
+        var draft = AgentDraftFixture.orders(configs, "agent-1").edit(new AgentConfigDraftRequest("unreviewed prompt", null,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null));
         var draftBefore = database.jdbc().queryForMap("SELECT * FROM runtime_agent_config_version WHERE id = ?", draft.id());
         currentVersions.put("workflow_one", 200L);
@@ -219,7 +222,7 @@ class RuntimeAgentWorkflowFreshnessPersistenceTest {
         var write = new WorkflowToolRequest("workflow_one", "workflow_one", null, null, null,
                 "WRITE", "workflow:workflow_one", false, true, null);
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> configs.upsertWorkflowToolInDraft("agent-1", write));
+                () -> AgentDraftFixture.orders(configs, "agent-1").editTools(List.of(write)));
         assertTrue(error.getMessage().contains("BUSINESS_METHOD_WORKFLOW_RISK_DOWNGRADE"));
     }
 
@@ -234,9 +237,9 @@ class RuntimeAgentWorkflowFreshnessPersistenceTest {
 
     private RuntimeWorkflowToolCatalogQuery.Entry entry(String id, Long versionId) {
         return new RuntimeWorkflowToolCatalogQuery.Entry(
-                new RuntimeWorkflowToolCatalogQuery.Workflow(id, id, id, "Description", true),
+                new RuntimeWorkflowToolCatalogQuery.Workflow(id, id, id, "Description", true, 7L, "orders", "USER"),
                 new RuntimeWorkflowToolCatalogQuery.Version(versionId, "v" + versionId, true, "{}", "{}",
-                        riskFloors.get(versionId), businessRiskFloors.get(versionId)));
+                        riskFloors.get(versionId), businessRiskFloors.get(versionId), false, true, null));
     }
 
     @SuppressWarnings("unchecked")

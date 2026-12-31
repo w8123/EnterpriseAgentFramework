@@ -93,6 +93,12 @@ public class RuntimeWorkflowDocumentCanonicalizer {
             }
             AgentGraphNodeType nodeType = requireCanonicalNodeType(node.getType());
             requireCanonicalToolRef(nodeType, node.getRef());
+            String unsupported = node.unsupportedConfigField();
+            if (unsupported != null) {
+                throw new RuntimeWorkflowEditingException("GRAPH_NODE_CONFIG_UNSUPPORTED",
+                        "GraphSpec " + node.getId() + " 的 config." + unsupported
+                        + " 不受支持或类型错误");
+            }
         }
         if (sourceEdges.stream().anyMatch(edge -> edge == null)) {
             throw new IllegalArgumentException("GraphSpec edges must not contain null items");
@@ -261,9 +267,6 @@ public class RuntimeWorkflowDocumentCanonicalizer {
         }
         for (Map<String, Object> node : maps(document.get("nodes"))) {
             rejectUnknownFields(node, GRAPH_NODE_FIELDS, "GraphSpec node");
-            if (node.containsKey("layout")) {
-                throw new IllegalArgumentException("GraphSpec node.layout has been removed; use canvasJson");
-            }
             Map<String, Object> config = map(node.get("config"));
             for (String field : List.of("ui", "collapsed", "category")) {
                 if (config.containsKey(field)) {
@@ -275,9 +278,6 @@ public class RuntimeWorkflowDocumentCanonicalizer {
         }
         for (Map<String, Object> edge : maps(document.get("edges"))) {
             rejectUnknownFields(edge, GRAPH_EDGE_FIELDS, "GraphSpec edge");
-            if (edge.containsKey("layout")) {
-                throw new IllegalArgumentException("GraphSpec edge.layout has been removed; use canvasJson");
-            }
         }
     }
 
@@ -287,21 +287,9 @@ public class RuntimeWorkflowDocumentCanonicalizer {
         }
         for (Map<String, Object> node : maps(canvas.get("nodes"))) {
             rejectUnknownFields(node, CANVAS_NODE_FIELDS, "canvasJson node");
-            for (String field : List.of("type", "data", "layout")) {
-                if (node.containsKey(field)) {
-                    throw new IllegalArgumentException(
-                            "canvasJson node." + field + " has been removed from the layout contract");
-                }
-            }
         }
         for (Map<String, Object> edge : maps(canvas.get("edges"))) {
             rejectUnknownFields(edge, CANVAS_EDGE_FIELDS, "canvasJson edge");
-            for (String field : List.of("source", "target", "condition", "type")) {
-                if (edge.containsKey(field)) {
-                    throw new IllegalArgumentException(
-                            "canvasJson edge." + field + " has been removed from the layout contract");
-                }
-            }
         }
         if (canvas.containsKey("notes")) {
             if (!(canvas.get("notes") instanceof List<?>)) {

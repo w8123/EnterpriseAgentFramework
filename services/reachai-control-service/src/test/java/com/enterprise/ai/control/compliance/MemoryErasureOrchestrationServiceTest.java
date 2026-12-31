@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.compliance;
 
+import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal;
 import com.enterprise.ai.control.client.runtime.RuntimeSessionRetentionGateway;
 import com.enterprise.ai.control.memory.PersonalMemoryErasureOutboxStatusRow;
 import com.enterprise.ai.control.memory.PersonalMemoryIndexOutboxService;
@@ -129,6 +130,28 @@ class MemoryErasureOrchestrationServiceTest {
     }
 
     @Test
+    void stringAndFractionalValuesAreNotErasureProof() {
+        for (var field : Map.<String, Object>of("complete", "true", "remaining", "0", "erased", 0.5).entrySet()) {
+            Fixture fixture = fixture();
+            var request = request(fixture.identity);
+            var domains = domainInventory(1L);
+            complete(domains, MemoryErasureOrchestrationService.CONTROL_PERSONAL_MEMORY);
+            complete(domains, MemoryErasureOrchestrationService.CONTROL_CANDIDATE_OUTBOX);
+            complete(domains, MemoryErasureOrchestrationService.KNOWLEDGE_PERSONAL_PROJECTION);
+            wireProcessStore(fixture, request, domains);
+            var proof = new java.util.HashMap<String, Object>(Map.of("complete", true, "remaining", 0L,
+                    "erased", 0, "legalHoldBlocked", 0, "retryable", 0, "failed", 0));
+            proof.put(field.getKey(), field.getValue());
+            when(fixture.runtimeGateway.eraseOwner(anyString(), anyString(), anyString(),
+                    anyString(), anyInt(), anyString())).thenReturn(ResponseEntity.ok(proof));
+            fixture.service.processDue(10);
+            verify(fixture.store).updateDomain(eq(1L), eq(MemoryErasureOrchestrationService.RUNTIME_SESSION_STATE),
+                    eq("WAITING_DEPENDENCY"), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                    eq("RUNTIME_ERASE_CALL_FAILED"), org.mockito.ArgumentMatchers.isNull(), any());
+        }
+    }
+
+    @Test
     void contradictoryRuntimeCompletionWithFailedOperationsRemainsPending() {
         Fixture fixture = fixture();
         var request = request(fixture.identity);
@@ -179,7 +202,7 @@ class MemoryErasureOrchestrationServiceTest {
         outbox.setDeadCount(0L);
         outbox.setOtherCount(0L);
         when(fixture.outboxMapper.erasureDeliveryStatus("request-42")).thenReturn(outbox);
-        when(fixture.knowledgeClient.status("default", "user-1"))
+        when(fixture.knowledgeClient.status(new PersonalMemoryPrincipal("default", "user-1", null, null, null)))
                 .thenReturn(new PersonalMemoryKnowledgeErasureClient.OwnerProjectionStatus(
                         fixture.identity.hash("default", "user-1"),
                         2, 0, 2, 0, 17L, LocalDateTime.now(), true));
@@ -270,7 +293,7 @@ class MemoryErasureOrchestrationServiceTest {
         assertEquals("OUTBOX_DEAD", find(domains,
                 MemoryErasureOrchestrationService.CONTROL_CANDIDATE_OUTBOX)
                 .getLastFailureCode());
-        verify(fixture.knowledgeClient, never()).status(anyString(), anyString());
+        verify(fixture.knowledgeClient, never()).status(org.mockito.ArgumentMatchers.any(PersonalMemoryPrincipal.class));
     }
 
     @Test

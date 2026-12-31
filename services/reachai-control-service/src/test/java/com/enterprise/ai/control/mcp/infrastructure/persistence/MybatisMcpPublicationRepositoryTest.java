@@ -35,7 +35,7 @@ class MybatisMcpPublicationRepositoryTest {
                 publicationMapper,
                 mock(McpPublicationItemMapper.class),
                 mock(McpPublicationRevisionMapper.class),
-                new ObjectMapper());
+                new ObjectMapper(), mock(com.enterprise.ai.control.mcp.infrastructure.runtime.McpPublishedMethodAvailability.class));
 
         McpPublicationRepository.Page missingFilters = assertDoesNotThrow(
                 () -> repository.findPage(null, null, 20, 0));

@@ -1,7 +1,6 @@
 package com.enterprise.ai.runtime.supervisor;
 
 import com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy;
-import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeResolvedWorkflowTarget;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionPresentationPolicy;
@@ -37,17 +36,17 @@ import static com.enterprise.ai.runtime.supervisor.SupervisorPromptSupport.*;
  */
 final class SupervisorTurnFinalizer {
 
-    private static final Logger log = LoggerFactory.getLogger(AgentScopeSupervisorRuntimeAdapter.class);
+    private static final Logger log = LoggerFactory.getLogger(SupervisorPlatform.class);
 
     private SupervisorTurnFinalizer() {
     }
 
     @SuppressWarnings("unchecked")
-    static SupervisorResult continueAfterWorkflowInteraction(AgentScopeSupervisorRuntimeAdapter adapter,
+    static SupervisorResult continueAfterWorkflowInteraction(SupervisorPlatform adapter,
                                                              Map<String, Object> continuation,
                                                              Map<String, Object> workflowResult,
                                                              SupervisorRequest request) {
-        Map<String, Object> cont = continuation == null ? Map.of() : continuation;
+        Map<String, Object> cont = continuation == null ? Map.of() : new LinkedHashMap<>(continuation);
         Map<String, Object> wf = workflowResult == null ? Map.of() : workflowResult;
         Map<String, Object> requestInput = request.input() == null ? Map.of() : request.input();
         String traceId = firstText(textObj(cont.get("traceId")), textObj(requestInput.get("traceId")));
@@ -64,61 +63,73 @@ final class SupervisorTurnFinalizer {
                 textObj(requestInput.get("interactionId")), UUID.randomUUID().toString());
         String userMessage = continuationUserMessage(requestInput);
         SupervisorWorkflowContinuation structured;
-        boolean positional = Integer.valueOf(SupervisorWorkflowContinuation.POSITION_SCHEMA_VERSION)
-                .equals(cont.get("continuationSchemaVersion"));
-        Set<String> repeatable = positional ? adapter.repeatableToolNames(adapter.resolveTargetsOnce(request)) : Set.of();
+        Set<String> repeatable;
         try {
+            repeatable = adapter.repeatableToolNames(adapter.resolveTargetsOnce(request));
             structured = SupervisorWorkflowContinuation.parse(cont, request.workflowTools(), repeatable);
-            structured.executionCallCounts().validateBudget(request.config().getMaxWorkflowCalls());
-            if (positional) {
-                Set<String> allowed = new LinkedHashSet<>();
-                if (request.workflowTools() != null) request.workflowTools().stream()
-                        .filter(Objects::nonNull).map(RuntimeAgentWorkflowToolSnapshot::getToolName)
-                        .filter(StringUtils::hasText).map(String::trim).forEach(allowed::add);
-                if (!(cont.get("blockedWorkflowToolNames") instanceof List<?>)
-                        || !allowed.containsAll(SupervisorExecutionPlanState.toolNames(cont.get("blockedWorkflowToolNames")))) {
-                    throw new IllegalArgumentException("blocked Workflow tools are invalid");
-                }
-            }
+            structured.validateLimits(request.config());
         } catch (IllegalArgumentException ex) {
-            return finishContinuationTrace(adapter, request, memoryKey, turnId, userMessage, traceId, false,
+            return finishContinuationTrace(adapter, request, cont, memoryKey, turnId, userMessage, traceId, false,
                     "RUNTIME_INTERACTION_CONTINUATION_INVALID",
                     "这一步的确认已经失效，请重新发起提问。",
                     Map.of("continuationConsumed", true,
                             "continuationMode", "INVALID",
                             "validationError", ex.getMessage()));
         }
+        var plan = structured.plan();
         String waitingTool = structured.waitingToolName();
-        List<String> allCompleted = new ArrayList<>(structured.completedWorkflowToolNames());
-        String answer = firstText(textObj(wf.get("answer")), "Workflow completed");
+        List<String> allCompleted = new ArrayList<>(plan.completedToolNames());
+        var policies = com.enterprise.ai.runtime.agent.AgentExecutionPolicies.parse(adapter.objectMapper, request.config().getConfigJson());
+        boolean governed = policies.engineProfile() != null || policies.workflows().containsKey(
+                Objects.toString(cont.get("workflowId"), ""));
+        String answer = governed ? Objects.toString(wf.get("answer"), "")
+                : firstText(textObj(wf.get("answer")), "Workflow completed");
         String workflowCode = firstText(textObj(wf.get("code")), "RUNTIME_GRAPH_EXECUTED");
         boolean workflowOk = !Boolean.FALSE.equals(wf.get("success"))
                 && !"FAILED".equalsIgnoreCase(textObj(wf.get("status")))
                 && !"CANCELLED".equalsIgnoreCase(textObj(wf.get("status")));
 
+        if (governed) {
+            answer = WorkflowDelivery.reviewAfterWait(adapter, request, policies, cont, wf, userMessage, workflowOk, answer);
+            var middleware = adapter.middlewarePipeline;
+            var after = middleware.applyAfterModel(middleware.parse(request.config()), answer, userMessage,
+                    resolveTrustedIdentity(request), request.agent().projectCode(), request.evalContext().isEvaluation());
+            if (after.blocked()) return finishContinuationTrace(adapter, request, cont, memoryKey, turnId, userMessage,
+                    traceId, false, "SUPERVISOR_GUARDRAIL_BLOCKED", after.blockReason(),
+                    Map.of("continuationConsumed", true, "guardrailPhase", "AFTER_MODEL"));
+            answer = after.finalAnswer();
+        }
+        var outcome = schemaFromObject(wf.get("metadata")).get("businessOutcome");
+        if (Boolean.TRUE.equals(cont.get("sopStopped")) || cont.containsKey(SopPlan.KEY)
+                && outcome instanceof String && !"SUCCESS".equals(outcome)) {
+            String stoppedOutcome = "UNCONFIRMED".equals(outcome) ? "UNCONFIRMED"
+                    : plan.cursor() > 0 ? "PARTIAL" : "REFUSED";
+            return finishContinuationTrace(adapter, request, cont, memoryKey, turnId, userMessage, traceId,
+                    false, "SOP_STEP_INCOMPLETE", answer, Map.of("continuationConsumed", true,
+                            "continuationMode", "SOP_STOPPED", "businessOutcome", stoppedOutcome));
+        }
         if (!workflowOk) {
-            return finishContinuationTrace(adapter, request, memoryKey, turnId, userMessage,
+            return finishContinuationTrace(adapter, request, cont, memoryKey, turnId, userMessage,
                     traceId, false, workflowCode, answer, Map.of(
                     "continuationConsumed", true,
                     "continuationMode", "WORKFLOW_FAILED",
-                     "waitingToolName", waitingTool == null ? "" : waitingTool,
+                     "waitingToolName", waitingTool,
                      "completedWorkflowToolNames", allCompleted));
         }
         if (!allCompleted.contains(waitingTool)) {
             allCompleted.add(waitingTool);
         }
-        int nextCursor = structured.plannedWorkflowCursor() + 1;
-        while (nextCursor < structured.plannedWorkflowToolNames().size()
-                && (positional ? structured.completedPlanPositions().contains(nextCursor)
-                               : allCompleted.contains(structured.plannedWorkflowToolNames().get(nextCursor)))) {
+        int nextCursor = plan.cursor() + 1;
+        while (nextCursor < plan.plannedToolNames().size()
+                && plan.completedPlanPositions().contains(nextCursor)) {
             nextCursor++;
         }
-        if (nextCursor == structured.plannedWorkflowToolNames().size()) {
-            return finishContinuationTrace(adapter, request, memoryKey, turnId, userMessage,
-                    traceId, true, "SUPERVISOR_COMPLETED", answer, Map.of(
+        if (nextCursor == plan.plannedToolNames().size()) {
+            return finishContinuationTrace(adapter, request, cont, memoryKey, turnId, userMessage,
+                    traceId, true, governed ? workflowCode : "SUPERVISOR_COMPLETED", answer, Map.of(
                     "continuationConsumed", true,
                     "continuationMode", "LAST_WORKFLOW_STEP",
-                    "waitingToolName", waitingTool == null ? "" : waitingTool,
+                    "waitingToolName", waitingTool,
                     "completedWorkflowToolNames", allCompleted,
                      "workflowCode", workflowCode));
         }
@@ -126,14 +137,15 @@ final class SupervisorTurnFinalizer {
         Map<String, Object> nextContinuation = new LinkedHashMap<>(cont);
         nextContinuation.put("plannedWorkflowCursor", nextCursor);
         nextContinuation.put("completedWorkflowToolNames", List.copyOf(allCompleted));
-        if (positional) {
-            List<Integer> positions = new ArrayList<>(structured.completedPlanPositions());
-            positions.add(structured.plannedWorkflowCursor());
-            nextContinuation.put("completedPlanPositions", List.copyOf(positions));
-        }
+        List<Integer> positions = new ArrayList<>(plan.completedPlanPositions());
+        positions.add(plan.cursor());
+        nextContinuation.put("completedPlanPositions", List.copyOf(positions));
+        Set<String> blocked = new LinkedHashSet<>(plan.blockedToolNames());
+        if (!repeatable.contains(waitingTool)) blocked.add(waitingTool);
+        nextContinuation.put("blockedWorkflowToolNames", List.copyOf(blocked));
         nextContinuation.remove("waitingToolName");
         nextContinuation.remove("toolName");
-        String nextToolName = structured.plannedWorkflowToolNames().get(nextCursor);
+        String nextToolName = plan.plannedToolNames().get(nextCursor);
         Map<String, Object> resumeInput = new LinkedHashMap<>();
         Object original = cont.get("originalInput");
         if (original instanceof Map<?, ?> rawOriginal) {
@@ -143,15 +155,12 @@ final class SupervisorTurnFinalizer {
         resumeInput.put("traceId", traceId);
         resumeInput.put("__resumeExistingTrace", true);
         resumeInput.put("__supervisorContinuation", nextContinuation);
-        Set<String> blocked = new LinkedHashSet<>(positional
-                ? SupervisorExecutionPlanState.toolNames(cont.get("blockedWorkflowToolNames")) : allCompleted);
-        if (positional) allCompleted.stream().filter(name -> !repeatable.contains(name)).forEach(blocked::add);
         resumeInput.put("__blockedWorkflowTools", List.copyOf(blocked));
         resumeInput.put("__memoryTurnId", turnId);
         resumeInput.put("__memoryUserMessage", userMessage);
         resumeInput.put("message",
                 "Continue the saved supervisor plan after Workflow tool '"
-                        + (waitingTool == null ? "" : waitingTool)
+                        + waitingTool
                         + "' completed successfully. Result: " + answer
                         + ". Do not repeat completed side-effecting Workflow tools: " + blocked
                         + ". Do not record a new plan. The next required Workflow tool is exactly '"
@@ -159,7 +168,8 @@ final class SupervisorTurnFinalizer {
         return adapter.executeWithContinuation(request.withInput(resumeInput), structured.executionCallCounts());
     }
 
-    private static SupervisorResult finishContinuationTrace(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRequest request,
+    private static SupervisorResult finishContinuationTrace(SupervisorPlatform adapter, SupervisorRequest request,
+                                                     Map<String,Object> cont,
                                                      RuntimeSessionMemoryKey memoryKey,
                                                      String turnId,
                                                      String userMessage,
@@ -179,7 +189,21 @@ final class SupervisorTurnFinalizer {
                         resolveTrustedIdentity(request));
             }
             Map<String, Object> metadata = new LinkedHashMap<>();
-            metadata.put("runtimeType", "AGENTSCOPE");
+            metadata.put("runtimeType", firstText(textObj(cont.get("engine")), "AGENTSCOPE"));
+            if (cont.get(SopPlan.KEY) instanceof Map<?,?> sequence && sequence.get("steps") instanceof List<?> steps) {
+                int cursor = cont.get("plannedWorkflowCursor") instanceof Number n ? n.intValue() : 0;
+                int done = success ? steps.size() : cursor;
+                int count = steps.stream().filter(Map.class::isInstance)
+                        .mapToInt(s -> schemaFromObject(((Map<?,?>) s).get("bindings")).size()).sum();
+                metadata.put("sopPlan", Map.of("planned", steps.size(), "completed", done, "bindings", count,
+                        "resumes", sequence.get("resumes") instanceof Number n ? n.intValue() + 1 : 1,
+                        "revisions", sequence.get("revisions") instanceof Number n ? n.intValue() : 0,
+                        "status", success ? "COMPLETED" : done > 0 ? "PARTIAL" : "FAILED"));
+                if (cont.get("executionCallCounts") instanceof Map<?, ?> counts && counts.get("workflow") instanceof Number n)
+                    metadata.put("workflowCallCount", n.intValue());
+            }
+            WorkflowTurnEvidence.attach(metadata, WorkflowTurnEvidence.runs(cont), cont.get("plannerUsage"),
+                    resolveTrustedIdentity(request).isPersonal());
             metadata.put("agentConfigVersionId", request.config().getId());
             metadata.put("agentConfigVersion", request.config().getVersionNo());
             metadata.put("sourceType", "AGENT_SUPERVISOR_CONTINUATION");
@@ -206,7 +230,7 @@ final class SupervisorTurnFinalizer {
     }
 
     /** Execute the owned approval before the model can replace or skip the pending action. */
-    static SupervisorResult resumeApprovedAction(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state) {
+    static SupervisorResult resumeApprovedAction(SupervisorPlatform adapter, SupervisorRunState state) {
         var grant = state.request.approvalGrant();
         String invalid = state.executionPlan.approvedStepError(grant.toolName());
         List<RuntimeResolvedWorkflowTarget> workflows = state.targets().stream()
@@ -236,6 +260,7 @@ final class SupervisorTurnFinalizer {
         if (state.confirmationPending()) {
             return finish(adapter, state, false, "SUPERVISOR_CONFIRMATION_REQUIRED", state.pendingReason, Map.of());
         }
+        if (state.policyTerminal) return WorkflowDelivery.finish(state);
         if (result == null) {
             return finish(adapter, state, false, "SUPERVISOR_APPROVAL_EMPTY_RESULT", "批准的操作执行后没有返回结果，请到业务系统核对是否已经办理。", Map.of());
         }
@@ -256,7 +281,7 @@ final class SupervisorTurnFinalizer {
     }
 
     /** Route an embedded-page read through the same structured plan and policy checks. */
-    static SupervisorResult tryRuleFirstPageQuery(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state) {
+    static SupervisorResult tryRuleFirstPageQuery(SupervisorPlatform adapter, SupervisorRunState state) {
         if (state.workspace != null) return null;
         if (state.executionPlan.planCount() > 0 || state.confirmationPending()) return null;
         if (asksAboutObservation(state)) return null;
@@ -305,7 +330,7 @@ final class SupervisorTurnFinalizer {
      * A question this Agent version already answered through a direct flow runs that flow again
      * without the model round that only picked the tool. Anything unusual falls back to the model.
      */
-    static SupervisorResult tryRememberedDirectFlow(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state) {
+    static SupervisorResult tryRememberedDirectFlow(SupervisorPlatform adapter, SupervisorRunState state) {
         if (state.workspace != null) return null;
         if (asksAboutObservation(state)) return null;
         if (adapter.directFlowRouteMemory == null || state.executionPlan.planCount() > 0 || state.confirmationPending()) {
@@ -352,10 +377,12 @@ final class SupervisorTurnFinalizer {
     }
 
     /** Cache only context-free, zero-history requests belonging to one verified user and isolated context. */
-    static String directFlowRouteKey(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state) {
+    static String directFlowRouteKey(SupervisorPlatform adapter, SupervisorRunState state) {
         if (state.request.agent() == null || state.request.config() == null
                 || state.request.config().getId() == null
                 || state.request.approvalGrant() != null || !state.request.personalMemory().isEmpty()
+                || state.request.memoryGrant().defaults() || state.request.memoryGrant().defaultsUnavailable()
+                || state.request.memoryGrant().write()
                 || !state.request.skills().isEmpty() || !state.request.remoteAgents().isEmpty()) return null;
         if (state.memoryKey().persistent()) {
             try {
@@ -393,7 +420,7 @@ final class SupervisorTurnFinalizer {
             }
         }
         WorkflowExecutionIdentity identity = resolveTrustedIdentity(state.request);
-        if (!identity.canResolveUserAcl()) return null;
+        if (identity.isPersonal() || !identity.canResolveUserAcl()) return null;
         try {
             return adapter.objectMapper.writeValueAsString(List.of(state.request.agent().id(),
                     String.valueOf(state.request.config().getId()), identity.source().name(),
@@ -404,7 +431,7 @@ final class SupervisorTurnFinalizer {
         }
     }
 
-    static SupervisorResult finishReadRefusal(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state) {
+    static SupervisorResult finishReadRefusal(SupervisorPlatform adapter, SupervisorRunState state) {
         if (!state.soleReadRequest() || state.executionPlan.snapshot().cursor() != 1) {
             state.answerPhase.markFailed();
             return finish(adapter, state, false, PLAN_INCOMPLETE_CODE, PLAN_INCOMPLETE_MESSAGE, Map.of("contentStreamed", false));
@@ -414,7 +441,7 @@ final class SupervisorTurnFinalizer {
         return finish(adapter, state, true, BUSINESS_REFUSED, state.publicReadRefusal, Map.of("contentStreamed", false));
     }
 
-    static SupervisorResult finish(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state,
+    static SupervisorResult finish(SupervisorPlatform adapter, SupervisorRunState state,
                                     boolean success,
                                     String code,
                                     String answer,
@@ -422,7 +449,9 @@ final class SupervisorTurnFinalizer {
         if (success) state.deadline.remaining();
         if (state.confirmationPending()) {
             success = false;
-            if ("WORKFLOW_INTERACTION".equals(state.pendingInteractionKind)
+            if ("AGENT_INPUT".equals(state.pendingInteractionKind)) {
+                code = "AGENT_INPUT_REQUIRED";
+            } else if ("WORKFLOW_INTERACTION".equals(state.pendingInteractionKind)
                     || (state.pendingInteractionId != null
                     && state.pendingInteractionId.startsWith(WorkflowInteractionCodes.ID_PREFIX))) {
                 code = WorkflowInteractionCodes.WAITING;
@@ -441,15 +470,18 @@ final class SupervisorTurnFinalizer {
             answer = "写入结果未确认，请核对业务记录；本次运行不会自动重发。";
         }
         Map<String, Object> metadata = new LinkedHashMap<>();
-        if (success && BUSINESS_REFUSED.equals(code) && state.publicReadRefusal != null) {
+        if (success && ("INPUT_DEFAULT_RECONFIRM".equals(code)
+                || BUSINESS_REFUSED.equals(code) && state.publicReadRefusal != null)) {
             metadata.put("businessOutcome", "REFUSED");
         }
-        metadata.put("runtimeType", "AGENTSCOPE");
+        metadata.put("runtimeType", state.runtimeType);
+        if (state.delivery != null && state.delivery.outcome() != null && state.unconfirmedOutcomeCode == null)
+            metadata.put("businessOutcome", state.delivery.outcome());
         if (state.unconfirmedOutcomeCode != null) {
             metadata.put("outcomeClass", "UNKNOWN");
             metadata.put("businessOutcome", "UNCONFIRMED");
         }
-        metadata.put("agentScopeVersion", Version.VERSION);
+        if ("AGENTSCOPE".equals(state.runtimeType)) metadata.put("agentScopeVersion", Version.VERSION);
         metadata.put("agentConfigVersionId", state.request.config().getId());
         metadata.put("agentConfigVersion", state.request.config().getVersionNo());
         metadata.put("versionId", state.request.config().getId());
@@ -461,6 +493,12 @@ final class SupervisorTurnFinalizer {
         metadata.put("sessionId", state.sessionId());
         metadata.put("userId", state.userId());
         SupervisorExecutionPlanState.Snapshot planSnapshot = state.executionPlan.snapshot();
+        if (state.sopPlan != null) {
+            boolean partial = !success && !state.confirmationPending() && planSnapshot.cursor() > 0;
+            metadata.put("sopPlan", state.sopPlan.summary(planSnapshot.cursor(), state.confirmationPending()
+                    ? "WAITING" : success ? "COMPLETED" : partial ? "PARTIAL" : "FAILED"));
+            if (partial && state.unconfirmedOutcomeCode == null) metadata.put("businessOutcome", "PARTIAL");
+        }
         metadata.put("planCount", planSnapshot.planCount());
         metadata.put("replanCount", Math.max(0, planSnapshot.planCount() - 1));
         metadata.put("workflowCallCount", state.workflowCallCount.get());
@@ -472,17 +510,39 @@ final class SupervisorTurnFinalizer {
                 state.managedExecutorToolNames().contains(ManagedExecutorAgentDelegationService.START_TOOL));
         metadata.put("unplannedToolAttemptCount", state.unplannedToolAttemptCount.get());
         metadata.put("plannedWorkflowToolNames", planSnapshot.plannedToolNames());
-        metadata.put("plannedExecutionToolNames", planSnapshot.plannedToolNames());
         metadata.put("plannedWorkflowCursor", planSnapshot.cursor());
         // Trusted in-memory counters for RunOps finish — avoid remote aggregate COUNT when complete.
         metadata.put("toolCallCount", state.workflowCallCount.get() + state.a2aCallCount.get()
                 + state.managedExecutorCallCount.get() + state.capabilityCallCount()
+                + state.personalMemoryCallCount() + state.marketCallCount.get()
                 + (state.plugins == null ? 0 : state.plugins.calls()));
+        if (!state.marketReceipts.isEmpty()) {
+            metadata.put("marketCallCount", state.marketCallCount.get());
+            metadata.put("marketReceipts", List.copyOf(state.marketReceipts));
+            String limitation = SupervisorMarketTools.limitation(state);
+            if (limitation != null) {
+                metadata.put("marketNotice", limitation);
+                if (success && state.displayUiRequest == null && answer != null
+                        && !answer.stripLeading().startsWith("{") && !answer.stripLeading().startsWith("["))
+                    answer = answer + "\n\n" + limitation;
+            }
+        }
+        if (state.personalMemory != null) {
+            metadata.put("personalMemoryTooling", true);
+            metadata.put("personalMemoryCallCount", state.personalMemory.totalCalls());
+        }
+        List<Map<String,Object>> receipts = new java.util.ArrayList<>(state.appliedDefaults);
+        if (state.personalMemory != null) receipts.addAll(state.personalMemory.actions());
+        if (!receipts.isEmpty()) metadata.put("personalMemoryActionCount", receipts.size());
         if (state.plugins != null) {
             if (success && !state.confirmationPending() && state.pendingUiRequest == null) {
                 state.plugins.onMessage("message.completed", answer);
             }
             state.plugins.writeMetadata(metadata);
+        }
+        if (state.request.evalContext().isEvaluation()) {
+            metadata.put("confirmedBusinessData", state.workflowBusinessData
+                    || (state.capabilities != null && state.capabilities.confirmedBusinessData()));
         }
         metadata.put("capabilityToolboxEnabled", state.capabilities != null);
         metadata.put("capabilityLastCallFailed", state.capabilities != null && state.capabilities.lastCallFailed());
@@ -492,6 +552,10 @@ final class SupervisorTurnFinalizer {
             metadata.put("capabilitySearchCount", state.capabilities.searchCount());
             metadata.put("capabilityCallCount", state.capabilities.callCount());
             metadata.put("capabilityApprovalPendingCount", state.capabilities.approvalPendingCount());
+            if (!state.capabilities.calculations().isEmpty())
+                metadata.put("metricCalculations", state.capabilities.calculations());
+            if (!state.capabilities.collectionStatus().isEmpty())
+                metadata.put("capabilityCollection", state.capabilities.collectionStatus());
             // Names and order only, never arguments: what a repeated request can later become a Workflow from.
             metadata.put("capabilityToolNames", state.capabilities.calledNames());
         }
@@ -517,7 +581,28 @@ final class SupervisorTurnFinalizer {
             metadata.put("interactionId", state.pendingInteractionId);
             metadata.put("interactionPending", true);
         }
+        if (state.uiDiagnostic != null) {
+            metadata.put("uiValidation", state.uiDiagnostic);
+            if (state.uiColumn >= 0) metadata.put("uiColumn", state.uiColumn);
+        }
+        if (success && state.presentationLimit != null) {
+            metadata.put("presentationLimit", state.presentationLimit.name());
+            metadata.put("businessOutcome", "PARTIAL");
+        }
         if (modelMetadata != null && !modelMetadata.isEmpty()) metadata.put("model", modelMetadata);
+        // Provider sessions already carry a cumulative receipt. Never add a second copy from the ledger.
+        if (state.request.ui() != null && adapter.usageRecorder != null
+                && java.util.Objects.equals(state.runtimeType, adapter.interactiveEngine())) {
+            var totals = adapter.usageRecorder.agentTotals(state.trace.traceId(), state.request.agent().projectCode());
+            if (totals != null) {
+                metadata.put("plannerUsage", Map.of("requests", totals.requests(),
+                        "inputTokens", totals.inputTokens(), "outputTokens", totals.outputTokens(),
+                        "phases", SupervisorUiTools.resumed(state) ? 2 : 1));
+                metadata.put("tokenCost", totals.inputTokens() + totals.outputTokens());
+            }
+        }
+        WorkflowTurnEvidence.attach(metadata, state.sopRuns, WorkflowTurnEvidence.usage(state),
+                resolveTrustedIdentity(state.request).isPersonal());
         // 顶层也镜像安全流式字段，便于 Controller / 前端直接读取
         if (modelMetadata != null) {
             copyIfPresent(metadata, modelMetadata, "streamMode");
@@ -555,13 +640,17 @@ final class SupervisorTurnFinalizer {
                     WorkflowInteractionPresentationPolicy.CARD_ONLY.equals(presentationMode));
         }
         long finishAuditStart = System.nanoTime();
-        adapter.traceService.finish(state.trace, success, code, answer, metadata, resolveTrustedIdentity(state.request));
+        adapter.traceService.finish(state.trace, success, code, answer, new LinkedHashMap<>(metadata),
+                resolveTrustedIdentity(state.request));
+        // Receipts belong to the verified user; never persist confirmation handles in ordinary trace metadata.
+        if (!receipts.isEmpty()) metadata.put("personalMemoryActions", List.copyOf(receipts));
         metadata.put("supervisor.finishAuditMs", Math.max(0L, (System.nanoTime() - finishAuditStart) / 1_000_000L));
         try {
             adapter.sessionMemoryService.recordTurn(
                     state.memoryKey(), state.request.agent(), state.request.config().getId(), state.trace.traceId(),
                     state.turnId(), state.memoryUserMessage(), answer, code, success,
                     state.confirmationPending(), state.agentStateContainsTurn, state.turnLeaseOwner);
+            if (success && state.capabilities != null && !state.capabilities.lastCallFailed()) state.capabilities.filters.finish();
             metadata.put("sessionMemoryPersisted", state.memoryKey().persistent());
         } catch (RuntimeException memoryError) {
             log.error("Session memory persistence failed: agentId={}, sessionId={}, traceId={}",
@@ -573,13 +662,13 @@ final class SupervisorTurnFinalizer {
                 phaseSnapshot, metadata, uiRequest);
     }
 
-    static SupervisorResult finishWithoutMemory(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state,
+    static SupervisorResult finishWithoutMemory(SupervisorPlatform adapter, SupervisorRunState state,
                                                  boolean success,
                                                  String code,
                                                  String answer,
                                                  Map<String, Object> extraMetadata) {
         Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("runtimeType", "AGENTSCOPE");
+        metadata.put("runtimeType", state.runtimeType);
         metadata.put("agentConfigVersionId", state.request.config().getId());
         metadata.put("sourceAgentId", state.request.agent().id());
         metadata.put("sessionId", state.sessionId());

@@ -114,15 +114,23 @@ public class PlatformAuthorizationService {
             }
             String scopeType = normalizeScopeType(userRole.getScopeType());
             String scopeValue = normalizeScopeValue(userRole.getScopeValue());
-            if (!StringUtils.hasText(scopeType) || !StringUtils.hasText(scopeValue)) {
+            if (!StringUtils.hasText(scopeType) || !StringUtils.hasText(scopeValue)
+                    || !Set.of("GLOBAL", "PROJECT", "WORKSPACE", ResourceAccessPolicy.INDEPENDENT).contains(scopeType)
+                    || ("GLOBAL".equals(scopeType) || ResourceAccessPolicy.INDEPENDENT.equals(scopeType)) != "*".equals(scopeValue)) {
                 continue;
             }
+            if (ResourceAccessPolicy.INDEPENDENT.equals(scopeType)
+                    && (!"CUSTOM".equals(role.getRoleKind()) || !"*".equals(userRole.getScopeValue()))) continue;
             if (ProjectAccessService.PROJECT_ONLY.contains(role.getRoleCode())
                     && (!"PROJECT".equals(scopeType) || "*".equals(scopeValue) || !"SYSTEM".equals(role.getRoleKind()))) continue;
             if ("PLATFORM_ADMIN".equals(role.getRoleCode()) && !"GLOBAL".equals(scopeType)) continue;
             result.add(new ResolvedRoleGrant(role, scopeType, scopeValue));
         }
         return result.stream().distinct().toList();
+    }
+
+    List<PlatformPermissionGrant> currentPermissionGrants(long userId) {
+        return resolvePermissionGrants(resolveRoleGrants(userId));
     }
 
     List<PlatformPermissionGrant> resolvePermissionGrants(List<ResolvedRoleGrant> grants) {
@@ -160,6 +168,8 @@ public class PlatformAuthorizationService {
         List<PlatformPermissionGrant> result = new ArrayList<>();
         for (ResolvedRoleGrant grant : grants) {
             for (String permission : permissionsByRole.getOrDefault(grant.role().getId(), List.of())) {
+                if (ResourceAccessPolicy.INDEPENDENT.equals(grant.scopeType())
+                        && !ResourceAccessPolicy.independentPermission(permission)) continue;
                 result.add(new PlatformPermissionGrant(permission, grant.scopeType(), grant.scopeValue()));
             }
         }
@@ -167,11 +177,11 @@ public class PlatformAuthorizationService {
     }
 
     private String normalizeScopeType(String value) {
-        return StringUtils.hasText(value) ? value.trim().toUpperCase(java.util.Locale.ROOT) : "GLOBAL";
+        return StringUtils.hasText(value) ? value.trim().toUpperCase(java.util.Locale.ROOT) : null;
     }
 
     private String normalizeScopeValue(String value) {
-        return StringUtils.hasText(value) ? value.trim() : "*";
+        return StringUtils.hasText(value) ? value.trim() : null;
     }
 
     public record ResolvedRoleGrant(

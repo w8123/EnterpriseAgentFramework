@@ -6,11 +6,11 @@ const tool = businessMethodFixture({ name: 'orders_read', title: '查询订单',
 describe('business method inspection semantics', () => {
   it('distinguishes source failures, disabled definitions and missing evidence', () => {
     expect(businessMethodReadiness({ ...tool, sourceAvailability: 'CONTRACT_DRIFT' }).label).toBe('契约已变化')
-    expect(businessMethodReadiness({ ...tool, sourceAvailability: 'SOURCE_MISSING' }).label).toBe('来源已移除')
+    expect(businessMethodReadiness({ ...tool, sourceAvailability: 'SOURCE_MISSING' }).label).toBe('来源缺失')
     expect(businessMethodReadiness({ ...tool, sourceAvailability: 'SOURCE_UNKNOWN' }).description).toContain('拦截')
     expect(businessMethodReadiness({ ...tool, enabled: false, sourceAvailability: 'READY' }).label).toBe('已停用')
     expect(businessMethodReadiness(tool).tone).not.toBe('success')
-    expect(businessMethodReadiness({ ...tool, status: 'REMOVED', enabled: false }).label).toBe('来源已移除')
+    expect(businessMethodReadiness({ ...tool, status: 'REMOVED', enabled: false }).label).toBe('已移除')
   })
   it('keeps outputs out of input contracts and preserves source locations, nested declarations and required fields', () => {
     const value = { ...tool, parameters: [

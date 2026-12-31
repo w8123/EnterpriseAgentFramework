@@ -99,7 +99,7 @@ function schemaOf(request: UiRequestV1): Record<string, unknown> {
 }
 
 function resolveItems(data: unknown, schema: Record<string, unknown>): Record<string, unknown>[] {
-  const declaredPath = asText(schema.itemsPath ?? schema.dataPath)
+  const declaredPath = asText(schema.itemsPath)
   const declared = declaredPath ? readListCardPath(data, declaredPath) : undefined
   const candidate = Array.isArray(declared)
     ? declared
@@ -127,7 +127,7 @@ function resolveItems(data: unknown, schema: Record<string, unknown>): Record<st
 }
 
 function resolveTotal(data: unknown, schema: Record<string, unknown>, itemCount: number): number {
-  const declaredPath = asText(schema.totalPath ?? schema.totalField)
+  const declaredPath = asText(schema.totalPath)
   const candidates = declaredPath
     ? [readListCardPath(data, declaredPath)]
     : ['total', 'totalCount', 'data.total', 'data.totalCount', 'pagination.total']
@@ -171,12 +171,12 @@ function resolveFieldSchemas(schema: Record<string, unknown>): ListCardFieldSche
       }]
     }
     const record = asRecord(item)
-    const key = asText(record?.key ?? record?.field ?? record?.name)
+    const key = asText(record?.key)
     if (!record || !key || record.hidden === true) return []
     return [{
       key,
-      label: asText(record.label ?? record.title) || key,
-      valueMap: stringMap(record.valueMap ?? record.labels),
+      label: asText(record.label) || key,
+      valueMap: stringMap(record.valueMap),
       maxItems: record.maxItems == null
         ? undefined
         : boundedInteger(record.maxItems, 3, 1, 20),
@@ -188,12 +188,12 @@ function resolveFieldSchemas(schema: Record<string, unknown>): ListCardFieldSche
 
 function resolveStatusSchema(schema: Record<string, unknown>): ListCardStatusSchema | null {
   const status = asRecord(schema.status) || {}
-  const field = asText(status.field ?? schema.statusField ?? schema.badgeField)
+  const field = asText(status.field)
   if (!field) return null
   return {
     field,
-    valueMap: stringMap(status.valueMap ?? status.labels ?? schema.statusMap),
-    toneMap: toneMap(status.toneMap ?? status.tones ?? schema.statusToneMap),
+    valueMap: stringMap(status.valueMap),
+    toneMap: toneMap(status.toneMap),
   }
 }
 
@@ -291,7 +291,7 @@ export function buildListCardPresentation(request: UiRequestV1): ListCardPresent
   const status = resolveStatusSchema(schema)
   const declaredTitleField = asText(schema.titleField)
   const subtitleField = asText(schema.subtitleField)
-  const itemKeyPath = asText(schema.itemKey ?? schema.rowKey)
+  const itemKeyPath = asText(schema.itemKey)
 
   const items = rows.map((row, index): ListCardItemView => {
     const titleField = declaredTitleField || fallbackTitleField(row)

@@ -38,24 +38,21 @@ public class WorkflowSandboxBindingGuard {
     private final PlatformAuthorizationService authorizationService;
     private final ObjectMapper objectMapper;
 
-    void revalidate(HttpServletRequest request, Object current, String projectCode) {
-        if (!(current instanceof Map<?, ?> map)) {
+    void revalidate(HttpServletRequest request, Object current, String projectCode, String workflowId) {
+        if (!(current instanceof Map<?, ?> working) || working.containsKey("data")
+                || !(working.get("graphSpecJson") instanceof String graph) || !StringUtils.hasText(graph)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "无法复核 Workflow 工作副本");
         }
-        Map<String, Object> working = castMap(map);
-        if (working.get("data") instanceof Map<?, ?> wrapped) working = castMap(wrapped);
-        guardConsoleWorkflowPayload(request, working, projectCode);
+        guardConsoleWorkflowPayload(request, castMap(working), projectCode, workflowId);
     }
 
-    public Map<String, Object> guardConsoleWorkflowPayload(
-            HttpServletRequest request,
-            Map<String, Object> payload,
-            String resolvedProjectCode) {
+    public Map<String, Object> guardConsoleWorkflowPayload(HttpServletRequest request, Map<String, Object> payload,
+                                                           String resolvedProjectCode, String workflowId) {
         if (payload == null || payload.isEmpty()) {
             return payload;
         }
         PlatformAuthenticatedSession session = currentSession(request);
-        return sanitizeAndAttestPayload(request, session, false, payload, resolvedProjectCode);
+        return sanitizeAndAttestPayload(request, session, false, payload, resolvedProjectCode, workflowId);
     }
 
     public Map<String, Object> guardAiCodingWorkflowPayload(
@@ -64,7 +61,7 @@ public class WorkflowSandboxBindingGuard {
         if (payload == null || payload.isEmpty()) {
             return payload;
         }
-        return sanitizeAndAttestPayload(null, null, true, payload, verifiedProjectCode);
+        return sanitizeAndAttestPayload(null, null, true, payload, verifiedProjectCode, null);
     }
 
     private Map<String, Object> sanitizeAndAttestPayload(
@@ -72,33 +69,33 @@ public class WorkflowSandboxBindingGuard {
             PlatformAuthenticatedSession session,
             boolean aiCodingCaller,
             Map<String, Object> payload,
-            String fallbackProjectCode) {
-        String projectCode = resolveProjectCode(payload, fallbackProjectCode);
+            String fallbackProjectCode, String workflowId) {
+        String projectCode = workflowId == null ? resolveProjectCode(payload, fallbackProjectCode) : fallbackProjectCode;
         Map<String, Object> copy = new LinkedHashMap<>(payload);
         boolean changed = false;
 
         for (String graphKey : List.of("graphSpec", "graphSpecJson", "graph")) {
             if (copy.containsKey(graphKey) && copy.get(graphKey) != null) {
                 Object sanitized = sanitizeGraphCarrier(
-                        request, session, aiCodingCaller, copy.get(graphKey), projectCode);
+                        request, session, aiCodingCaller, copy.get(graphKey), projectCode, workflowId);
                 copy.put(graphKey, sanitized);
                 changed = true;
             }
         }
         if (copy.containsKey("workingCopy") && copy.get("workingCopy") instanceof Map<?, ?> wc) {
             Map<String, Object> sanitizedWc = sanitizeAndAttestPayload(
-                    request, session, aiCodingCaller, castMap(wc), projectCode);
+                    request, session, aiCodingCaller, castMap(wc), projectCode, workflowId);
             copy.put("workingCopy", sanitizedWc);
             changed = true;
         }
         if (copy.containsKey("node") && copy.get("node") instanceof Map<?, ?> nodeMap) {
             Map<String, Object> sanitizedNode = sanitizeAndAttestNode(
-                    request, session, aiCodingCaller, castMap(nodeMap), projectCode);
+                    request, session, aiCodingCaller, castMap(nodeMap), projectCode, workflowId);
             copy.put("node", sanitizedNode);
             changed = true;
         }
         if (copy.containsKey("nodes") && copy.get("nodes") instanceof List<?> nodeList) {
-            copy.put("nodes", sanitizeNodeList(request, session, aiCodingCaller, nodeList, projectCode));
+            copy.put("nodes", sanitizeNodeList(request, session, aiCodingCaller, nodeList, projectCode, workflowId));
             changed = true;
         }
         return changed ? copy : payload;
@@ -109,19 +106,19 @@ public class WorkflowSandboxBindingGuard {
             PlatformAuthenticatedSession session,
             boolean aiCodingCaller,
             Object rawGraph,
-            String projectCode) {
+            String projectCode, String workflowId) {
         if (rawGraph instanceof Map<?, ?> graphMap) {
-            return sanitizeGraphMap(request, session, aiCodingCaller, castMap(graphMap), projectCode);
+            return sanitizeGraphMap(request, session, aiCodingCaller, castMap(graphMap), projectCode, workflowId);
         }
         if (rawGraph instanceof String graphJson && StringUtils.hasText(graphJson)) {
             Map<String, Object> parsed;
             try {
                 parsed = objectMapper.readValue(graphJson, new TypeReference<Map<String, Object>>() {});
             } catch (JsonProcessingException ex) {
-                return rawGraph;
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Workflow 图格式无效", ex);
             }
-            if (parsed == null) return rawGraph;
-            Map<String, Object> sanitized = sanitizeGraphMap(request, session, aiCodingCaller, parsed, projectCode);
+            if (parsed == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Workflow 图不能为空");
+            Map<String, Object> sanitized = sanitizeGraphMap(request, session, aiCodingCaller, parsed, projectCode, workflowId);
             if (parsed.equals(sanitized)) return rawGraph;
             try {
                 return objectMapper.writeValueAsString(sanitized);
@@ -138,13 +135,13 @@ public class WorkflowSandboxBindingGuard {
             PlatformAuthenticatedSession session,
             boolean aiCodingCaller,
             Map<String, Object> graphMap,
-            String projectCode) {
+            String projectCode, String workflowId) {
         Object rawNodes = graphMap.get("nodes");
         if (!(rawNodes instanceof List<?> nodes)) {
             return graphMap;
         }
         Map<String, Object> updated = new LinkedHashMap<>(graphMap);
-        updated.put("nodes", sanitizeNodeList(request, session, aiCodingCaller, nodes, projectCode));
+        updated.put("nodes", sanitizeNodeList(request, session, aiCodingCaller, nodes, projectCode, workflowId));
         return updated;
     }
 
@@ -153,12 +150,12 @@ public class WorkflowSandboxBindingGuard {
             PlatformAuthenticatedSession session,
             boolean aiCodingCaller,
             List<?> nodes,
-            String projectCode) {
+            String projectCode, String workflowId) {
         List<Object> sanitizedNodes = new ArrayList<>(nodes.size());
         for (Object item : nodes) {
             if (item instanceof Map<?, ?> nodeMap) {
                 sanitizedNodes.add(sanitizeAndAttestNode(
-                        request, session, aiCodingCaller, castMap(nodeMap), projectCode));
+                        request, session, aiCodingCaller, castMap(nodeMap), projectCode, workflowId));
             } else {
                 sanitizedNodes.add(item);
             }
@@ -171,12 +168,15 @@ public class WorkflowSandboxBindingGuard {
             PlatformAuthenticatedSession session,
             boolean aiCodingCaller,
             Map<String, Object> node,
-            String projectCode) {
+            String projectCode, String workflowId) {
         String rawType = WorkflowSandboxNodeContract.trimToNull(node.get("type"));
         String type = rawType == null ? "" : rawType.trim().toUpperCase(java.util.Locale.ROOT);
         Object rawConfigObj = node.get("config");
         Map<String, Object> rawConfig = rawConfigObj instanceof Map<?, ?> m ? castMap(m) : null;
-
+        if (rawConfig != null && ((WorkflowSandboxNodeContract.NODE_TYPE_SKILL.equals(type) && rawConfig.containsKey("skillConfig"))
+                || (WorkflowSandboxNodeContract.NODE_TYPE_CODE.equals(type) && rawConfig.containsKey("codeConfig")))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Workflow 节点字段必须直接写入 config");
+        }
         // Always strip untrusted snapshot / approval markers on any node carrying them, especially SKILL/CODE
         Map<String, Object> cleanedConfig = rawConfig == null
                 ? null
@@ -208,7 +208,7 @@ public class WorkflowSandboxBindingGuard {
         }
 
         AttestedSkillSnapshot attested = attestSkillNode(
-                request, session, aiCodingCaller, skillId, skillVersionId, effective, projectCode);
+                request, session, aiCodingCaller, skillId, skillVersionId, effective, projectCode, workflowId);
         config.put(WorkflowSandboxNodeContract.ATTESTED_SNAPSHOT_KEY, attested.toMap());
         return replaceNodeConfig(node, config);
     }
@@ -248,7 +248,7 @@ public class WorkflowSandboxBindingGuard {
             Long skillId,
             Long skillVersionId,
             Map<String, Object> effectiveSkillConfig,
-            String projectCode) {
+            String projectCode, String workflowId) {
         Map<String, Object> selection = new LinkedHashMap<>();
         selection.put("skillId", skillId);
         selection.put("skillVersionId", skillVersionId);
@@ -256,8 +256,10 @@ public class WorkflowSandboxBindingGuard {
         Map<String, Object> assembled = aiCodingCaller
                 ? skillSnapshotAssembler.assembleForAiCodingProject(
                         Map.of("skills", List.of(selection)), projectCode)
-                : skillSnapshotAssembler.assemble(
-                        request, Map.of("skills", List.of(selection)), projectCode);
+                : workflowId != null && !StringUtils.hasText(projectCode)
+                    ? skillSnapshotAssembler.assembleForApplication(
+                            request, Map.of("skills", List.of(selection)), null, "WORKFLOW", workflowId)
+                    : skillSnapshotAssembler.assemble(request, Map.of("skills", List.of(selection)), projectCode);
 
         List<?> skills = (List<?>) assembled.get("skills");
         Map<String, Object> base = castMap((Map<?, ?>) skills.get(0));
@@ -272,6 +274,9 @@ public class WorkflowSandboxBindingGuard {
                         "AI Coding credentials cannot approve Workflow Skill script execution");
             }
             authorizationService.requireGlobalPermission(session, SCRIPT_APPROVE_PERMISSION);
+            if ("INDEPENDENT".equals(base.get("visibility"))) {
+                skillSnapshotAssembler.requireIndependentScriptApproval(session, skillId);
+            }
             scriptApproved = true;
         }
 

@@ -1,10 +1,9 @@
 package com.enterprise.ai.control.aicoding.onboarding;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.common.agent.AgentCapabilityScope;
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.mcp.application.port.AgentCapabilityModulePort;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.enterprise.ai.control.runtime.AgentProjectModulePort;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -14,60 +13,47 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 public class AgentCapabilityModules implements AgentCapabilityModulePort {
-    private final ProjectOnboardingCheckpointMapper checkpoints;
     private final CapabilityProjectOnboardingClient capability;
-    private final ObjectMapper mapper;
+    private final AgentProjectModulePort projectModules;
 
     @Override
     public Index index(Long id, String project, boolean catalog, Set<String> rules) {
         if (!StringUtils.hasText(project)) return Index.empty();
         Map<String, Map<String, String>> groups = new LinkedHashMap<>();
+        Map<String, Map<String, String>> pageGroups = new LinkedHashMap<>();
         Map<String, String> titles = new LinkedHashMap<>();
         boolean complete = true;
-        if (catalog || rules.stream().anyMatch(key -> key.startsWith("module:"))) {
+        if (rules.stream().anyMatch(key -> !key.startsWith(AgentCapabilityScope.PROJECT_MODULE)))
+            throw new IllegalArgumentException("请按正式业务模块选择能力");
+        if (catalog || !rules.isEmpty()) {
             try {
-                var checkpoint = checkpoints.selectOne(Wrappers.<ProjectOnboardingCheckpointEntity>lambdaQuery()
-                        .eq(ProjectOnboardingCheckpointEntity::getProjectCode, project)
-                        .eq(id != null, ProjectOnboardingCheckpointEntity::getProjectId, id));
-                if (checkpoint != null && project.equals(checkpoint.getProjectCode())
-                        && (id == null || id.equals(checkpoint.getProjectId()))) {
-                    for (var module : mapper.readTree(checkpoint.getCheckpointJson()).path("modules")) {
-                        if (!module.path("selected").asBoolean() && !"OPENED".equals(module.path("status").asText())) continue;
-                        String key = module.path("moduleKey").asText("").trim();
-                        if (key.isEmpty()) continue;
-                        for (var item : module.path("capabilities")) {
-                            String name = item.path("name").asText("").trim();
-                            if (name.isBlank()) continue;
-                            String ref = name.startsWith(project + ":") ? name : project + ":" + name;
-                            groups.computeIfAbsent(ref, ignored -> new LinkedHashMap<>())
-                                    .put(AgentCapabilityScope.module(key), module.path("moduleName").asText(key));
-                            String title = item.path("title").asText("").trim();
-                            if (!title.isEmpty()) titles.putIfAbsent(ref, title);
-                        }
-                    }
-                }
-            } catch (Exception unavailable) {
-                if (!catalog) throw new IllegalStateException("无法核对项目接入模块", unavailable);
+                if (id == null) throw new IllegalStateException("缺少项目模块目录");
+                projectModules.groups(id, project).forEach((key, labels) -> {
+                    if (labels.size() != 1 || !labels.keySet().iterator().next().startsWith(AgentCapabilityScope.PROJECT_MODULE))
+                        throw new IllegalStateException("项目模块归属不明确");
+                    if (key.startsWith("PAGE:")) pageGroups.put(key, Map.copyOf(labels));
+                    else if (key.startsWith("CAPABILITY:" + project + ":") || key.startsWith("CAPABILITY:http-api:" + project + ":"))
+                        groups.put(key.substring("CAPABILITY:".length()), new LinkedHashMap<>(labels));
+                });
+            } catch (RuntimeException unavailable) {
+                if (!catalog) throw new IllegalStateException("无法核对项目业务模块", unavailable);
+                groups.clear();
+                pageGroups.clear();
                 complete = false;
             }
         }
-        if (catalog || rules.stream().anyMatch(key -> key.startsWith("group:"))) {
+        if (catalog) {
             try {
                 if (id == null) throw new IllegalStateException("缺少项目标识");
-                var labels = capability.capabilityLabels(id);
-                if (labels == null || !id.equals(labels.projectId())) throw new IllegalStateException("分类项目不匹配");
-                for (var item : labels.items()) {
-                    String ref = item.qualifiedName();
-                    if (ref == null || !(ref.startsWith(project + ":") || ref.startsWith("http-api:" + project + ":"))) continue;
-                    for (var group : item.groups()) groups.computeIfAbsent(ref, ignored -> new LinkedHashMap<>())
-                            .put("group:" + group.id(), group.name());
-                    if (StringUtils.hasText(item.title())) titles.putIfAbsent(ref, item.title());
+                for (var item : capability.listProjectTools(id)) {
+                    if (!project.equals(item.get("projectCode")) || !(item.get("qualifiedName") instanceof String ref)) continue;
+                    if (!ref.startsWith(project + ":") && !ref.startsWith("http-api:" + project + ":")) continue;
+                    if (item.get("title") instanceof String title && StringUtils.hasText(title)) titles.putIfAbsent(ref, title);
                 }
             } catch (RuntimeException unavailable) {
-                if (!catalog) throw new IllegalStateException("无法核对项目能力分类", unavailable);
-                complete = false;
+                // Display titles do not affect project module membership.
             }
         }
-        return new Index(groups, titles, complete);
+        return new Index(groups, titles, complete, pageGroups);
     }
 }

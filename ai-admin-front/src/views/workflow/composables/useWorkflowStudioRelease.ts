@@ -15,6 +15,7 @@ export interface UseWorkflowStudioReleaseDeps {
   workflowId: Readonly<Ref<string>>
   studioReadOnly: Readonly<Ref<boolean>>
   canPublish?: Readonly<Ref<boolean>>
+  reviewDirty?: Readonly<Ref<boolean>>
   studio: Ref<WorkflowWorkingCopyState | null>
   nodes: Ref<CanvasNode[]>
   graphLintErrors: Readonly<Ref<GraphLintItem[]>>
@@ -40,6 +41,7 @@ export function useWorkflowStudioRelease({
   workflowId,
   studioReadOnly,
   canPublish,
+  reviewDirty,
   studio,
   nodes,
   graphLintErrors,
@@ -70,9 +72,7 @@ export function useWorkflowStudioRelease({
     if (!callableNodeCount) {
       warnings.push('画布中没有工具、能力、接口、页面动作或 MCP 节点，本版本只能进行纯流程/纯对话编排。')
     }
-    if ((publishForm.rolloutPercent ?? 100) === 100) {
-      warnings.push('本次为全量发布，会替换该 Workflow 的历史 ACTIVE 全量版本。')
-    }
+    warnings.push('本次为全量发布，会替换该 Workflow 的历史 ACTIVE 全量版本。')
     return warnings
   })
 
@@ -188,8 +188,13 @@ export function useWorkflowStudioRelease({
     )
     publishing.value = true
     try {
-      // SDK synchronization owns the draft. Publish the revision the reviewer opened.
-      const saved = studio.value?.definitionAuthority === 'SDK' ? studio.value : await saveStudio()
+      // Saving again would change the immutable revision that was just evaluated.
+      const review = studio.value?.improvementReview
+      if (review && (reviewDirty?.value || !review.evaluation.passed || review.revision !== studio.value?.revision)) {
+        ElMessage.warning('请保存修改并完成当前修订的业务评测后再发布。')
+        return
+      }
+      const saved = review || studio.value?.definitionAuthority === 'SDK' ? studio.value : await saveStudio()
       if (!saved) return
       if (!isCurrentPublishingWorkingCopy()) {
         ElMessage.warning('发布已取消：保存后检测到新的本地修改，请重新校验')
@@ -238,13 +243,12 @@ export function useWorkflowStudioRelease({
         ElMessage.warning('发布已取消：确认期间草稿发生变化，请重新校验')
         return
       }
-      const baseRevision = saved.revision || saved.updatedAt
+      const baseRevision = saved.revision?.trim()
       if (!baseRevision) {
         throw new Error('未能读取草稿修订，请重新加载后再发布')
       }
       await publishWorkflowVersion(publishingWorkflowId, {
         version: publishForm.version.trim(),
-        rolloutPercent: 100,
         note: publishForm.note,
         baseRevision,
       }, { errorFeedback: 'local' })

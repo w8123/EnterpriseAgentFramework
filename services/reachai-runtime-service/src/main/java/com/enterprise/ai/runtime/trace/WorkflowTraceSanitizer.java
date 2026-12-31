@@ -50,7 +50,7 @@ public final class WorkflowTraceSanitizer {
             "status", "code", "failureCode", "waiting", "planCount", "replanCount",
             "workflowCallCount", "toolCallCount", "guardDenyCount", "approvalCount",
             "pluginToolCallCount", "pluginEventCount", "pluginUnavailableCount",
-            "tokenCost", "outcomeClass", "businessOutcome");
+            "tokenCost", "outcomeClass", "businessOutcome", "presentationLimit", "uiValidation", "uiColumn");
     private static final Pattern NODE_TYPE_PATTERN =
             Pattern.compile("\"type\"\\s*:\\s*\"([A-Za-z0-9_.-]{1,120})\"");
 
@@ -170,6 +170,47 @@ public final class WorkflowTraceSanitizer {
                 out.put(key, value);
             }
         }
+        // Only the supervisor's typed delivery receipt is evidence. Never coerce text or tool payloads.
+        if (metadata.get("directFlow") instanceof Boolean direct) {
+            out.put("directFlow", direct);
+            if (metadata.get("directFlowDelivered") instanceof Boolean delivered) {
+                out.put("directFlowDelivered", direct && delivered);
+            }
+        }
+        Object issue = metadata.get("plannerIssue");
+        if (issue == null && metadata.get("model") instanceof Map<?,?> details && details.containsKey("plannerProfile"))
+            issue = details.get("plannerIssue");
+        if (issue instanceof String code && code.matches("[A-Z_]{1,32}")) out.put("plannerIssue", code);
+        var review = SopEvidence.sanitize(metadata.get("sop"));
+        if (!review.isEmpty()) out.put("sop", review);
+        if (metadata.get("sopRuns") instanceof List<?> rows) {
+            var reviews = rows.stream().limit(48).map(SopEvidence::sanitize).filter(row -> !row.isEmpty()).toList();
+            if (!reviews.isEmpty()) out.put("sopRuns", reviews);
+        }
+        // Persist only measured planner counters. This boundary is also applied to already sanitized runs.
+        Object usage = metadata.get("plannerUsage");
+        if (usage == null && metadata.get("model") instanceof Map<?,?> model && model.containsKey("plannerProfile"))
+            usage = model.get("usage");
+        if (usage instanceof Map<?,?> planner) {
+            var counts = new LinkedHashMap<String,Object>();
+            for (String key : java.util.List.of("requests", "phases", "processStarts", "inputTokens", "outputTokens",
+                    "cachedInputTokens", "latencyMs", "recoveries", "corrections", "unreported",
+                    "reasoningTokens", "reasoningReceipts", "cacheReceipts")) {
+                Object value = planner.get(key);
+                if ((value instanceof Integer || value instanceof Long) && ((Number) value).longValue() >= 0)
+                    counts.put(key, value);
+            }
+            for (String step : java.util.List.of("discovery", "selection", "presentation", "correction")) {
+                for (String suffix : java.util.List.of("Requests", "LatencyMs", "InputTokens", "OutputTokens")) {
+                    String key = step + suffix;
+                    Object value = planner.get(key);
+                    if ((value instanceof Integer || value instanceof Long) && ((Number) value).longValue() >= 0) {
+                        counts.put(key, value);
+                    }
+                }
+            }
+            if (!counts.isEmpty()) out.put("plannerUsage", counts);
+        }
         return out;
     }
 
@@ -179,23 +220,6 @@ public final class WorkflowTraceSanitizer {
      */
     public static Map<String, Object> sanitizeRunMetadata(Map<String, Object> metadata) {
         return sanitizeFinishMetadata(metadata);
-    }
-
-    /**
-     * Final persistence boundary for debug child spans. A raw step can include model output,
-     * HTTP headers/bodies and interaction cards, so retain only the existing node trace allowlist.
-     */
-    public static Map<String, Object> sanitizeDebugStepMetadata(Map<?, ?> step) {
-        Map<String, Object> out = new LinkedHashMap<>(sanitizeNodeTrace(step));
-        out.remove("traceSummary");
-        Object rawSummary = step == null ? null : step.get("traceSummary");
-        if (rawSummary instanceof Map<?, ?> summary) {
-            Map<String, Object> safeSummary = sanitizeTraceSummary(text(step.get("nodeType")), summary);
-            if (!safeSummary.isEmpty()) {
-                out.put("traceSummary", safeSummary);
-            }
-        }
-        return out;
     }
 
     /**
@@ -283,19 +307,6 @@ public final class WorkflowTraceSanitizer {
         }
         if (rawSteps instanceof List<?> steps) {
             out.put("stepCount", steps.size());
-            if (!(rawToolNames instanceof List<?>)) {
-                for (Object rawStep : steps) {
-                    if (rawStep instanceof Map<?, ?> step) {
-                        String toolName = text(step.get("toolName"));
-                        if (!StringUtils.hasText(toolName)) {
-                            toolName = text(step.get("tool"));
-                        }
-                        if (StringUtils.hasText(toolName)) {
-                            toolNames.add(limit(toolName, 200));
-                        }
-                    }
-                }
-            }
         } else {
             out.put("stepCount", 0);
         }

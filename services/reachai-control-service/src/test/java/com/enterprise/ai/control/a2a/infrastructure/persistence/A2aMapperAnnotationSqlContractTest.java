@@ -1,5 +1,7 @@
 package com.enterprise.ai.control.a2a.infrastructure.persistence;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
@@ -34,36 +36,25 @@ class A2aMapperAnnotationSqlContractTest {
                         .doesNotContain("&lt;", "&gt;", "&amp;"));
     }
 
+    @Test
+    void resumingPublicationPersistsTheClearedSuspensionTime() throws NoSuchFieldException {
+        var suspendedAt = A2aPublicationEntity.class.getDeclaredField("suspendedAt");
+        assertThat(suspendedAt.getAnnotation(TableField.class).updateStrategy()).isEqualTo(FieldStrategy.ALWAYS);
+    }
+
+    @Test
+    void inspectsBothRateLimitInsertDialects() {
+        var mapper = com.enterprise.ai.control.a2a.infrastructure.persistence.A2aRateLimitMapper.class;
+        assertThat(Arrays.stream(mapper.getDeclaredMethods()).filter(method -> method.getName().equals("increment"))
+                .flatMap(this::annotationSql).toList()).hasSize(2);
+    }
+
     private Stream<String> annotationSql(Method method) {
-        Stream.Builder<String> sql = Stream.builder();
-        add(sql, method.getAnnotation(Select.class));
-        add(sql, method.getAnnotation(Insert.class));
-        add(sql, method.getAnnotation(Update.class));
-        add(sql, method.getAnnotation(Delete.class));
-        return sql.build();
-    }
-
-    private void add(Stream.Builder<String> sql, Select annotation) {
-        if (annotation != null) {
-            sql.add(String.join(" ", annotation.value()));
-        }
-    }
-
-    private void add(Stream.Builder<String> sql, Insert annotation) {
-        if (annotation != null) {
-            sql.add(String.join(" ", annotation.value()));
-        }
-    }
-
-    private void add(Stream.Builder<String> sql, Update annotation) {
-        if (annotation != null) {
-            sql.add(String.join(" ", annotation.value()));
-        }
-    }
-
-    private void add(Stream.Builder<String> sql, Delete annotation) {
-        if (annotation != null) {
-            sql.add(String.join(" ", annotation.value()));
-        }
+        return Stream.of(
+                Arrays.stream(method.getAnnotationsByType(Select.class)).map(Select::value),
+                Arrays.stream(method.getAnnotationsByType(Insert.class)).map(Insert::value),
+                Arrays.stream(method.getAnnotationsByType(Update.class)).map(Update::value),
+                Arrays.stream(method.getAnnotationsByType(Delete.class)).map(Delete::value))
+                .flatMap(stream -> stream).map(lines -> String.join(" ", lines));
     }
 }

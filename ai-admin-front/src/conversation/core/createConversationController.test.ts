@@ -41,6 +41,50 @@ function delayedWaitingTransport(): ConversationTransport {
 }
 
 describe('createConversationController interaction cancel', () => {
+  it('marks a stream without a terminal event unconfirmed instead of leaving a streaming assistant', async () => {
+    const transport = delayedWaitingTransport()
+    transport.startTurn = async function* () {
+      yield createEvent('message.delta', { text: '处理中' })
+    }
+    const controller = createConversationController({ transport })
+    await controller.send('hi')
+    const state = controller.getState()
+    expect(state.turnStatus).toBe('failed')
+    expect(state.errorRetryable).toBe(false)
+    expect(state.messages[1]).toMatchObject({ status: 'failed', metadata: { code: 'CONVERSATION_OUTCOME_UNCONFIRMED' } })
+    controller.dispose()
+  })
+
+  it.each(['submit', 'cancel'])('accepts corrections but ignores late A2UI events after %s', async action => {
+    const transport = delayedWaitingTransport()
+    const interactionId = 'aui_0123456789abcdef0123456789abcdef'
+    let attempts = 0
+    transport.startTurn = async function* () {
+      yield createEvent('turn.waiting', { uiRequest: {
+        schemaVersion: '1.0', component: 'a2ui', type: 'AGENT_INPUT', interactionId, behavior: { blocking: true },
+      } })
+    }
+    transport.resumeInteraction = async function* () {
+      if (++attempts === 1) {
+        yield createEvent('turn.failed', { code: 'AGENT_INPUT_INVALID', message: '请修正输入', retryable: true })
+        return
+      }
+      yield createEvent('turn.completed', { answer: '已收到' })
+    }
+    const controller = createConversationController({ transport })
+    const interaction = () => controller.getState().messages.flatMap(message => message.blocks)
+      .find(block => block.type === 'interaction' && block.request.interactionId === interactionId)
+    await controller.send('hi')
+    await controller.submitInteraction(interactionId, 'submit', {})
+    expect(interaction()).toMatchObject({ state: 'failed', retryable: true })
+    await controller.submitInteraction(interactionId, action, {})
+    expect(interaction()).toMatchObject({ state: action === 'cancel' ? 'cancelled' : 'resolved', result: { action } })
+    expect(interaction()).not.toHaveProperty('errorMessage')
+    await controller.submitInteraction(interactionId, 'submit', {})
+    expect(attempts).toBe(2)
+    controller.dispose()
+  })
+
   it('prevents re-submitting a confirmation whose result is unconfirmed', async () => {
     const transport = delayedWaitingTransport()
     let submits = 0

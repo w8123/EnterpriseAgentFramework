@@ -150,7 +150,6 @@ async function collectWorkspacePatch(job: LoadedManagedExecutorJob): Promise<Wor
       32 * 1024 * 1024,
     );
     requireSuccessfulGit(diff, 'generate workspace patch');
-    if (diff.outputLimitExceeded) throw new Error('Workspace patch exceeds the 32 MiB limit');
     const patch = Buffer.from(diff.stdout, 'utf8');
     await writeFile(path.join(job.outputDirectory, PATCH_FILE), patch, { flag: 'wx', mode: 0o600 });
     return {

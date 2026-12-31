@@ -61,7 +61,13 @@ class RuntimeSupervisorApprovalPersistenceTest {
                 new org.springframework.jdbc.datasource.DataSourceTransactionManager(database.jdbc().getDataSource()),
                 new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource()));
         approvals = (RuntimeSupervisorApprovalService) proxy.getProxy();
-        factory = new SupervisorApprovalInteractionService(approvals, json);
+        factory = new SupervisorApprovalInteractionService(approvals, json,
+                    new com.enterprise.ai.runtime.workflow.RuntimeWorkflowInputProtectionService(
+                            refs -> java.util.List.of(new com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionQuery.Target(
+                                    null, com.enterprise.ai.runtime.workflow.RuntimeWorkflowPublishedVersionView.builder()
+                                            .graphSpecSnapshotJson("{\"nodes\":[{\"id\":\"answer\",\"type\":\"ANSWER\"}]}")
+                                            .build())),
+                            mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowHttpApiService.class), json));
         human = new RuntimeHumanApprovalService(approvals, json);
     }
 
@@ -353,10 +359,36 @@ class RuntimeSupervisorApprovalPersistenceTest {
     }
 
     @Test
-    void equivalentExplicitConfirmationValuesShareOneIdempotentAttempt() {
+    void oldApprovalShapesCannotTriggerSubmission() {
+        var actor = identity("tenant-a", "user-a");
+        create(actor);
+        for (String action : java.util.List.of("approve", "submit", "")) {
+            assertThrows(IllegalArgumentException.class, () -> prepare(action, true, actor));
+        }
+        assertThrows(IllegalArgumentException.class, () -> prepare("confirm", "TRUE", actor));
+        assertThrows(IllegalArgumentException.class, () -> prepare("confirm", false, actor));
+        assertEquals(0, countEvents("SUBMITTED"));
+        assertEquals("WAITING_USER", row().getStatus());
+    }
+
+    @Test
+    void inlineExpiryRecordsAResultAndClosesTheWaitingTrace() {
+        var actor = identity("tenant-a", "user-a");
+        create(actor);
+        expire();
+        assertThrows(RuntimeSupervisorApprovalService.ApprovalExpiredException.class, () -> prepare("confirm", true, actor));
+        assertEquals("EXPIRED", row().getStatus());
+        assertTrue(row().getResultJson().contains("RUNTIME_INTERACTION_EXPIRED"));
+        org.mockito.Mockito.verify(expiryTrace).expireWaitingInteraction(
+                org.mockito.ArgumentMatchers.eq("trace-original"), org.mockito.ArgumentMatchers.eq(id),
+                org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void matchingConfirmationSharesOneIdempotentAttempt() {
         create(identity("tenant-a", "user-a"));
         assertTrue(prepare("confirm", true, identity("tenant-a", "user-a")).approved());
-        var replay = prepare("approve", "TRUE", identity("tenant-a", "user-a"));
+        var replay = prepare("confirm", true, identity("tenant-a", "user-a"));
         assertFalse(replay.approved());
         assertNotNull(replay.replayResult());
         assertEquals("SUPERVISOR_APPROVAL_RESUMING", ((Map<?, ?>) replay.replayResult().get("metadata")).get("code"));
@@ -391,7 +423,8 @@ class RuntimeSupervisorApprovalPersistenceTest {
                 "effect", "PAGE_LOCAL_DRAFT", "fieldLabels", Map.of("name", "客户名称"));
         Map<String, Object> pin = Map.of("declaration", declaration);
         id = factory.createTrustedPageDraft(
-                new SupervisorExecutionTraceService.TraceHandle("trace-original", "root", 1L, LocalDateTime.now()),
+                new SupervisorExecutionTraceService.TraceHandle("trace-original", "root", 1L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("orders", "tenant-a", "orders", "AGENTSCOPE")),
                 agent, config(12L), tool, Map.of("sessionId", "session-1"), Map.of("name", "演示客户"),
                 "需要确认", identity("tenant-a", "user-a"), pin).interactionId();
         var request = new java.util.LinkedHashMap<>(submission("confirm", true));
@@ -565,7 +598,8 @@ class RuntimeSupervisorApprovalPersistenceTest {
         var config = config(12L);
         var agent = new RuntimeAgentView("agent-1", 7L, "orders", "order-agent", "订单助手", null,
                 "PROJECT", null, true, 12L, 12L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
-        id = factory.create(new SupervisorExecutionTraceService.TraceHandle("trace-original", "root", 1L, LocalDateTime.now()),
+        id = factory.create(new SupervisorExecutionTraceService.TraceHandle("trace-original", "root", 1L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("orders", "tenant-a", "orders", "AGENTSCOPE")),
                 agent, config, "WORKFLOW", "update_order", "orders:write", "WRITE",
                 Map.of("message", "private-original-message", "sessionId", "session-1", "userId", "body-attacker"),
                 args, "需要确认", identity).interactionId();

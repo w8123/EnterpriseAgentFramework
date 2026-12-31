@@ -1,6 +1,5 @@
+import { canvasLayoutFromSnapshot } from './studio/canvasLayout'
 import type {
-  AgentForm,
-  AgentRuntimeType,
   WorkflowCanvasSource,
   WorkflowGraphSpec,
 } from '@/types/agent'
@@ -8,12 +7,14 @@ import type {
   CanvasNode,
   CanvasNodeKind,
   CanvasSnapshot,
+  VariableAssignOperation,
 } from '@/types/studio'
 import type {
   SaveWorkflowWorkingCopyRequest,
   WorkflowWorkingCopyState,
 } from '@/types/workflow'
-import { isSdkDefinition } from '@/utils/studio/values'
+import { assertGraphNodeConfig } from '@/utils/studio/graphConfig'
+import { variableAssignmentFields } from '@/utils/studio/fromGraphNode'
 import { defaultPorts } from '@/utils/studio/ports'
 import {
   canvasToDefinition,
@@ -47,18 +48,6 @@ const GRAPH_NODE_TYPES = new Set([
   'KNOWLEDGE_RETRIEVAL',
 ])
 
-const CANVAS_RUNTIME_BY_EXECUTION_ENGINE: Record<string, AgentRuntimeType> = {
-  GRAPH_SPEC: 'LANGGRAPH4J',
-}
-
-/** Workflow Studio 画布互操作所需的最小定义壳（非 Agent 管理语义） */
-type WorkflowStudioCanvasSource = WorkflowCanvasSource & AgentForm & {
-  id: string
-  keySlug: string
-  createdAt: string
-  updatedAt: string
-}
-
 export function workflowStudioToCanvas(studio: WorkflowWorkingCopyState): CanvasSnapshot {
   const definition = workflowStudioToCanvasSource(studio)
   return definitionToCanvas(definition)
@@ -83,7 +72,6 @@ export function buildWorkflowDebugWorkingCopyPayload(
     modelInstanceId: modelInstanceId || studio.defaultModelInstanceId || undefined,
     graphSpecJson: saveRequest.graphSpecJson,
     canvasJson: saveRequest.canvasJson,
-    agentMode: 'WORKFLOW',
   }
 }
 
@@ -92,30 +80,121 @@ export function workflowCanvasToSaveRequest(
   snapshot: CanvasSnapshot,
 ): SaveWorkflowWorkingCopyRequest {
   const sourceGraph = parseWorkflowGraphSpec(studio.graphSpecJson)
-  if (sourceGraph.env?.reachaiTrustedPageDraft === true) {
-    // A reviewed graph is deliberately not round-tripped through the generic canvas
-    // serializer: it would discard reviewed schema constraints and rewrite mappings.
-    // Reject semantic canvas edits rather than silently saving a different graph.
-    const baseline = workflowStudioToCanvas(studio)
-    if (stableJson(canvasSemantics(snapshot)) !== stableJson(canvasSemantics(baseline))) {
-      throw new Error('受限页面草稿不能直接修改节点或连线；请重新选择已审核页面动作构建')
-    }
-    const draft = canvasToDefinition(workflowStudioToCanvasForm(studio), snapshot)
-    return { graphSpecJson: JSON.stringify(sourceGraph), canvasJson: draft.canvasJson || JSON.stringify(snapshot),
-      extraJson: studio.extraJson || null, baseRevision: studio.revision || studio.updatedAt || '' }
+  const baseline = workflowStudioToCanvas({ ...studio, canvasJson: null })
+  const unchanged = stableJson(canvasSemantics(snapshot)) === stableJson(canvasSemantics(baseline))
+  if (sourceGraph.env?.reachaiTrustedPageDraft === true && !unchanged) {
+    throw new Error('受限页面草稿不能直接修改节点或连线；请重新选择已审核页面动作构建')
   }
-  const draft = canvasToDefinition(workflowStudioToCanvasForm(studio), snapshot)
+  let graph = sourceGraph
+  if (!unchanged) {
+    const form = workflowStudioToCanvasSource(studio)
+    const before = canvasToDefinition(form, baseline).graphSpec!
+    const after = canvasToDefinition(form, snapshot).graphSpec!
+    graph = applyCanvasEdits(sourceGraph, before, after)
+  }
+  if (sourceGraph.env?.reachaiTrustedPageDraft !== true) {
+    for (const node of graph.nodes) {
+      // The source graph may still contain an empty counterpart after a layout-only save or a patch.
+      if (node.type === 'VARIABLE_ASSIGN' && node.config && 'assignments' in node.config && 'operations' in node.config) {
+        const fields = variableAssignmentFields(node.config)
+        if (fields.operations) delete node.config.assignments
+        else delete node.config.operations
+      }
+      if (node.type === 'KNOWLEDGE_RETRIEVAL' && node.config?.evidencePolicy == null) {
+        node.config = { ...node.config, evidencePolicy: 'REQUIRED' }
+      }
+    }
+  }
   return {
-    graphSpecJson: JSON.stringify(draft.graphSpec || parseWorkflowGraphSpec(studio.graphSpecJson)),
-    canvasJson: draft.canvasJson || JSON.stringify(snapshot),
+    graphSpecJson: JSON.stringify(graph),
+    canvasJson: JSON.stringify(canvasLayoutFromSnapshot(snapshot)),
     extraJson: studio.extraJson || null,
     baseRevision: studio.revision || studio.updatedAt || '',
   }
 }
 
+// Compare the two editor projections so display defaults do not become executable
+// settings. A changed field replaces its whole value, including removed map keys.
+function editedFields<T extends object>(source: T, before: T, after: T): T {
+  const result = { ...source }
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)] as Array<keyof T>)
+  for (const key of keys) {
+    if (stableJson(before[key]) === stableJson(after[key])) continue
+    if (after[key] === undefined) delete result[key]
+    else result[key] = after[key]
+  }
+  return result
+}
+
+function patchVariableOperations(
+  original: Record<string, unknown>[],
+  before: VariableAssignOperation[],
+  after: VariableAssignOperation[],
+) {
+  // Rows have no ID and targets can repeat. Match unchanged rows first, even after insertions or deletions.
+  const visible = ({ target, operator, value }: VariableAssignOperation) => ({ target, operator, value })
+  const indices = new Map<string, number[]>()
+  for (let i = before.length - 1; i >= 0; i--) {
+    const key = stableJson(visible(before[i]))
+    if (!indices.has(key)) indices.set(key, [])
+    indices.get(key)!.push(i)
+  }
+  const matches = after.map(step => indices.get(stableJson(visible(step)))?.pop())
+  const used = new Set(matches)
+  return after.map((step, i) => {
+    const match = matches[i]
+    if (match !== undefined) return original[match]
+    const old = before[i]
+    if (used.has(i) || !old || old.target !== step.target || old.operator !== step.operator) return step
+    return editedFields(original[i], visible(old), { ...step })
+  })
+}
+
+function applyCanvasEdits(source: WorkflowGraphSpec, before: WorkflowGraphSpec, after: WorkflowGraphSpec): WorkflowGraphSpec {
+  const graph = editedFields(source, before, after)
+  const originals = new Map(source.nodes.map(node => [node.id, node]))
+  const displayed = new Map(before.nodes.map(node => [node.id, node]))
+  graph.nodes = after.nodes.map(node => {
+    const raw = originals.get(node.id)
+    const prior = displayed.get(node.id)
+    if (!raw || !prior || raw.type !== node.type) return node
+    if (stableJson(prior) === stableJson(node)) return raw
+
+    const updated = editedFields(raw, prior, node)
+    // A newly selected asset must never inherit the previous binding or credentials.
+    if (stableJson(prior.ref) !== stableJson(node.ref)) return { ...updated, config: node.config }
+    const config = editedFields(raw.config ?? {}, prior.config ?? {}, node.config ?? {})
+    if ((node.type === 'TOOL' || node.type === 'PAGE_ACTION') && 'args' in config) {
+      config.inputMapping = node.config?.inputMapping ?? {}
+      delete config.args
+    }
+    if (node.type === 'VARIABLE_ASSIGN' && Array.isArray(config.operations) && config.operations !== raw.config?.operations) {
+      const original = raw.config?.operations
+      const previous = prior.config?.operations
+      if (Array.isArray(original) && Array.isArray(previous) && previous.length === original.length) {
+        config.operations = patchVariableOperations(original, previous, config.operations)
+      }
+    }
+    if (node.type === 'LLM' && Array.isArray(config.messages) && config.messages !== raw.config?.messages) {
+      const original = raw.config?.messages
+      const previous = prior.config?.messages
+      if (Array.isArray(original) && Array.isArray(previous) && previous.length === original.length) {
+        const indices = new Map(previous.map((message, index) => [message.id, index]))
+        config.messages = config.messages.map(message => {
+          const index = indices.get(message.id)
+          return index == null ? message : editedFields(original[index], previous[index], message)
+        })
+      }
+    }
+    if (raw.config || Object.keys(config).length) updated.config = config
+    return updated
+  })
+  return graph
+}
+
 function canvasSemantics(snapshot: CanvasSnapshot) {
   return {
-    nodes: snapshot.nodes.map((node) => ({ id: node.id, data: node.data })).sort((a, b) => a.id.localeCompare(b.id)),
+    nodes: snapshot.nodes.map(({ id, data: { collapsed: _collapsed, ...data } }) => ({ id, data })).sort((a, b) => a.id.localeCompare(b.id)),
     edges: snapshot.edges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target,
       sourceHandle: edge.sourceHandle || '', targetHandle: edge.targetHandle || '',
       condition: edge.condition || (typeof edge.label === 'string' ? edge.label : '') || 'always',
@@ -142,7 +221,7 @@ export function createWorkflowCanvasNode(
   existing: readonly CanvasNode[] = [],
 ): CanvasNode {
   const id = `${kind}_${Date.now()}`
-  const data = createDefaultNodeData(kind, kind, workflowStudioToCanvasForm(studio))
+  const data = createDefaultNodeData(kind, kind, workflowStudioToCanvasSource(studio))
   if (kind === 'code' && data.outputAlias) {
     const base = data.outputAlias
     const used = new Set(existing.map(n => n.data.outputAlias?.trim()))
@@ -158,63 +237,19 @@ export function createWorkflowCanvasNode(
   }
 }
 
-function workflowStudioToCanvasSource(studio: WorkflowWorkingCopyState): WorkflowStudioCanvasSource {
-  const form = workflowStudioToCanvasForm(studio)
+function workflowStudioToCanvasSource(studio: WorkflowWorkingCopyState): WorkflowCanvasSource {
   return {
-    ...form,
     definitionAuthority: workflowDefinitionAuthority(studio),
     id: studio.workflowId,
-    keySlug: form.keySlug || studio.workflowId || 'workflow',
+    keySlug: studio.keySlug || studio.workflowId,
     canvasJson: studio.canvasJson || undefined,
-    createdAt: '',
-    updatedAt: '',
-  }
-}
-
-/** Older SDK working copies identified their source in extraJson before definitionAuthority was recorded. */
-export function workflowDefinitionAuthority(studio: Pick<WorkflowWorkingCopyState, 'definitionAuthority' | 'extraJson'>) {
-  if (studio.definitionAuthority) return studio.definitionAuthority
-  try {
-    if (studio.extraJson && isSdkDefinition({ extra: JSON.parse(studio.extraJson) })) return 'SDK'
-  } catch {
-    // A damaged optional metadata field must not prevent the graph from opening.
-  }
-  return 'USER'
-}
-
-function workflowStudioToCanvasForm(studio: WorkflowWorkingCopyState): AgentForm {
-  const graphSpec = parseWorkflowGraphSpec(studio.graphSpecJson)
-  return {
-    keySlug: studio.keySlug || studio.workflowId || 'workflow',
-    name: studio.name || 'Workflow',
-    description: studio.description || '',
-    agentMode: 'WORKFLOW',
-    projectId: null,
-    projectCode: studio.projectCode || null,
-    visibility: 'PROJECT',
-    allowedRoles: [],
-    intentType: studio.workflowKind || 'GENERAL',
-    systemPrompt: '',
-    tools: [],
+    graphSpec: parseWorkflowGraphSpec(studio.graphSpecJson),
     modelInstanceId: studio.defaultModelInstanceId || '',
-    runtimeType: toCanvasAgentRuntimeType(studio.executionEngine),
-    runtimePlacement: 'CENTRAL',
-    runtimeConfig: {},
-    defaultResourceConfig: {},
-    graphSpec,
-    maxSteps: 20,
-    enabled: studio.status !== 'ARCHIVED',
-    type: 'single',
-    pipelineAgentIds: [],
-    knowledgeBaseGroupId: '',
-    promptTemplateId: '',
-    outputSchemaType: '',
-    triggerMode: 'MANUAL',
-    useMultiAgentModel: false,
-    extra: {},
-    canvasJson: studio.canvasJson || undefined,
-    allowIrreversible: false,
   }
+}
+
+export function workflowDefinitionAuthority(studio: Pick<WorkflowWorkingCopyState, 'definitionAuthority'>) {
+  return studio.definitionAuthority || 'USER'
 }
 
 export function parseWorkflowGraphSpec(graphSpecJson: string | null | undefined): WorkflowGraphSpec {
@@ -260,6 +295,11 @@ export function parseWorkflowGraphSpec(graphSpecJson: string | null | undefined)
       }
     }
     const config = record.config
+    if (record.type === 'VARIABLE_ASSIGN') variableAssignmentFields(config)
+    if (config != null && (typeof config !== 'object' || Array.isArray(config))) {
+      throw new Error('GraphSpec node.config 必须是对象')
+    }
+    assertGraphNodeConfig(record.type, (config ?? {}) as Record<string, unknown>)
     if (config && typeof config === 'object' && !Array.isArray(config)) {
       for (const removed of ['ui', 'collapsed', 'category']) {
         if (removed in config) throw new Error(`GraphSpec node.config.${removed} has been removed`)
@@ -291,8 +331,4 @@ function assertOnlyFields(value: Record<string, unknown>, allowed: Set<string>, 
   for (const field of Object.keys(value)) {
     if (!allowed.has(field)) throw new Error(`${label} contains unsupported field: ${field}`)
   }
-}
-
-function toCanvasAgentRuntimeType(executionEngine?: string | null): AgentRuntimeType {
-  return CANVAS_RUNTIME_BY_EXECUTION_ENGINE[executionEngine || 'GRAPH_SPEC'] || 'LANGGRAPH4J'
 }

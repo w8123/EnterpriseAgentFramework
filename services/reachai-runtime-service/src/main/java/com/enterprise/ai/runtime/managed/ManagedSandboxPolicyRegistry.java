@@ -40,24 +40,6 @@ public class ManagedSandboxPolicyRegistry {
         return source;
     }
 
-    public List<AcceptanceCommand> requireAcceptanceProfile(String profile) {
-        String key = identifier(profile, "acceptanceProfile", 128).toUpperCase(Locale.ROOT);
-        List<AcceptanceCommand> commands = acceptanceProfiles.get(key);
-        if (commands == null) {
-            throw new ManagedExecutionException(503, "MANAGED_ACCEPTANCE_PROFILE_UNAVAILABLE",
-                    "Managed Executor acceptance profile is not configured");
-        }
-        return commands;
-    }
-
-    public String acceptanceCommandsJson(String profile) {
-        try {
-            return objectMapper.writeValueAsString(requireAcceptanceProfile(profile));
-        } catch (com.fasterxml.jackson.core.JsonProcessingException impossible) {
-            throw new IllegalStateException("Managed acceptance profile serialization failed", impossible);
-        }
-    }
-
     public String acceptanceCommandsJson(String projectCode, String profile) {
         String projectKey = identifier(projectCode, "projectCode", 128).toUpperCase(Locale.ROOT);
         String profileKey = identifier(profile, "acceptanceProfile", 128).toUpperCase(Locale.ROOT);

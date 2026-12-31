@@ -43,8 +43,8 @@ describe('SDK installation and release history', () => {
     expect(wrapper.findAll('a')).toHaveLength(1)
   })
 
-  it('does not attach release notes to an unknown version or a legacy manifest', () => {
-    for (const item of [artifact({ version: '0.5.0' }), artifact({ releases: undefined })]) {
+  it('does not attach release notes to an unknown version or an empty release history', () => {
+    for (const item of [artifact({ version: '0.5.0' }), artifact({ releases: [] })]) {
       const wrapper = view([item])
       expect(wrapper.find('details').exists()).toBe(false)
       expect(wrapper.text()).toContain('npm install sdk.tgz')

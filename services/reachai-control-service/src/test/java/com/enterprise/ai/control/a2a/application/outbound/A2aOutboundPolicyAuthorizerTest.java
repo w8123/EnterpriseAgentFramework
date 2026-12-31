@@ -68,6 +68,24 @@ class A2aOutboundPolicyAuthorizerTest {
         assertEquals(2_000L, policy.maxArtifactBytes());
     }
 
+    @Test
+    void sendAndFollowUpBothRejectUnsupportedInterfaces() {
+        var request = new A2aOutboundDelegationContracts.SendRequest(1L, "agent-a", 2L, 21L, 3L, 4L,
+                "session", null, null, "message", "review", "review", "INTERNAL", List.of(), 1, 1000L, null);
+        var local = trust(11L, Set.of("message:send", "tasks:get"));
+        var remote = trust(12L, Set.of("message:send", "tasks:get"));
+        var auth = A2aRemoteAuthenticationPlanner.Binding.anonymous();
+        var unsupported = new A2aRemoteInterface("other", "https://agent.example/a2a", "JSONRPC", "1.0", "tenant-a");
+        assertEquals("A2A_REMOTE_INTERFACE_NOT_SUPPORTED", assertThrows(A2aDomainException.class,
+                () -> authorizer.authorize(request, principal(), local, remoteAgent(), revision(), unsupported,
+                        remote, auth, 24, NOW)).code());
+        assertEquals("A2A_REMOTE_INTERFACE_NOT_SUPPORTED", assertThrows(A2aDomainException.class,
+                () -> authorizer.authorizeTaskOperation("tasks:get", principal(), local, remoteAgent(), revision(),
+                        unsupported, remote, auth, accepted(), NOW)).code());
+        assertEquals("review", authorizer.authorize(request, principal(), local, remoteAgent(), revision(),
+                remoteInterface, remote, auth, 24, NOW).protocolSkillId());
+    }
+
     private A2aOutboundPolicyAuthorizer.AcceptedPolicy accepted() {
         return new A2aOutboundPolicyAuthorizer.AcceptedPolicy(
                 "review", "INTERNAL", List.of("text/plain"),
@@ -77,7 +95,7 @@ class A2aOutboundPolicyAuthorizerTest {
     private A2aPrincipal principal() {
         return new A2aPrincipal(
                 21L, "local.agent", A2aPrincipalType.LOCAL_AGENT, "Local Agent",
-                "tenant-a", "runtime-agent-a", 11L, null, Set.of(),
+                "tenant-a", "local-agent:agent-a", 11L, null, Set.of(),
                 Map.of("runtimeAgentId", "agent-a"), A2aPrincipalStatus.ACTIVE,
                 null, 1, "creator", "creator", NOW, NOW);
     }
@@ -111,7 +129,7 @@ class A2aOutboundPolicyAuthorizerTest {
                 List.of(remoteInterface), new A2aRemoteCapabilities(false, false, false),
                 List.of("text/plain"), List.of("text/plain", "application/json"),
                 List.of(new A2aRemoteProtocolSkill(
-                        "review", "Review", "Review a change", List.of(), List.of(),
+                        "review", "Review", "Review a change", List.of("review"), List.of(),
                         List.of("text/plain"), List.of("text/plain", "application/json"))),
                 null, null, "{}", "b".repeat(64), "NOT_PRESENT", null);
         return new A2aRemoteAgentRevision(

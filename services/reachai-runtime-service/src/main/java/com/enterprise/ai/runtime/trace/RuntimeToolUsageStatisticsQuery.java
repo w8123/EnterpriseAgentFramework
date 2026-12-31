@@ -7,7 +7,7 @@ import java.util.Map;
 public interface RuntimeToolUsageStatisticsQuery {
     Summary summarizeSince(LocalDateTime from);
 
-    record Summary(int logCount, long traceCount, long retrievalTraceCount,
+    record Summary(int logCount, long traceCount, long labeledTraceCount,
                    Map<String, Long> intentCounts, Map<String, Long> agentCounts) {
         public Summary {
             intentCounts = Map.copyOf(intentCounts);

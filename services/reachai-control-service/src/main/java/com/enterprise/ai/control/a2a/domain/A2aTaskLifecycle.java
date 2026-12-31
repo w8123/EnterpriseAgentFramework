@@ -24,11 +24,6 @@ public final class A2aTaskLifecycle {
         }
     }
 
-    public static Set<A2aTaskState> allowedNext(A2aTaskState current) {
-        requirePersistable(current, "current");
-        return Set.copyOf(TRANSITIONS.getOrDefault(current, Set.of()));
-    }
-
     private static Map<A2aTaskState, Set<A2aTaskState>> transitions() {
         EnumMap<A2aTaskState, Set<A2aTaskState>> values = new EnumMap<>(A2aTaskState.class);
         values.put(A2aTaskState.TASK_STATE_SUBMITTED, EnumSet.of(

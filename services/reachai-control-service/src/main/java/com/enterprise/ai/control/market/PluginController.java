@@ -34,13 +34,13 @@ public class PluginController {
 
     @GetMapping
     Catalog list(HttpServletRequest request) throws IOException {
-        boolean admin = canRead(request);
+        boolean admin = canReadCatalog(request);
         return new Catalog(admin, registry.list(admin));
     }
 
     @GetMapping("/market")
     PluginMarketplace.Catalog market(HttpServletRequest request) {
-        canRead(request);
+        requireGlobalReader(request);
         return marketplace.list();
     }
 
@@ -70,15 +70,22 @@ public class PluginController {
     @PostMapping("/{id}/pages/{key}/run")
     JsonNode runPage(HttpServletRequest request, @PathVariable String id, @PathVariable String key,
                      @RequestBody JsonNode body) throws IOException {
-        var actor = requireAdmin(request);
+        var actor = requireGlobalReader(request);
         return run(actor, id, key, body, true);
     }
 
     private JsonNode run(PlatformAuthenticatedSession actor, String id, String key, JsonNode body,
                          boolean page) throws IOException {
-        PluginPackage.fields(body, "revision", "reviewed", "inputs");
-        PluginPackage.check(body.path("reviewed").isBoolean() && body.path("reviewed").booleanValue(),
-                "请先检查当前版本的工具源码");
+        if (page) {
+            PluginPackage.check(body != null && body.isObject(), "请求格式无效");
+            body.fieldNames().forEachRemaining(name -> PluginPackage.check(
+                    List.of("revision", "inputs").contains(name), "包含未声明的字段: " + name));
+            PluginPackage.check(body.has("revision") && body.has("inputs"), "缺少必要字段");
+        } else {
+            PluginPackage.fields(body, "revision", "reviewed", "inputs");
+            PluginPackage.check(body.path("reviewed").isBoolean() && body.path("reviewed").booleanValue(),
+                    "请先检查当前版本的工具源码");
+        }
         String revision = PluginPackage.text(body, "revision", 64);
         var item = registry.contribution(id, revision, key);
         if (page) {
@@ -108,7 +115,7 @@ public class PluginController {
     @GetMapping("/{id}/contributions/{key}")
     PluginPackage.Contribution contribution(HttpServletRequest request, @PathVariable String id,
                                             @PathVariable String key, @RequestParam String revision) throws IOException {
-        canRead(request);
+        requireGlobalReader(request);
         return registry.contribution(id, revision, key);
     }
 
@@ -145,11 +152,25 @@ public class PluginController {
                 .body(Map.of("message", "插件存储不可用，请核对目录、文件和权限后刷新状态"));
     }
 
-    private boolean canRead(HttpServletRequest request) {
+    private boolean canReadCatalog(HttpServletRequest request) {
         var session = authorization.requireAuthenticated(request);
         if (session.hasGlobalPermission(PlatformPermissions.PLATFORM_ADMIN)) return true;
+        List<String> allowed = List.of(
+                PlatformPermissions.PLATFORM_READ,
+                PlatformPermissions.AGENT_READ,
+                PlatformPermissions.WORKFLOW_READ,
+                PlatformPermissions.ALL);
+        if (session.permissions() != null && allowed.stream().anyMatch(session.permissions()::contains)) {
+            return false;
+        }
         authorization.requireGlobalPermission(request, PlatformPermissions.PLATFORM_READ);
         return false;
+    }
+
+    private PlatformAuthenticatedSession requireGlobalReader(HttpServletRequest request) {
+        var session = authorization.requireAuthenticated(request);
+        if (session.hasGlobalPermission(PlatformPermissions.PLATFORM_ADMIN)) return session;
+        return authorization.requireGlobalPermission(request, PlatformPermissions.PLATFORM_READ);
     }
 
     private PlatformAuthenticatedSession requireAdmin(HttpServletRequest request) {

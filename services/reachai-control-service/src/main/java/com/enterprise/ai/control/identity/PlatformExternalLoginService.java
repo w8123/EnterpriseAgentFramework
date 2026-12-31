@@ -60,8 +60,7 @@ public class PlatformExternalLoginService {
         PlatformAuthenticatedSession authenticated = authorizationService.authenticatedSession(user, session);
         audit.record(authenticated, "PLATFORM_SSO_LOGIN_SUCCEEDED", "PLATFORM_USER", String.valueOf(user.getId()),
                 auditDetails);
-        return Optional.of(new ConsoleLogin(user.getId(), List.of(cookieService.issueCookie(request, rawToken),
-                cookieService.expireLegacyCookie(request))));
+        return Optional.of(new ConsoleLogin(user.getId(), List.of(cookieService.issueCookie(request, rawToken))));
     }
 
     public record ConsoleLogin(Long userId, List<String> cookies) {

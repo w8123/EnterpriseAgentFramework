@@ -6,6 +6,7 @@ import com.enterprise.ai.runtime.managed.ManagedExecutionControlEventClient.Publ
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.time.LocalDateTime;
 
@@ -25,6 +26,18 @@ class ManagedExecutionOutboxPublisherTest {
             mock(ManagedExecutionControlEventClient.class);
     private final ManagedExecutionOutboxPublisher publisher = new ManagedExecutionOutboxPublisher(
             mapper, client, new ObjectMapper(), "publisher-test", 5, 60);
+
+    @Test
+    void enabledSchedulerBuildsThePublisherWithItsConfiguredConstructor() {
+        var context = new ApplicationContextRunner()
+                .withBean(ManagedExecutionOutboxMapper.class, () -> mapper)
+                .withBean(ManagedExecutionControlEventClient.class, () -> client)
+                .withBean(ObjectMapper.class, () -> new ObjectMapper())
+                .withUserConfiguration(ManagedExecutionOutboxPublisher.class);
+        context.run(app -> assertThat(app).doesNotHaveBean(ManagedExecutionOutboxPublisher.class));
+        context.withPropertyValues("reachai.runtime.managed-executor.enabled=true")
+                .run(app -> assertThat(app).hasSingleBean(ManagedExecutionOutboxPublisher.class));
+    }
 
     @Test
     void publishesAClaimedMetadataOnlyEventAndCompletesItsFence() {

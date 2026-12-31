@@ -86,18 +86,14 @@ public class ProjectKnowledgeSearchController {
     @PostMapping("/internal/knowledge/project-ingress/projects/{project}/knowledge/resolve")
     public java.util.Map<String, Object> resolve(HttpServletRequest servlet, @PathVariable String project, @RequestBody Lookup request) {
         if (!project.equals(servlet.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE))
-                || request == null || (request.baseId() == null) == (request.code() == null)) {
+                || request == null || request.baseId() == null || request.baseId() <= 0) {
             throw denied();
         }
-        var base = request.baseId() == null
-                ? bases.selectOne(com.baomidou.mybatisplus.core.toolkit.Wrappers.<KnowledgeBase>lambdaQuery()
-                        .eq(KnowledgeBase::getCode, request.code()))
-                : bases.selectById(request.baseId());
-        requireReadable(base, project, request.workspaceId());
+        var base = requireReadable(bases.selectById(request.baseId()), project, request.workspaceId());
         return java.util.Map.of("baseId", base.getId(), "code", base.getCode());
     }
 
-    public record Lookup(Long baseId, String code, String workspaceId) { }
+    public record Lookup(Long baseId, String workspaceId) { }
 
     static KnowledgeBase requireReadable(KnowledgeBase base, String project, String workspaceId) {
         if (base == null || !Integer.valueOf(1).equals(base.getStatus())
@@ -128,9 +124,6 @@ public class ProjectKnowledgeSearchController {
                          @Size(max = 128) String workspaceId,
                          @Size(max = 4) List<String> queries,
                          @Min(0) @Max(3) Integer contextWindowChunks) {
-        public Search(long baseId, String query, int topK, String workspaceId) {
-            this(baseId, query, topK, workspaceId, null, null);
-        }
     }
 
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
@@ -141,8 +134,5 @@ public class ProjectKnowledgeSearchController {
                            String content,
                            String sectionPath,
                            String parentContext) {
-        public Evidence(String chunkId, String fileId, String title, Float score, String content) {
-            this(chunkId, fileId, title, score, content, null, null);
-        }
     }
 }

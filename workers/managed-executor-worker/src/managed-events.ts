@@ -85,6 +85,8 @@ export class ManagedEventProjector {
       case 'turn/completed':
         return [this.projectTurnCompleted(params)];
       case 'error':
+        // APP_SERVER_ERROR terminates the Runtime execution. Codex can still resume this turn.
+        if (params.willRetry === true) return [];
         return [this.event('APP_SERVER_ERROR', 'FAILED', 'OPERATOR', 'Codex app-server reported an error', {
           code: nestedText(params, 'error', 'code') || text(params.code),
           message: this.sanitizer.text(nested(params, 'error', 'message') ?? params.message),
@@ -118,15 +120,6 @@ export class ManagedEventProjector {
         turnId: text(params.turnId),
         itemId: text(params.itemId),
         reason: this.sanitizer.text(params.reason),
-      })];
-    }
-    if (request.method === 'item/permissions/requestApproval') {
-      return [this.event('APPROVAL_REQUESTED', 'WAITING_APPROVAL', 'OPERATOR', 'Additional permission request denied by default', {
-        approvalRequestId: String(request.id),
-        approvalKind: 'PERMISSIONS',
-        threadId: text(params.threadId),
-        turnId: text(params.turnId),
-        itemId: text(params.itemId),
       })];
     }
     return [];
@@ -288,9 +281,7 @@ function isReasoning(method: string, params: unknown): boolean {
 }
 
 function isOutputDelta(method: string): boolean {
-  return method === 'item/commandExecution/outputDelta'
-    || method === 'item/reasoning/textDelta'
-    || method === 'item/reasoning/summaryTextDelta';
+  return method === 'item/commandExecution/outputDelta';
 }
 
 function isToolItem(type: string): boolean {
@@ -300,6 +291,5 @@ function isToolItem(type: string): boolean {
 function approvalKind(method: string): string {
   if (method.includes('commandExecution')) return 'COMMAND';
   if (method.includes('fileChange')) return 'FILE_CHANGE';
-  if (method.includes('permissions')) return 'PERMISSIONS';
   return 'UNKNOWN';
 }

@@ -42,6 +42,18 @@ public class EmployeePortalAssistantController {
     private final PlatformEmbedTokenProperties tokenProperties;
     private final McpHubProperties hubProperties;
     private final Clock clock = Clock.systemUTC();
+    @org.springframework.beans.factory.annotation.Autowired
+    private HostedAgentEntry hosted;
+
+    @org.springframework.web.bind.annotation.GetMapping("/apps")
+    public ResponseEntity<ApiResult<java.util.List<HostedAgentEntry.Choice>>> apps(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            HttpServletRequest request) {
+        Issued session = sessions.session(bearer(authorization)).orElse(null);
+        if (session == null) return fail(HttpStatus.UNAUTHORIZED, "请重新登录员工门户");
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(
+                ApiResult.ok(hosted.choices(session.chat(), PlatformPublicOrigin.resolve(hubProperties, request))));
+    }
 
     @PostMapping("/token")
     public ResponseEntity<ApiResult<AssistantToken>> token(
@@ -65,26 +77,36 @@ public class EmployeePortalAssistantController {
             return fail(HttpStatus.UNAUTHORIZED, "登录已过期，请回到业务系统的 AI 对话面板重新打开");
         }
         int ttl = (int) Math.min(tokenProperties.getDefaultTokenTtlSeconds(), sessionSecondsLeft);
-        PlatformEmbedTokenIssueResult issued = tokenService.issue(PlatformEmbedTokenIssueCommand.builder()
+        String origin = PlatformPublicOrigin.resolve(hubProperties, httpRequest);
+        HostedAgentEntry.Permit permit = null;
+        if (request.agentId() != null) {
+            if (chat.sourceExpiresAt() == null || hosted == null) return fail(HttpStatus.FORBIDDEN, "需要已验证的宿主登录");
+            permit = hosted.permit(chat.projectCode(), "PORTAL", origin, chat.tenantId(), chat.externalUserId(),
+                    chat.businessSessionId(), request.agentId());
+        }
+        String agent = permit == null ? chat.agentId() : permit.grant().agentId();
+        PlatformEmbedTokenIssueResult issued = tokenService.issueEmployeeAssistant(PlatformEmbedTokenIssueCommand.builder()
                 .tenantId(chat.tenantId())
-                .appId(chat.appId())
+                .appId(permit == null ? chat.appId() : permit.grant().appId())
+                .hostUserId(permit == null ? null : permit.user())
+                .hostChannel(permit == null ? null : "PORTAL")
                 .projectCode(chat.projectCode())
-                .agentId(chat.agentId())
+                .agentId(agent)
                 .pageInstanceId(pageInstanceId)
                 .route(PORTAL_ROUTE)
-                .origin(PlatformPublicOrigin.resolve(hubProperties, httpRequest))
+                .origin(origin)
                 .businessSessionId(chat.businessSessionId())
                 .businessSessionExpiresAt(chat.sourceExpiresAt() == null ? null : chat.sourceExpiresAt().getEpochSecond())
                 .ttlSeconds(ttl)
                 .principal(new PlatformEmbedTokenIssueCommand.BusinessPrincipal(
                         chat.externalUserId(),
-                        chat.globalUserId(),
+                        permit == null ? chat.globalUserId() : chat.externalUserId(),
                         chat.userName(),
-                        chat.roles(),
-                        chat.attributes()))
+                        permit == null ? chat.roles() : java.util.List.of(),
+                        permit == null ? chat.attributes() : java.util.Map.of()))
                 .build());
         return ResponseEntity.ok(ApiResult.ok(new AssistantToken(
-                issued.token(), issued.expiresIn(), issued.expiresAt().toString(), chat.agentId())));
+                issued.token(), issued.expiresIn(), issued.expiresAt().toString(), agent)));
     }
 
     private static <T> ResponseEntity<ApiResult<T>> fail(HttpStatus status, String message) {
@@ -98,7 +120,7 @@ public class EmployeePortalAssistantController {
         return authorization.substring("Bearer ".length()).trim();
     }
 
-    public record AssistantTokenRequest(String pageInstanceId) {
+    public record AssistantTokenRequest(String pageInstanceId, String agentId) {
     }
 
     public record AssistantToken(String token, long expiresIn, String expiresAt, String agentId) {

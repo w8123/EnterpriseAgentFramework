@@ -27,7 +27,7 @@ export interface KnowledgeSettingsContext {
   revision: string
   dimension?: number | null
   embeddingModelInstanceId?: string | null
-  resource: { scope: string; workspaceId: string; projectCode?: string | null }
+  resource: { id?: number; scope: string; workspaceId: string; projectCode?: string | null }
   before: Partial<KnowledgeBase>
 }
 
@@ -112,12 +112,6 @@ export function updateChunk(fileId: string, chunkId: number, data: ChunkUpdateFo
   return controlRequest.put<ChunkDetail>(`/api/knowledge/chunks/${chunkId}`, data, { params: { fileId } })
 }
 
-export function toggleChunk(fileId: string, chunkId: number, enabled: number) {
-  return controlRequest.post<ChunkDetail>(`/api/knowledge/chunks/${chunkId}/toggle`, null, {
-    params: { enabled, fileId },
-  })
-}
-
 export function reembedChunk(fileId: string, chunkId: number) {
   return controlRequest.post<void>(`/api/knowledge/chunks/${chunkId}/reembed`, null, {
     params: { fileId },
@@ -155,9 +149,9 @@ export function getKnowledgeUsage(knowledgeBaseCodes: string[]) {
 /** 生成并发布本知识库的知识问答 Workflow，再加入 Agent 的可调用 Workflow 并发布。 */
 export function attachKnowledgeToAgent(agentId: string, data: {
   knowledgeBaseCode: string
+  knowledgeBaseId?: number
   knowledgeBaseName?: string
   modelInstanceId?: string
-  publishedBy?: string
   /** false：只准备好知识问答 Workflow，不改 Agent 配置（配置页把它加入草稿）。 */
   attachToAgent?: boolean
 }) {

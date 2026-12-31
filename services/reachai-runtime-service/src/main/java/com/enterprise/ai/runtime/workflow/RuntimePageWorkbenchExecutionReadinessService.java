@@ -306,11 +306,6 @@ public class RuntimePageWorkbenchExecutionReadinessService {
                 if ("INTERACTION".equals(type)) {
                     JsonNode config = node.path("config");
                     String interactionType = config.path("interactionType").asText("");
-                    if (!StringUtils.hasText(interactionType)
-                            && config.path("interactionConfig").isObject()) {
-                        interactionType = config.path("interactionConfig")
-                                .path("interactionType").asText("");
-                    }
                     structuredPresentation = structuredPresentation
                             || "PRESENT_OUTPUT".equalsIgnoreCase(
                             interactionType.trim());

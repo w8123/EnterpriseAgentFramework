@@ -47,7 +47,7 @@ public class ControlManagedExecutionInboxService {
             "MANAGED_EXECUTION_FAILED",
             "MANAGED_EXECUTION_TIMED_OUT");
     private static final Set<String> SOURCE_TYPES =
-            Set.of("AI_CODING_TASK", "AGENT_DELEGATION", "OPERATOR");
+            Set.of("AI_CODING_TASK", "AGENT_DELEGATION", "WORKFLOW_NODE", "OPERATOR");
     private static final Set<String> RUNTIME_STATUSES = Set.of(
             "REQUESTED", "QUEUED", "PROVISIONING", "RUNNING", "WAITING_APPROVAL",
             "WAITING_USER", "FINALIZING", "CANCELLING", "SUCCEEDED", "FAILED",

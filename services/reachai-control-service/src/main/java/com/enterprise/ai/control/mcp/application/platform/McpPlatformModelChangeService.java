@@ -172,21 +172,21 @@ public class McpPlatformModelChangeService {
     }
 
     /** Reads the instance through the scoped console view and requires model:manage on its project. */
-    private JsonNode manageable(PlatformAuthenticatedSession session, String modelId) {
+    JsonNode manageable(PlatformAuthenticatedSession session, String modelId) {
         if (!validId(modelId)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var response = catalog.get(session, modelId);
         if (response == null || !response.getStatusCode().is2xxSuccessful()) {
             throw new ResponseStatusException(response == null ? HttpStatus.SERVICE_UNAVAILABLE : response.getStatusCode());
         }
-        JsonNode body = json.valueToTree(response.getBody());
-        JsonNode model = body.has("data") ? body.get("data") : body;
-        if (model == null || !modelId.equals(model.path("id").asText())) throw changed();
-        requireManage(session, model.path("projectCode").isTextual() && !model.path("projectCode").asText().isBlank()
-                ? model.path("projectCode").asText() : null);
+        JsonNode model = json.valueToTree(response.getBody()).path("data");
+        if (!modelId.equals(model.path("id").textValue())
+                || model.hasNonNull("projectCode") && !model.get("projectCode").isTextual()) throw changed();
+        String project = model.path("projectCode").textValue();
+        requireManage(session, project == null || project.isBlank() ? null : project.trim());
         return model;
     }
 
-    private static void requireManage(PlatformAuthenticatedSession session, String projectCode) {
+    static void requireManage(PlatformAuthenticatedSession session, String projectCode) {
         boolean allowed = projectCode == null ? session.hasGlobalPermission(PlatformPermissions.MODEL_MANAGE)
                 : session.hasResourcePermission(PlatformPermissions.MODEL_MANAGE, "PROJECT", null, projectCode);
         if (!allowed) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
@@ -201,7 +201,7 @@ public class McpPlatformModelChangeService {
     private ResponseEntity<?> unwrapOwner(ResponseEntity<?> response) {
         if (response == null || !response.getStatusCode().is2xxSuccessful()) return response;
         JsonNode body = json.valueToTree(response.getBody());
-        return ResponseEntity.status(response.getStatusCode()).body(body != null && body.has("data") ? body.get("data") : body);
+        return ResponseEntity.status(response.getStatusCode()).body(body.path("data"));
     }
 
     private boolean confirmed(ResponseEntity<?> response, Operation operation, String modelId, Map<String, Object> after) {

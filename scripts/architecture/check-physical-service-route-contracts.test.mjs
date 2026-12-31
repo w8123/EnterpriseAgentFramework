@@ -104,8 +104,8 @@ const missingAgentRouteResult = spawnSync(process.execPath, [scriptPath], {
 })
 
 assert.notStrictEqual(missingAgentRouteResult.status, 0, missingAgentRouteResult.stderr || missingAgentRouteResult.stdout)
-assert.match(missingAgentRouteResult.stderr, /ai-agent-service public route must be owned by reachai-control-service/)
-assert.match(missingAgentRouteResult.stderr, /GET \/api\/tools/)
+assert.match(missingAgentRouteResult.stderr, /retired ai-agent-service source must stay deleted/)
+assert.match(missingAgentRouteResult.stderr, /ai-agent-service\/src\/main\/java/)
 
 const forbiddenControlGenericFallbackRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-forbidden-control-generic-'))
 writeFile(forbiddenControlGenericFallbackRoot, 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/compat/LegacyAgentCompatibilityProxyController.java', `
@@ -185,8 +185,8 @@ const missingCapabilityOwnerResult = spawnSync(process.execPath, [scriptPath], {
 })
 
 assert.notStrictEqual(missingCapabilityOwnerResult.status, 0, missingCapabilityOwnerResult.stderr || missingCapabilityOwnerResult.stdout)
-assert.match(missingCapabilityOwnerResult.stderr, /capability public route must be owned by reachai-capability-service/)
-assert.match(missingCapabilityOwnerResult.stderr, /GET \/api\/tools/)
+assert.match(missingCapabilityOwnerResult.stderr, /retired ai-agent-service source must stay deleted/)
+assert.match(missingCapabilityOwnerResult.stderr, /ai-agent-service\/src\/main\/java/)
 
 const missingMigratedCapabilityRouteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-missing-migrated-cap-'))
 writeFile(missingMigratedCapabilityRouteRoot, 'ai-agent-service/src/main/java/com/enterprise/ai/agent/capability/ClassificationController.java', `
@@ -235,7 +235,7 @@ const missingMigratedCapabilityRouteResult = spawnSync(process.execPath, [script
 
 assert.notStrictEqual(missingMigratedCapabilityRouteResult.status, 0, missingMigratedCapabilityRouteResult.stderr || missingMigratedCapabilityRouteResult.stdout)
 assert.match(missingMigratedCapabilityRouteResult.stderr, /migrated Capability route must have a real implementation/)
-assert.match(missingMigratedCapabilityRouteResult.stderr, /GET \/internal\/capability\/business-capabilities\/projects\/\{projectId\}\/groups/)
+assert.match(missingMigratedCapabilityRouteResult.stderr, /POST \/internal\/capability\/project-removal/)
 
 const forbiddenCapabilityProxyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-forbidden-capability-proxy-'))
 writeFile(forbiddenCapabilityProxyRoot, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/compat/CapabilityLegacyCompatibilityProxyController.java', `
@@ -293,7 +293,7 @@ const missingMigratedCapabilityWithoutLegacyAgentResult = spawnSync(process.exec
 
 assert.notStrictEqual(missingMigratedCapabilityWithoutLegacyAgentResult.status, 0, missingMigratedCapabilityWithoutLegacyAgentResult.stderr || missingMigratedCapabilityWithoutLegacyAgentResult.stdout)
 assert.match(missingMigratedCapabilityWithoutLegacyAgentResult.stderr, /migrated Capability route must have a real implementation/)
-assert.match(missingMigratedCapabilityWithoutLegacyAgentResult.stderr, /GET \/internal\/capability\/business-capabilities\/projects\/\{projectId\}\/groups/)
+assert.match(missingMigratedCapabilityWithoutLegacyAgentResult.stderr, /POST \/internal\/capability\/project-removal/)
 
 const missingPlatformOwnerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-missing-platform-owner-'))
 writeFile(missingPlatformOwnerRoot, 'ai-agent-service/src/main/java/com/enterprise/ai/agent/platform/PlatformAuthController.java', `
@@ -327,8 +327,8 @@ const missingPlatformOwnerResult = spawnSync(process.execPath, [scriptPath], {
 })
 
 assert.notStrictEqual(missingPlatformOwnerResult.status, 0, missingPlatformOwnerResult.stderr || missingPlatformOwnerResult.stdout)
-assert.match(missingPlatformOwnerResult.stderr, /platform-control public route must be explicitly owned by reachai-control-service/)
-assert.match(missingPlatformOwnerResult.stderr, /GET \/api\/platform\/auth\/me/)
+assert.match(missingPlatformOwnerResult.stderr, /retired ai-agent-service source must stay deleted/)
+assert.match(missingPlatformOwnerResult.stderr, /ai-agent-service\/src\/main\/java/)
 
 const forbiddenRuntimeLegacyBridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-forbidden-runtime-legacy-'))
 writeFile(forbiddenRuntimeLegacyBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/compat/RuntimeChatCompatibilityController.java', `
@@ -353,13 +353,13 @@ assert.match(forbiddenRuntimeLegacyBridgeResult.stderr, /runtime legacy proxy ga
 assert.match(forbiddenRuntimeLegacyBridgeResult.stderr, /RuntimeChatCompatibilityController\.java/)
 
 const forbiddenRuntimeEditDraftBridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-forbidden-edit-draft-'))
-writeFile(forbiddenRuntimeEditDraftBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/compat/RuntimeWorkflowCompatibilityController.java', `
+writeFile(forbiddenRuntimeEditDraftBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/api/RuntimeWorkflowPublicController.java', `
 package com.enterprise.ai.runtime.compat;
 
-class RuntimeWorkflowCompatibilityController {
+class RuntimeWorkflowPublicController {
     private RuntimeLegacyProxyGateway legacyProxyGateway;
 
-    Object editWorkflowStudioDraft(Object request, Object servletRequest) {
+    Object saveWorkingCopy(Object request, Object servletRequest) {
         return legacyProxyGateway.proxy(request, servletRequest, "legacy edit draft");
     }
 }
@@ -372,16 +372,16 @@ const forbiddenRuntimeEditDraftBridgeResult = spawnSync(process.execPath, [scrip
 
 assert.notStrictEqual(forbiddenRuntimeEditDraftBridgeResult.status, 0, forbiddenRuntimeEditDraftBridgeResult.stderr || forbiddenRuntimeEditDraftBridgeResult.stdout)
 assert.match(forbiddenRuntimeEditDraftBridgeResult.stderr, /migrated Runtime route must not use legacy bridge/)
-assert.match(forbiddenRuntimeEditDraftBridgeResult.stderr, /editWorkflowStudioDraft/)
+assert.match(forbiddenRuntimeEditDraftBridgeResult.stderr, /saveWorkingCopy/)
 
 const forbiddenRuntimeGenerateDraftBridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-forbidden-generate-draft-'))
-writeFile(forbiddenRuntimeGenerateDraftBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/compat/RuntimeWorkflowCompatibilityController.java', `
+writeFile(forbiddenRuntimeGenerateDraftBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/api/RuntimeWorkflowPublicController.java', `
 package com.enterprise.ai.runtime.compat;
 
-class RuntimeWorkflowCompatibilityController {
+class RuntimeWorkflowPublicController {
     private RuntimeLegacyProxyGateway legacyProxyGateway;
 
-    Object generateWorkflowStudioDraft(Object request, Object servletRequest) {
+    Object debugWorkflowNode(Object request, Object servletRequest) {
         return legacyProxyGateway.proxy(request, servletRequest, "legacy generate draft");
     }
 }
@@ -394,13 +394,13 @@ const forbiddenRuntimeGenerateDraftBridgeResult = spawnSync(process.execPath, [s
 
 assert.notStrictEqual(forbiddenRuntimeGenerateDraftBridgeResult.status, 0, forbiddenRuntimeGenerateDraftBridgeResult.stderr || forbiddenRuntimeGenerateDraftBridgeResult.stdout)
 assert.match(forbiddenRuntimeGenerateDraftBridgeResult.stderr, /migrated Runtime route must not use legacy bridge/)
-assert.match(forbiddenRuntimeGenerateDraftBridgeResult.stderr, /generateWorkflowStudioDraft/)
+assert.match(forbiddenRuntimeGenerateDraftBridgeResult.stderr, /debugWorkflowNode/)
 
 const forbiddenRuntimeDebugBridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-forbidden-debug-workflow-'))
-writeFile(forbiddenRuntimeDebugBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/compat/RuntimeWorkflowCompatibilityController.java', `
+writeFile(forbiddenRuntimeDebugBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/api/RuntimeWorkflowPublicController.java', `
 package com.enterprise.ai.runtime.compat;
 
-class RuntimeWorkflowCompatibilityController {
+class RuntimeWorkflowPublicController {
     private RuntimeLegacyProxyGateway legacyProxyGateway;
 
     Object debugWorkflowRun(Object request, Object servletRequest) {
@@ -485,10 +485,10 @@ assert.match(forbiddenRuntimeRunOpsReplayBridgeResult.stderr, /migrated Runtime 
 assert.match(forbiddenRuntimeRunOpsReplayBridgeResult.stderr, /runOpsReplay/)
 
 const forbiddenRuntimeWorkflowAiCodingBridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-forbidden-ai-coding-'))
-writeFile(forbiddenRuntimeWorkflowAiCodingBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/compat/RuntimeWorkflowAiCodingCompatibilityController.java', `
+writeFile(forbiddenRuntimeWorkflowAiCodingBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/api/RuntimeWorkflowAiCodingPublicController.java', `
 package com.enterprise.ai.runtime.compat;
 
-class RuntimeWorkflowAiCodingCompatibilityController {
+class RuntimeWorkflowAiCodingPublicController {
     private RuntimeLegacyProxyGateway legacyProxyGateway;
 
     Object patch(Object request, Object servletRequest) {
@@ -504,7 +504,7 @@ const forbiddenRuntimeWorkflowAiCodingBridgeResult = spawnSync(process.execPath,
 
 assert.notStrictEqual(forbiddenRuntimeWorkflowAiCodingBridgeResult.status, 0, forbiddenRuntimeWorkflowAiCodingBridgeResult.stderr || forbiddenRuntimeWorkflowAiCodingBridgeResult.stdout)
 assert.match(forbiddenRuntimeWorkflowAiCodingBridgeResult.stderr, /migrated Runtime route must not use legacy bridge/)
-assert.match(forbiddenRuntimeWorkflowAiCodingBridgeResult.stderr, /RuntimeWorkflowAiCodingCompatibilityController\.java/)
+assert.match(forbiddenRuntimeWorkflowAiCodingBridgeResult.stderr, /RuntimeWorkflowAiCodingPublicController\.java/)
 
 const forbiddenRuntimeUnexpectedBridgeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-unexpected-runtime-bridge-'))
 writeFile(forbiddenRuntimeUnexpectedBridgeRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/compat/RuntimeUnexpectedCompatibilityController.java', `
@@ -529,7 +529,7 @@ const forbiddenRuntimeUnexpectedBridgeResult = spawnSync(process.execPath, [scri
 })
 
 assert.notStrictEqual(forbiddenRuntimeUnexpectedBridgeResult.status, 0, forbiddenRuntimeUnexpectedBridgeResult.stderr || forbiddenRuntimeUnexpectedBridgeResult.stdout)
-assert.match(forbiddenRuntimeUnexpectedBridgeResult.stderr, /runtime legacy bridge method must be on explicit migration backlog/)
+assert.match(forbiddenRuntimeUnexpectedBridgeResult.stderr, /migrated Runtime route must not use legacy bridge/)
 assert.match(forbiddenRuntimeUnexpectedBridgeResult.stderr, /unexpectedReplayFallback/)
 
 const forbiddenLegacyDefaultConfigRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-forbidden-legacy-default-'))
@@ -828,6 +828,12 @@ interface RuntimeProxyClient {
 
     @RequestMapping(method = RequestMethod.POST, path = "/api/runtime/debug-sessions/{sessionId}/submit")
     Object submitDebugSession(Object body);
+
+    @RequestMapping(method = RequestMethod.POST, path = "/api/flow-evolution/projects/{projectCode}/sop-samples")
+    Object sopSamples(Object body);
+
+    @RequestMapping(method = RequestMethod.POST, path = "/api/flow-evolution/sop/save-reviewed-draft")
+    Object saveReviewedSopDraft(Object body);
 }
 `)
 writeFile(allowedRoot, 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/RuntimeAgentController.java', `
@@ -844,6 +850,34 @@ class RuntimeAgentController {
 
     @RequestMapping({"/api/runtime/debug-sessions", "/api/runtime/debug-sessions/{*path}"})
     Object debugSession(Object body) { return null; }
+
+    @PostMapping("/api/flow-evolution/projects/{projectCode}/sop-samples")
+    Object sopSamples(Object body) { return null; }
+
+    @PostMapping("/api/flow-evolution/sop/save-reviewed-draft")
+    Object saveReviewedSopDraft(Object body) { return null; }
+}
+`)
+const sopController = 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/runtime/ControlSopEvolutionController.java'
+writeFile(allowedRoot, sopController, `
+package com.enterprise.ai.control.runtime;
+
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class ControlSopEvolutionController {
+    @PostMapping("/api/flow-evolution/sop/preview")
+    Object preview(Object body) { return null; }
+
+    @PostMapping("/api/flow-evolution/sop/analyze")
+    Object analyze(Object body) { return null; }
+
+    @PostMapping("/api/flow-evolution/sop/effects")
+    Object effects(Object body) { return null; }
+
+    @PostMapping("/api/flow-evolution/sop/apply")
+    Object apply(Object body) { return null; }
 }
 `)
 writeFile(allowedRoot, 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/runtime/ControlRuntimePublicController.java', `
@@ -861,18 +895,6 @@ class ControlRuntimePublicController {
     Object submitDebugSession(Object body) { return null; }
 }
 `)
-writeFile(allowedRoot, 'ai-agent-service/src/main/java/com/enterprise/ai/agent/capability/ToolController.java', `
-package com.enterprise.ai.agent.capability;
-
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RestController;
-
-@RestController
-class ToolController {
-    @GetMapping("/api/tools")
-    Object listTools() { return null; }
-}
-`)
 writeFile(allowedRoot, 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/compat/CapabilityCompatibilityProxyController.java', `
 package com.enterprise.ai.control.compat;
 
@@ -883,18 +905,9 @@ import org.springframework.web.bind.annotation.RestController;
 class CapabilityCompatibilityProxyController {
     @RequestMapping({"/api/tools", "/api/tools/{*path}"})
     Object proxy() { return null; }
-}
-`)
-writeFile(allowedRoot, 'ai-agent-service/src/main/java/com/enterprise/ai/agent/platform/PlatformAuthController.java', `
-package com.enterprise.ai.agent.platform;
 
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RestController;
-
-@RestController
-class PlatformAuthController {
-    @GetMapping("/api/platform/auth/me")
-    Object currentUser() { return null; }
+    @RequestMapping(path = {"/api/scan-projects", "/api/scan-projects/{*path}"})
+    Object projects() { return null; }
 }
 `)
 writeFile(allowedRoot, 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformIdentityController.java', `
@@ -909,51 +922,10 @@ class PlatformIdentityController {
     Object currentUser() { return null; }
 }
 `)
-writeFile(allowedRoot, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/mining/CapabilityMiningController.java', `
-package com.enterprise.ai.capability.catalog.mining;
-
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
-
-@RestController
-@RequestMapping({"/api/skill-mining", "/api/capability-mining"})
-class CapabilityMiningController {
-    @GetMapping("/precheck")
-    Object precheck() { return null; }
-
-    @PostMapping("/drafts/generate")
-    Object generate() { return null; }
-
-    @GetMapping("/drafts")
-    Object drafts() { return null; }
-
-    @PostMapping("/drafts/{id}/status")
-    Object status(@PathVariable Long id) { return null; }
-
-    @PostMapping("/drafts/{id}/publish")
-    Object publish(@PathVariable Long id) { return null; }
-
-    @PostMapping("/drafts/from-trace")
-    Object fromTrace() { return null; }
-
-    @PostMapping("/drafts/from-canvas")
-    Object fromCanvas() { return null; }
-
-    @PostMapping("/demo-traces/generate")
-    Object demoGenerate() { return null; }
-
-    @PostMapping("/demo-traces/clear")
-    Object demoClear() { return null; }
-}
-`)
 writeFile(allowedRoot, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/scan/CapabilityScanProjectCatalogController.java', `
 package com.enterprise.ai.capability.catalog.scan;
 
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -982,9 +954,6 @@ class CapabilityScanProjectCatalogController {
     @PostMapping("/{id}/sdk-access-check")
     Object checkSdkAccess() { return null; }
 
-    @DeleteMapping("/{id}")
-    Object delete() { return null; }
-
     @PostMapping("/{id}/rescan")
     Object rescan() { return null; }
 
@@ -992,13 +961,22 @@ class CapabilityScanProjectCatalogController {
     Object operationBlockers() { return null; }
 }
 `)
+writeFile(allowedRoot, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/scan/ProjectRemovalController.java', `
+package com.enterprise.ai.capability.catalog.scan;
+
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class ProjectRemovalController {
+    @PostMapping("/internal/capability/project-removal")
+    Object remove(Object body) { return null; }
+}
+`)
 writeFile(allowedRoot, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/tool/CapabilityToolCatalogController.java', `
 package com.enterprise.ai.capability.catalog.tool;
 
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -1008,129 +986,9 @@ class CapabilityToolCatalogController {
     @GetMapping
     Object list() { return null; }
 
-    @PostMapping
-    Object create() { return null; }
-
     @GetMapping("/{name}")
     Object get() { return null; }
 
-    @PutMapping("/{name}")
-    Object update() { return null; }
-
-    @DeleteMapping("/{name}")
-    Object delete() { return null; }
-
-    @PutMapping("/{name}/toggle")
-    Object toggle() { return null; }
-
-    @PostMapping("/{name}/test")
-    Object test() { return null; }
-
-    @GetMapping("/{name}/metrics")
-    Object metrics() { return null; }
-
-    @GetMapping("/pending-interactions/admin-test")
-    Object pending() { return null; }
-
-    @DeleteMapping("/pending-interactions/admin-test/{interactionId}")
-    Object cancelPending() { return null; }
-
-    @PostMapping("/pending-interactions/admin-test/cancel-all")
-    Object cancelAllPending() { return null; }
-}
-`)
-writeFile(allowedRoot, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/composition/CapabilityCompositionCatalogController.java', `
-package com.enterprise.ai.capability.catalog.composition;
-
-import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
-
-@RestController
-@RequestMapping("/api/compositions")
-class CapabilityCompositionCatalogController {
-    @GetMapping
-    Object list() { return null; }
-
-    @PostMapping
-    Object create() { return null; }
-
-    @GetMapping("/{name}")
-    Object get() { return null; }
-
-    @PutMapping("/{name}")
-    Object update() { return null; }
-
-    @DeleteMapping("/{name}")
-    Object delete() { return null; }
-
-    @PutMapping("/{name}/toggle")
-    Object toggle() { return null; }
-
-    @PostMapping("/{name}/test")
-    Object test() { return null; }
-
-    @PostMapping("/{name}/test/resume")
-    Object testResume() { return null; }
-
-    @GetMapping("/{name}/metrics")
-    Object metrics() { return null; }
-
-    @GetMapping("/pending-interactions/admin-test")
-    Object pending() { return null; }
-
-    @DeleteMapping("/pending-interactions/admin-test/{interactionId}")
-    Object cancelPending() { return null; }
-
-    @PostMapping("/pending-interactions/admin-test/cancel-all")
-    Object cancelAllPending() { return null; }
-}
-`)
-writeFile(allowedRoot, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/enrichment/CapabilityCatalogEnrichmentController.java', `
-package com.enterprise.ai.capability.catalog.enrichment;
-
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
-
-@RestController
-@RequestMapping("/internal/capability/business-capabilities/projects/{projectId}")
-class CapabilityCatalogEnrichmentController {
-    @GetMapping("/classification/{subjectType}")
-    Object index() { return null; }
-
-    @GetMapping("/groups")
-    Object modules() { return null; }
-
-    @PostMapping("/groups")
-    Object createGroup() { return null; }
-
-    @PutMapping("/groups/{groupId}")
-    Object rename() { return null; }
-
-    @GetMapping("/classification/{subjectType}/assignments")
-    Object assignments() { return null; }
-
-    @PutMapping("/classification/{subjectType}")
-    Object assign() { return null; }
-
-    @GetMapping("/subjects/{subjectType}/{subjectId}/classification")
-    Object assignment() { return null; }
-}
-`)
-writeFile(allowedRoot, 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/capability/CatalogResourcesConsoleController.java', `
-package com.enterprise.ai.control.capability;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
-@RestController
-class CatalogResourcesConsoleController {
-    @RequestMapping(path = {"/api/business-capabilities/projects/{projectId}/{*path}"})
-    Object resource() { return null; }
 }
 `)
 writeFile(allowedRoot, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/registry/CapabilityRegistryCompatibilityController.java', `
@@ -1185,6 +1043,16 @@ class CapabilityRegistryCompatibilityController {
 }
 `)
 
+writeFile(allowedRoot, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/CurrentResourcesController.java', `
+@RestController class CurrentResourcesController {
+    @GetMapping("/internal/capability/api-market/operations/{operationId}/execution-context")
+    Object context() { return null; }
+
+    @GetMapping("/internal/capability/projects/by-id/{projectId}/modules/active-keys")
+    Object activeKeys() { return null; }
+}
+`)
+
 const allowedResult = spawnSync(process.execPath, [scriptPath], {
   cwd: allowedRoot,
   encoding: 'utf8'
@@ -1210,25 +1078,51 @@ class UnusedScanController {
 }
 
 for (const [name, mutate, expected] of [
-  ['missing-standalone-classification-create', root => {
-    const rel = 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/enrichment/CapabilityCatalogEnrichmentController.java'
-    const file = path.join(root, rel)
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('@PostMapping("/groups")', '@PostMapping("/unrelated-create")'))
-  }, /migrated Capability route must have a real implementation/],
-  ['missing-typed-owner', root => {
-    const rel = 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/enrichment/CapabilityCatalogEnrichmentController.java'
-    const file = path.join(root, rel)
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('@GetMapping("/subjects/{subjectType}/{subjectId}/classification")', '@GetMapping("/unrelated")'))
-  }, /migrated Capability route must have a real implementation/],
-  ['missing-typed-control', root => fs.unlinkSync(path.join(root, 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/capability/CatalogResourcesConsoleController.java')), /typed catalog public route must have a Control facade/],
+  ['unsigned-project-removal', root => writeFile(root, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/UnsignedRemovalController.java', `
+@RestController class UnsignedRemovalController {
+  @DeleteMapping("/api/scan-projects/{id}") Object delete() { return null; }
+}`), /project removal must go through the signed Control decision\s+- DELETE \/api\/scan-projects\/\{id\}/],
+  ...['preview', 'analyze', 'effects', 'apply'].map(action => [
+    `missing-sop-${action}`, root => {
+      const file = path.join(root, sopController)
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(`@PostMapping("/api/flow-evolution/sop/${action}")`, ''))
+    }, new RegExp(`control RuntimeProxyClient public route must be exposed by reachai-control-service\\s+- POST /api/flow-evolution/sop/${action}`)
+  ]),
+  ['exposed-reviewed-draft', root => writeFile(root, 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/runtime/ExposedSamplesController.java', `
+@RestController class ExposedSamplesController {
+  @PostMapping("/api/flow-evolution/sop/save-reviewed-draft") Object samples() { return null; }
+}`), /signed evolution commands must stay internal\s+- POST \/api\/flow-evolution\/sop\/save-reviewed-draft/],
+  ['exposed-sop-samples', root => writeFile(root, 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/runtime/ExposedSamplesController.java', `
+@RestController class ExposedSamplesController {
+  @PostMapping("/api/flow-evolution/projects/{projectCode}/sop-samples") Object samples() { return null; }
+}`), /signed evolution commands must stay internal\s+- POST \/api\/flow-evolution\/projects\/\{projectCode\}\/sop-samples/],
+  ...[
+    ['Get', '/internal/capability/projects/by-id/{id}/capability-labels'],
+    ['Get', '/internal/capability/business-capabilities/projects/{id}/groups'],
+    ['Put', '/api/business-capabilities/projects/{id}/classification/{type}'],
+    ['Get', '/api/business-capabilities/projects/{id}/classification/{type}/assignments'],
+    ['Get', '/internal/capability/business-capabilities/projects/{id}/subjects/{type}/{subjectId}/classification'],
+    ['Post', '/api/api-market/integrations'],
+    ['Get', '/internal/capability/api-market/integrations/{id}'],
+    ['Put', '/api/api-market/integrations/{id}/status'],
+    ['Get', '/api/skill-mining'],
+    ['Get', '/api/capability-mining'],
+    ['Post', '/api/compositions']
+  ].map(([method, route], index) => [
+    `retired-catalog-${index}`,
+    root => writeFile(root, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/RetiredCatalogController.java', `
+@RestController class RetiredCatalogController {
+  @${method}Mapping("${route}") Object retired() { return null; }
+}`), /retired catalog routes must stay deleted/
+  ]),
   ['retired-classification-merge-owner', root => writeFile(root, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/RetiredClassificationMergeController.java', `
 @RestController class RetiredClassificationMergeController {
   @PostMapping("/internal/capability/business-capabilities/projects/{projectKey}/groups/merge") Object merge() { return null; }
-}`), /retired business classification merge routes must stay deleted/],
+}`), /retired catalog routes must stay deleted/],
   ['retired-classification-merge-control', root => writeFile(root, 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/RetiredClassificationMergeController.java', `
 @RestController class RetiredClassificationMergeController {
   @PostMapping("/api/business-capabilities/projects/{projectKey}/groups/merge") Object merge() { return null; }
-}`), /retired business classification merge routes must stay deleted/],
+}`), /retired catalog routes must stay deleted/],
   ['retired-semantic-owner', root => writeFile(root, 'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/RetiredSemanticController.java', `
 @RestController class RetiredSemanticController {
   @PostMapping("/api/tools/{name}/semantic/generate") Object generate() { return null; }

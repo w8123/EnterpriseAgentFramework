@@ -5,7 +5,6 @@ import com.enterprise.ai.runtime.route.RuntimeRouteEvaluationView;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionCancellation;
 import com.enterprise.ai.runtime.supervisor.RuntimeAgentExecutionService;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsQueryService;
-import com.enterprise.ai.runtime.runops.RuntimeRunOpsReplayService;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsComparisonView;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsDiagnosticsView;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsDetailView;
@@ -14,31 +13,35 @@ import com.enterprise.ai.runtime.trace.RuntimeTraceDetailView;
 import com.enterprise.ai.runtime.trace.RuntimeTraceNodeView;
 import com.enterprise.ai.runtime.trace.RuntimeTraceQueryService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RuntimePublicControllerTest {
@@ -55,19 +58,17 @@ class RuntimePublicControllerTest {
                 .getDeclaredMethod("clearAgentSession", String.class);
         Method routeEvaluation = RuntimePublicController.class.getDeclaredMethod("routeEvaluation", int.class);
         Method getTrace = RuntimePublicController.class.getDeclaredMethod("getTrace", String.class);
-        Method listRecentTraces = RuntimePublicController.class
-                .getDeclaredMethod("listRecentTraces", String.class, int.class, int.class);
         Method runOpsDetail = RuntimePublicController.class.getDeclaredMethod("runOpsDetail", String.class);
         Method runOpsRecent = RuntimePublicController.class
                 .getDeclaredMethod("runOpsRecent", String.class, String.class, String.class, String.class,
                         String.class, String.class, String.class, String.class, int.class, int.class);
+        Method runOpsOverview = RuntimePublicController.class
+                .getDeclaredMethod("runOpsOverview", List.class, int.class);
         Method runOpsDiagnostics = RuntimePublicController.class
                 .getDeclaredMethod("runOpsDiagnostics", String.class, String.class, String.class, String.class,
                         String.class, String.class, String.class, int.class, int.class);
         Method runOpsCompare = RuntimePublicController.class
                 .getDeclaredMethod("runOpsCompare", String.class, String.class);
-        Method runOpsReplay = RuntimePublicController.class
-                .getDeclaredMethod("runOpsReplay", String.class, RuntimeRunOpsReplayService.ReplayRequest.class);
 
         assertArrayEquals(new String[] {"/api/runtime/agents/execute"},
                 executeAgent.getAnnotation(PostMapping.class).value());
@@ -80,14 +81,12 @@ class RuntimePublicControllerTest {
         assertArrayEquals(new String[] {"/api/runtime/agents/route-evaluation"},
                 routeEvaluation.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/traces/{traceId}"}, getTrace.getAnnotation(GetMapping.class).value());
-        assertArrayEquals(new String[] {"/api/traces/recent"}, listRecentTraces.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/runops/traces/{traceId}"}, runOpsDetail.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/runops/traces/recent"}, runOpsRecent.getAnnotation(GetMapping.class).value());
+        assertArrayEquals(new String[] {"/api/runops/overview"}, runOpsOverview.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/runops/diagnostics"}, runOpsDiagnostics.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/runops/traces/{traceId}/compare/{candidateTraceId}"},
                 runOpsCompare.getAnnotation(GetMapping.class).value());
-        assertArrayEquals(new String[] {"/api/runops/traces/{traceId}/replay"},
-                runOpsReplay.getAnnotation(PostMapping.class).value());
     }
 
     @Test
@@ -106,7 +105,7 @@ class RuntimePublicControllerTest {
                                 "usage", Map.of("completionTokens", 4096),
                                 "eventCounts", Map.of("reasoningDeltaCount", 3)
                         )));
-        Map<String, Object> payload = RuntimePublicController.toExecutionErrorPayload(
+        Map<String, Object> payload = AgentExecutionResponse.toExecutionErrorPayload(
                 result, Map.of("sessionId", "s1"));
 
         assertEquals("MODEL_OUTPUT_TOKEN_LIMIT", payload.get("code"));
@@ -122,133 +121,117 @@ class RuntimePublicControllerTest {
 
     @Test
     void isExecutionFailureDetectsSuccessFalse() {
-        assertTrue(RuntimePublicController.isExecutionFailure(Map.of("success", false)));
-        assertFalse(RuntimePublicController.isExecutionFailure(Map.of("success", true)));
+        assertTrue(AgentExecutionResponse.isExecutionFailure(Map.of("success", false)));
+        assertFalse(AgentExecutionResponse.isExecutionFailure(Map.of("success", true)));
     }
 
     @Test
     void isSupervisorCancelledReadsMetadataCode() {
-        assertTrue(RuntimePublicController.isSupervisorCancelled(Map.of(
+        assertTrue(AgentExecutionResponse.isSupervisorCancelled(Map.of(
                 "success", false,
                 "metadata", Map.of("code", "SUPERVISOR_CANCELLED"))));
-        assertFalse(RuntimePublicController.isSupervisorCancelled(Map.of(
+        assertFalse(AgentExecutionResponse.isSupervisorCancelled(Map.of(
                 "success", false,
                 "metadata", Map.of("code", "AGENT_EXECUTION_FAILED"))));
     }
 
     @Test
     void executeAgentStreamRegistersLifecycleCancelBeforeAsyncStart() throws Exception {
-        RuntimeAgentExecutionService executionService = mock(RuntimeAgentExecutionService.class);
-        CountDownLatch started = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        AtomicBoolean cancelledSeen = new AtomicBoolean(false);
-        AtomicReference<RuntimeAgentExecutionCancellation> captured = new AtomicReference<>();
-        when(executionService.execute(any(), eq(true), any(), any())).thenAnswer(invocation -> {
-            RuntimeAgentExecutionCancellation cancellation = invocation.getArgument(3);
-            captured.set(cancellation);
-            started.countDown();
-            release.await(5, TimeUnit.SECONDS);
-            cancelledSeen.set(cancellation.isCancelled());
-            return Map.of(
-                    "success", true,
-                    "answer", "ok",
-                    "metadata", Map.of("code", "SUPERVISOR_COMPLETED", "contentStreamed", true));
-        });
-
-        RuntimePublicController controller = controller(mock(RuntimeTraceQueryService.class), executionService);
-        org.springframework.http.ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.SseEmitter> response =
-                controller.executeAgentStream(Map.of("agentId", "a1", "message", "hi"));
-        org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter = response.getBody();
-        assertNotNull(emitter);
-        assertEquals("no", response.getHeaders().getFirst("X-Accel-Buffering"));
-        assertTrue(started.await(3, TimeUnit.SECONDS));
-        assertNotNull(captured.get());
-        assertFalse(captured.get().isCancelled());
-        // 无 Servlet 初始化时 emitter.complete() 不会派发回调；直接触发已注册的 onCompletion
-        invokeEmitterCallback(emitter, "completionCallback");
-        release.countDown();
-        Thread.sleep(200);
-        assertTrue(cancelledSeen.get(), "onCompletion must cancel request-level cancellation");
+        assertStreamCallbackCancelsRequest("completionCallback");
     }
 
     @Test
     void executeAgentStreamTimeoutCallbackCancelsRequest() throws Exception {
-        RuntimeAgentExecutionService executionService = mock(RuntimeAgentExecutionService.class);
-        CountDownLatch started = new CountDownLatch(1);
-        AtomicReference<RuntimeAgentExecutionCancellation> captured = new AtomicReference<>();
-        when(executionService.execute(any(), eq(true), any(), any())).thenAnswer(invocation -> {
-            captured.set(invocation.getArgument(3));
-            started.countDown();
-            Thread.sleep(500);
-            return Map.of("success", true, "answer", "ok",
-                    "metadata", Map.of("code", "SUPERVISOR_COMPLETED", "contentStreamed", true));
-        });
-        RuntimePublicController controller = controller(mock(RuntimeTraceQueryService.class), executionService);
-        org.springframework.http.ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.SseEmitter> response =
-                controller.executeAgentStream(Map.of("agentId", "a1", "message", "hi"));
-        org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter = response.getBody();
-        assertNotNull(emitter);
-        assertEquals("no", response.getHeaders().getFirst("X-Accel-Buffering"));
-        assertTrue(started.await(3, TimeUnit.SECONDS));
-        invokeEmitterCallback(emitter, "timeoutCallback");
-        assertTrue(captured.get().isCancelled(), "onTimeout must cancel request-level cancellation");
+        assertStreamCallbackCancelsRequest("timeoutCallback");
     }
 
     @Test
     void executeAgentStreamErrorCallbackCancelsRequest() throws Exception {
-        RuntimeAgentExecutionService executionService = mock(RuntimeAgentExecutionService.class);
-        CountDownLatch started = new CountDownLatch(1);
-        AtomicReference<RuntimeAgentExecutionCancellation> captured = new AtomicReference<>();
+        assertStreamCallbackCancelsRequest("errorCallback");
+    }
+
+    private void assertStreamCallbackCancelsRequest(String callbackName) throws Exception {
+        var executionService = mock(RuntimeAgentExecutionService.class);
+        var started = new CompletableFuture<RuntimeAgentExecutionCancellation>();
+        var release = new CountDownLatch(1);
+        var cancelledSeen = new CompletableFuture<Boolean>();
         when(executionService.execute(any(), eq(true), any(), any())).thenAnswer(invocation -> {
-            captured.set(invocation.getArgument(3));
-            started.countDown();
-            Thread.sleep(500);
+            RuntimeAgentExecutionCancellation cancellation = invocation.getArgument(3);
+            started.complete(cancellation);
+            cancelledSeen.complete(release.await(10, TimeUnit.SECONDS) && cancellation.isCancelled());
             return Map.of("success", true, "answer", "ok",
                     "metadata", Map.of("code", "SUPERVISOR_COMPLETED", "contentStreamed", true));
         });
-        RuntimePublicController controller = controller(mock(RuntimeTraceQueryService.class), executionService);
-        org.springframework.http.ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.SseEmitter> response =
-                controller.executeAgentStream(Map.of("agentId", "a1", "message", "hi"));
-        org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter = response.getBody();
-        assertNotNull(emitter);
-        assertEquals("no", response.getHeaders().getFirst("X-Accel-Buffering"));
-        assertTrue(started.await(3, TimeUnit.SECONDS));
-        invokeEmitterErrorCallback(emitter);
-        assertTrue(captured.get().isCancelled(), "onError must cancel request-level cancellation");
+
+        var executor = new AgentStreamExecutor(1);
+        try {
+            var controller = streamController(executionService, mock(SseHeartbeatSupport.class), executor);
+            var response = controller.executeAgentStream(Map.of("agentId", "a1", "message", "hi"));
+            assertEquals(HttpStatus.OK, response.getStatusCode());
+            SseEmitter emitter = response.getBody();
+            assertNotNull(emitter);
+            assertEquals("no", response.getHeaders().getFirst("X-Accel-Buffering"));
+            var cancellation = started.get(5, TimeUnit.SECONDS);
+            assertNotNull(cancellation);
+            assertFalse(cancellation.isCancelled());
+
+            // Without a servlet container, drive the registered callback while execution is in flight.
+            Object callback = registeredCallback(emitter, callbackName);
+            if ("errorCallback".equals(callbackName)) {
+                @SuppressWarnings("unchecked")
+                var error = (java.util.function.Consumer<Throwable>) callback;
+                error.accept(new IOException("client disconnected"));
+            } else {
+                ((Runnable) callback).run();
+            }
+            assertTrue(cancellation.isCancelled(), callbackName + " must cancel the request");
+            release.countDown();
+            assertTrue(cancelledSeen.get(5, TimeUnit.SECONDS), "the executing agent must observe cancellation");
+        } finally {
+            release.countDown();
+            executor.destroy();
+        }
     }
 
-    private static void invokeEmitterCallback(
-            org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter,
-            String fieldName) throws Exception {
-        Class<?> type = org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter.class;
-        java.lang.reflect.Field field = type.getDeclaredField(fieldName);
+    @Test
+    void streamRegistersCallbacksBeforeSubmissionAndDoesNotRunRejectedTurns() {
+        var executionService = mock(RuntimeAgentExecutionService.class);
+        var heartbeat = mock(SseHeartbeatSupport.class);
+        var executor = mock(AgentStreamExecutor.class);
+        when(executor.tryStart(any())).thenAnswer(invocation -> {
+            var emitter = ArgumentCaptor.forClass(SseEmitter.class);
+            verify(heartbeat).start(emitter.capture(), eq(8000L), any());
+            for (String name : List.of("completionCallback", "timeoutCallback", "errorCallback")) {
+                registeredCallback(emitter.getValue(), name);
+            }
+            return false;
+        });
+
+        var response = streamController(executionService, heartbeat, executor)
+                .executeAgentStream(Map.of("agentId", "a1", "message", "hi"));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        assertNull(response.getBody());
+        verify(executor).tryStart(any());
+        verifyNoInteractions(executionService);
+    }
+
+    private static RuntimePublicController streamController(RuntimeAgentExecutionService executionService,
+                                                            SseHeartbeatSupport heartbeat, AgentStreamExecutor executor) {
+        return new RuntimePublicController(mock(RuntimeTraceQueryService.class), executionService,
+                mock(RuntimeRouteEvaluationService.class), mock(RuntimeRunOpsQueryService.class),
+                heartbeat, 8000L, executor);
+    }
+
+    private static Object registeredCallback(SseEmitter emitter, String fieldName) throws ReflectiveOperationException {
+        var field = ResponseBodyEmitter.class.getDeclaredField(fieldName);
         field.setAccessible(true);
         Object callback = field.get(emitter);
         assertNotNull(callback, fieldName + " must exist");
-        java.lang.reflect.Field delegates = callback.getClass().getDeclaredField("delegates");
+        var delegates = callback.getClass().getDeclaredField("delegates");
         delegates.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        List<Runnable> list = (List<Runnable>) delegates.get(callback);
-        assertFalse(list == null || list.isEmpty(), fieldName + " must be registered before async start");
-        ((Runnable) callback).run();
-    }
-
-    private static void invokeEmitterErrorCallback(
-            org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter) throws Exception {
-        Class<?> type = org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter.class;
-        java.lang.reflect.Field field = type.getDeclaredField("errorCallback");
-        field.setAccessible(true);
-        Object callback = field.get(emitter);
-        assertNotNull(callback);
-        java.lang.reflect.Field delegates = callback.getClass().getDeclaredField("delegates");
-        delegates.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        List<?> list = (List<?>) delegates.get(callback);
-        assertFalse(list == null || list.isEmpty(), "errorCallback must be registered before async start");
-        @SuppressWarnings("unchecked")
-        java.util.function.Consumer<Throwable> consumer =
-                (java.util.function.Consumer<Throwable>) callback;
-        consumer.accept(new IOException("client disconnected"));
+        assertTrue(delegates.get(callback) instanceof List<?> list && !list.isEmpty(),
+                fieldName + " must be registered before async start");
+        return callback;
     }
 
     @Test
@@ -313,7 +296,7 @@ class RuntimePublicControllerTest {
         ResponseEntity<Void> response = controller.clearAgentSession("session-1");
 
         assertEquals(HttpStatus.FORBIDDEN, response.getStatusCode());
-        verify(executionService, never()).clearSession("session-1");
+        verify(executionService, never()).clearSession(eq("session-1"), any());
     }
 
     @Test
@@ -337,7 +320,6 @@ class RuntimePublicControllerTest {
                 null,
                 12,
                 30,
-                List.of(),
                 LocalDateTime.parse("2026-06-29T12:00:00")
         )));
         when(traceQueryService.getTraceDetail("trace-1")).thenReturn(Optional.of(detail));
@@ -361,34 +343,6 @@ class RuntimePublicControllerTest {
     }
 
     @Test
-    void delegatesRecentTraceListToOwningRunOpsQueryService() {
-        RuntimeRunOpsQueryService runOpsQueryService = mock(RuntimeRunOpsQueryService.class);
-        RuntimePublicController controller = new RuntimePublicController(
-                mock(RuntimeTraceQueryService.class), mock(RuntimeAgentExecutionService.class),
-                mock(RuntimeRouteEvaluationService.class), runOpsQueryService, mock(RuntimeRunOpsReplayService.class));
-        List<com.enterprise.ai.runtime.trace.RuntimeTraceSummaryView> summaries = List.of(
-                new com.enterprise.ai.runtime.trace.RuntimeTraceSummaryView(
-                        "trace-1",
-                        "session-1",
-                        "user-1",
-                        "Order Agent",
-                        "ORDER_QA",
-                        2,
-                        1,
-                        LocalDateTime.parse("2026-06-29T12:00:00"),
-                        LocalDateTime.parse("2026-06-29T12:00:03")
-                )
-        );
-        when(runOpsQueryService.listRecentTraces("user-1", 10, 7)).thenReturn(summaries);
-
-        ResponseEntity<?> response = controller.listRecentTraces("user-1", 7, 10);
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals(summaries, response.getBody());
-        verify(runOpsQueryService).listRecentTraces("user-1", 10, 7);
-    }
-
-    @Test
     void delegatesRouteEvaluationToRuntimeRouteEvaluationService() {
         RuntimeTraceQueryService traceQueryService = mock(RuntimeTraceQueryService.class);
         RuntimeRouteEvaluationService routeEvaluationService = mock(RuntimeRouteEvaluationService.class);
@@ -398,12 +352,11 @@ class RuntimePublicControllerTest {
                         mock(RuntimeAgentExecutionService.class),
                         routeEvaluationService,
                         mock(RuntimeRunOpsQueryService.class),
-                        mock(RuntimeRunOpsReplayService.class));
+                        mock(SseHeartbeatSupport.class), 8000L, mock(AgentStreamExecutor.class));
         RuntimeRouteEvaluationView expected = new RuntimeRouteEvaluationView(
                 30,
                 11,
                 7,
-                3,
                 Map.of("GENERAL_CHAT", 5L),
                 Map.of("agent-a", 2L),
                 true,
@@ -425,7 +378,7 @@ class RuntimePublicControllerTest {
                 mock(RuntimeAgentExecutionService.class),
                 mock(RuntimeRouteEvaluationService.class),
                 runOpsQueryService,
-                mock(RuntimeRunOpsReplayService.class));
+                mock(SseHeartbeatSupport.class), 8000L, mock(AgentStreamExecutor.class));
         RuntimeRunOpsDetailView expected = new RuntimeRunOpsDetailView(
                 runOpsSummary("trace-1"), List.of(), List.of(), List.of(), null, List.of(), List.of());
         when(runOpsQueryService.detail("trace-1")).thenReturn(expected);
@@ -445,7 +398,7 @@ class RuntimePublicControllerTest {
                 mock(RuntimeAgentExecutionService.class),
                 mock(RuntimeRouteEvaluationService.class),
                 runOpsQueryService,
-                mock(RuntimeRunOpsReplayService.class));
+                mock(SseHeartbeatSupport.class), 8000L, mock(AgentStreamExecutor.class));
         when(runOpsQueryService.detail("missing")).thenThrow(new IllegalArgumentException("RunOps 运行记录不存在: missing"));
 
         ResponseEntity<?> response = controller.runOpsDetail("missing");
@@ -463,19 +416,19 @@ class RuntimePublicControllerTest {
                 mock(RuntimeAgentExecutionService.class),
                 mock(RuntimeRouteEvaluationService.class),
                 runOpsQueryService,
-                mock(RuntimeRunOpsReplayService.class));
+                mock(SseHeartbeatSupport.class), 8000L, mock(AgentStreamExecutor.class));
         List<RuntimeRunOpsSummaryView> expected = List.of(runOpsSummary("trace-1"));
         when(runOpsQueryService.recent(
-                "qmssmp", "SUCCESS", "AGENT", "DEBUG", "agent-1", "user-1", "session-1", null, 25, 14))
+                "demoqa", "COMPLETED", "AGENT", "DEBUG", "agent-1", "user-1", "session-1", null, 25, 14))
                 .thenReturn(expected);
 
         ResponseEntity<List<RuntimeRunOpsSummaryView>> response = controller.runOpsRecent(
-                "qmssmp", "SUCCESS", "AGENT", "DEBUG", "agent-1", "user-1", "session-1", null, 25, 14);
+                "demoqa", "COMPLETED", "AGENT", "DEBUG", "agent-1", "user-1", "session-1", null, 25, 14);
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(expected, response.getBody());
         verify(runOpsQueryService).recent(
-                "qmssmp", "SUCCESS", "AGENT", "DEBUG", "agent-1", "user-1", "session-1", null, 25, 14);
+                "demoqa", "COMPLETED", "AGENT", "DEBUG", "agent-1", "user-1", "session-1", null, 25, 14);
     }
 
     @Test
@@ -486,7 +439,7 @@ class RuntimePublicControllerTest {
                 mock(RuntimeAgentExecutionService.class),
                 mock(RuntimeRouteEvaluationService.class),
                 runOpsQueryService,
-                mock(RuntimeRunOpsReplayService.class));
+                mock(SseHeartbeatSupport.class), 8000L, mock(AgentStreamExecutor.class));
         RuntimeRunOpsComparisonView expected = new RuntimeRunOpsComparisonView(
                 runOpsSummary("baseline"), runOpsSummary("candidate"), List.of(), List.of(), List.of(), List.of());
         when(runOpsQueryService.compare("baseline", "candidate")).thenReturn(expected);
@@ -506,43 +459,28 @@ class RuntimePublicControllerTest {
                 mock(RuntimeAgentExecutionService.class),
                 mock(RuntimeRouteEvaluationService.class),
                 runOpsQueryService,
-                mock(RuntimeRunOpsReplayService.class));
+                mock(SseHeartbeatSupport.class), 8000L, mock(AgentStreamExecutor.class));
         RuntimeRunOpsDiagnosticsView expected = new RuntimeRunOpsDiagnosticsView(List.of(), List.of());
         when(runOpsQueryService.diagnostics(
-                "qmssmp", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14))
+                "demoqa", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14))
                 .thenReturn(expected);
 
         ResponseEntity<RuntimeRunOpsDiagnosticsView> response = controller.runOpsDiagnostics(
-                "qmssmp", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14);
+                "demoqa", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14);
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(expected, response.getBody());
         verify(runOpsQueryService).diagnostics(
-                "qmssmp", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14);
+                "demoqa", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14);
     }
 
     @Test
-    void runOpsReplayDelegatesToRuntimeReplayService() {
-        RuntimeRunOpsReplayService replayService = mock(RuntimeRunOpsReplayService.class);
-        RuntimePublicController controller = new RuntimePublicController(
-                mock(RuntimeTraceQueryService.class),
-                mock(RuntimeAgentExecutionService.class),
-                mock(RuntimeRouteEvaluationService.class),
-                mock(RuntimeRunOpsQueryService.class),
-                replayService);
-        RuntimeRunOpsReplayService.ReplayRequest request =
-                new RuntimeRunOpsReplayService.ReplayRequest("hello", "session-replay", "user-1", List.of());
-        RuntimeRunOpsReplayService.ReplayResult expected =
-                new RuntimeRunOpsReplayService.ReplayResult(
-                        "trace-1", "trace-replay", "session-replay", "user-1", "agent-1", "Order Agent",
-                        1L, 1, "hello", true, "ok", Map.of());
-        when(replayService.replay("trace-1", request)).thenReturn(expected);
-
-        ResponseEntity<?> response = controller.runOpsReplay("trace-1", request);
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals(expected, response.getBody());
-        verify(replayService).replay("trace-1", request);
+    void unsignedRuntimeReplayEndpointIsAbsent() {
+        assertFalse(java.util.Arrays.stream(RuntimePublicController.class.getDeclaredMethods())
+                .map(method -> method.getAnnotation(PostMapping.class))
+                .filter(java.util.Objects::nonNull)
+                .flatMap(mapping -> java.util.Arrays.stream(mapping.value()))
+                .anyMatch(path -> path.endsWith("/replay")));
     }
 
     private RuntimePublicController controller(RuntimeTraceQueryService traceQueryService) {
@@ -556,7 +494,7 @@ class RuntimePublicControllerTest {
                 executionService,
                 mock(RuntimeRouteEvaluationService.class),
                 mock(RuntimeRunOpsQueryService.class),
-                mock(RuntimeRunOpsReplayService.class));
+                mock(SseHeartbeatSupport.class), 8000L, mock(AgentStreamExecutor.class));
     }
 
     private RuntimeRunOpsSummaryView runOpsSummary(String traceId) {
@@ -597,5 +535,31 @@ class RuntimePublicControllerTest {
                 0,
                 null,
                 Map.of());
+    }
+    @Test
+    void publicAndTrustedTurnsUseTheSameHttpStatusAndTerminalEvents() {
+        for (var expected : Map.of("RUNTIME_INTERACTION_NOT_FOUND", 404,
+                "RUNTIME_INTERACTION_CANCELLED", 400, "RUNTIME_INTERACTION_CONFLICT", 409,
+                "RUNTIME_INTERACTION_EXPIRED", 410, "RUNTIME_INTERACTION_FORBIDDEN", 403).entrySet()) {
+            var result = Map.<String, Object>of("success", false, "code", expected.getKey(),
+                    "metadata", Map.of("code", "UNRELATED"), "answer", "failed");
+            assertEquals(expected.getValue(), AgentExecutionResponse.responseForAgentResult(result).getStatusCode().value());
+            for (boolean diagnostics : new boolean[]{true, false}) {
+                var events = new java.util.ArrayList<String>();
+                AgentExecutionResponse.emitTerminal(result, Map.of(), diagnostics, (event, data) -> {
+                    events.add(event);
+                    assertEquals(expected.getKey(), ((Map<?,?>) data).get("code"));
+                });
+                assertEquals(java.util.List.of("execution.error"), events);
+                events.clear();
+                AgentExecutionResponse.emitTerminal(Map.of("success", false, "code", "SUPERVISOR_CANCELLED"),
+                        Map.of(), diagnostics, (event, data) -> events.add(event));
+                assertTrue(events.isEmpty());
+                AgentExecutionResponse.emitTerminal(Map.of("success", false, "uiRequest", Map.of(),
+                        "metadata", Map.of("code", "AGENT_INPUT_REQUIRED")), Map.of(), diagnostics,
+                        (event, data) -> events.add(event));
+                assertEquals(java.util.List.of("ui.requested", "turn.waiting", "execution.completed"), events);
+            }
+        }
     }
 }

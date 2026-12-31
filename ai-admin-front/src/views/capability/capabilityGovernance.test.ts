@@ -27,9 +27,8 @@ function reviewItem(overrides: Partial<CapabilityDiffReviewItem> = {}): Capabili
 }
 
 describe('capability governance model', () => {
-  it('identifies SDK-backed scanner projections without relabeling all scanner rows', () => {
-    expect(capabilitySourceLabel('scanner', 'sdk:orders:queryOrder')).toBe('SDK 注册')
-    expect(capabilitySourceLabel('scanner', 'scanner:orders:queryOrder')).toBe('OpenAPI 导入')
+  it('only labels an explicit SDK source as SDK registration', () => {
+    expect(capabilitySourceLabel('scanner')).toBe('来源未知')
     expect(capabilitySourceLabel('sdk')).toBe('SDK 注册')
   })
 
@@ -48,7 +47,7 @@ describe('capability governance model', () => {
       title: '查询订单',
       description: '',
       parameters: [],
-      source: 'scanner',
+      source: 'sdk',
       enabled: true,
       baseUrl: 'https://orders.example.com/',
       contextPath: '/orders/',

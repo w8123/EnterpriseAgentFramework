@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -29,7 +28,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -42,9 +40,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <p>When {@link EmployeePortalSessionMapper} is available, tickets and live sessions
  * are persisted in {@code control_employee_portal_session} keyed strictly by SHA-256
  * {@code token_digest} (raw tickets and bearer tokens are never stored at rest), enabling
- * seamless multi-instance Control HA and immediate cross-replica logout revocation. If no
- * mapper is wired or the table has not yet been migrated, the service logs a single warning
- * and falls back cleanly to bounded local memory.
+ * cross-replica revocation. Only instances without a mapper use local-only sessions.
+ * A configured store must confirm ticket consumption and session validity.
  */
 @Service
 public class EmployeePortalSessionService {
@@ -67,7 +64,6 @@ public class EmployeePortalSessionService {
     private final Map<String, String> sessionsByDigest = new ConcurrentHashMap<>();
     private final SecureRandom secureRandom = new SecureRandom();
     private final ReentrantReadWriteLock sessionCommitGate = new ReentrantReadWriteLock();
-    private final AtomicBoolean persistenceFallbackWarned = new AtomicBoolean(false);
     private final AtomicInteger persistenceWriteCounter = new AtomicInteger(0);
     private final Clock clock;
     private final PlatformEmbedBusinessSessionRevocation businessSessions;
@@ -138,8 +134,6 @@ public class EmployeePortalSessionService {
                 return Optional.of(put(sessions, source.owner(), source.chat(), SESSION_TTL));
             } catch (PlatformEmbedTokenException expiredDuringRedeem) {
                 return Optional.empty();
-            } catch (DataAccessException ex) {
-                warnPersistenceFallbackOnce(ex);
             }
         }
         if (local == null || local.expired(now) || !active(local.chat())) {
@@ -175,20 +169,16 @@ public class EmployeePortalSessionService {
         EmployeePortalSessionMapper mapper = this.sessionMapper;
         if (mapper != null) {
             Instant now = nowMicros();
-            try {
-                EmployeePortalSessionEntity row = mapper.findByDigestAndKind(digest, KIND_SESSION);
-                if (row == null || row.getRevokedAt() != null) {
-                    return Optional.empty();
-                }
-                Entry entry = toEntry(row, digest);
-                if (entry == null || entry.expired(now) || !active(entry.chat())) {
-                    mapper.revokeSession(digest, toUtc(now));
-                    return Optional.empty();
-                }
-                return Optional.of(new Issued(DIGEST_VALUE_PREFIX + digest, entry.expiresAt(), entry.owner(), entry.chat()));
-            } catch (DataAccessException ex) {
-                warnPersistenceFallbackOnce(ex);
+            EmployeePortalSessionEntity row = mapper.findByDigestAndKind(digest, KIND_SESSION);
+            if (row == null || row.getRevokedAt() != null) {
+                return Optional.empty();
             }
+            Entry entry = toEntry(row, digest);
+            if (entry == null || entry.expired(now) || !active(entry.chat())) {
+                mapper.revokeSession(digest, toUtc(now));
+                return Optional.empty();
+            }
+            return Optional.of(new Issued(DIGEST_VALUE_PREFIX + digest, entry.expiresAt(), entry.owner(), entry.chat()));
         }
         return Optional.empty();
     }
@@ -203,33 +193,29 @@ public class EmployeePortalSessionService {
         EmployeePortalSessionMapper mapper = this.sessionMapper;
         if (mapper != null) {
             String digest = AiToolConnectionService.sha256Hex(trimmed);
-            try {
-                EmployeePortalSessionEntity row = mapper.findByDigestAndKind(digest, KIND_SESSION);
-                Entry cached = sessions.get(trimmed);
-                if (row == null || row.getRevokedAt() != null) {
-                    if (cached != null) {
-                        removeSessionEntry(trimmed, cached);
-                    }
-                    return Optional.empty();
+            EmployeePortalSessionEntity row = mapper.findByDigestAndKind(digest, KIND_SESSION);
+            Entry cached = sessions.get(trimmed);
+            if (row == null || row.getRevokedAt() != null) {
+                if (cached != null) {
+                    removeSessionEntry(trimmed, cached);
                 }
-                Entry entry = cached != null && digest.equals(cached.tokenDigest())
-                        ? new Entry(cached.owner(), cached.chat(), fromUtc(row.getExpiresAt()), digest)
-                        : toEntry(row, digest);
-                if (entry == null || entry.expired(now) || !active(entry.chat())) {
-                    if (cached != null) {
-                        removeSessionEntry(trimmed, cached);
-                    }
-                    mapper.revokeSession(digest, toUtc(now));
-                    return Optional.empty();
-                }
-                if (shouldTouch(row.getLastAccessedAt(), now)) {
-                    mapper.touchSession(digest, toUtc(now));
-                }
-                cacheLocalSession(trimmed, entry, now);
-                return Optional.of(new Issued(trimmed, entry.expiresAt(), entry.owner(), entry.chat()));
-            } catch (DataAccessException ex) {
-                warnPersistenceFallbackOnce(ex);
+                return Optional.empty();
             }
+            Entry entry = cached != null && digest.equals(cached.tokenDigest())
+                    ? new Entry(cached.owner(), cached.chat(), fromUtc(row.getExpiresAt()), digest)
+                    : toEntry(row, digest);
+            if (entry == null || entry.expired(now) || !active(entry.chat())) {
+                if (cached != null) {
+                    removeSessionEntry(trimmed, cached);
+                }
+                mapper.revokeSession(digest, toUtc(now));
+                return Optional.empty();
+            }
+            if (shouldTouch(row.getLastAccessedAt(), now)) {
+                mapper.touchSession(digest, toUtc(now));
+            }
+            cacheLocalSession(trimmed, entry, now);
+            return Optional.of(new Issued(trimmed, entry.expiresAt(), entry.owner(), entry.chat()));
         }
         Entry entry = sessions.get(trimmed);
         if (entry == null) {
@@ -255,11 +241,7 @@ public class EmployeePortalSessionService {
                 sessionsByDigest.remove(digest, trimmed);
                 EmployeePortalSessionMapper mapper = this.sessionMapper;
                 if (mapper != null) {
-                    try {
-                        mapper.revokeSession(digest, toUtc(nowMicros()));
-                    } catch (DataAccessException ex) {
-                        warnPersistenceFallbackOnce(ex);
-                    }
+                    mapper.revokeSession(digest, toUtc(nowMicros()));
                 }
             } finally {
                 lock.unlock();
@@ -300,10 +282,6 @@ public class EmployeePortalSessionService {
 
     int sessionCount() {
         return sessions.size();
-    }
-
-    boolean isPersistenceFallbackWarned() {
-        return persistenceFallbackWarned.get();
     }
 
     private Issued put(Map<String, Entry> store, EmployeeOwner owner, ChatGrant chat, Duration ttl) {
@@ -399,20 +377,15 @@ public class EmployeePortalSessionService {
         entity.setCreatedAt(nowUtc);
         entity.setLastAccessedAt(nowUtc);
         entity.setExpiresAt(toUtc(expiresAt));
-        try {
-            mapper.insert(entity);
-            if ((persistenceWriteCounter.incrementAndGet() & (CLEANUP_EVERY_WRITES - 1)) == 0) {
-                mapper.deleteExpiredOrOldRevoked(nowUtc, nowUtc.minusHours(1), CLEANUP_BATCH_LIMIT);
-            }
-        } catch (DataAccessException ex) {
-            warnPersistenceFallbackOnce(ex);
+        if (mapper.insert(entity) != 1) {
+            throw new IllegalStateException("Employee portal session was not stored");
         }
-    }
-
-    private void warnPersistenceFallbackOnce(DataAccessException ex) {
-        if (persistenceFallbackWarned.compareAndSet(false, true)) {
-            log.warn("control_employee_portal_session persistence unavailable; falling back to single-node memory ({})",
-                    ex.getClass().getSimpleName());
+        if ((persistenceWriteCounter.incrementAndGet() & (CLEANUP_EVERY_WRITES - 1)) == 0) {
+            try {
+                mapper.deleteExpiredOrOldRevoked(nowUtc, nowUtc.minusHours(1), CLEANUP_BATCH_LIMIT);
+            } catch (org.springframework.dao.DataAccessException unavailable) {
+                log.warn("Employee portal session cleanup failed ({})", unavailable.getClass().getSimpleName());
+            }
         }
     }
 

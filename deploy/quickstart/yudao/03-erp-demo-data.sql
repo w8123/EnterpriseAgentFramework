@@ -43,18 +43,18 @@ INSERT INTO erp_supplier (id, name, contact, mobile, email, status, sort, tax_pe
 INSERT INTO erp_account (id, name, no, status, sort, default_status, tenant_id) VALUES
   (1, '招商银行基本户', 'CMB-0001', 0, 1, b'1', 1);
 
-INSERT INTO erp_sale_order (id, no, status, customer_id, account_id, sale_user_id, order_time, total_count, total_price, total_product_price, total_tax_price, discount_percent, discount_price, deposit_price, out_count, return_count, remark, tenant_id) VALUES
-  (1, 'XSDD202610200001', 20, 1, 1, 1, '2026-10-20 10:00:00', 50, 4950, 4950, 0, 0, 0, 0, 0, 0, '办公室换新鼠标', 1),
-  (2, 'XSDD202610220001', 20, 2, 1, 1, '2026-10-22 15:30:00', 10, 18990, 18990, 0, 0, 0, 0, 0, 0, NULL, 1),
-  (3, 'XSDD202610230001', 10, 3, 1, 1, '2026-10-23 09:20:00', 20, 2700, 2700, 0, 0, 0, 0, 0, 0, '待审核', 1);
+INSERT INTO erp_sale_order (id, creator, no, status, customer_id, account_id, sale_user_id, order_time, total_count, total_price, total_product_price, total_tax_price, discount_percent, discount_price, deposit_price, out_count, return_count, remark, tenant_id) VALUES
+  (1, '1', 'XSDD202610200001', 20, 1, 1, 1, '2026-10-20 10:00:00', 50, 4950, 4950, 0, 0, 0, 0, 0, 0, '办公室换新鼠标', 1),
+  (2, '1', 'XSDD202610220001', 20, 2, 1, 1, '2026-10-22 15:30:00', 10, 18990, 18990, 0, 0, 0, 0, 0, 0, NULL, 1),
+  (3, '1', 'XSDD202610230001', 10, 3, 1, 1, '2026-10-23 09:20:00', 20, 2700, 2700, 0, 0, 0, 0, 0, 0, '待审核', 1);
 
 INSERT INTO erp_sale_order_items (order_id, product_id, product_unit_id, product_price, count, total_price, tax_percent, tax_price, out_count, return_count, tenant_id) VALUES
   (1, 1, 1, 99, 50, 4950, 0, 0, 0, 0, 1),
   (2, 3, 2, 1899, 10, 18990, 0, 0, 0, 0, 1),
   (3, 4, 3, 135, 20, 2700, 0, 0, 0, 0, 1);
 
-INSERT INTO erp_purchase_order (id, no, status, supplier_id, account_id, order_time, total_count, total_price, total_product_price, total_tax_price, discount_percent, discount_price, deposit_price, in_count, return_count, remark, tenant_id) VALUES
-  (1, 'CGDD202610210001', 20, 1, 1, '2026-10-21 11:00:00', 30, 5970, 5970, 0, 0, 0, 0, 0, 0, '补货华为路由器', 1);
+INSERT INTO erp_purchase_order (id, creator, no, status, supplier_id, account_id, order_time, total_count, total_price, total_product_price, total_tax_price, discount_percent, discount_price, deposit_price, in_count, return_count, remark, tenant_id) VALUES
+  (1, '1', 'CGDD202610210001', 20, 1, 1, '2026-10-21 11:00:00', 30, 5970, 5970, 0, 0, 0, 0, 0, 0, '补货华为路由器', 1);
 
 INSERT INTO erp_purchase_order_items (order_id, product_id, product_unit_id, product_price, count, total_price, tax_percent, tax_price, in_count, return_count, tenant_id) VALUES
   (1, 7, 2, 199, 30, 5970, 0, 0, 0, 0, 1);

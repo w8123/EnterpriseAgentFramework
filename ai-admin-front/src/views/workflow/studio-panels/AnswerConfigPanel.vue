@@ -39,6 +39,7 @@
 </template>
 
 <script setup lang="ts">
+import { defaultAnswerConfig } from '@/utils/studio/defaults'
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableEditor from './StudioVariableEditor.vue'
 import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
@@ -52,33 +53,23 @@ const props = defineProps<{
 
 const textareaRef = ref<{ textarea?: HTMLTextAreaElement } | null>(null)
 
-const config = computed<AnswerNodeConfig>(() => props.data.answerConfig || {
-  template: props.data.template || '{{ lastOutput }}',
-})
-
-const templateValue = computed(() => config.value.template ?? props.data.template ?? '')
+const config = computed<AnswerNodeConfig>(() => props.data.answerConfig ?? defaultAnswerConfig())
+const templateValue = computed(() => config.value.template)
 
 function ensureConfig(): AnswerNodeConfig {
-  if (!props.data.answerConfig) {
-    props.data.answerConfig = { template: props.data.template || '{{ lastOutput }}' }
-  }
-  return props.data.answerConfig
+  return props.data.answerConfig ??= defaultAnswerConfig()
 }
 
 function updateTemplate(value: string) {
   ensureConfig().template = value
-  props.data.template = value
-  props.data.writeToAnswer = true
 }
 
 function updateDirectAnswer(value: boolean) {
   ensureConfig().directAnswer = value
-  props.data.writeToAnswer = true
 }
 
 function updateContinueAfterAnswer(value: boolean) {
   ensureConfig().continueAfterAnswer = value
-  props.data.writeToAnswer = true
 }
 
 async function insertVariable(token: string) {

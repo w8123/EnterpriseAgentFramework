@@ -105,7 +105,7 @@ public class SkillSandboxProperties {
         this.maxOutputBytes = bounded(maxOutputBytes, 4_096, 1_048_576, 262_144);
         this.maxCallsPerTurn = bounded(maxCallsPerTurn, 1, 20, 6);
         this.allowedRuntimes = parseRuntimes(allowedRuntimes);
-        this.openSandboxUrl = trimTrailingSlash(StringUtils.hasText(openSandboxUrl) ? openSandboxUrl : url);
+        this.openSandboxUrl = trimTrailingSlash(openSandboxUrl);
         this.openSandboxApiKey = openSandboxApiKey == null ? "" : openSandboxApiKey.trim();
         this.openSandboxImage = StringUtils.hasText(openSandboxImage) ? openSandboxImage.trim() : DEFAULT_OPENSANDBOX_IMAGE;
         this.openSandboxTtlSeconds = bounded(openSandboxTtlSeconds, 60, 3_600, 120);
@@ -197,9 +197,6 @@ public class SkillSandboxProperties {
     private static String normalizeBackend(String raw) {
         if (!StringUtils.hasText(raw)) return "disabled";
         String normalized = raw.trim().toLowerCase(Locale.ROOT);
-        if ("http".equals(normalized) || "sidecar-http".equals(normalized)) {
-            return "sidecar";
-        }
         if ("disabled".equals(normalized) || "sidecar".equals(normalized) || "opensandbox".equals(normalized)) {
             return normalized;
         }

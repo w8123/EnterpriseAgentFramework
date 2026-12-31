@@ -24,7 +24,7 @@
       </el-form-item>
     </ConfigSection>
 
-    <ConfigSection title="谁来确认" description="指定审批人后，审批人在 ReachAI「待办与审核」里处理，发起人的对话里显示等待状态">
+    <ConfigSection title="谁来确认" description="指定审批人后，审批人可在「消息与待办 → 待我处理」中审批。发起人的对话里会显示等待状态。">
       <el-form-item label="确认人">
         <el-radio-group :model-value="mode" data-testid="approval-mode" @update:model-value="setMode($event as ApproverMode)">
           <el-radio value="RUNNER">运行的人自己确认</el-radio>
@@ -69,7 +69,7 @@
           :model-value="Math.round((config.timeoutSeconds || defaultTimeout) / 60)"
           :min="1"
           :max="mode === 'ASSIGNED' ? 43200 : 10080"
-          @update:model-value="write({ timeoutSeconds: Math.max(1, Number($event || 60)) * 60 })"
+          @update:model-value="write({ timeoutSeconds: $event == null ? undefined : Math.max(1, Number($event)) * 60 })"
         />
         <span class="hint-inline">分钟</span>
       </el-form-item>
@@ -93,7 +93,7 @@
           调试时由你代替审批人确认。
         </template>
         <template v-else>在调试、Agent 对话和嵌入式助手里会弹出确认卡片，运行的人自己点批准或拒绝。</template>
-        定时自动化和员工 AI 工具（MCP）调用时不能暂停，会直接失败；这类场景里的写操作已经由「待办与审核」把关。
+        定时自动化和员工 AI 工具（MCP）调用时遇到暂停节点会失败。员工写操作按系统策略审批，可在「消息与待办」查看。
       </div>
     </ConfigSection>
 
@@ -148,6 +148,7 @@
 </template>
 
 <script setup lang="ts">
+import { defaultApprovalConfig } from '@/utils/studio/defaults'
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
@@ -169,12 +170,7 @@ const DEFAULT_ROLES: ApproverOptions['roles'] = [
   { code: 'PLATFORM_ADMIN', label: '平台管理员' },
 ]
 
-const config = computed<HumanApprovalNodeConfig>(() => props.data.approvalConfig || {
-  title: '人工确认',
-  prompt: '{{ lastOutput }}',
-  approvers: [],
-  timeoutSeconds: 3600,
-})
+const config = computed<HumanApprovalNodeConfig>(() => props.data.approvalConfig ?? defaultApprovalConfig())
 const mode = computed<ApproverMode>(() => config.value.approverMode === 'ASSIGNED' ? 'ASSIGNED' : 'RUNNER')
 const defaultTimeout = computed(() => mode.value === 'ASSIGNED' ? 86400 : 3600)
 const selectedUsernames = computed(() => (config.value.approverUsers || []).map(user => user.username))
@@ -215,10 +211,6 @@ async function insertIntoPrompt(token: string) {
 
 function setMode(next: ApproverMode) {
   const patch: Partial<HumanApprovalNodeConfig> = { approverMode: next }
-  // 指定审批人通常要等更久：仍是默认 1 小时的，改成 24 小时。
-  if (next === 'ASSIGNED' && (!config.value.timeoutSeconds || config.value.timeoutSeconds === 3600)) {
-    patch.timeoutSeconds = 86400
-  }
   if (next === 'RUNNER' && config.value.timeoutSeconds && config.value.timeoutSeconds > 604800) {
     patch.timeoutSeconds = 604800
   }

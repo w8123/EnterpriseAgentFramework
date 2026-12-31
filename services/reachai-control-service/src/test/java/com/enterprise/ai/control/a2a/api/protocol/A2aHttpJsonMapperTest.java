@@ -4,7 +4,6 @@ import com.enterprise.ai.control.a2a.application.task.A2aTaskContracts.SendComma
 import com.enterprise.ai.control.a2a.application.task.A2aTaskContracts.TaskResource;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import com.enterprise.ai.control.a2a.domain.A2aTaskState;
-import com.enterprise.ai.control.a2a.infrastructure.A2aHubProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.TextNode;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,14 +33,14 @@ class A2aHttpJsonMapperTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new A2aHttpJsonMapper(new ObjectMapper(), new A2aHubProperties());
+        mapper = new A2aHttpJsonMapper(new ObjectMapper());
     }
 
     @Test
     void createsStableCamelCaseMessageWithoutLegacyKindAndIgnoresIdentityMetadata() {
         Map<String, com.fasterxml.jackson.databind.JsonNode> metadata = new LinkedHashMap<>();
         metadata.put("userId", TextNode.valueOf("self-asserted-user"));
-        metadata.put("dataClassification", TextNode.valueOf("internal"));
+        metadata.put("reachai.a2a.contentClassification", TextNode.valueOf("confidential"));
         SendMessageRequest request = new SendMessageRequest(null,
                 new Message("msg-1", null, null, "ROLE_USER",
                         List.of(new Part("hello", null, null, null, null, null, "text/plain")),
@@ -54,11 +53,34 @@ class A2aHttpJsonMapperTest {
         String canonical = new String(first.canonicalMessage(), StandardCharsets.UTF_8);
 
         assertEquals(first.payloadSha256(), second.payloadSha256());
-        assertEquals("INTERNAL", first.contentClassification());
+        assertEquals("CONFIDENTIAL", first.contentClassification());
         assertEquals("{}", first.safeMetadataJson());
         assertTrue(canonical.contains("\"messageId\":\"msg-1\""));
         assertTrue(canonical.contains("\"userId\":\"self-asserted-user\""));
         assertFalse(canonical.contains("\"kind\""));
+    }
+
+    @Test
+    void outboundMetadataRoundTripsAndCannotBeSilentlyDowngraded() throws Exception {
+        var json = new ObjectMapper();
+        var codec = new com.enterprise.ai.control.a2a.infrastructure.transport.httpjson.JacksonA2aOutboundProtocolCodec(json);
+        var encoded = codec.encodeTextMessage("tenant-a", "msg-1", null, null, "hello", null,
+                "CONFIDENTIAL", List.of("text/plain"), 5);
+        var valid = json.readValue(encoded.requestBody(), SendMessageRequest.class);
+        assertEquals("CONFIDENTIAL", mapper.toCommand(valid).contentClassification());
+        var message = valid.message();
+        var fields = new LinkedHashMap<>(message.metadata());
+        var changed = new Message(message.messageId(), null, null, "ROLE_USER", message.parts(), fields, null, null);
+        fields.put(A2aProtocolModels.CLASSIFICATION, TextNode.valueOf("INTERNAL"));
+        assertThrows(A2aDomainException.class, () -> mapper.toCommand(
+                new SendMessageRequest(null, changed, null, valid.metadata())));
+        fields.put(A2aProtocolModels.CLASSIFICATION, json.getNodeFactory().numberNode(1));
+        assertThrows(A2aDomainException.class, () -> mapper.toCommand(new SendMessageRequest(null, changed, null, null)));
+        fields.clear();
+        fields.put("dataClassification", TextNode.valueOf("secret"));
+        assertThrows(A2aDomainException.class, () -> mapper.toCommand(new SendMessageRequest(null, changed, null, null)));
+        fields.clear();
+        assertEquals("INTERNAL", mapper.toCommand(new SendMessageRequest(null, changed, null, null)).contentClassification());
     }
 
     @Test
@@ -80,7 +102,7 @@ class A2aHttpJsonMapperTest {
     void preservesArtifactOmissionAndProducesOpaquePaginationTokens() {
         TaskResource resource = new TaskResource("task-1", "ctx-1",
                 A2aTaskState.TASK_STATE_SUBMITTED, LocalDateTime.of(2026, 8, 23, 10, 0),
-                null, null, null, "NONE", List.of(), null);
+                List.of(), null);
 
         A2aProtocolModels.Task task = mapper.toTask(resource);
         A2aProtocolModels.ListTasksResponse response = mapper.toListResponse(

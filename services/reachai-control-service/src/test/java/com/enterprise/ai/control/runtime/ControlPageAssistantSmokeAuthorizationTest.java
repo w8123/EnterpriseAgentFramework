@@ -17,7 +17,7 @@ class ControlPageAssistantSmokeAuthorizationTest {
         var access = mock(RuntimeManagementAccess.class);
         var gateway = mock(ControlPageAssistantSmokeGateway.class);
         var actor = mock(PlatformAuthenticatedSession.class);
-        var controller = new ControlRuntimePublicController(runtime);
+        var controller = new RuntimeControllerFixture(runtime).build();
         controller.setRuntimeManagementAccess(access); controller.setPageAssistantSmokeGateway(gateway);
         var workflow = ResponseEntity.ok((Object) Map.of("id", "wf", "projectCode", "erp"));
         when(access.require(PlatformPermissions.WORKFLOW_DEBUG)).thenReturn(actor);

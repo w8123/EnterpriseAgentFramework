@@ -1,20 +1,12 @@
 <script setup lang="ts">
-/**
- * 看板工具栏：常态提供“编辑布局”；编辑态提供
- * 添加组件、撤销、重做、整理布局、恢复默认、取消、保存。
- */
 defineProps<{
-  editing: boolean
   canUndo: boolean
   canRedo: boolean
   saveError?: string | null
-  layoutSourceLabel: string
-  savedRevision: number
   narrow?: boolean
 }>()
 
 defineEmits<{
-  beginEdit: []
   cancel: []
   save: []
   openCatalog: []
@@ -26,26 +18,9 @@ defineEmits<{
 </script>
 
 <template>
-  <div class="dash-toolbar" :data-editing="editing ? 'true' : 'false'">
-    <template v-if="!editing">
-      <span class="dash-toolbar__source">
-        {{ layoutSourceLabel }} · revision {{ savedRevision }}
-      </span>
-      <button
-        v-if="!narrow"
-        type="button"
-        class="dash-toolbar__edit"
-        data-testid="edit-layout"
-        aria-label="编辑布局"
-        @click="$emit('beginEdit')"
-      >✎ 编辑布局</button>
-      <span v-else class="dash-toolbar__narrow-hint" data-testid="narrow-edit-disabled">
-        当前内容区小于 1000px，已禁用布局编辑；放大窗口后可添加、移动和缩放模块。
-      </span>
-    </template>
-    <template v-else>
+  <div class="dash-toolbar">
       <span
-        v-if="editing && narrow"
+        v-if="narrow"
         class="dash-toolbar__paused"
         role="status"
         data-testid="edit-paused"
@@ -81,7 +56,6 @@ defineEmits<{
         <button type="button" class="is-ghost" data-testid="cancel-edit" @click="$emit('cancel')">取消</button>
         <button type="button" class="is-primary" data-testid="save-layout" :disabled="narrow" @click="$emit('save')">保存布局</button>
       </span>
-    </template>
   </div>
 </template>
 
@@ -96,12 +70,6 @@ defineEmits<{
   background: var(--ops-topbar-background);
   border: 1px solid var(--ops-border);
   border-radius: 7px;
-}
-
-.dash-toolbar__source {
-  margin-right: auto;
-  color: var(--ops-text-muted);
-  font-size: 10px;
 }
 
 .dash-toolbar__mode {
@@ -121,20 +89,13 @@ defineEmits<{
   font-size: 10px;
 }
 
-.dash-toolbar__narrow-hint {
-  margin-right: auto;
-  color: var(--ops-warning);
-  font-size: 10px;
-}
-
 .dash-toolbar__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.dash-toolbar__actions button,
-.dash-toolbar__edit {
+.dash-toolbar__actions button {
   padding: 5px 11px;
   color: var(--ops-text-secondary);
   background: var(--ops-surface-control-strong);
@@ -145,9 +106,7 @@ defineEmits<{
 }
 
 .dash-toolbar__actions button:hover:not(:disabled),
-.dash-toolbar__actions button:focus-visible:not(:disabled),
-.dash-toolbar__edit:hover,
-.dash-toolbar__edit:focus-visible {
+.dash-toolbar__actions button:focus-visible:not(:disabled) {
   color: var(--ops-cyan);
   border-color: var(--ops-border-strong);
   outline: none;

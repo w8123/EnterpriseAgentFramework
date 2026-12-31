@@ -1,6 +1,5 @@
 package com.enterprise.ai.runtime.client.model;
 
-import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.AllArgsConstructor;
@@ -36,7 +35,7 @@ public interface RuntimeModelServiceClient {
 
         public ModelChatRequest(String modelInstanceId,List<ChatMessage> messages,Map<String,Object> options,
                                 JsonNode tools,JsonNode toolChoice) {
-            this(null,null,modelInstanceId,messages,options,tools,toolChoice);
+            this(null,null,modelInstanceId,messages,options,tools,toolChoice,null);
         }
 
         private String modelInstanceId;
@@ -44,8 +43,8 @@ public interface RuntimeModelServiceClient {
         private Map<String, Object> options;
         private JsonNode tools;
 
-        @JsonAlias("tool_choice")
         private JsonNode toolChoice;
+        private Boolean disableFallback;
 
         @Data
         @Builder
@@ -56,18 +55,14 @@ public interface RuntimeModelServiceClient {
             private String role;
             private String content;
 
-            @JsonAlias("reasoning_content")
             private String reasoningContent;
 
-            @JsonAlias("tool_calls")
             private JsonNode toolCalls;
 
-            @JsonAlias("tool_call_id")
             private String toolCallId;
 
             private String name;
 
-            @JsonAlias("image_urls")
             private List<String> imageUrls;
         }
     }
@@ -103,6 +98,11 @@ public interface RuntimeModelServiceClient {
         private int completionTokens;
         private int totalTokens;
         private Integer reasoningTokens;
+        private Integer cachedInputTokens;
+
+        public ModelUsage(int prompt, int completion, int total, Integer reasoning) {
+            this(prompt, completion, total, reasoning, null);
+        }
 
         public ModelUsage(int promptTokens, int completionTokens, int totalTokens) {
             this(promptTokens, completionTokens, totalTokens, null);

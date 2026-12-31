@@ -35,6 +35,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RuntimeWorkflowPhaseThreeUpgradeTest {
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final com.enterprise.ai.runtime.workflow.WorkflowPersistenceFixture persistence =
+            new com.enterprise.ai.runtime.workflow.WorkflowPersistenceFixture();
+
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -50,7 +54,7 @@ class RuntimeWorkflowPhaseThreeUpgradeTest {
                 objectMapper,
                 modelClient,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         String graph = """
                 {
@@ -63,7 +67,7 @@ class RuntimeWorkflowPhaseThreeUpgradeTest {
                       "type": "LLM",
                       "config": {
                         "modelInstanceId": "vlm-1",
-                        "userPrompt": "请识别发票信息",
+                        "messages":[{"role":"user","content":"请识别发票信息"}],
                         "visionEnabled": true,
                         "visionInputs": ["params.photoUrl", "params.attachment"]
                       }
@@ -93,7 +97,7 @@ class RuntimeWorkflowPhaseThreeUpgradeTest {
                 objectMapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         String htmlGraph = """
                 {
@@ -200,21 +204,24 @@ class RuntimeWorkflowPhaseThreeUpgradeTest {
                 }
                 """;
         RuntimePublishedWorkflowSnapshot snapshot = new RuntimePublishedWorkflowSnapshot(
-                "wf-idem", 5L, graphJson, "STANDARD", 10L, "erp", null, null);
+                "wf-idem", 5L, graphJson, "STANDARD", 10L, "erp", null, null, null);
         when(snapshotQuery.resolve("wf-idem", 5L)).thenReturn(snapshot);
 
         RuntimeGraphSpecExecutor countingExecutor = spy(new RuntimeGraphSpecExecutor(
                 objectMapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class)));
+                mock(RuntimeControlCatalogClient.class), null, null, null));
 
         RuntimeProjectWorkflowExecutionService service = new RuntimeProjectWorkflowExecutionService(
-                wfMapper, verMapper, snapshotQuery, countingExecutor, sessionService, resumeService, objectMapper);
+                wfMapper, verMapper, snapshotQuery, countingExecutor, sessionService, resumeService, objectMapper,
+                persistence.executionStore(objectMapper),
+                new com.enterprise.ai.runtime.workflow.RuntimeWorkflowWebhookDispatcher(objectMapper),
+                new com.enterprise.ai.runtime.workflow.RuntimeWorkflowOtelTraceExporter(objectMapper, "", ""));
 
         var req1 = new RuntimeProjectWorkflowExecutionService.RunRequest(
                 10L, "erp", "refund-flow", null, null, null,
-                Map.of("orderId", "ORD-77"), 30_000L, "u1", "idem-001", "BIZ-ORD-77");
+                Map.of("orderId", "ORD-77"), 30_000L, "u1", "idem-001", "BIZ-ORD-77", null, null, null, null, null, null);
         var res1 = service.run(req1);
         assertTrue(res1.success(), res1::code);
         assertEquals("bk=BIZ-ORD-77,order=ORD-77", res1.answer());
@@ -228,7 +235,7 @@ class RuntimeWorkflowPhaseThreeUpgradeTest {
         // Same idempotencyKey + different inputs triggers 409 conflict!
         var conflicting = new RuntimeProjectWorkflowExecutionService.RunRequest(
                 10L, "erp", "refund-flow", null, null, null,
-                Map.of("orderId", "ORD-88"), 30_000L, "u1", "idem-001", "BIZ-ORD-88");
+                Map.of("orderId", "ORD-88"), 30_000L, "u1", "idem-001", "BIZ-ORD-88", null, null, null, null, null, null);
         var conflictEx = assertThrows(RuntimeProjectWorkflowExecutionService.ExecutionException.class,
                 () -> service.run(conflicting));
         assertEquals(409, conflictEx.status());

@@ -1,5 +1,6 @@
 export const SANDBOX_MANIFEST_SCHEMA = 'reachai.sandbox.v1';
 
+// Minimum health checks, distinct from the full set installed by office-requirements.txt.
 export const OFFICE_COMPONENT_IDS = Object.freeze([
   'openpyxl',
   'pandas',
@@ -89,7 +90,7 @@ export const COMPONENT_CATALOG = Object.freeze([
     pipRequirement: 'pillow>=13,<14',
     pythonImports: Object.freeze(['PIL', 'PIL.Image']),
     pythonDistNames: Object.freeze(['Pillow', 'pillow']),
-    inOfficeBaseline: false,
+    inOfficeBaseline: true,
   }),
   Object.freeze({
     id: 'pymupdf',
@@ -99,7 +100,7 @@ export const COMPONENT_CATALOG = Object.freeze([
     pipRequirement: 'pymupdf>=1.24.0,<2',
     pythonImports: Object.freeze(['pymupdf', 'fitz']),
     pythonDistNames: Object.freeze(['PyMuPDF', 'pymupdf']),
-     anyImportMode: true,
+    anyImportMode: true,
     inOfficeBaseline: false,
   }),
   Object.freeze({
@@ -110,7 +111,7 @@ export const COMPONENT_CATALOG = Object.freeze([
     pipRequirement: 'numpy>=2.0.0,<3',
     pythonImports: Object.freeze(['numpy']),
     pythonDistNames: Object.freeze(['numpy']),
-    inOfficeBaseline: false,
+    inOfficeBaseline: true,
   }),
   Object.freeze({
     id: 'dayjs',
@@ -196,5 +197,3 @@ export const COMPONENT_CATALOG = Object.freeze([
 ]);
 
 export const COMPONENT_BY_ID = new Map(COMPONENT_CATALOG.map((item) => [item.id, item]));
-
-export const ALLOWED_COMPONENT_IDS = new Set(COMPONENT_CATALOG.map((item) => item.id));

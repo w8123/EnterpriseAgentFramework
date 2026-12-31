@@ -563,7 +563,7 @@ class RuntimeDebugSessionExecutionDeadlineTest {
 
     private RuntimeExecutableDebugSessionService.CreateRequest createRequest() {
         return new RuntimeExecutableDebugSessionService.CreateRequest("WORKFLOW_WORKING_COPY",
-                Map.of("graphSpecJson", "{}"), "hello", Map.of(), Map.of());
+                Map.of("graphSpecJson", "{}"), "hello", Map.of(), Map.of(), null);
     }
 
     private RuntimeExecutableDebugSessionService.SubmitRequest submitRequest() {

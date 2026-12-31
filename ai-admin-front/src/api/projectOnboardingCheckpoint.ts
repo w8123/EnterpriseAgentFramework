@@ -28,13 +28,16 @@ export interface OnboardingCapabilitySummary {
 
 export interface OnboardingModuleCard {
   moduleKey: string
+  formalModuleKey?: string
   moduleName: string
   selected: boolean
   recommended?: boolean
   status: 'DISCOVERED' | 'SKIPPED' | 'QUEUED' | 'IN_PROGRESS' | 'DONE' | 'OPENED' | string
   summary?: string
-  pages: OnboardingPageSummary[]
-  capabilities: OnboardingCapabilitySummary[]
+  pageCount?: number
+  capabilityCount?: number
+  pages?: OnboardingPageSummary[]
+  capabilities?: OnboardingCapabilitySummary[]
 }
 
 export interface OnboardingScopeGuidance {
@@ -129,8 +132,22 @@ export interface OnboardingCoverage {
   }>
 }
 
+interface ModuleReportCounts {
+  total: number
+  query: number
+  write: number
+}
+
+export interface OnboardingModuleReport extends ModuleReportCounts {
+  modules: Array<ModuleReportCounts & { name: string; summary: string }>
+}
+
 export interface ProjectOnboardingCheckpointView {
   coverage?: OnboardingCoverage
+  /** Saved totals only. A live coverage check is required before publishing. */
+  reportSummary?: OnboardingModuleReport
+  /** Also supplied with the detailed snapshot for review and employee verification. */
+  moduleReport?: OnboardingModuleReport
   project: {
     projectId: number
     projectCode: string
@@ -141,6 +158,8 @@ export interface ProjectOnboardingCheckpointView {
     instanceOnline?: boolean
   }
   hasCheckpoint: boolean
+  batchId?: string | null
+  myBatch?: boolean
   stage: OnboardingCheckpointStage
   revision: number
   toolKind?: string | null
@@ -174,13 +193,13 @@ export interface ProjectOnboardingCheckpointView {
 export interface UpdateModuleSelectionPayload {
   selectedModuleKeys: string[]
   confirmStart: boolean
-  expectedRevision?: number
+  expectedRevision: number
 }
 
 export interface ResolveRiskDecisionPayload {
   itemKey: string
   resolution: 'SKIP' | 'KEEP_WITH_APPROVAL'
-  expectedRevision?: number
+  expectedRevision: number
 }
 
 export interface WritePolicyChoicePayload {
@@ -194,16 +213,32 @@ export interface WritePolicyChoicePayload {
 export interface ConfirmOpenOnboardingPayload {
   writePolicies: WritePolicyChoicePayload[]
   writeApprovalRequired?: boolean
-  expectedRevision?: number
+  expectedRevision: number
 }
 
-export function getProjectOnboardingCheckpoint(projectCode: string): Promise<ProjectOnboardingCheckpointView> {
-  return controlRequest
-    .get<ProjectOnboardingCheckpointView>(
-      `/api/registry/projects/${encodeURIComponent(projectCode)}/onboarding-checkpoint`,
-      { errorFeedback: 'local' },
-    )
-    .then((res) => res.data)
+interface WorkbenchQuery {
+  view: 'workbench'
+  knownRevision?: number
+}
+
+interface UnchangedCheckpoint {
+  unchanged: true
+  revision: number
+  disconnected: boolean
+  lastHeartbeatAt?: string | null
+}
+
+function checkpointPath(projectCode: string) {
+  return `/api/registry/projects/${encodeURIComponent(projectCode)}/onboarding-checkpoint`
+}
+
+export function getProjectOnboardingCheckpoint(projectCode: string): Promise<ProjectOnboardingCheckpointView>
+export function getProjectOnboardingCheckpoint(projectCode: string, params: WorkbenchQuery): Promise<ProjectOnboardingCheckpointView | UnchangedCheckpoint>
+export async function getProjectOnboardingCheckpoint(projectCode: string, params?: WorkbenchQuery) {
+  const { data } = await controlRequest.get<ProjectOnboardingCheckpointView | UnchangedCheckpoint>(
+    checkpointPath(projectCode), { params, errorFeedback: 'local' },
+  )
+  return data
 }
 
 export function updateOnboardingModuleSelection(
@@ -216,6 +251,13 @@ export function updateOnboardingModuleSelection(
       payload,
     )
     .then((res) => res.data)
+}
+
+export function takeOverOnboardingBatch(projectCode: string, batchId: string | null, expectedRevision: number) {
+  return controlRequest.post<ProjectOnboardingCheckpointView>(
+    `/api/registry/projects/${encodeURIComponent(projectCode)}/onboarding-checkpoint/take-over`,
+    { batchId, expectedRevision }, { errorFeedback: 'local' },
+  ).then(res => res.data)
 }
 
 export function resolveOnboardingRiskDecision(

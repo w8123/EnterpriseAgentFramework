@@ -87,11 +87,6 @@ public class MybatisA2aTaskRepository implements A2aTaskRepository {
     }
 
     @Override
-    public Optional<TaskRecord> findTaskByExecutionId(String executionId) {
-        return Optional.ofNullable(taskMapper.findByExecutionId(executionId)).map(this::toTask);
-    }
-
-    @Override
     public Optional<TaskRecord> lockTaskByExecutionId(String executionId) {
         return Optional.ofNullable(taskMapper.lockByExecutionId(executionId)).map(this::toTask);
     }
@@ -161,11 +156,11 @@ public class MybatisA2aTaskRepository implements A2aTaskRepository {
     }
 
     @Override
-    public Optional<MessageRecord> findLatestMessage(
+    public Optional<MessageRecord> findTaskInput(
             A2aDirection direction, long principalId, String tenantScope,
-            long taskRefId, String role) {
-        return Optional.ofNullable(messageMapper.findLatestForTask(
-                direction.name(), principalId, scope(tenantScope), taskRefId, role))
+            long taskRefId, long messageRefId) {
+        return Optional.ofNullable(messageMapper.findTaskInput(
+                direction.name(), principalId, scope(tenantScope), taskRefId, messageRefId))
                 .map(this::toMessage);
     }
 
@@ -341,7 +336,7 @@ public class MybatisA2aTaskRepository implements A2aTaskRepository {
         return new MessageRecord(entity.getId(), entity.getMessageId(),
                 A2aDirection.parse(entity.getDirection()), value(entity.getPrincipalId()),
                 scope(entity.getTenantScope()), value(entity.getContextRefId()), entity.getTaskRefId(),
-                entity.getRole(), entity.getPayloadCiphertext(), entity.getPayloadObjectRef(),
+                entity.getRole(), entity.getPayloadCiphertext(),
                 entity.getEncryptionKeyId(), entity.getEncryptionNonce(), entity.getPayloadSha256(),
                 entity.getIdempotencySha256(), value(entity.getPayloadBytes()),
                 entity.getContentClassification(), entity.getSafeSummary(),
@@ -360,7 +355,6 @@ public class MybatisA2aTaskRepository implements A2aTaskRepository {
         entity.setTaskRefId(value.taskRefId());
         entity.setRole(value.role());
         entity.setPayloadCiphertext(value.payloadCiphertext());
-        entity.setPayloadObjectRef(value.payloadObjectRef());
         entity.setEncryptionKeyId(value.encryptionKeyId());
         entity.setEncryptionNonce(value.encryptionNonce());
         entity.setPayloadSha256(value.payloadSha256());
@@ -377,11 +371,9 @@ public class MybatisA2aTaskRepository implements A2aTaskRepository {
 
     private ArtifactRecord toArtifact(A2aArtifactEntity entity) {
         return new ArtifactRecord(entity.getId(), value(entity.getTaskRefId()), entity.getArtifactId(),
-                entity.getName(), entity.getDescription(), entity.getPayloadCiphertext(),
-                entity.getPayloadObjectRef(), entity.getEncryptionKeyId(), entity.getEncryptionNonce(),
+                entity.getName(), entity.getDescription(), entity.getPayloadCiphertext(), entity.getEncryptionKeyId(), entity.getEncryptionNonce(),
                 entity.getPayloadSha256(), value(entity.getPayloadBytes()), entity.getMediaTypesJson(),
-                entity.getContentClassification(), entity.getSafeSummary(), integer(entity.getAppendRevision()),
-                Boolean.TRUE.equals(entity.getLastChunk()), entity.getRetentionExpiresAt(),
+                entity.getContentClassification(), entity.getSafeSummary(), entity.getRetentionExpiresAt(),
                 entity.getContentDeletedAt(), entity.getCreatedAt(), entity.getUpdatedAt());
     }
 
@@ -393,7 +385,6 @@ public class MybatisA2aTaskRepository implements A2aTaskRepository {
         entity.setName(value.name());
         entity.setDescription(value.description());
         entity.setPayloadCiphertext(value.payloadCiphertext());
-        entity.setPayloadObjectRef(value.payloadObjectRef());
         entity.setEncryptionKeyId(value.encryptionKeyId());
         entity.setEncryptionNonce(value.encryptionNonce());
         entity.setPayloadSha256(value.payloadSha256());
@@ -401,8 +392,6 @@ public class MybatisA2aTaskRepository implements A2aTaskRepository {
         entity.setMediaTypesJson(value.mediaTypesJson());
         entity.setContentClassification(value.contentClassification());
         entity.setSafeSummary(value.safeSummary());
-        entity.setAppendRevision(value.appendRevision());
-        entity.setLastChunk(value.lastChunk());
         entity.setRetentionExpiresAt(value.retentionExpiresAt());
         entity.setContentDeletedAt(value.contentDeletedAt());
         entity.setCreatedAt(value.createdAt());
@@ -424,8 +413,6 @@ public class MybatisA2aTaskRepository implements A2aTaskRepository {
         entity.setResourceType(value.resourceType());
         entity.setResourceId(value.resourceId());
         entity.setSafeSummary(value.safeSummary());
-        entity.setSafePayloadJson(value.safePayloadJson());
-        entity.setRuntimeSequence(value.runtimeSequence());
         entity.setTraceId(value.traceId());
         entity.setCreatedAt(value.createdAt());
         return entity;

@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -102,13 +103,19 @@ public class HttpApiDocumentImportService {
     }
 
     private Preview mark(ScanProjectEntity project, Preview parsed, String fetchedFrom, String prefix) {
-        Set<String> existing = existingKeys(project);
-        String context = joinable(project.getContextPath());
+        Set<String> existing = existingIdentities(manual.scope(project));
         List<Candidate> marked = new ArrayList<>(parsed.candidates().size());
         for (Candidate candidate : parsed.candidates()) {
             String unsupported = candidate.unsupported();
-            if (unsupported == null) unsupported = manual.validationError(project, candidate.request());
-            boolean exists = existing.contains(candidate.request().httpMethod() + " " + context + candidate.request().path());
+            boolean exists = false;
+            if (unsupported == null) {
+                try {
+                    var prepared = manual.prepare(project, candidate.request());
+                    exists = existing.contains(prepared.identityHash());
+                } catch (IllegalArgumentException invalid) {
+                    unsupported = invalid.getMessage();
+                }
+            }
             marked.add(new Candidate(candidate.key(), candidate.request(), candidate.host(), candidate.deprecated(),
                     candidate.warnings(), unsupported, exists));
         }
@@ -154,20 +161,16 @@ public class HttpApiDocumentImportService {
                 notes, builder.candidates);
     }
 
-    private Set<String> existingKeys(ScanProjectEntity project) {
-        Set<String> keys = new HashSet<>();
+    private Set<String> existingIdentities(HttpApiServiceScope scope) {
+        Set<String> identities = new HashSet<>();
         for (HttpApiAssetEntity asset : assets.selectList(Wrappers.<HttpApiAssetEntity>lambdaQuery()
-                .select(HttpApiAssetEntity::getHttpMethod, HttpApiAssetEntity::getRouteTemplate)
-                .eq(HttpApiAssetEntity::getProjectId, project.getId()))) {
-            keys.add(asset.getHttpMethod() + " " + asset.getRouteTemplate());
+                .select(HttpApiAssetEntity::getIdentityHash)
+                .eq(HttpApiAssetEntity::getProjectId, scope.projectId())
+                .eq(HttpApiAssetEntity::getProjectCode, scope.projectCode())
+                .eq(HttpApiAssetEntity::getEnvironment, scope.environment()))) {
+            identities.add(asset.getIdentityHash());
         }
-        return keys;
-    }
-
-    private static String joinable(String contextPath) {
-        String value = contextPath == null ? "" : contextPath.trim();
-        while (value.endsWith("/")) value = value.substring(0, value.length() - 1);
-        return value;
+        return identities;
     }
 
     /* ------------------------------------------------------------------ reading */
@@ -252,6 +255,10 @@ public class HttpApiDocumentImportService {
                                Builder builder) {
         Draft draft = new Draft(method);
         draft.summary = text(operation.path("summary"), 200);
+        draft.operationId = text(operation.path("operationId"), 200);
+        if (operation.has("x-reachai-side-effect")) {
+            draft.sideEffect = operation.path("x-reachai-side-effect").asText(HttpApiImportRisk.REVIEW);
+        }
         draft.description = text(operation.path("description"), 2000);
         if (draft.summary == null && operation.hasNonNull("operationId")) draft.summary = text(operation.path("operationId"), 200);
         for (JsonNode tag : operation.path("tags")) if (tag.isTextual() && !tag.asText().isBlank()) draft.groups.add(tag.asText().trim());
@@ -266,6 +273,15 @@ public class HttpApiDocumentImportService {
         JsonNode body = resolve(root, operation.path("requestBody"));
         if (body.isObject() && body.path("content").isObject()) readBody(root, body, draft);
 
+        // Keep the same route identity as a project scan. The simplified sample below
+        // describes just one body and response, not every declared media type.
+        List<String> consumes = new ArrayList<>();
+        body.path("content").fieldNames().forEachRemaining(consumes::add);
+        Set<String> produces = new LinkedHashSet<>();
+        for (JsonNode response : operation.path("responses")) {
+            resolve(root, response).path("content").fieldNames().forEachRemaining(produces::add);
+        }
+        draft.openApiMedia = new ManualHttpApiService.OpenApiMedia(consumes, List.copyOf(produces));
         draft.responseType = responseType(root, operation.path("responses"));
         draft.auth = security(root, operation.has("security") ? operation.path("security") : root.path("security"), draft);
         builder.add(draft);
@@ -934,9 +950,10 @@ public class HttpApiDocumentImportService {
                     properties.set(name, sanitize(root, field.getValue(), depth + 1, refs, draft, nodes));
                 }
                 if (!properties.isEmpty()) out.set("properties", properties);
-                ArrayNode required = json.createArrayNode();
+                // OpenAPI required is a set. Match the project scan's canonical field order.
+                Set<String> required = new TreeSet<>();
                 for (JsonNode name : schema.path("required")) if (name.isTextual() && properties.has(name.asText())) required.add(name.asText());
-                if (!required.isEmpty()) out.set("required", required);
+                if (!required.isEmpty()) out.set("required", json.valueToTree(required));
                 JsonNode additional = schema.path("additionalProperties");
                 if (additional.isBoolean()) out.put("additionalProperties", additional.asBoolean());
                 else if (additional.isObject()) out.set("additionalProperties", sanitize(root, additional, depth + 1, refs, draft, nodes));
@@ -973,12 +990,14 @@ public class HttpApiDocumentImportService {
     static final class Draft {
         final String method;
         String path;
+        String operationId;
         String summary;
         String description;
         String host;
         boolean deprecated;
         String sideEffect;
         String responseType = "object";
+        ManualHttpApiService.OpenApiMedia openApiMedia;
         String unsupported;
         String headerKey;
         ManualHttpApiService.Authentication auth;
@@ -1043,12 +1062,16 @@ public class HttpApiDocumentImportService {
 
         void add(Draft draft) {
             if (full()) return;
+            // A single manual source key can be saved only once per import, even if media differ.
             String key = draft.method + " " + draft.path;
             String unsupported = draft.unsupported;
             if (!keys.add(key)) unsupported = "文档里有重复的同一接口，只导入第一个";
             List<ManualHttpApiService.Parameter> parameters = dedupe(draft.parameters);
-            String sideEffect = draft.sideEffect != null ? draft.sideEffect : sideEffect(draft);
-            if ("POST".equals(draft.method) && "WRITE".equals(sideEffect) && looksLikeReadOnlyPost(draft)) {
+            String sideEffect = HttpApiImportRisk.classify(draft.method, draft.path, draft.sideEffect,
+                    draft.operationId, draft.summary, draft.description);
+            if (HttpApiImportRisk.REVIEW.equals(sideEffect)) {
+                draft.warnings.add("操作性质不明确或与写入迹象冲突。请核实后选择操作性质，待核实项不能接纳。");
+            } else if ("POST".equals(draft.method) && "WRITE".equals(sideEffect) && looksLikeReadOnlyPost(draft)) {
                 draft.warnings.add("该 POST 接口语义类似查询，已按安全默认标为写入（WRITE）；若确认严格只读无副作用，可在接纳前手动改为只读");
             } else if ("READ_ONLY".equals(sideEffect) && !"GET".equals(draft.method)) {
                 draft.warnings.add("按来源标注为只读接口，请核对");
@@ -1058,25 +1081,15 @@ public class HttpApiDocumentImportService {
             ManualHttpApiService.Authentication auth = draft.auth != null ? draft.auth
                     : draft.authFromHeader != null ? draft.authFromHeader : new ManualHttpApiService.Authentication("UNKNOWN", null);
             List<String> groups = draft.groups.isEmpty() ? List.of() : List.of(trim(draft.groups.get(0), 64));
-            ManualHttpApiService.Request request = new ManualHttpApiService.Request(draft.method, draft.path, sideEffect, null,
-                    parameters, body, draft.responseType, auth, groups, draft.summary, draft.description);
+            ManualHttpApiService.Request request = new ManualHttpApiService.Request(draft.method, draft.path, sideEffect,
+                    draft.openApiMedia == null ? null : "openapi", parameters, body, draft.responseType, auth, groups,
+                    draft.summary, draft.description, draft.openApiMedia);
             candidates.add(new Candidate(key, request, draft.host, draft.deprecated, List.copyOf(draft.warnings), unsupported, false));
         }
 
         private static final Pattern WRITE_HINT = Pattern.compile(
                 "(?is)(新增|创建|修改|更新|删除|保存|提交|审核|审批|导入|导出|取消|重置|发布|发送|领取|绑定|解绑|停用|启用|同步|支付|扣减|核销|退款|"
                         + "\\b(?:create|add|insert|update|modify|edit|delete|remove|save|submit|approve|reject|import|export|cancel|reset|publish|send|trigger|revoke|disable|enable|claim|pay|refund|sync|bind|unbind)\\b)");
-
-        private String sideEffect(Draft draft) {
-            return switch (draft.method) {
-                case "GET" -> "READ_ONLY";
-                case "DELETE" -> "IRREVERSIBLE";
-                case "PUT" -> "IDEMPOTENT_WRITE";
-                case "PATCH" -> "WRITE";
-                // Fail-closed: POST is always imported as WRITE until an admin explicitly confirms it is read-only.
-                default -> "WRITE";
-            };
-        }
 
         private boolean looksLikeReadOnlyPost(Draft draft) {
             String fullHint = (draft.path == null ? "" : draft.path) + " "
@@ -1100,12 +1113,12 @@ public class HttpApiDocumentImportService {
 
     /* ------------------------------------------------------------------ API */
 
-    public record PreviewRequest(String content, String fileName, String url, String authorization, String stripPrefix) { }
+    public record PreviewRequest(String content, String url, String authorization, String stripPrefix) { }
 
     /**
      * One operation found in the document. {@code request} is ready for the batch endpoint (origin is set by
-     * the caller); {@code unsupported} explains why it cannot be saved; {@code existing} marks a same
-     * method + route already in this project (saving updates its manual source).
+     * the caller); {@code unsupported} explains why it cannot be saved; {@code existing} matches the
+     * scoped operation identity, including its media and mapping conditions.
      */
     public record Candidate(String key, ManualHttpApiService.Request request, String host, boolean deprecated,
                             List<String> warnings, String unsupported, boolean existing) { }

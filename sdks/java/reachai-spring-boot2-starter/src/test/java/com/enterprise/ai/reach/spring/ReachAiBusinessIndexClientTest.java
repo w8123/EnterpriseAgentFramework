@@ -20,7 +20,8 @@ class ReachAiBusinessIndexClientTest {
         RecordingTransport transport = new RecordingTransport();
         ReachAiBusinessIndexClient client = new ReachAiBusinessIndexClient(properties, transport);
 
-        client.upsert("orders_idx", Collections.singletonMap("bizId", "O-1"));
+        client.index("orders_idx").upsert(com.enterprise.ai.reach.sdk.bizindex.ReachBusinessIndex.record(
+                "O-1", 1L, Collections.singletonMap("name", "采购订单")));
 
         assertEquals("POST", transport.method);
         String path = "/api/knowledge-ingress/projects/orders/biz-index/orders_idx/upsert";
@@ -43,7 +44,7 @@ class ReachAiBusinessIndexClientTest {
         RecordingTransport transport = new RecordingTransport();
         ReachAiBusinessIndexClient client = new ReachAiBusinessIndexClient(properties(), transport);
 
-        client.deleteRecord("orders_idx", "O/1");
+        client.index("orders_idx").delete("O/1", 2);
 
         assertEquals("POST", transport.method);
         assertTrue(transport.url.endsWith("/delete"));
@@ -73,7 +74,9 @@ class ReachAiBusinessIndexClientTest {
             this.url = url;
             this.headers = headers;
             this.body = body;
-            return "{}";
+            String item = url.endsWith("/delete") ? "{\"bizId\":\"O/1\",\"revision\":2" : "{\"bizId\":\"O-1\",\"revision\":1";
+            return "{\"code\":200,\"data\":{\"received\":1,\"accepted\":1,\"unchanged\":0,\"failed\":0,\"items\":["
+                    + item + ",\"status\":\"ACCEPTED\"}]}}";
         }
     }
 }

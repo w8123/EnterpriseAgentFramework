@@ -1,4 +1,6 @@
-import type { AgentForm, WorkflowGraphNode } from '@/types/agent'
+import { readBusinessBinding } from './businessRead'
+import { marketBinding } from '@/utils/marketBinding'
+import type { WorkflowCanvasSource, WorkflowGraphNode } from '@/types/agent'
 import type { CanvasNode, SkillNodeConfig } from '@/types/studio'
 import {
   canvasKindValue,
@@ -28,6 +30,8 @@ import {
   normalizeParallelConfig,
 } from './defaults'
 import { normalizeParams } from './values'
+import { assertExtractMode, assertGraphNodeConfig, assertKnowledgeRetrievalConfig } from './graphConfig'
+import { variableAssignmentFields } from './fromGraphNode'
 import {
   defaultPorts,
   dynamicOutputPorts,
@@ -35,10 +39,10 @@ import {
   interactionOutputPorts,
   userInputOutputPorts,
 } from './ports'
-import { graphToolConfig } from './toolConfig'
+import { graphSopRequirement } from './sopRequirement'
 
 /** Converts an authored Studio node into its GraphSpec execution contract. */
-export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): WorkflowGraphNode {
+export function canvasNodeToGraphNode(node: CanvasNode, base: WorkflowCanvasSource): WorkflowGraphNode {
   const common = commonNodeConfig(node)
   if (node.data.kind === 'userInput') {
     const userInput = node.data.userInputConfig || defaultUserInputConfig()
@@ -53,7 +57,6 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         ...common,
         fields: userInput.fields || [],
         outputAlias,
-        userInputConfig: { fields: userInput.fields || [], outputAlias },
       },
     }
   }
@@ -93,12 +96,6 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         behavior: interaction.behavior || {},
         presentation: interaction.presentation || {},
         renderSchema: interaction.renderSchema || {},
-        interactionConfig: {
-          ...interaction,
-          ...extraFields,
-          fields,
-          outputAlias,
-        },
       },
     }
   }
@@ -119,13 +116,9 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         routePattern: pageAction.routePattern,
         title: pageAction.title || node.data.label,
         confirm: pageAction.confirm === true,
-        args: pageAction.args || {},
+        inputMapping: pageAction.args || {},
         outputAlias,
         metadata: pageAction.metadata || {},
-        pageActionConfig: {
-          ...pageAction,
-          outputAlias,
-        },
       },
     }
   }
@@ -135,9 +128,6 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       typeof llm.schemaRepairRetries === 'number' && Number.isFinite(llm.schemaRepairRetries)
         ? Math.max(0, Math.min(2, Math.round(llm.schemaRepairRetries)))
         : undefined
-    const normalizedLlm = schemaRepairRetries !== undefined
-      ? { ...llm, schemaRepairRetries }
-      : llm
     return {
       id: node.id,
       type: 'LLM',
@@ -146,10 +136,9 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       config: {
         ...common,
         modelInstanceId: llm.modelInstanceId || (llm.modelOperation ? undefined : base.modelInstanceId),
+        ...(llm.publicUserOutput === true ? { publicUserOutput: true } : {}),
         ...(llm.modelOperation ? { modelOperation: llm.modelOperation, mediaInput: llm.mediaInput, voice: llm.voice } : {}),
-        systemPrompt: llm.systemPrompt || base.systemPrompt || '',
-        userPrompt: llm.userPrompt || '{{ input }}',
-        messages: llm.messages?.length ? llm.messages : defaultLlmMessages(llm.systemPrompt || base.systemPrompt || '', llm.userPrompt || '{{ input }}'),
+        messages: llm.messages ?? defaultLlmMessages(base.systemPrompt || '', '{{ input }}'),
         contextVariables: llm.contextVariables || [],
         modelParams: normalizeParams(llm.modelParams),
         outputFormat: llm.outputFormat || 'text',
@@ -159,15 +148,28 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         outputSchema: llm.outputSchema || [],
         visionEnabled: llm.visionEnabled === true,
         visionInputs: llm.visionInputs || [],
-        ...(llm.memoryEnabled === true ? { memoryEnabled: true, memoryWindowSize: Math.max(1, Math.min(20, Number(llm.memoryWindowSize || 6))) } : {}),
-        ...(llm.agentTools?.length ? { agentTools: llm.agentTools, ...(llm.maxToolIterations ? { maxToolIterations: llm.maxToolIterations } : {}) } : {}),
+        ...(llm.memoryEnabled === true ? { memoryEnabled: true } : {}),
+        ...(llm.memoryEnabled === true || llm.memoryWindowSize !== undefined
+          ? { memoryWindowSize: Math.max(1, Math.min(20, Number(llm.memoryWindowSize || 6))) } : {}),
+        ...(llm.agentTools?.length ? { agentTools: llm.agentTools } : {}),
+        ...(Number.isFinite(llm.maxToolIterations) ? { maxToolIterations: llm.maxToolIterations } : {}),
         promptTemplateMode: llm.promptTemplateMode || 'messages',
-        llmConfig: normalizedLlm,
       },
     }
   }
   if (canvasKindValue(node.data.kind) === 'tool') {
     const tool = node.data.toolConfig || defaultToolConfig()
+    if (tool.businessBinding) {
+      const businessBinding = readBusinessBinding(tool.businessBinding, tool.assetReference)
+      const { projectCode, key } = businessBinding
+      const reference = 'internal-read:' + projectCode + ':' + key
+      const outputAlias = node.data.outputAlias?.trim()
+      return {
+        id: node.id, type: 'TOOL', name: node.data.label, ...graphNodeChrome(node),
+        ref: { kind: 'TOOL', qualifiedName: reference, projectCode },
+        config: { businessBinding, inputMapping: tool.inputMapping || {}, ...(outputAlias ? { outputAlias } : {}) },
+      }
+    }
     const { inputMapping: _canvasInputMapping, ...toolCommon } = common
     const runtimeInput = tool.inputMapping || {}
     return {
@@ -186,13 +188,10 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         ...tool.runtimeConfigExtras,
         ...toolCommon,
         ...(tool.httpApiAssetId ? { httpApiAssetId: tool.httpApiAssetId } : {}),
-        ...(tool.argumentSource === 'args'
-          ? { args: runtimeInput }
-          : { inputMapping: runtimeInput }),
+        inputMapping: runtimeInput,
         mappingNote: tool.mappingNote,
         maxRequestTimeMs: tool.maxRequestTimeMs || 180000,
         credentialRef: tool.credentialRef,
-        toolConfig: graphToolConfig(tool),
       },
     }
   }
@@ -207,7 +206,6 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         ...common,
         conditionGroups: condition.groups || [],
         defaultRoute: condition.defaultRoute || 'else',
-        conditionConfig: condition,
       },
     }
   }
@@ -219,8 +217,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       ...graphNodeChrome(node),
       config: {
         ...common,
-        assignments: node.data.assignments || {},
-        ...(node.data.variableOperations?.length ? { operations: node.data.variableOperations } : {}),
+        ...variableAssignmentFields({ assignments: node.data.assignments, operations: node.data.variableOperations }),
       },
     }
   }
@@ -246,11 +243,10 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       ...graphNodeChrome(node),
       config: {
         ...common,
-        template: node.data.answerConfig?.template || node.data.template || '{{ lastOutput }}',
+        template: node.data.answerConfig?.template ?? '',
         writeToAnswer: true,
         ...(node.data.answerConfig?.directAnswer ? { directAnswer: true } : {}),
         ...(node.data.answerConfig?.continueAfterAnswer ? { continueAfterAnswer: true } : {}),
-        answerConfig: node.data.answerConfig,
       },
     }
   }
@@ -265,7 +261,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       }
       return {
         id: node.id, type: 'CODE', name: node.data.label, ...graphNodeChrome(node),
-        config: { ...common, ...task, codeConfig: task },
+        config: { ...common, ...task },
       }
     }
     const scripted = code.language === 'javascript' || code.language === 'python'
@@ -280,7 +276,6 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
           executionMode,
           environmentId,
           ...(executionMode === 'LIGHT' && code.timeoutMs ? { timeoutMs: code.timeoutMs } : {}),
-          ...(code.pluginProcess ? { pluginProcess: true } : {}),
         }
       : {
           language: 'expression' as const,
@@ -295,26 +290,14 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       ...graphNodeChrome(node),
       config: {
         ...common,
-        language: normalizedCodeConfig.language,
-        code: normalizedCodeConfig.code,
+        ...normalizedCodeConfig,
         ...(code.pluginProcess ? { pluginProcess: true } : {}),
-        ...('inputs' in normalizedCodeConfig ? { inputs: normalizedCodeConfig.inputs } : {}),
-        outputs: normalizedCodeConfig.outputs,
-        ...('executionMode' in normalizedCodeConfig && normalizedCodeConfig.executionMode
-          ? {
-              executionMode: normalizedCodeConfig.executionMode,
-              environmentId: normalizedCodeConfig.environmentId ?? '',
-            }
-          : {}),
-        ...('timeoutMs' in normalizedCodeConfig && normalizedCodeConfig.timeoutMs
-          ? { timeoutMs: normalizedCodeConfig.timeoutMs }
-          : {}),
-        codeConfig: normalizedCodeConfig,
       },
     }
   }
   if (node.data.kind === 'classifier') {
     const classifier = node.data.classifierConfig || defaultClassifierConfig()
+    assertGraphNodeConfig('classifier', { ...classifier })
     return {
       id: node.id,
       type: 'INTENT_CLASSIFIER',
@@ -330,7 +313,6 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         confidenceThreshold: classifier.confidenceThreshold ?? 0.7,
         llmPrompt: classifier.llmPrompt || '',
         modelParams: normalizeParams(classifier.modelParams),
-        classifierConfig: classifier,
       },
     }
   }
@@ -346,7 +328,6 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         aggregateMode: aggregate.mode || 'object',
         items: aggregate.items || [],
         template: aggregate.template || '',
-        aggregateConfig: aggregate,
       },
     }
   }
@@ -364,10 +345,9 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         outputAlias,
         title: approval.title,
         prompt: approval.prompt,
-        approvers: approval.approvers,
-        timeoutSeconds: approval.timeoutSeconds,
+        ...(approval.timeoutSeconds != null ? { timeoutSeconds: approval.timeoutSeconds } : {}),
         defaultRoute: approval.defaultRoute || 'approved',
-        ...(approval.onTimeout === 'route_timeout' ? { onTimeout: 'route_timeout' } : {}),
+        onTimeout: approval.onTimeout ?? 'fail',
         ...(approval.notifyWebhookUrl?.trim()
           ? {
               notifyWebhookFormat: approval.notifyWebhookFormat || 'standard',
@@ -383,70 +363,20 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
               allowRunnerApprove: Boolean(approval.allowRunnerApprove),
             }
           : {}),
-        approvalConfig: approval,
       },
     }
   }
-  if (node.data.kind === 'loop') {
-    const loop = normalizeLoopConfig(node.data.loopConfig || defaultLoopConfig())
+  if (node.data.kind === 'loop' || node.data.kind === 'parallel') {
+    const loop = node.data.kind === 'loop'
+    const plan = loop
+      ? normalizeLoopConfig(node.data.loopConfig || defaultLoopConfig())
+      : normalizeParallelConfig(node.data.parallelConfig)
     return {
       id: node.id,
-      type: 'LOOP',
+      type: loop ? 'LOOP' : 'PARALLEL',
       name: node.data.label,
       ...graphNodeChrome(node),
-      config: {
-        ...common,
-        mode: loop.mode || 'FOREACH',
-        parallelism: loop.parallelism ?? 1,
-        errorMode: loop.errorMode || 'TERMINATE',
-        breakConditions: loop.breakConditions || [],
-        breakLogic: loop.breakLogic || 'AND',
-        loopVariables: loop.loopVariables || [],
-        collection: loop.collection,
-        itemAlias: loop.itemAlias,
-        indexAlias: loop.indexAlias,
-        outputAlias: loop.outputAlias,
-        bodyOutput: loop.bodyOutput,
-        maxIterations: loop.maxIterations,
-        bodyEntry: loop.bodyEntry,
-        bodyExit: loop.bodyExit,
-        bodyNodeIds: loop.bodyNodeIds,
-        loopConfig: loop,
-      },
-    }
-  }
-  if (node.data.kind === 'parallel') {
-    const parallel = normalizeParallelConfig(node.data.parallelConfig)
-    if (parallel.mode === 'DYNAMIC_MAP') {
-      return {
-        id: node.id,
-        type: 'PARALLEL',
-        name: node.data.label,
-        ...graphNodeChrome(node),
-        config: {
-          ...common,
-          mode: 'DYNAMIC_MAP',
-          itemsExpression: parallel.itemsExpression || '',
-          itemAlias: parallel.itemAlias || 'item',
-          indexAlias: parallel.indexAlias || 'index',
-          maxItems: parallel.maxItems ?? 32,
-          ...(parallel.joinNodeId ? { joinNodeId: parallel.joinNodeId } : {}),
-          maxConcurrency: parallel.maxConcurrency,
-          failureMode: parallel.failureMode,
-          parallelConfig: parallel,
-        },
-      }
-    }
-    return {
-      id: node.id,
-      type: 'PARALLEL',
-      name: node.data.label,
-      ...graphNodeChrome(node),
-      config: {
-        ...common,
-        maxConcurrency: parallel.maxConcurrency,
-        failureMode: parallel.failureMode,
-      },
+      config: { ...common, ...plan },
     }
   }
   if (node.data.kind === 'listOperator') {
@@ -465,6 +395,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
   }
   if (node.data.kind === 'subWorkflow') {
     const sub = node.data.subWorkflowConfig || defaultSubWorkflowConfig()
+    assertGraphNodeConfig('subWorkflow', { ...sub })
     return {
       id: node.id,
       type: 'SUB_WORKFLOW',
@@ -473,10 +404,11 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       config: {
         ...common,
         workflowId: sub.workflowId,
+        ...(sub.workflowName ? { workflowName: sub.workflowName } : {}),
         versionId: sub.versionId,
+        ...(sub.versionLabel ? { versionLabel: sub.versionLabel } : {}),
         inputs: sub.inputs || {},
         ...(sub.allowPause === true ? { allowPause: true } : {}),
-        subWorkflowConfig: sub,
       },
     }
   }
@@ -490,13 +422,8 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       config: {
         ...common,
         knowledgeBaseCode: knowledgeWrite.knowledgeBaseCode,
-        title: knowledgeWrite.titleExpression,
-        content: knowledgeWrite.contentExpression,
         titleExpression: knowledgeWrite.titleExpression,
         contentExpression: knowledgeWrite.contentExpression,
-        tags: knowledgeWrite.tags,
-        writeMode: knowledgeWrite.mode,
-        knowledgeWriteConfig: knowledgeWrite,
       },
     }
   }
@@ -508,7 +435,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
     return {
       id: node.id, type: output ? 'FILE_OUTPUT' : 'FILE_INPUT', name: node.data.label,
       ...graphNodeChrome(node),
-      config: { ...common, ...fileConfig, fileConfig },
+      config: { ...common, ...fileConfig },
     }
   }
   if (node.data.kind === 'documentExtract') {
@@ -526,7 +453,6 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         ...(typeof documentExtract.maxChars === 'number' && documentExtract.maxChars > 0
           ? { maxChars: documentExtract.maxChars }
           : {}),
-        documentExtractConfig: documentExtract,
       },
     }
   }
@@ -548,10 +474,6 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         ...(mcp.headers && Object.keys(mcp.headers).length ? { headers: mcp.headers } : {}),
         inputMapping: mcp.inputMapping,
         ...(retryAllowNonIdempotent ? { retryAllowNonIdempotent: true } : {}),
-        mcpConfig: {
-          ...mcp,
-          retryAllowNonIdempotent,
-        },
       },
     }
   }
@@ -575,10 +497,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       if (cleanKey) inputs[cleanKey] = value == null ? '' : String(value)
     }
     const prompt = String(rawSkill.prompt || '')
-    const rawModelId: unknown = rawSkill.modelInstanceId
-    const parsedModelId = typeof rawModelId === 'number' && Number.isSafeInteger(rawModelId) && rawModelId > 0
-      ? rawModelId
-      : (typeof rawModelId === 'string' && /^[1-9]\d{0,15}$/.test(rawModelId.trim()) ? Number(rawModelId.trim()) : undefined)
+    const modelInstanceId = typeof rawSkill.modelInstanceId === 'string' ? rawSkill.modelInstanceId.trim() : ''
     const rawMaxIter = Number(rawSkill.maxIterations)
     const maxIterations = Number.isFinite(rawMaxIter)
       ? Math.max(1, Math.min(6, Math.round(rawMaxIter)))
@@ -591,7 +510,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       environmentId,
       inputs,
       prompt,
-      ...(parsedModelId !== undefined ? { modelInstanceId: parsedModelId } : {}),
+      ...(modelInstanceId ? { modelInstanceId } : {}),
       maxIterations,
     }
     return {
@@ -602,12 +521,12 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       config: {
         ...common,
         ...normalizedSkillConfig,
-        skillConfig: normalizedSkillConfig,
       },
     }
   }
   if (node.data.kind === 'parameter') {
     const parameter = node.data.parameterConfig || defaultParameterConfig()
+    assertExtractMode(parameter.mode)
     return {
       id: node.id,
       type: 'PARAMETER_EXTRACT',
@@ -615,19 +534,29 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       ...graphNodeChrome(node),
       config: {
         ...common,
-        extractMode: parameter.mode || 'expression',
+        extractMode: parameter.mode,
         modelInstanceId: parameter.modelInstanceId,
         inputExpression: parameter.inputExpression,
         systemPrompt: parameter.systemPrompt,
         userPrompt: parameter.userPrompt,
         modelParams: normalizeParams(parameter.modelParams),
         fields: parameter.fields || [],
-        parameterConfig: parameter,
       },
     }
   }
   if (node.data.kind === 'http') {
     const http = node.data.httpConfig || defaultHttpConfig()
+    if (http.marketBinding) {
+      const config = { ...common }
+      delete config.marketRef
+      return {
+        id: node.id, type: 'HTTP_REQUEST', name: node.data.label, ...graphNodeChrome(node),
+        config: { ...config, httpConfig: {
+          marketBinding: marketBinding(http.marketBinding),
+          pathParams: http.pathParams || {}, queryParams: http.queryParams || {},
+        } },
+      }
+    }
     return {
       id: node.id,
       type: 'HTTP_REQUEST',
@@ -644,12 +573,12 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         timeoutMs: http.timeoutMs || 30000,
         credentialRef: http.credentialRef,
         ...(http.retryAllowNonIdempotent ? { retryAllowNonIdempotent: true } : {}),
-        httpConfig: http,
       },
     }
   }
   const knowledge = node.data.knowledgeConfig || defaultKnowledgeConfig()
-  const evidencePolicy = knowledge.evidencePolicy === 'REQUIRED' ? 'REQUIRED' : 'OPTIONAL'
+    assertKnowledgeRetrievalConfig(knowledge)
+  const evidencePolicy = knowledge.evidencePolicy === 'OPTIONAL' ? 'OPTIONAL' : 'REQUIRED'
   const metadataFilters = (knowledge.metadataFilters || []).filter((item) => item?.field?.trim())
   const metadataFilterLogic = knowledge.metadataFilterLogic === 'OR' ? 'OR' : 'AND'
   const contextWindowChunks =
@@ -679,18 +608,12 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
     config: {
       ...common,
       knowledgeBaseCodes: knowledge.knowledgeBaseCodes || [],
-      knowledgeBaseGroupId: (knowledge.knowledgeBaseCodes || [])[0] || '',
+      ...(knowledge.expectedBaseId !== undefined ? { expectedBaseId: knowledge.expectedBaseId } : {}),
       query: knowledge.query || 'input',
       ...knowledgeRetrievalOverrides(knowledge),
       evidencePolicy,
       ...(metadataFilters.length ? { metadataFilters, metadataFilterLogic } : {}),
       ...advancedRag,
-      knowledgeConfig: {
-        ...knowledge,
-        evidencePolicy,
-        ...(metadataFilters.length ? { metadataFilters, metadataFilterLogic } : {}),
-        ...advancedRag,
-      },
     },
   }
 }
@@ -698,7 +621,8 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
 function commonNodeConfig(node: CanvasNode): Record<string, unknown> {
   return {
     configVersion: 2,
-    inputMapping: node.data.inputMapping || {},
+    ...graphSopRequirement(node.data),
+    ...(node.data.kind === 'subWorkflow' ? {} : { inputMapping: node.data.inputMapping || {} }),
     outputAlias: node.data.outputAlias,
     needsConfiguration: node.data.needsConfiguration === true,
     placeholderReason: node.data.placeholderReason,

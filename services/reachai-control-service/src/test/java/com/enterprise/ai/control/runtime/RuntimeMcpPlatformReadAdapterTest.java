@@ -44,14 +44,14 @@ class RuntimeMcpPlatformReadAdapterTest {
     @Test
     void readsThroughConsoleProjectChecksAndRestoresTheOriginalRequestContext() {
         RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
-        var controller = new ControlRuntimePublicController(runtimeClient);
+        var controller = new RuntimeControllerFixture(runtimeClient).build();
         var auth = new PlatformAuthorizationService(null, null, null, null);
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(new PlatformRequestAuthorization(auth),
                 mock(CapabilityProjectOnboardingClient.class)));
-        var adapter = new RuntimeMcpPlatformReadAdapter(controller, new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformReadAdapter(controller, new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         var request = new MockHttpServletRequest("POST", "/mcp/platform");
-        Object previousUser = new Object();
-        request.setAttribute(PlatformConsoleAuthInterceptor.USER_REQUEST_ATTRIBUTE, previousUser);
+        var previousSession = actor();
+        request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, previousSession);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         PlatformAuthenticatedSession actor = actor();
         doAnswer(invocation -> {
@@ -63,25 +63,23 @@ class RuntimeMcpPlatformReadAdapterTest {
                 .thenReturn(ResponseEntity.ok(Map.of("id", "other", "projectCode", "billing")));
 
         assertEquals(HttpStatus.OK, adapter.getWorkflow(actor, "wf-1").getStatusCode());
-        assertSame(previousUser, request.getAttribute(PlatformConsoleAuthInterceptor.USER_REQUEST_ATTRIBUTE));
-        assertNull(request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE));
+        assertSame(previousSession, request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE));
         assertNull(request.getAttribute(InternalServiceAuthRequestAttributes.PLATFORM_SESSION_ACTOR_ID));
 
         ResponseStatusException denied = assertThrows(ResponseStatusException.class,
                 () -> adapter.getWorkflow(actor, "other"));
         assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
-        assertSame(previousUser, request.getAttribute(PlatformConsoleAuthInterceptor.USER_REQUEST_ATTRIBUTE));
-        assertNull(request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE));
+        assertSame(previousSession, request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE));
     }
 
     @Test
     void aProjectScopedUserCannotRequestAnUnscopedList() {
         RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
-        var controller = new ControlRuntimePublicController(runtimeClient);
+        var controller = new RuntimeControllerFixture(runtimeClient).build();
         var auth = new PlatformAuthorizationService(null, null, null, null);
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(new PlatformRequestAuthorization(auth),
                 mock(CapabilityProjectOnboardingClient.class)));
-        var adapter = new RuntimeMcpPlatformReadAdapter(controller, new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformReadAdapter(controller, new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         when(runtimeClient.listWorkflows(any(), eq("orders"), any(), any(), any()))
                 .thenReturn(ResponseEntity.ok(List.of()));
@@ -95,12 +93,12 @@ class RuntimeMcpPlatformReadAdapterTest {
     void agentConfigVersionsRequireAnAccessibleExistingAgent() {
         RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
         var gateway = mock(RuntimeAgentDraftGateway.class);
-        var controller = new ControlRuntimePublicController(runtime);
+        var controller = new RuntimeControllerFixture(runtime).build();
         controller.setAgentDraftGateway(gateway);
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)),
                 mock(CapabilityProjectOnboardingClient.class)));
-        var adapter = new RuntimeMcpPlatformReadAdapter(controller, new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformReadAdapter(controller, new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         var user = new PlatformUserEntity(); user.setId(7L);
         var actor = new PlatformAuthenticatedSession(PlatformPrincipal.fromUser(user), "pai_19", LocalDateTime.now().plusDays(1),
@@ -121,6 +119,15 @@ class RuntimeMcpPlatformReadAdapterTest {
         freshness.put("projectCode", "orders"); freshness.put("staleCount", 1);
         when(runtime.getAgentWorkflowFreshness("own")).thenReturn(ResponseEntity.ok(freshness));
         assertEquals(HttpStatus.OK, adapter.listAgentConfigVersions(actor, "own").getStatusCode());
+        when(runtime.agentVersion("own", 7L)).thenReturn(ResponseEntity.ok(Map.of("agentId", "own", "id", 7)));
+        when(runtime.agentVersion("own", 8L)).thenReturn(ResponseEntity.ok(Map.of("agentId", "other", "id", 8)));
+        when(runtime.agentVersion("own", 9L)).thenReturn(ResponseEntity.ok(Map.of("agentId", "own", "id", 10)));
+        assertEquals(HttpStatus.OK, adapter.getAgentConfigVersion(actor, "own", 7L).getStatusCode());
+        assertEquals(HttpStatus.BAD_GATEWAY, adapter.getAgentConfigVersion(actor, "own", 8L).getStatusCode());
+        assertEquals(HttpStatus.BAD_GATEWAY, adapter.getAgentConfigVersion(actor, "own", 9L).getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> adapter.getAgentConfigVersion(actor, "other", 7L)).getStatusCode());
+        verify(runtime, never()).agentVersion("other", 7L);
         assertEquals(HttpStatus.OK, adapter.getAgentWorkflowFreshness(actor, "own").getStatusCode());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
                 () -> adapter.listAgentConfigVersions(actor, "other")).getStatusCode());

@@ -143,7 +143,7 @@
               所选版本或基线缺少 GraphSpec 快照，无法生成结构对比
             </div>
             <div v-else-if="!versionDiff.hasChanges" class="agents-empty-card">
-              与对比基线相比，节点、连线和环境变量均无变化
+              与对比基线相比，GraphSpec 结构无变化
             </div>
             <div v-else class="version-diff-card">
               <div class="diff-summary-pills">
@@ -152,6 +152,7 @@
                 <span v-if="versionDiff.stats.modifiedNodes" class="diff-pill is-mod">~{{ versionDiff.stats.modifiedNodes }} 修改节点</span>
                 <span v-if="versionDiff.stats.addedEdges" class="diff-pill is-add">+{{ versionDiff.stats.addedEdges }} 新增连线</span>
                 <span v-if="versionDiff.stats.removedEdges" class="diff-pill is-remove">-{{ versionDiff.stats.removedEdges }} 删除连线</span>
+                <span v-if="versionDiff.stats.graphChanges" class="diff-pill is-mod">{{ versionDiff.stats.graphChanges }} 项图级配置</span>
                 <span v-if="versionDiff.stats.envChanges" class="diff-pill is-mod">{{ versionDiff.stats.envChanges }} 项环境变量</span>
               </div>
 
@@ -189,6 +190,12 @@
                   <span class="diff-tag">连线-</span>
                   <code>{{ edge.from }} → {{ edge.to }}</code>
                   <em>{{ edge.condition }}</em>
+                </div>
+              </div>
+              <div v-if="versionDiff.graphChanges.length" class="diff-group">
+                <div v-for="field in versionDiff.graphChanges" :key="'graph-' + field" class="diff-row is-mod">
+                  <span class="diff-tag">图级配置</span>
+                  <span class="diff-changes">{{ field }}</span>
                 </div>
               </div>
               <div v-if="versionDiff.envChanges.length" class="diff-group">
@@ -276,7 +283,7 @@ import {
   Tickets,
   TopRight,
 } from '@element-plus/icons-vue'
-import { getWorkflow, listWorkflowVersions, rollbackWorkflowVersion } from '@/api/workflow'
+import { listWorkflowVersions, rollbackWorkflowVersion } from '@/api/workflow'
 import {
   listWorkflowAgentReferences,
   getAgentWorkflowFreshness,
@@ -299,6 +306,7 @@ const props = defineProps<{
   workflowId: string
   workflowName?: string
   projectCode?: string
+  independentActions?: string[]
   baseRevision?: string | null
   currentGraphSpecJson?: string | null
 }>()
@@ -374,7 +382,8 @@ const versionDiff = computed(() => {
   return diffWorkflowGraphSpecs(baseline.specJson, targetJson)
 })
 
-const canRollback = computed(() => hasPlatformResourcePermission(
+const canRollback = computed(() => props.independentActions
+  ? props.independentActions.includes('ROLLBACK') : hasPlatformResourcePermission(
   platformSessionUser.value?.permissionGrants,
   PLATFORM_PERMISSION_WORKFLOW_ROLLBACK,
   'PROJECT',
@@ -387,6 +396,7 @@ const agentList = computed(() => {
 })
 
 function canPublishAgent(agent: WorkflowAgentReference) {
+  if (props.independentActions) return false
   return hasPlatformResourcePermission(
     platformSessionUser.value?.permissionGrants,
     PLATFORM_PERMISSION_AGENT_PUBLISH,
@@ -477,15 +487,7 @@ async function handleRollback(ver: WorkflowVersion) {
     return
   }
 
-  let baseRev: string | undefined = props.baseRevision || undefined
-  if (!baseRev) {
-    try {
-      const { data: wf } = await getWorkflow(props.workflowId)
-      baseRev = wf?.updatedAt || undefined
-    } catch {
-      // ignore
-    }
-  }
+  const baseRev = props.baseRevision?.trim()
   if (!baseRev) {
     ElMessage.warning('未能读取草稿修订信息，请刷新版本状态后再重试。')
     return
@@ -568,36 +570,10 @@ async function handleUpdateAgent(agent: WorkflowAgentReference) {
   gap: 2px;
 }
 
-.header-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .header-title {
   font-size: 15px;
   font-weight: 600;
   color: var(--text-primary);
-}
-
-.active-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 1px 8px;
-  border-radius: 20px;
-  background: var(--status-success-soft);
-  border: 1px solid color-mix(in srgb, var(--status-success) 40%, transparent);
-  color: var(--status-success);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.pulse-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--status-success);
 }
 
 .header-subtitle {
@@ -819,15 +795,6 @@ async function handleUpdateAgent(agent: WorkflowAgentReference) {
   background: var(--status-success);
 }
 
-.rollout-chip {
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: var(--surface-glass-selected);
-  border: 1px solid var(--border-divider);
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
 .banner-meta-row {
   font-size: 12px;
   color: var(--text-muted);
@@ -866,12 +833,6 @@ async function handleUpdateAgent(agent: WorkflowAgentReference) {
   background: var(--surface-glass-selected);
   padding: 0 6px;
   border-radius: 10px;
-}
-
-.section-hint {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--text-disabled);
 }
 
 .release-note-card {

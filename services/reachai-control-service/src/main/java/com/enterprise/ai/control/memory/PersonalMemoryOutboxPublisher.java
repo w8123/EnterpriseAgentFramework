@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -13,8 +13,6 @@ import java.util.List;
 
 /** At-least-once projection publisher; the Knowledge event ledger provides idempotency. */
 @Service
-@ConditionalOnProperty(prefix = "reachai.context.personal-memory", name = "outbox-enabled",
-        havingValue = "true", matchIfMissing = true)
 @Slf4j
 public class PersonalMemoryOutboxPublisher {
 
@@ -22,6 +20,9 @@ public class PersonalMemoryOutboxPublisher {
     private final PersonalMemoryOutboxMapper mapper;
     private final PersonalMemoryKnowledgeIndexClient client;
     private final ObjectMapper objectMapper;
+
+    @Value("${reachai.context.personal-memory.outbox-enabled:false}")
+    private boolean upsertsEnabled;
 
     public PersonalMemoryOutboxPublisher(PersonalMemoryOutboxMapper mapper,
                                          PersonalMemoryKnowledgeIndexClient client,
@@ -40,6 +41,7 @@ public class PersonalMemoryOutboxPublisher {
         LocalDateTime now = LocalDateTime.now();
         List<PersonalMemoryOutboxEntity> due = mapper.selectList(
                 Wrappers.<PersonalMemoryOutboxEntity>lambdaQuery()
+                        .eq(!upsertsEnabled, PersonalMemoryOutboxEntity::getEventType, PersonalMemoryIndexOutboxService.DELETE)
                         .and(q -> q.eq(PersonalMemoryOutboxEntity::getStatus, "PENDING")
                                 .le(PersonalMemoryOutboxEntity::getNextAttemptAt, now)
                                 .or().eq(PersonalMemoryOutboxEntity::getStatus, "PUBLISHING")
@@ -99,6 +101,15 @@ public class PersonalMemoryOutboxPublisher {
         receipt.put("eventType", event.getEventType());
         receipt.put("published", true);
         try {
+            // An opaque revision binds the published source version to exactly one
+            // authorized snapshot. Never retain owner, scope or content in the receipt.
+            if (PersonalMemoryIndexOutboxService.UPSERT.equals(event.getEventType()) && event.getPayloadJson() != null) {
+                var payload = objectMapper.readTree(event.getPayloadJson());
+                String revision = payload.path("revisionKey").asText("");
+                if (payload.hasNonNull("scopeKey") && revision.matches("[0-9a-f-]{36}")) {
+                    receipt.put("revisionKey", revision);
+                }
+            }
             return objectMapper.writeValueAsString(receipt);
         } catch (JsonProcessingException failure) {
             throw new IllegalStateException("failed to serialize personal-memory outbox receipt", failure);

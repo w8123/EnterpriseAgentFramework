@@ -29,7 +29,7 @@ class RuntimeGraphSpecConditionEdgesTest {
             mock(RuntimeControlCatalogClient.class),
             mock(RuntimeKnowledgeRetrievalClient.class),
             new WorkflowHttpClient(objectMapper, WorkflowHttpEgressPolicy.permissiveForTests(),
-                    mock(RuntimeWorkflowCredentialService.class)));
+                    mock(RuntimeWorkflowCredentialService.class)), null);
 
     private static final String FAILING_TEMPLATE_GRAPH = """
             {

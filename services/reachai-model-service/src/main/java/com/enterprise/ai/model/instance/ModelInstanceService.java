@@ -27,6 +27,9 @@ public class ModelInstanceService {
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private ProviderCapabilityCache liveCatalog;
+
     private final ModelInstanceMapper mapper;
     private final ModelTemplateService modelTemplateService;
     private final ObjectMapper objectMapper;
@@ -71,10 +74,11 @@ public class ModelInstanceService {
         for (var item : instances) {
             revisions.put(item.getId(), revision(item,accounts.get(item.getProviderAccountId())));
         }
-        Map<String,Map<String,String>> checks = meter == null ? Map.of() : meter.tests(revisions);
+        var times = new LinkedHashMap<String,Map<String,Long>>();
+        Map<String,Map<String,String>> checks = meter == null ? Map.of() : meter.tests(revisions, times);
         var templates = new LinkedHashMap<String,List<ModelTemplateEntity>>();
         return instances.stream().map(item -> toResponse(item, accounts.get(item.getProviderAccountId()),
-                checks.getOrDefault(item.getId(), Map.of()), templates)).toList();
+                checks.getOrDefault(item.getId(), Map.of()), times.getOrDefault(item.getId(), Map.of()), templates)).toList();
     }
 
     public ModelInstanceResponse get(String id) {
@@ -89,17 +93,23 @@ public class ModelInstanceService {
         return entity;
     }
 
+    static final class ArchivedModelException extends BizException {
+        ArchivedModelException(String name) {
+            super(400, "模型「" + name + "」已归档，不能再测试或调用");
+        }
+    }
+
     /** ACTIVE 或 DISABLED 可测；ARCHIVED 不可测。 */
     public ModelInstanceEntity getEntityForTest(String id) {
         ModelInstanceEntity entity = requireEntity(id);
         if (ModelInstanceStatus.ARCHIVED.name().equals(entity.getStatus())) {
-            throw new BizException(400, "模型「" + entity.getName() + "」已归档，不能再测试或调用");
+            throw new ArchivedModelException(entity.getName());
         }
         return entity;
     }
 
     public ModelInstanceResponse create(ModelInstanceRequest request) {
-        validateCreateBasics(request, true);
+        validateCreateBasics(request);
         if (request.getProtocol()==ModelProtocol.MEDIA_JSON && !request.getModelType().media())
             throw new BizException(400,"媒体协议仅支持 OCR、TTS、ASR");
         Map<String, Object> connection = ConnectionConfigSupport.normalize(request.getConnection());
@@ -180,7 +190,7 @@ public class ModelInstanceService {
                     ConnectionConfigSupport.normalize(readMap(template.getConnectionDefaultsJson())),
                     request.getConnection());
             ConnectionConfigSupport.requireBaseUrl(connection);
-            defaultOptions = ModelProtectedOptions.mergeOptions(
+            defaultOptions = ModelProtectedOptions.mergeDefaults(
                     readMap(template.getDefaultOptionsJson()),
                     request.getDefaultOptions());
             ModelProtectedOptions.assertAllowed(
@@ -284,8 +294,7 @@ public class ModelInstanceService {
                 persistedConnection = mergedConnection;
             } else {
                 // 地址与 Key 归厂商账号管理；实例编辑只改请求路径。
-                persistedConnection = ConnectionConfigSupport.withoutAccountKeys(ConnectionConfigSupport.mergeMasked(
-                        ownConnection, ConnectionConfigSupport.withoutAccountKeys(request.getConnection())));
+                persistedConnection = ConnectionConfigSupport.mergePaths(ownConnection, request.getConnection());
                 mergedConnection = ConnectionConfigSupport.overlayAccount(
                         persistedConnection, readAccountConnection(account));
             }
@@ -359,27 +368,24 @@ public class ModelInstanceService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.enterprise.ai.model.service.ModelMeter meter;
 
-    private java.util.Set<String> features(ModelInstanceEntity instance, Map<String,String> tests,
+    private ModelCapabilityCatalog.Profile features(ModelInstanceEntity instance, Map<String,Object> connection, Map<String,String> tests,
                                             Map<String,List<ModelTemplateEntity>> byProvider) {
         Map<String,Object> declaration = Map.of();
         if (modelTemplateService != null) {
             var templates = byProvider.computeIfAbsent(instance.getProvider(), modelTemplateService::enabledEntitiesForProvider);
             if (templates != null) for (var template : templates) {
                 if (Objects.equals(instance.getModelName(), template.getModelName())
-                        && Objects.equals(instance.getModelType(), template.getModelType())) {
+                        && Objects.equals(instance.getModelType(), template.getModelType())
+                        && (!StringUtils.hasText(template.getProtocol()) || Objects.equals(instance.getProtocol(), template.getProtocol()))) {
                     declaration = readMap(template.getCapabilitiesJson());
                     break;
                 }
             }
         }
         var options = readMap(instance.getDefaultOptionsJson());
-        var flags = ModelFeatures.describe(instance.getModelType(), options, declaration);
-        if ("LLM".equals(instance.getModelType())) {
-            if ("OK".equals(tests.get("vision-check"))) flags.add("vision");
-            if ("FAILED".equals(tests.get("vision-check"))) flags.remove("vision");
-            if (ModelFeatures.settings(options).get("disable") instanceof List<?> disabled) flags.removeAll(disabled);
-        }
-        return flags;
+        var upstream = liveCatalog == null || !"OPENAI_COMPATIBLE".equals(instance.getProtocol())
+                ? Map.<String,Object>of() : liveCatalog.lookup(instance.getProvider(), connection, instance.getModelName());
+        return ModelCapabilityCatalog.resolve(instance, connection, options, declaration, upstream, tests);
     }
 
     private String revision(ModelInstanceEntity entity,ModelProviderAccountEntity account) {
@@ -392,15 +398,16 @@ public class ModelInstanceService {
 
     public void invalidateRuntime(String id) { runtimeCache.invalidate(id); }
 
-    private Map<String,String> checks(ModelInstanceEntity entity, String revision) {
+    private Map<String,String> checks(ModelInstanceEntity entity, String revision, Map<String, Map<String, Long>> times) {
         return meter == null || entity.getId() == null ? Map.of()
-                : meter.tests(Map.of(entity.getId(), revision)).getOrDefault(entity.getId(), Map.of());
+                : meter.tests(Map.of(entity.getId(), revision), times).getOrDefault(entity.getId(), Map.of());
     }
 
     public ModelInstanceRuntime toRuntime(ModelInstanceEntity entity) {
         var account = linkedAccount(entity);
         String revision = revision(entity, account);
-        var checks = "LLM".equals(entity.getModelType()) ? checks(entity,revision) : Map.<String,String>of();
+        var connection = effectiveConnection(entity,account);
+        var checks = "LLM".equals(entity.getModelType()) ? checks(entity,revision,new LinkedHashMap<>()) : Map.<String,String>of();
         return ModelInstanceRuntime.builder()
                 .id(entity.getId())
                 .name(entity.getName())
@@ -410,8 +417,10 @@ public class ModelInstanceService {
                 .protocol(entity.getProtocol())
                 .projectCode(entity.getProjectCode())
                 .revision(revision)
-                .capabilities(features(entity,checks,new LinkedHashMap<>()))
-                .connectionConfig(effectiveConnection(entity,account))
+                .capabilities(features(entity,connection,checks,new LinkedHashMap<>()).capabilities())
+                .failedChecks(ModelFeatures.PROBES.stream().filter(key -> "FAILED".equals(checks.get(key + "-check")))
+                        .collect(java.util.stream.Collectors.toSet()))
+                .connectionConfig(connection)
                 .defaultOptions(readMap(entity.getDefaultOptionsJson()))
                 .build();
     }
@@ -420,13 +429,20 @@ public class ModelInstanceService {
         ModelProviderAccountEntity account = StringUtils.hasText(entity.getProviderAccountId())
                 ? accountMapper.selectById(entity.getProviderAccountId())
                 : null;
-        return toResponse(entity,account,checks(entity,revision(entity,account)),new LinkedHashMap<>());
+        var times = new LinkedHashMap<String,Map<String,Long>>();
+        var tests = checks(entity,revision(entity,account),times);
+        return toResponse(entity,account,tests,times.getOrDefault(entity.getId(), Map.of()),new LinkedHashMap<>());
     }
 
     private ModelInstanceResponse toResponse(ModelInstanceEntity entity, ModelProviderAccountEntity account,
-                                              Map<String,String> checks, Map<String,List<ModelTemplateEntity>> byProvider) {
+                                              Map<String,String> checks, Map<String,Long> times, Map<String,List<ModelTemplateEntity>> byProvider) {
         Map<String,Object> connection = effectiveConnection(entity,account);
+        var profile = features(entity, connection, checks, byProvider);
+        var adapter = BailianWorkspace.adapter(entity.getProvider(), entity.getProtocol(),
+                entity.getModelType(), entity.getModelName(), connection);
         return ModelInstanceResponse.builder()
+                .speechOptions(adapter == BailianWorkspace.QWEN_TTS
+                        ? new ModelInstanceResponse.SpeechOptions(List.of("wav"), false, "Cherry") : null)
                 .id(entity.getId())
                 .name(entity.getName())
                 .provider(entity.getProvider())
@@ -434,7 +450,11 @@ public class ModelInstanceService {
                 .modelName(entity.getModelName())
                 .protocol(entity.getProtocol())
                 .projectCode(entity.getProjectCode())
-                .capabilities(features(entity,checks,byProvider))
+                .capabilities(profile.capabilities())
+                .capabilitySources(profile.sources())
+                .capabilityMode(profile.mode())
+                .capabilityLimits(profile.limits())
+                .capabilityTestTimes(times)
                 .capabilityTests(checks)
                 .providerAccountId(entity.getProviderAccountId())
                 .providerAccountName(account == null ? null : account.getName())
@@ -483,10 +503,7 @@ public class ModelInstanceService {
         String id = StringUtils.hasText(request.getId()) ? request.getId().trim() : null;
 
         if (id != null) {
-            ModelInstanceEntity entity = requireEntity(id);
-            if (ModelInstanceStatus.ARCHIVED.name().equals(entity.getStatus())) {
-                throw new BizException(400, "已归档的模型不能再测试");
-            }
+            ModelInstanceEntity entity = getEntityForTest(id);
             if (request.getModelType() != null && !request.getModelType().name().equals(entity.getModelType())) {
                 throw new IllegalArgumentException("modelType is immutable");
             }
@@ -498,14 +515,13 @@ public class ModelInstanceService {
             connection = account == null
                     ? ConnectionConfigSupport.mergeForEdit(readConnection(entity), request.getConnection())
                     : ConnectionConfigSupport.overlayAccount(
-                            ConnectionConfigSupport.mergeMasked(readConnection(entity),
-                                    ConnectionConfigSupport.withoutAccountKeys(request.getConnection())),
+                            ConnectionConfigSupport.mergePaths(readConnection(entity), request.getConnection()),
                             readAccountConnection(account));
             provider = StringUtils.hasText(request.getProvider()) ? request.getProvider().trim() : entity.getProvider();
             modelType = entity.getModelType();
             modelName = StringUtils.hasText(request.getModelName()) ? request.getModelName().trim() : entity.getModelName();
             protocol = entity.getProtocol();
-            defaultOptions = ModelProtectedOptions.mergeOptions(
+            defaultOptions = ModelProtectedOptions.mergeDefaults(
                     readMap(entity.getDefaultOptionsJson()),
                     request.getDefaultOptions());
             ModelProtectedOptions.assertAllowed(entityType, defaultOptions, "defaultOptions");
@@ -551,23 +567,21 @@ public class ModelInstanceService {
         return entity;
     }
 
-    private void validateCreateBasics(ModelInstanceRequest request, boolean requireProviderAndType) {
+    private void validateCreateBasics(ModelInstanceRequest request) {
         if (request == null) {
             throw new BizException(400, "Request body is required");
         }
         if (!StringUtils.hasText(request.getName())) {
             throw new BizException(400, "请填写模型名称");
         }
-        if (requireProviderAndType) {
-            if (!StringUtils.hasText(request.getProvider())) {
-                throw new BizException(400, "请选择模型供应商");
-            }
-            if (request.getModelType() == null) {
-                throw new BizException(400, "请选择模型类型");
-            }
-            if (!StringUtils.hasText(request.getModelName())) {
-                throw new BizException(400, "请填写供应商的模型名称");
-            }
+        if (!StringUtils.hasText(request.getProvider())) {
+            throw new BizException(400, "请选择模型供应商");
+        }
+        if (request.getModelType() == null) {
+            throw new BizException(400, "请选择模型类型");
+        }
+        if (!StringUtils.hasText(request.getModelName())) {
+            throw new BizException(400, "请填写供应商的模型名称");
         }
     }
 
@@ -640,15 +654,6 @@ public class ModelInstanceService {
     /**
      * 在厂商账号下创建实例：地址与 Key 来自账号，实例只保存请求路径。
      */
-    public ModelInstanceResponse createForAccount(ModelProviderAccountEntity account,
-                                                  String name,
-                                                  ModelType modelType,
-                                                  String modelName,
-                                                  Map<String, Object> instanceConnection,
-                                                  Map<String, Object> defaultOptions) {
-        return createForAccount(account,name,modelType,modelName,instanceConnection,defaultOptions,ModelProtocol.OPENAI_COMPATIBLE);
-    }
-
     public ModelInstanceResponse createForAccount(ModelProviderAccountEntity account, String name, ModelType modelType,
             String modelName, Map<String,Object> instanceConnection, Map<String,Object> defaultOptions, ModelProtocol protocol) {
         if (account == null || !StringUtils.hasText(account.getId())) {

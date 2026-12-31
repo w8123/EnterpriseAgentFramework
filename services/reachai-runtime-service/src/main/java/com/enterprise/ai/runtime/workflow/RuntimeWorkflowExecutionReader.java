@@ -46,6 +46,13 @@ public class RuntimeWorkflowExecutionReader implements RuntimeWorkflowExecutionQ
                 throw new LookupFailure(Reason.VERSION_INVALID, "Configured Workflow tool has no executable pinned version: "
                         + workflow.getId() + "#" + reference.versionId());
             }
+            if (workflow.getProjectId() == null && !StringUtils.hasText(workflow.getProjectCode())) {
+                var risk = RuntimeWorkflowPersonalRisk.inspect(version.getGraphSpecSnapshotJson(), versions);
+                if (risk.mounted() && !"ACTIVE".equals(version.getStatus())) {
+                    throw new LookupFailure(Reason.VERSION_INVALID, "业务查询流程的固定版本已失效，请重新绑定");
+                }
+                version = version.toBuilder().personalRisk(risk).build();
+            }
             result.add(new Target(workflow, version));
         }
         return List.copyOf(result);

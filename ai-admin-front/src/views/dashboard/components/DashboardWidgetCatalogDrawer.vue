@@ -3,7 +3,6 @@ import { computed } from 'vue'
 import LiquidGlassLayer from '@/components/common/LiquidGlassLayer.vue'
 import type {
   DashboardWidgetDefinition,
-  DashboardWidgetConfig,
   DashboardWidgetInstance,
 } from '@/types/operationsDashboard'
 import { listWidgetDefinitions, resolveWidgetTitle } from '../widgetRegistry'
@@ -19,15 +18,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  add: [widgetKey: string, config?: DashboardWidgetConfig]
+  add: [widgetKey: string]
 }>()
 
 interface CatalogEntry {
   definition: DashboardWidgetDefinition
   addedCount: number
   addable: boolean
-  config?: DashboardWidgetConfig
-  catalogKey: string
 }
 
 const categoryLabels: Record<string, string> = {
@@ -44,15 +41,11 @@ const categoryLabels: Record<string, string> = {
 }
 
 const catalog = computed<CatalogEntry[]>(() =>
-  listWidgetDefinitions().flatMap((definition): CatalogEntry[] => {
-    const addedCount = props.items.filter((item) => item.widgetKey === definition.key).length
-    return [{
-      definition,
-      catalogKey: definition.key,
-      addedCount,
-      addable: definition.availability.state === 'AVAILABLE',
-    }]
-  }),
+  listWidgetDefinitions().map(definition => ({
+    definition,
+    addedCount: props.items.filter(item => item.widgetKey === definition.key).length,
+    addable: definition.availability.state === 'AVAILABLE',
+  })),
 )
 
 const grouped = computed(() => {
@@ -97,7 +90,7 @@ function instanceTitlesOf(widgetKey: string) {
             <ul>
               <li
                 v-for="entry in entries"
-                :key="entry.catalogKey"
+                :key="entry.definition.key"
                 :class="{ 'is-disabled': !entry.addable }"
                 :data-catalog-widget="entry.definition.key"
               >
@@ -116,7 +109,7 @@ function instanceTitlesOf(widgetKey: string) {
                   v-if="entry.addable"
                   type="button"
                   :aria-label="`添加组件 ${entry.definition.title}`"
-                  @click="emit('add', entry.definition.key, entry.config)"
+                  @click="emit('add', entry.definition.key)"
                 >添加</button>
                 <span v-else class="dash-catalog__badge">不可用</span>
               </li>
@@ -218,7 +211,6 @@ function instanceTitlesOf(widgetKey: string) {
   font-size: 12px;
 }
 
-.dash-catalog__preset-icon { width: 16px; height: 16px; flex: 0 0 16px; color: var(--ops-blue); }
 .dash-catalog__meta p {
   margin: 3px 0 0;
   color: var(--ops-text-muted);

@@ -3,7 +3,6 @@ package com.enterprise.ai.repository;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.enterprise.ai.domain.entity.DocumentIndexExecution;
 import org.apache.ibatis.annotations.*;
-import java.util.List;
 
 @Mapper
 public interface DocumentIndexExecutionRepository extends BaseMapper<DocumentIndexExecution> {
@@ -11,23 +10,10 @@ public interface DocumentIndexExecutionRepository extends BaseMapper<DocumentInd
     @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
     DocumentIndexExecution lock(@Param("lease") String lease);
 
-    @Select("""
-            SELECT e.* FROM knowledge_document_index_execution e
-            LEFT JOIN knowledge_document_import_job j ON j.job_id=e.job_id
-            WHERE e.next_cleanup_at <= CURRENT_TIMESTAMP
-              AND (e.cleanup_lease_until IS NULL OR e.cleanup_lease_until <= CURRENT_TIMESTAMP)
-              AND (e.state='RECLAIMING' OR (e.state='REGISTERED' AND
-                ((e.operation_type='JOB' AND (j.id IS NULL OR j.status <> 'INDEXING' OR j.lease_owner IS NULL
-                 OR j.lease_owner <> e.lease_owner OR j.lease_until IS NULL OR j.lease_until <= CURRENT_TIMESTAMP))
-                 OR (e.operation_type<>'JOB' AND (e.publication_deadline IS NULL OR e.publication_deadline <= CURRENT_TIMESTAMP)))))
-            ORDER BY e.next_cleanup_at, e.lease_owner LIMIT #{limit}
-            """)
-    List<DocumentIndexExecution> findReclaimable(@Param("limit") int limit);
-
     @Update("""
             UPDATE knowledge_document_index_execution
             SET publication_deadline=TIMESTAMPADD(SECOND,#{seconds},CURRENT_TIMESTAMP)
-            WHERE lease_owner=#{lease} AND operation_type IN ('DIRECT','PIPELINE','REEMBED','WORKFLOW_UPSERT')
+            WHERE lease_owner=#{lease} AND operation_type IN ('REEMBED','WORKFLOW_UPSERT')
               AND state='REGISTERED' AND publication_deadline IS NULL
             """)
     int startPublicationDeadline(@Param("lease") String lease, @Param("seconds") int seconds);
@@ -35,7 +21,7 @@ public interface DocumentIndexExecutionRepository extends BaseMapper<DocumentInd
     // Run after acquiring the execution lock so CURRENT_TIMESTAMP is fresh after any wait.
     @Select("""
             SELECT * FROM knowledge_document_index_execution WHERE lease_owner=#{lease}
-              AND operation_type IN ('DIRECT','PIPELINE','REEMBED','WORKFLOW_UPSERT') AND state='REGISTERED'
+              AND operation_type IN ('REEMBED','WORKFLOW_UPSERT') AND state='REGISTERED'
               AND publication_deadline > CURRENT_TIMESTAMP FOR UPDATE
             """)
     @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
@@ -43,7 +29,7 @@ public interface DocumentIndexExecutionRepository extends BaseMapper<DocumentInd
 
     @Update("""
             UPDATE knowledge_document_index_execution SET state='RECLAIMING', next_cleanup_at=CURRENT_TIMESTAMP
-            WHERE lease_owner=#{lease} AND operation_type IN ('DIRECT','PIPELINE','REEMBED','WORKFLOW_UPSERT') AND state='REGISTERED'
+            WHERE lease_owner=#{lease} AND operation_type IN ('REEMBED','WORKFLOW_UPSERT') AND state='REGISTERED'
             """)
     int abandonStandalone(@Param("lease") String lease);
 
@@ -72,7 +58,7 @@ public interface DocumentIndexExecutionRepository extends BaseMapper<DocumentInd
     @Update("""
             UPDATE knowledge_document_index_execution SET state='PUBLISHED'
             WHERE lease_owner=#{lease} AND state='REGISTERED' AND write_acknowledged=1
-              AND (operation_type='JOB' OR publication_deadline > CURRENT_TIMESTAMP)
+              AND (operation_type='JOB' OR (operation_type IN ('REEMBED','WORKFLOW_UPSERT') AND publication_deadline > CURRENT_TIMESTAMP))
             """)
     int publish(@Param("lease") String lease);
 

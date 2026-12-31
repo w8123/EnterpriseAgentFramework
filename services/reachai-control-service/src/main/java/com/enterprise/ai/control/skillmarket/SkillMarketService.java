@@ -66,7 +66,7 @@ public class SkillMarketService {
     }
 
     public ProbeResult probe(ProbeRequest request) {
-        return githubClient.probe(request).result();
+        return githubClient.probe(request);
     }
 
     public MarketImportResult importFromMarket(ImportRequest request,
@@ -110,7 +110,9 @@ public class SkillMarketService {
                 archive.bundleSourceSha256(),
                 userId,
                 operator);
-        return importWriter.importSelected(selected.archive(), command, origin);
+        return "INDEPENDENT".equalsIgnoreCase(command.visibility())
+                ? importWriter.importIndependent(selected.archive(), command, origin, session)
+                : importWriter.importSelected(selected.archive(), command, origin);
     }
 
     public List<ImportOrigin> imports(PlatformAuthenticatedSession session, int requestedLimit) {

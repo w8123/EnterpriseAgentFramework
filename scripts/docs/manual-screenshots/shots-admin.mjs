@@ -51,7 +51,7 @@ adminShots.push(
   },
   {
     name: 'admin-getting-started-done',
-    title: '开始使用：四步完成后的样子和系统体检',
+    title: '开始使用：五步完成后的样子和系统体检',
     async run({ page, context, env }) {
       await asAdmin(context)
       await openReachai(page, env, '/getting-started')
@@ -59,21 +59,21 @@ adminShots.push(
   },
   {
     name: 'admin-accounts',
-    title: '账号与权限：账号管理',
+    title: '组织与人员 · 人员目录',
     async run({ page, context, env }) {
       await asAdmin(context)
       await openReachai(page, env, '/settings/platform-users')
-      await page.getByText(/^\s*账号管理/).first().click()
+      await page.getByRole('tab', { name: /人员目录/ }).waitFor()
       await settle(page, 1500)
     },
   },
   {
     name: 'admin-roles',
-    title: '账号与权限：角色与权限',
+    title: '角色与授权 · 角色权限矩阵',
     async run({ page, context, env }) {
       await asAdmin(context)
-      await openReachai(page, env, '/settings/platform-users')
-      await page.getByText(/^\s*角色与权限/).first().click()
+      await openReachai(page, env, '/settings/access-roles')
+      await page.getByRole('tab', { name: '角色权限矩阵' }).waitFor()
       await settle(page, 1500)
     },
   },

@@ -708,48 +708,21 @@ function isValidImportAction(action: unknown): action is PersonnelImportAction {
   return action === 'CREATE' || action === 'UPDATE' || action === 'SKIP' || action === 'ERROR'
 }
 
-function normalizeImportResult(responseOrData: unknown): PersonnelImportResult {
-  const envelope = responseOrData as {
-    data?: unknown
-    rows?: unknown
-    revision?: unknown
-  } | null
-  const candidate = (
-    envelope
-    && typeof envelope === 'object'
-    && 'data' in envelope
-    && envelope.data
-    && typeof envelope.data === 'object'
-  )
-    ? (envelope.data as { data?: unknown; rows?: unknown; revision?: unknown })
-    : envelope
-
-  const payload = (
-    candidate
-    && typeof candidate === 'object'
-    && !Array.isArray(candidate.rows)
-    && 'data' in candidate
-    && candidate.data
-    && typeof candidate.data === 'object'
-  )
-    ? (candidate.data as { rows?: unknown; revision?: unknown })
-    : candidate
-
+function normalizeImportResult(payload: PersonnelImportResult) {
   if (!payload || !Array.isArray(payload.rows)) {
     throw new Error('服务端返回的数据格式不正确，缺少有效的人员结果列表。')
   }
 
-  const rows: PersonnelImportPreviewRow[] = payload.rows.map((item) => {
-    const record = (item ?? {}) as Record<string, unknown>
-    const action = record.action
+  const rows: PersonnelImportPreviewRow[] = payload.rows.map((record) => {
+    const action = record?.action
     const validAction = isValidImportAction(action)
     return {
-      employeeNo: String(record.employeeNo ?? ''),
-      name: String(record.name ?? ''),
+      employeeNo: typeof record?.employeeNo === 'string' ? record.employeeNo : '',
+      name: typeof record?.name === 'string' ? record.name : '',
       action: validAction ? action : 'ERROR',
       message: validAction
         ? String(record.message ?? '')
-        : String(record.message || '未知变更状态，已按异常处理'),
+        : String(record?.message || '未知变更状态，已按异常处理'),
     }
   })
 
@@ -757,7 +730,8 @@ function normalizeImportResult(responseOrData: unknown): PersonnelImportResult {
     throw new Error('服务端未返回任何人员处理记录，请核对文件内容后重试。')
   }
 
-  const revision = typeof payload.revision === 'string' ? payload.revision.trim() : ''
+  const revision = typeof payload.revision === 'string' && payload.revision.trim() === payload.revision
+    ? payload.revision : ''
   return { rows, revision }
 }
 
@@ -784,6 +758,7 @@ async function requestServerPreview() {
   }))
 
   const token = ++requestSequence
+  previewRevision.value = ''
   previewLoading.value = true
   try {
     const response = await controlRequest.post<PersonnelImportResult>(
@@ -791,7 +766,11 @@ async function requestServerPreview() {
       { rows: payloadRows },
     )
     if (unmounted || token !== requestSequence) return
-    const result = normalizeImportResult(response)
+    const result = normalizeImportResult(response.data)
+    if (result.rows.length !== payloadRows.length || result.rows.some((row, i) =>
+      row.employeeNo !== payloadRows[i].employeeNo || row.name !== payloadRows[i].name)) {
+      throw new Error('预览人员与提交的人员不一致，请核对后重新预览。')
+    }
     const hasErrorRows = result.rows.some((row) => row.action === 'ERROR')
     if (!hasErrorRows && !result.revision) {
       throw new Error('服务端未返回有效的预览版本号（revision），请稍后重试。')
@@ -838,17 +817,25 @@ async function confirmImport() {
       },
     )
     if (unmounted || token !== requestSequence) return
-    const result = normalizeImportResult(response)
+    const result = normalizeImportResult(response.data)
     const failedRows = result.rows.filter((row) => row.action === 'ERROR')
 
     if (failedRows.length > 0) {
       previewRows.value = result.rows
-      previewRevision.value = result.revision
+      previewRevision.value = ''
       actionFilter.value = 'ERROR'
       errorTitle.value = '确认导入未完成'
-      errorBanner.value = `共有 ${failedRows.length} 条记录在确认导入时校验未通过，请查看异常说明并修正后重新预览。`
+      errorBanner.value = `共有 ${failedRows.length} 条记录在确认导入时校验未通过，请核对实际导入结果后重新预览。`
       canRetryPreview.value = true
       return
+    }
+
+    if (result.revision !== revision || result.rows.length !== previewRows.value.length
+        || result.rows.some((row, i) => {
+          const preview = previewRows.value[i]
+          return row.employeeNo !== preview.employeeNo || row.name !== preview.name || row.action !== preview.action
+        })) {
+      throw new Error('确认回执与预览不一致。')
     }
 
     const created = result.rows.filter((row) => row.action === 'CREATE').length
@@ -862,11 +849,10 @@ async function confirmImport() {
     emit('update:modelValue', false)
   } catch (error) {
     if (unmounted || token !== requestSequence) return
+    previewRevision.value = ''
     errorTitle.value = '确认导入失败'
-    errorBanner.value = extractErrorMessage(
-      error,
-      '确认导入失败，预览版本可能已过期或发生并发变更，请重新生成预览后再试。',
-    )
+    errorBanner.value = extractErrorMessage(error, '无法核实确认回执。')
+      + ' 请核对实际导入结果后重新生成预览，避免重复提交。'
     canRetryPreview.value = true
   } finally {
     if (!unmounted && token === requestSequence) {

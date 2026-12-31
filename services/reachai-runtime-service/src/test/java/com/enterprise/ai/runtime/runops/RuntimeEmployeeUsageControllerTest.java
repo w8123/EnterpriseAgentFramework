@@ -18,7 +18,7 @@ class RuntimeEmployeeUsageControllerTest {
     void bothReadsRequireVerifiedControlIdentity() {
         long end = System.currentTimeMillis();
         assertEquals(HttpStatus.UNAUTHORIZED, controller.employeeDays(request, "erp", 7, end).getStatusCode());
-        request.setAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR, new VerifiedInternalServiceAuth("other", "", ""));
+        request.setAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR, new VerifiedInternalServiceAuth("other", "", "default", ""));
         assertEquals(HttpStatus.UNAUTHORIZED, controller.employeeRuns(request, "erp", 7, end,
                 false, null, null, null, null, 20, 0).getStatusCode());
         verifyNoInteractions(runs);
@@ -27,7 +27,7 @@ class RuntimeEmployeeUsageControllerTest {
     @Test
     void passesTheSameProjectAndWindowToBothReadsAndBoundsThePage() {
         request.setAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR,
-                new VerifiedInternalServiceAuth(InternalServiceAuthHeaders.CALLER_CONTROL, "", ""));
+                new VerifiedInternalServiceAuth(InternalServiceAuthHeaders.CALLER_CONTROL, "", "default", ""));
         long end = System.currentTimeMillis() - 3600000;
         var window = com.enterprise.ai.runtime.trace.usage.UsageWindow.of(90, end);
         controller.employeeDays(request, "erp", 90, end);

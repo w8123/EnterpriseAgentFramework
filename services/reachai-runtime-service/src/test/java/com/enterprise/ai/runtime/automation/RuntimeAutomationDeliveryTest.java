@@ -79,6 +79,7 @@ public class RuntimeAutomationDeliveryTest {
                             .build();
             var version =
                     RuntimeWorkflowPublishedVersionView.builder()
+                            .publishedAt(java.time.LocalDateTime.of(2026, 9, 6, 8, 0))
                             .id(10L)
                             .workflowId("wf-01")
                             .status("ACTIVE")
@@ -128,8 +129,8 @@ public class RuntimeAutomationDeliveryTest {
                                     null,
                                     null,
                                     null),
-                            new ExecutionPolicyCommand("QUEUE", 1, 60, 3, 1, 5),
-                            Map.of("summary", "synthetic sales summary"));
+                            new ExecutionPolicyCommand("QUEUE", 1, 60, 3, 1, 5, true),
+                            Map.of("summary", "synthetic sales summary"), null, false, null);
             assertThrows(RuntimeAutomationException.class, () -> service.create(request, tenant));
             var cc = mock(RuntimeControlCatalogClient.class);
             when(cc.resolveAutomationRunAs(any()))
@@ -140,15 +141,15 @@ public class RuntimeAutomationDeliveryTest {
                     service, "runAs", new RuntimeAutomationRunAs(cc));
             assertEquals(
                     "RESOLVED",
-                    service.preview("demo", 1L, request.target(), request.schedule(), tenant)
+                    service.preview("demo", 1L, request.target(), request.schedule(), true, tenant)
                             .identityStatus());
             var original = service.create(request, tenant);
             var id = original.automation().automationKey();
-            var manual = service.runNow(id, tenant);
+            var manual = service.runNow(id, new RunCommand(original.automation().revision(), "lost-test"), tenant);
             var store =
                     spy(
                             new OfficeWorkspaceStore(
-                                    mapper, Files.createTempDirectory(dir, "report-").toString()));
+                                    mapper, Files.createTempDirectory(dir, "report-").toString(), "local", java.util.Optional.empty()));
             var count = new AtomicInteger();
             var scope = new AtomicReference<OfficeWorkspaceStore.Scope>();
             doAnswer(
@@ -171,7 +172,7 @@ public class RuntimeAutomationDeliveryTest {
                             mock(
                                     com.enterprise.ai.runtime.client.capability
                                             .RuntimeCapabilityCatalogClient.class),
-                            cc);
+                            cc, null, null, null);
             engine.setOfficeWorkspaceStore(store);
             var roots = mock(RuntimeTraceRootService.class);
             when(roots.start(any()))
@@ -199,6 +200,10 @@ public class RuntimeAutomationDeliveryTest {
                                 json,
                                 scheduler,
                                 new RuntimeAutomationRunAs(cc));
+                var reports = new RuntimeAutomationReportDelivery(om, am, vm, validator, new RuntimeAutomationRunAs(cc), json, store);
+                org.springframework.test.util.ReflectionTestUtils.setField(target, "reports", reports);
+                org.springframework.test.util.ReflectionTestUtils.setField(target, "occurrences", om);
+                org.springframework.test.util.ReflectionTestUtils.setField(service, "reports", reports);
                 var persistence =
                         new RuntimeAutomationExecutionPersistenceService(
                                 om,
@@ -225,8 +230,43 @@ public class RuntimeAutomationDeliveryTest {
                 jdbc.update(
                         "UPDATE runtime_automation_occurrence SET available_at=UTC_TIMESTAMP(6)");
                 worker.poll();
+                var receipt = service.historyPage(id, "REVIEW", 1, 10, tenant).items().get(0).deliveries().get(0);
+                assertEquals("UNKNOWN", receipt.status());
+                var work = service.personalWork(tenant);
+                var targetWork = work.stream().filter(item -> item.occurrenceId().equals(manual.id().toString()))
+                        .findFirst().orElseThrow();
+                assertEquals(List.of("UNKNOWN"), targetWork.receipts());
+                assertEquals("REVIEW", targetWork.status());
+                assertTrue(service.personalWork(new RuntimeAutomationService.Actor("default", "platform-user:8")).isEmpty());
+                assertTrue(service.personalWork(new RuntimeAutomationService.Actor("other", "platform-user:7")).isEmpty());
+                assertEquals(1L, service.historyPage(id, null, 1, 10, tenant, manual.id()).total());
+                assertEquals(0L, service.historyPage(id, null, 1, 10, tenant, -1L).total());
+                assertFalse(receipt.retryAllowed());
+                assertThrows(RuntimeAutomationException.class, () -> service.retryDelivery(id, manual.id(), receipt.id(), tenant));
                 assertEquals(1, count.get());
                 assertEquals(1, store.list(scope.get()).size());
+                var quota = service.runNow(id, new RunCommand(original.automation().revision(), "quota-test"), tenant);
+                doThrow(new OfficeWorkspaceStore.QuotaRejected("full")).doCallRealMethod().when(store)
+                        .publish(any(), anyList(), anyString(), anyString(), anyList());
+                worker.poll();
+                var rejected = service.historyPage(id, "REVIEW", 1, 10, tenant).items().get(0);
+                assertEquals(quota.id(), rejected.id());
+                var failed = rejected.deliveries().get(0);
+                assertTrue(failed.retryAllowed());
+                assertEquals("EMPLOYEE_REPORT_BOX", failed.channel());
+                assertEquals(tenant.userId(), failed.recipient());
+                doReturn(new RuntimeControlCatalogClient.AutomationRunAsResolution(
+                        "RESOLVED", "default", "other", List.of())).when(cc).resolveAutomationRunAs(any());
+                assertThrows(RuntimeAutomationException.class, () -> service.retryDelivery(id, quota.id(), failed.id(), tenant));
+                assertEquals(1, store.list(scope.get()).size());
+                doReturn(new RuntimeControlCatalogClient.AutomationRunAsResolution(
+                        "RESOLVED", "default", "staff07", List.of())).when(cc).resolveAutomationRunAs(any());
+                var delivered = service.retryDelivery(id, quota.id(), failed.id(), tenant);
+                assertEquals(1, delivered.attemptCount());
+                assertEquals("DELIVERED", delivered.deliveries().get(0).status());
+                assertEquals(2, delivered.deliveries().get(0).attempts());
+                assertThrows(RuntimeAutomationException.class, () -> service.retryDelivery(id, quota.id(), failed.id(), tenant));
+                assertEquals(2, store.list(scope.get()).size());
                 assertThrows(
                         RuntimeAutomationException.class,
                         () -> service.retry(id, manual.id(), tenant));

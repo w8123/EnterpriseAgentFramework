@@ -1,19 +1,23 @@
-import { aiToolIcons } from './aiToolIcons'
-
 type EafChatPosition = 'inline' | 'bottom-right' | 'bottom-left'
 export type EafChatLauncherState = 'idle' | 'thinking' | 'unread' | 'error'
+export type EafChatLauncherVariant = 'badge' | 'pill' | 'prism' | 'none'
 
 interface EmbedChatShellOptions {
   mount: HTMLElement
   position?: EafChatPosition
   initialOpen?: boolean
   brandName: string
+  brandSubtitle?: string
+  brandLogoUrl?: string | null
+  launcherVariant?: EafChatLauncherVariant
   locale: string
   resizable?: boolean
   launcherDraggable?: boolean
-  aiTools?: boolean
-  onAiTools?: () => void
+  moreMenu?: boolean
+  onMoreMenuToggle?: (trigger: HTMLButtonElement) => void
   onOpen?: () => void
+  onClose?: () => void
+  onOpenChange?: (open: boolean) => void
 }
 
 export interface EmbedChatShellController {
@@ -21,13 +25,15 @@ export interface EmbedChatShellController {
   readonly panel: HTMLElement
   readonly body: HTMLElement
   readonly connectionStatus: HTMLElement
-  readonly aiToolsButton: HTMLButtonElement | null
+  readonly moreButton: HTMLButtonElement | null
   readonly minimizeButton: HTMLButtonElement
   readonly launcher: HTMLButtonElement
   isOpen(): boolean
   open(): void
   close(): void
   toggle(): void
+  setMoreMenuExpanded(expanded: boolean): void
+  setMoreMenuAvailable(available: boolean): void
   setLauncherState(state: EafChatLauncherState): void
   destroy(): void
 }
@@ -61,6 +67,9 @@ const MIN_PANEL_HEIGHT = 360
 const VIEWPORT_GAP = 12
 const LAUNCHER_EDGE_GAP = 18
 
+const DEFAULT_BRAND_EMBLEM_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.85 5.65a2 2 0 0 0 1.28 1.28L20.8 11.8l-5.67 1.87a2 2 0 0 0-1.28 1.28L12 20.6l-1.85-5.65a2 2 0 0 0-1.28-1.28L3.2 11.8l5.67-1.87a2 2 0 0 0 1.28-1.28L12 3z"/></svg>`
+const MORE_MENU_TRIGGER_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>`
+
 let shellSequence = 0
 
 export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatShellController {
@@ -69,10 +78,20 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
   const resizable = options.resizable !== false
   const launcherDraggable = floating && options.launcherDraggable !== false
   const english = options.locale === 'en-US'
+  const variant: EafChatLauncherVariant =
+    options.launcherVariant === 'pill'
+    || options.launcherVariant === 'prism'
+    || options.launcherVariant === 'none'
+      ? options.launcherVariant
+      : 'badge'
+  const subtitle = String(options.brandSubtitle || '').trim()
+  const logoUrl = options.brandLogoUrl || null
   const panelId = `reachai-chat-panel-${++shellSequence}`
   const root = document.createElement('div')
   root.className = 'eaf-chat'
+  root.dataset.reachaiPart = 'root'
   root.dataset.launcherState = 'thinking'
+  root.dataset.launcherVariant = variant
   root.dataset.position = position
   if (floating) root.classList.add(`eaf-chat--${position}`)
   if (!resizable) root.classList.add('eaf-chat--resize-disabled')
@@ -80,21 +99,27 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
   const openLabel = english ? `Open ${options.brandName}` : `打开${options.brandName}`
   const minimizeLabel = english ? `Minimize ${options.brandName}` : `最小化${options.brandName}`
   const resizeLabel = english ? 'Resize conversation' : '调整对话框大小'
-  const aiToolsLabel = english ? 'Use in my AI tool' : '在我的 AI 工具中使用'
-  const iconTrack = [...aiToolIcons, ...aiToolIcons].map((icon) =>
-    `<span class="eaf-chat__ai-tool-icon"><img src="${escapeHtml(icon.src)}" alt="" width="22" height="22" draggable="false"></span>`,
-  ).join('')
+  const moreLabel = english ? 'More options' : '更多选项'
+  const emblemMarkup = logoUrl
+    ? `<img class="eaf-chat__brand-logo-img" src="${escapeHtml(logoUrl)}" alt="" width="18" height="18" draggable="false">`
+    : DEFAULT_BRAND_EMBLEM_SVG
+
   root.innerHTML = `
-    <section id="${panelId}" class="eaf-chat__panel" aria-label="${escapeHtml(options.brandName)}">
-      <div class="eaf-chat__header">
-        <div class="eaf-chat__brand">${escapeHtml(options.brandName)}</div>
-        <div class="eaf-chat__header-actions">
-          ${options.aiTools !== false ? `<button class="eaf-chat__ai-tools" type="button" disabled aria-label="${aiToolsLabel}" title="${aiToolsLabel}">
-            <span class="eaf-chat__ai-tools-track" aria-hidden="true">${iconTrack}</span>
-          </button>` : ''}
-          <span class="eaf-chat__connection-status" role="status" aria-live="polite">${english ? 'Connecting' : '正在连接'}</span>
+    <section id="${panelId}" class="eaf-chat__panel" data-reachai-part="panel" aria-label="${escapeHtml(options.brandName)}">
+      <div class="eaf-chat__header" data-reachai-part="header">
+        <div class="eaf-chat__brand-group" data-reachai-part="brand">
+          <span class="eaf-chat__brand-logo" data-reachai-part="brand-logo" aria-hidden="true">${emblemMarkup}</span>
+          <div class="eaf-chat__brand-copy">
+            <div class="eaf-chat__brand" data-reachai-part="brand-title">${escapeHtml(options.brandName)}</div>
+            ${subtitle ? `<div class="eaf-chat__brand-subtitle" data-reachai-part="brand-subtitle">${escapeHtml(subtitle)}</div>` : ''}
+          </div>
+        </div>
+        <div class="eaf-chat__header-actions" data-reachai-part="header-actions">
+          <span class="eaf-chat__connection-status" data-reachai-part="connection-status" role="status" aria-live="polite">${english ? 'Connecting' : '正在连接'}</span>
+          ${options.moreMenu !== false ? `<button class="eaf-chat__more" data-reachai-part="more-button" type="button" disabled aria-haspopup="menu" aria-expanded="false" aria-label="${moreLabel}" title="${moreLabel}">${MORE_MENU_TRIGGER_SVG}</button>` : ''}
           <button
             class="eaf-chat__toggle eaf-chat__minimize"
+            data-reachai-part="minimize-button"
             type="button"
             aria-label="${escapeHtml(minimizeLabel)}"
             title="${escapeHtml(minimizeLabel)}"
@@ -103,23 +128,28 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
           ><span aria-hidden="true"></span></button>
         </div>
       </div>
-      <div class="eaf-chat__body"></div>
+      <div class="eaf-chat__body" data-reachai-part="body"></div>
       <button
         class="eaf-chat__resize-handle"
+        data-reachai-part="resize-handle"
         type="button"
         aria-label="${escapeHtml(resizeLabel)}"
         title="${escapeHtml(resizeLabel)}"
       ><span aria-hidden="true"></span></button>
     </section>
-    <div class="eaf-chat__launcher-wrap">
-      <span class="eaf-chat__launcher-label">${escapeHtml(options.brandName)}</span>
+    <div class="eaf-chat__launcher-wrap" data-reachai-part="launcher-wrap">
+      <span class="eaf-chat__launcher-label" data-reachai-part="launcher-label">${escapeHtml(options.brandName)}</span>
       <button
         class="eaf-chat__launcher"
+        data-reachai-part="launcher"
         type="button"
         aria-label="${escapeHtml(openLabel)}"
         aria-controls="${panelId}"
         aria-expanded="false"
       >
+        <span class="eaf-chat__launcher-pulse" aria-hidden="true"></span>
+        <span class="eaf-chat__launcher-icon" aria-hidden="true">${emblemMarkup}</span>
+        <span class="eaf-chat__launcher-pill-text" aria-hidden="true">${escapeHtml(options.brandName)}</span>
         <span class="eaf-chat__launcher-orbit eaf-chat__launcher-orbit--back" aria-hidden="true"></span>
         <span class="eaf-chat__launcher-prism" aria-hidden="true"></span>
         <span class="eaf-chat__launcher-glass" aria-hidden="true"></span>
@@ -132,11 +162,19 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
   `
   options.mount.appendChild(root)
 
+  // Fallback cleanly to default vector emblem if custom brandLogoUrl fails to load.
+  root.querySelectorAll<HTMLImageElement>('.eaf-chat__brand-logo-img').forEach((img) => {
+    img.addEventListener('error', () => {
+      const parent = img.parentElement
+      if (parent) parent.innerHTML = DEFAULT_BRAND_EMBLEM_SVG
+    }, { once: true })
+  })
+
   const panel = requiredElement<HTMLElement>(root, '.eaf-chat__panel')
   const header = requiredElement<HTMLElement>(root, '.eaf-chat__header')
   const body = requiredElement<HTMLElement>(root, '.eaf-chat__body')
   const connectionStatus = requiredElement<HTMLElement>(root, '.eaf-chat__connection-status')
-  const aiToolsButton = root.querySelector<HTMLButtonElement>('.eaf-chat__ai-tools')
+  const moreButton = root.querySelector<HTMLButtonElement>('.eaf-chat__more')
   const minimizeButton = requiredElement<HTMLButtonElement>(root, '.eaf-chat__minimize')
   const resizeHandle = requiredElement<HTMLButtonElement>(root, '.eaf-chat__resize-handle')
   const launcherWrap = requiredElement<HTMLElement>(root, '.eaf-chat__launcher-wrap')
@@ -149,7 +187,7 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
       : 'south-east'
   resizeHandle.dataset.resizeAnchor = resizeAnchor
   resizeHandle.hidden = !resizable
-  launcher.classList.toggle('eaf-chat__launcher--draggable', launcherDraggable)
+  launcher.classList.toggle('eaf-chat__launcher--draggable', launcherDraggable && variant !== 'none')
   root.classList.toggle('eaf-chat--panel-draggable', floating)
 
   let opened = options.initialOpen !== false
@@ -167,16 +205,30 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
     root.dataset.open = opened ? 'true' : 'false'
     panel.hidden = !opened
     panel.setAttribute('aria-hidden', opened ? 'false' : 'true')
-    launcherWrap.hidden = opened
+    launcherWrap.hidden = opened || variant === 'none'
     launcher.setAttribute('aria-expanded', opened ? 'true' : 'false')
     minimizeButton.setAttribute('aria-expanded', opened ? 'true' : 'false')
   }
 
-  function setOpen(nextOpen: boolean, notify = true) {
+  function setOpen(nextOpen: boolean) {
     if (destroyed || opened === nextOpen) return
     opened = nextOpen
     syncVisibility()
-    if (opened && notify) options.onOpen?.()
+    if (!opened) options.onClose?.()
+    if (opened) options.onOpen?.()
+    options.onOpenChange?.(opened)
+  }
+
+  function setMoreMenuExpanded(expanded: boolean) {
+    if (!moreButton) return
+    moreButton.setAttribute('aria-expanded', expanded ? 'true' : 'false')
+    moreButton.classList.toggle('is-open', expanded)
+  }
+
+  function setMoreMenuAvailable(available: boolean) {
+    if (!moreButton) return
+    moreButton.hidden = !available
+    if (!available) setMoreMenuExpanded(false)
   }
 
   function setLauncherState(state: EafChatLauncherState) {
@@ -216,6 +268,8 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
 
   function setPanelPosition(left: number, top: number) {
     if (!floating) return
+    // Dragging removes the configured bottom gap, so measure with the new height constraint.
+    root.classList.add('eaf-chat--user-positioned')
     const rect = panel.getBoundingClientRect()
     const size = currentPanelSize()
     const width = rect.width || size.width
@@ -228,7 +282,6 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
     panel.style.bottom = 'auto'
     panel.style.left = `${Math.round(nextLeft)}px`
     panel.style.top = `${Math.round(nextTop)}px`
-    root.classList.add('eaf-chat--user-positioned')
   }
 
   function sizeBounds() {
@@ -387,8 +440,8 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
   }
 
   function setLauncherPosition(left: number, top: number) {
-    const width = launcherWrap.offsetWidth || 64
-    const height = launcherWrap.offsetHeight || 64
+    const width = launcherWrap.offsetWidth || 56
+    const height = launcherWrap.offsetHeight || 56
     const maxLeft = Math.max(VIEWPORT_GAP, window.innerWidth - width - VIEWPORT_GAP)
     const maxTop = Math.max(VIEWPORT_GAP, window.innerHeight - height - VIEWPORT_GAP)
     const nextLeft = clamp(left, VIEWPORT_GAP, maxLeft)
@@ -484,7 +537,10 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
   }
 
   minimizeButton.addEventListener('click', () => setOpen(false))
-  aiToolsButton?.addEventListener('click', () => options.onAiTools?.())
+  moreButton?.addEventListener('click', (event) => {
+    event.stopPropagation()
+    options.onMoreMenuToggle?.(moreButton)
+  })
   header.addEventListener('pointerdown', onPanelPointerDown)
   launcher.addEventListener('click', onLauncherClick)
   launcher.addEventListener('pointerdown', onLauncherPointerDown)
@@ -509,13 +565,15 @@ export function createEmbedChatShell(options: EmbedChatShellOptions): EmbedChatS
     panel,
     body,
     connectionStatus,
-    aiToolsButton,
+    moreButton,
     minimizeButton,
     launcher,
     isOpen: () => opened,
     open: () => setOpen(true),
     close: () => setOpen(false),
     toggle: () => setOpen(!opened),
+    setMoreMenuExpanded,
+    setMoreMenuAvailable,
     setLauncherState,
     destroy() {
       if (destroyed) return

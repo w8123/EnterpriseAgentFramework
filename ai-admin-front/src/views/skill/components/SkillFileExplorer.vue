@@ -20,6 +20,7 @@ const props = defineProps<{
   preview: AgentSkillFilePreview | null
   loading: boolean
   canAuthor?: boolean
+  canDownload?: boolean
   canDirectPublish?: boolean
   saving?: boolean
   nextVersionHint?: string
@@ -290,7 +291,7 @@ async function copyFileContent() {
             : (files.length ? '点击左侧文件即可在线查看内容' : '当前版本暂无可预览文件')"
           :image-size="64"
         >
-          <LiquidGlassButton v-if="preview" size="small" :icon="Download" @click="emit('download')">
+          <LiquidGlassButton v-if="preview && canDownload !== false" size="small" :icon="Download" @click="emit('download')">
             下载完整 ZIP
           </LiquidGlassButton>
         </el-empty>

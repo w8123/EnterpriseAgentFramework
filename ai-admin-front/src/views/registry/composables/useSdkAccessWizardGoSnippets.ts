@@ -1,7 +1,7 @@
 import { computed, type Ref } from 'vue'
 import type { AiOnboardingManifest, ScanProject } from '@/types/scanProject'
 
-/** The business host must replace both identity callbacks and the sample handler. */
+/** The business host must replace both identity callbacks. */
 export function useSdkAccessWizardGoSnippets(
   project: Ref<ScanProject | null>,
   manifest: Ref<AiOnboardingManifest | null>,
@@ -10,6 +10,7 @@ export function useSdkAccessWizardGoSnippets(
     const registry = JSON.stringify(manifest.value?.sdk?.config?.registryUrl || 'https://reachai.example.com')
     const projectCode = JSON.stringify(project.value?.projectCode || 'your-project')
     const projectName = JSON.stringify(project.value?.name || '业务系统')
+    const environment = JSON.stringify(project.value?.environment || 'default')
     const baseUrl = JSON.stringify(project.value?.baseUrl || 'https://business.example.com')
     return `package main
 
@@ -21,7 +22,7 @@ import (
   "net/http"
   "os"
 
-  reachai "github.com/w8123/EnterpriseAgentFramework/reachai-go"
+  reachai "github.com/w8123/EnterpriseAgentFramework/reachai-go/v2"
 )
 
 func main() {
@@ -32,6 +33,7 @@ func main() {
   if err != nil { log.Fatal("invalid credential store") }
   sdk, err := reachai.New(reachai.Options{
     RegistryURL: ${registry}, ProjectCode: ${projectCode}, ProjectName: ${projectName}, BaseURL: ${baseUrl},
+    Environment: ${environment},
     EnrollmentToken: os.Getenv("REACHAI_ENROLLMENT_TOKEN"),
     AllowedOrigins: []string{os.Getenv("REACHAI_BUSINESS_ORIGIN")},
   }, reachai.Dependencies{
@@ -44,15 +46,10 @@ func main() {
     },
   })
   if err != nil { log.Fatal("invalid ReachAI configuration") }
-  err = sdk.RegisterCapability(reachai.Capability{
-    Name: "order.query", Title: "查询订单", SideEffect: "READ", BusinessIdentityRequired: true,
-    InputSchema: map[string]any{"type":"object", "properties":map[string]any{"orderId":map[string]any{"type":"string"}}, "required":[]string{"orderId"}},
-    OutputSchema: map[string]any{"type":"object", "properties":map[string]any{"id":map[string]any{"type":"string"}}, "required":[]string{"id"}},
-    Handler: func(ctx context.Context, args map[string]any) (any, error) {
-      return nil, errors.New("请调用已授权的业务服务")
-    },
-  })
-  if err != nil { log.Fatal("invalid capability declaration") }
+  // 仅限首次接入且已确认清单为空。已有项目保留原有声明，不调用此方法。
+  if os.Getenv("REACHAI_CONFIRMED_EMPTY") == "true" {
+    if err := sdk.MarkEmptyInventoryComplete(); err != nil { log.Fatal(err) }
+  }
   // 在已有业务认证与 CSRF 中间件之后挂载路由，并在监听后调用 sdk.Start(ctx)。
   http.Handle("/reachai/", sdk.Handler())
 }`

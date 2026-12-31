@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.runops;
 
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.aicoding.work.AiWorkAttribution;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.runops.TraceWorkflowCandidateApplicationService.CandidateTaskView;
@@ -31,6 +32,12 @@ import java.util.List;
 public class TraceWorkflowCandidateController {
 
     private final TraceWorkflowCandidateApplicationService service;
+    private AiWorkAttribution attribution;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setAttribution(AiWorkAttribution attribution) {
+        this.attribution = attribution;
+    }
 
     @GetMapping("/eligibility")
     public ResponseEntity<EligibilityView> eligibility(
@@ -42,18 +49,23 @@ public class TraceWorkflowCandidateController {
         return ResponseEntity.ok(eligibility);
     }
 
+    public record CreateTaskBody(String executorProvider) { }
+
     @PostMapping("/tasks")
+    @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<CandidateTaskView> createTask(
             HttpServletRequest request,
             @PathVariable String traceId,
-            @RequestBody(required = false) CreateCandidateTaskRequest body) {
+            @RequestBody(required = false) CreateTaskBody body) {
         PlatformAuthenticatedSession session = session(request);
         EligibilityView eligibility = service.eligibility(traceId);
         requireProject(session, eligibility, List.of(PlatformPermissions.RUNOPS_READ));
         requireProject(session, eligibility, List.of(PlatformPermissions.PLATFORM_WRITE, PlatformPermissions.WORKFLOW_WRITE));
         CreateCandidateTaskRequest attributed = new CreateCandidateTaskRequest(
                 body == null ? null : body.executorProvider(), session.user().getUsername());
-        return ResponseEntity.ok(service.createOrReuse(traceId, attributed));
+        CandidateTaskView result = service.createOrReuse(traceId, attributed);
+        if (attribution != null && result.created()) attribution.created(session, result.task());
+        return ResponseEntity.ok(result);
     }
 
     private static PlatformAuthenticatedSession session(HttpServletRequest request) {

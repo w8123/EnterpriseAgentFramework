@@ -5,6 +5,7 @@ declare(strict_types=1);
 use ReachAI\Options;
 use ReachAI\Protocol;
 use ReachAI\ReachAI;
+use ReachAI\ReachAIException;
 
 return [
     'resources client signs chat, knowledge, prompts, and ReachStore endpoints' => static function (): void {
@@ -77,12 +78,14 @@ return [
 
         $transport->replies[] = [200, [
             'code' => 200,
-            'data' => ['executionId' => 'exec_9001', 'status' => 'PAUSED'],
+            'data' => ['executionId' => 'exec_9001', 'status' => 'WAITING_INPUT', 'waiting' => true],
         ]];
         $runRes = $workflows->run('order_refund_flow', ['orderId' => 'ORD-1'], [
             'businessKey' => 'ORD-1',
             'interruptBefore' => ['human_review'],
         ]);
+        same('WAITING_INPUT', $runRes['status'], 'workflow wait status');
+        same(true, $runRes['waiting'], 'workflow waiting');
         same('exec_9001', $runRes['executionId'], 'workflow run executionId');
 
         $transport->replies[] = [200, [
@@ -108,7 +111,7 @@ return [
 
         $transport->replies[] = [200, [
             'code' => 200,
-            'data' => ['feedbackId' => 77, 'key' => 'accuracy'],
+            'data' => ['feedbackId' => 'wffb_php_1', 'key' => 'accuracy'],
         ]];
         $fb = $workflows->submitFeedback('exec_9001', [
             'key' => 'accuracy',
@@ -116,7 +119,13 @@ return [
             'comment' => '退货时效回答过短',
             'correction' => ['expectedAnswer' => '签收后 7 天内可申请无理由退货'],
         ]);
-        same(77, $fb['feedbackId'], 'submitFeedback id');
+        same('wffb_php_1', $fb['feedbackId'], 'submitFeedback id');
+        foreach (['listCheckpoints', 'listFeedback'] as $list) {
+            $transport->replies[] = [200, ['code' => 200, 'data' => [['id' => 'legacy']]]];
+            throws(ReachAIException::class, static function () use ($workflows, $list) {
+                $workflows->$list('exec_9001');
+            }, 'bare workflow list rejected');
+        }
 
         throws(InvalidArgumentException::class, static function () use ($sdk) {
             $sdk->resources()->storeGet(['bad/../segment'], 'k1');

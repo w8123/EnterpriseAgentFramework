@@ -101,15 +101,6 @@ public class AgentSkillPackageInspector {
         }
     }
 
-    /** Test-friendly constructor preserving the historical single-package limit semantics. */
-    public AgentSkillPackageInspector(long maxArchiveBytes,
-                                      long maxExpandedBytes,
-                                      long maxSingleFileBytes,
-                                      int maxFiles) {
-        this(maxArchiveBytes, maxExpandedBytes, maxSingleFileBytes, maxFiles,
-                maxArchiveBytes, maxExpandedBytes, maxSingleFileBytes, maxFiles);
-    }
-
     public PackageLimits limits() {
         return new PackageLimits(
                 maxArchiveBytes,

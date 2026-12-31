@@ -10,6 +10,9 @@ import com.enterprise.ai.reach.sdk.capability.ReachHttpApiParameter;
 import com.enterprise.ai.reach.sdk.capability.ReachHttpApiRequestBody;
 import com.enterprise.ai.reach.sdk.capability.ReachHttpApiResponse;
 import com.enterprise.ai.reach.sdk.client.ReachAiClientConfig;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.StringUtils;
@@ -20,13 +23,18 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 public class ReachAiRegistryClient {
 
     private static final Logger log = LoggerFactory.getLogger(ReachAiRegistryClient.class);
+    private static final ObjectMapper RECEIPTS = new ObjectMapper()
+            .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final Pattern SERVICE_CODE_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9._-]{0,63}$");
     static final String DEFAULT_SYNC_SOURCE = "SDK";
     static final String CALLBACK_SYNC_SOURCE = "SDK_CALLBACK";
     static final String ENROLLMENT_TOKEN_HEADER = "X-ReachAI-Registry-Enrollment-Token";
@@ -144,64 +152,80 @@ public class ReachAiRegistryClient {
         if (!isConfigured()) {
             throw new IllegalStateException("ReachAI registry configuration is incomplete: " + configurationProblems());
         }
-        ReachCapabilityBeanScanner.ScanResult scan = capabilityBeanScanner == null
-                ? new ReachCapabilityBeanScanner.ScanResult(Collections.<ReachCapabilityDescriptor>emptyList(),
-                Collections.<ReachHttpApiDescriptor>emptyList())
-                : capabilityBeanScanner.scanResult();
+        if (!properties.getCapability().isScanBeans() || capabilityBeanScanner == null) {
+            throw new ScanDisabledException();
+        }
+        ReachCapabilityBeanScanner.ScanResult scan = capabilityBeanScanner.scanResult();
         List<ReachCapabilityDescriptor> descriptors = scan.getBusinessMethods();
         List<ReachHttpApiDescriptor> httpApis = scan.getHttpApis();
-        String registryResponse = syncCapabilities(descriptors, httpApis, source);
-        return new ManualCapabilitySyncResponse(instanceId, descriptors.size(), httpApis.size(), registryResponse);
-    }
-
-    String syncCapabilities(List<ReachCapabilityDescriptor> capabilities) {
-        return syncCapabilities(capabilities, DEFAULT_SYNC_SOURCE);
-    }
-
-    String syncCapabilities(List<ReachCapabilityDescriptor> capabilities, String source) {
-        return syncCapabilities(capabilities, null, source);
-    }
-
-    String syncCapabilities(List<ReachCapabilityDescriptor> capabilities,
-                            List<ReachHttpApiDescriptor> httpApis,
-                            String source) {
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         body.put("syncId", UUID.randomUUID().toString());
-        body.put("source", StringUtils.hasText(source) ? source.trim() : DEFAULT_SYNC_SOURCE);
-        // SDK reports source truth. Server policy owns automatic admission and exceptions;
-        // this compatibility flag never grants permission to bypass that policy.
-        body.put("apply", Boolean.FALSE);
-        body.put("capabilities", capabilityRegistrations(capabilities));
-        // A present empty inventory explicitly means that this Starter supports MVC discovery and
-        // currently has none; omission is reserved for older SDKs and must not remove bindings.
-        if (httpApis != null) {
-            body.put("httpApis", httpApiRegistrations(httpApis));
+        body.put("source", source);
+        String serviceCode = normalizedServiceCode();
+        if (serviceCode != null) {
+            body.put("serviceCode", serviceCode);
         }
-        return post("/api/registry/projects/{projectCode}/capabilities/sync", body);
+        body.put("capabilities", capabilityRegistrations(descriptors));
+        body.put("httpApis", httpApiRegistrations(httpApis));
+        String response = post("/api/registry/projects/{projectCode}/capabilities/sync", body);
+        verifyCapabilityReceipt(response, descriptors.size(), httpApis.size());
+        return new ManualCapabilitySyncResponse(instanceId, descriptors.size(), httpApis.size(), response);
+    }
+
+    private void verifyCapabilityReceipt(String response, int methods, int httpApis) {
+        JsonNode receipt;
+        try {
+            receipt = response == null ? null : RECEIPTS.readTree(response);
+        } catch (java.io.IOException invalid) {
+            // Do not propagate parser excerpts from a response that may contain business data.
+            throw invalidCapabilityReceipt();
+        }
+        if (receipt == null || !receipt.isObject()) throw invalidCapabilityReceipt();
+        JsonNode snapshot = receipt.path("syncId");
+        JsonNode projectId = receipt.path("projectId");
+        JsonNode http = receipt.path("httpApis");
+        // A repeated inventory can legitimately reference an earlier snapshot.
+        if (receipt.has("success") || receipt.has("code") || receipt.has("data")
+                || !properties.getProject().getCode().equals(receipt.path("projectCode").textValue())
+                || !projectId.isIntegralNumber() || !projectId.canConvertToLong() || projectId.longValue() <= 0
+                || !StringUtils.hasText(snapshot.textValue()) || snapshot.textValue().length() > 64
+                || !matchesCount(receipt.path("received"), methods)
+                || !http.path("supported").booleanValue()
+                || !matchesCount(http.path("received"), httpApis)
+                || !matchesCount(http.path("observed"), httpApis)) {
+            throw invalidCapabilityReceipt();
+        }
+    }
+
+    private static boolean matchesCount(JsonNode count, int expected) {
+        return count.isIntegralNumber() && count.canConvertToInt() && count.intValue() == expected;
+    }
+
+    private static IllegalStateException invalidCapabilityReceipt() {
+        // Startup follows the existing heartbeat backoff for an unconfirmed transport response.
+        String message = "Invalid ReachAI capability sync receipt";
+        return new IllegalStateException(message, new java.net.ProtocolException(message));
     }
 
     List<Map<String, Object>> capabilityRegistrations(List<ReachCapabilityDescriptor> capabilities) {
         List<Map<String, Object>> registrations = new ArrayList<Map<String, Object>>();
-        if (capabilities == null) {
-            return registrations;
-        }
         for (ReachCapabilityDescriptor descriptor : capabilities) {
             if (descriptor == null || !StringUtils.hasText(descriptor.getName())) {
-                continue;
+                throw new IllegalStateException("Incomplete business method inventory");
             }
             Map<String, Object> item = new LinkedHashMap<String, Object>();
             item.put("name", descriptor.getName());
             item.put("title", descriptor.getTitle());
             item.put("description", descriptor.getDescription());
-            item.put("httpMethod", defaultString(descriptor.getHttpMethod(), "POST"));
+            item.put("httpMethod", "POST");
             item.put("baseUrl", defaultString(properties.getProject().getBaseUrl(), ""));
             item.put("contextPath", defaultString(properties.getProject().getContextPath(), ""));
             String revision = descriptor.getImplementationRevision();
-            String endpointPath = revision == null ? defaultString(descriptor.getEndpointPath(),
-                    "/reachai/capabilities/" + urlEncodePathSegment(descriptor.getName()) + "/invoke")
+            String endpointPath = revision == null
+                    ? "/reachai/capabilities/" + urlEncodePathSegment(descriptor.getName()) + "/invoke"
                     : com.enterprise.ai.reach.sdk.capability.ReachCapabilityRevision.endpoint(descriptor.getName(), revision);
             item.put("endpointPath", endpointPath);
-            item.put("requestBodyType", defaultString(descriptor.getRequestBodyType(), "java.util.Map"));
+            item.put("requestBodyType", "java.util.Map");
             item.put("responseType", descriptor.getReturnType());
             item.put("sideEffect", descriptor.getSideEffect() == null ? "WRITE" : descriptor.getSideEffect().name());
             item.put("enabled", Boolean.TRUE);
@@ -214,15 +238,13 @@ public class ReachAiRegistryClient {
 
     List<Map<String, Object>> httpApiRegistrations(List<ReachHttpApiDescriptor> httpApis) {
         List<Map<String, Object>> registrations = new ArrayList<Map<String, Object>>();
-        if (httpApis == null) {
-            return registrations;
-        }
+        String serviceCode = normalizedServiceCode();
         for (ReachHttpApiDescriptor descriptor : httpApis) {
-            if (descriptor == null) {
-                continue;
+            if (descriptor == null || !StringUtils.hasText(descriptor.getSourceKey())) {
+                throw new IllegalStateException("Incomplete HTTP API inventory");
             }
             Map<String, Object> item = new LinkedHashMap<String, Object>();
-            item.put("sourceKey", descriptor.getSourceKey());
+            item.put("sourceKey", partitionHttpSourceKey(serviceCode, descriptor.getSourceKey()));
             item.put("sourceLocation", descriptor.getSourceLocation());
             item.put("businessGroups", descriptor.getBusinessGroups());
             item.put("httpMethod", descriptor.getHttpMethod());
@@ -241,6 +263,17 @@ public class ReachAiRegistryClient {
             registrations.add(item);
         }
         return registrations;
+    }
+
+    private String partitionHttpSourceKey(String serviceCode, String rawKey) {
+        if (serviceCode == null || rawKey == null) {
+            return rawKey;
+        }
+        String prefix = "mvc@" + serviceCode + ":";
+        if (rawKey.startsWith(prefix)) {
+            return rawKey;
+        }
+        return prefix + (rawKey.startsWith("mvc:") ? rawKey.substring(4) : rawKey);
     }
 
     private List<Map<String, Object>> mappingConditionRegistrations(List<ReachHttpApiMappingCondition> conditions) {
@@ -343,12 +376,9 @@ public class ReachAiRegistryClient {
 
     private Map<String, Object> capabilityMetadata(ReachCapabilityDescriptor descriptor) {
         Map<String, Object> metadata = new LinkedHashMap<String, Object>();
-        if (descriptor.getAssetType() != null) {
-            metadata.put("assetType", descriptor.getAssetType().name());
-        }
-        boolean springMvcEndpoint = StringUtils.hasText(descriptor.getEndpointPath());
-        metadata.put("declared", !springMvcEndpoint);
-        metadata.put("source", springMvcEndpoint ? "SpringMvcController" : "ReachCapability");
+        metadata.put("assetType", descriptor.getAssetType().name());
+        metadata.put("declared", Boolean.TRUE);
+        metadata.put("source", "ReachCapability");
         metadata.put("domain", descriptor.getDomain());
         metadata.put("module", descriptor.getModule());
         metadata.put("tags", descriptor.getTags());
@@ -368,13 +398,16 @@ public class ReachAiRegistryClient {
     Map<String, Object> heartbeatBody() {
         Map<String, Object> metadata = new LinkedHashMap<String, Object>();
         metadata.put("runtimePlacement", "CAPABILITY_HOST");
+        metadata.put("sdkLanguage", "java");
         metadata.put("runtimeTypes", Collections.singletonList("SPRING_BOOT2_CAPABILITY_HOST"));
         metadata.put("supportsGraph", Boolean.FALSE);
         metadata.put("supportsTools", Boolean.TRUE);
         metadata.put("supportsWorkflow", Boolean.FALSE);
-        metadata.put("supportsAutonomous", Boolean.FALSE);
-        metadata.put("supportsEmbeddedExecution", Boolean.FALSE);
-        metadata.put("supportsHybridExecution", Boolean.TRUE);
+        String serviceCode = normalizedServiceCode();
+        if (serviceCode != null) {
+            metadata.put("serviceCode", serviceCode);
+            metadata.put("contextPath", defaultString(properties.getProject().getContextPath(), ""));
+        }
         if (invoker != null) {
             try {
                 metadata.put("methodRevisions", invoker.methodRevisions());
@@ -403,8 +436,9 @@ public class ReachAiRegistryClient {
         body.put("visibility", defaultString(properties.getProject().getVisibility(), "PRIVATE"));
         body.put("baseUrl", defaultString(properties.getProject().getBaseUrl(), ""));
         body.put("contextPath", defaultString(properties.getProject().getContextPath(), ""));
-        if (StringUtils.hasText(properties.getRegistry().getAppKey())) {
-            body.put("appKey", properties.getRegistry().getAppKey());
+        String serviceCode = normalizedServiceCode();
+        if (serviceCode != null) {
+            body.put("metadata", Collections.<String, Object>singletonMap("serviceCode", serviceCode));
         }
         if (properties.getEmbed().getAllowedOrigins() != null && !properties.getEmbed().getAllowedOrigins().isEmpty()) {
             body.put("allowedOrigins", properties.getEmbed().getAllowedOrigins());
@@ -424,10 +458,6 @@ public class ReachAiRegistryClient {
 
     private String post(String uriTemplate, Object body) {
         return transportExchange("POST", uriTemplate, body, false);
-    }
-
-    private String transportExchange(String method, String uriTemplate, Object body) {
-        return transportExchange(method, uriTemplate, body, false);
     }
 
     private String transportExchange(String method, String uriTemplate, Object body, boolean enrollment) {
@@ -457,7 +487,6 @@ public class ReachAiRegistryClient {
         return ReachAiClientConfig.builder()
                 .endpoint(properties.getRegistry().getUrl())
                 .projectCode(properties.getProject().getCode())
-                .projectName(properties.getProject().getName())
                 .appKey(defaultString(properties.getRegistry().getAppKey(), properties.getProject().getCode()))
                 .appSecret(defaultString(properties.getRegistry().getAppSecret(), ""))
                 .build();
@@ -520,7 +549,16 @@ public class ReachAiRegistryClient {
         if (!StringUtils.hasText(properties.getProject().getCode())) {
             problems.add("reachai.project.code missing");
         }
+        String serviceCode = normalizedServiceCode();
+        if (serviceCode != null && !SERVICE_CODE_PATTERN.matcher(serviceCode).matches()) {
+            problems.add("reachai.project.service-code must match [a-z0-9][a-z0-9._-]{0,63}");
+        }
         return problems;
+    }
+
+    private String normalizedServiceCode() {
+        String raw = properties == null ? null : properties.getProject().getServiceCode();
+        return StringUtils.hasText(raw) ? raw.trim().toLowerCase(Locale.ROOT) : null;
     }
 
     private String expandProjectCode(String uriTemplate) {
@@ -544,6 +582,11 @@ public class ReachAiRegistryClient {
             return properties.getProject().getInstanceId().trim();
         }
         String host = hostName();
+        String serviceCode = normalizedServiceCode();
+        if (serviceCode != null && SERVICE_CODE_PATTERN.matcher(serviceCode).matches()) {
+            String hostPrefix = host.substring(0, Math.min(host.length(), Math.max(1, 90 - serviceCode.length())));
+            return serviceCode + ":" + hostPrefix + ":" + UUID.randomUUID();
+        }
         return host.substring(0, Math.min(host.length(), 91)) + ":" + UUID.randomUUID();
     }
 
@@ -579,15 +622,17 @@ public class ReachAiRegistryClient {
                 && StringUtils.hasText(properties.getRegistry().getAppSecret());
     }
 
+    public static final class ScanDisabledException extends IllegalStateException {
+        ScanDisabledException() {
+            super("ReachAI capability scanning is disabled or unavailable");
+        }
+    }
+
     public static class ManualCapabilitySyncResponse {
         private final String instanceId;
         private final int capabilityCount;
         private final int httpApiCount;
         private final String registryResponse;
-
-        ManualCapabilitySyncResponse(String instanceId, int capabilityCount, String registryResponse) {
-            this(instanceId, capabilityCount, 0, registryResponse);
-        }
 
         ManualCapabilitySyncResponse(String instanceId, int capabilityCount, int httpApiCount, String registryResponse) {
             this.instanceId = instanceId;

@@ -134,20 +134,26 @@ for n in range(100):
     if n == 0:
         row._tr.get_or_add_trPr().append(elem("tblHeader"))
 write(d, "rows100")
-rng = random.Random(115)
-words = "合同物资交付签收质量保障计划每批供应验收记录负责人应当根据条款申请审核采购项目备查具体要求如下分项内容完成时间数量材料部门按照工作流程提交报告"
-for name, n, length in [
-    ("long600", 600, 180),
-    ("long1800", 1800, 100),
-    ("many", 2100, 40),
-    ("one", 1, 33000),
-]:
+
+
+def write_random_document(name, n, length, rng):
+    words = "合同物资交付签收质量保障计划每批供应验收记录负责人应当根据条款申请审核采购项目备查具体要求如下分项内容完成时间数量材料部门按照工作流程提交报告"
     d = init()
     for k in range(n):
         d.add_paragraph(
             ("%04d" % (k + 1)) + "款" + "".join(rng.choices(words, k=length - 6)) + "。"
         )
     write(d, name)
+
+
+rng = random.Random(115)
+for name, n, length in [
+    ("long600", 600, 180),
+    ("long1800", 1800, 100),
+    ("many", 2100, 40),
+    ("one", 1, 33000),
+]:
+    write_random_document(name, n, length, rng)
 
 d = init()
 d.add_paragraph("封面")
@@ -168,15 +174,7 @@ d._element.body.insert(1, sdt)
 d.add_paragraph("尾段")
 write(d, "blockcc")
 
-rng = random.Random(115)
-words = "合同物资交付签收质量保障计划每批供应验收记录负责人应当根据条款申请审核采购项目备查具体要求如下分项内容完成时间数量材料部门按照工作流程提交报告"
-for name, n, length in [("wide", 1900, 110)]:
-    d = init()
-    for k in range(n):
-        d.add_paragraph(
-            ("%04d" % (k + 1)) + "款" + "".join(rng.choices(words, k=length - 6)) + "。"
-        )
-    write(d, name)
+write_random_document("wide", 1900, 110, random.Random(115))
 
 # Repeat the same content with a different East Asian face.
 manifest = {

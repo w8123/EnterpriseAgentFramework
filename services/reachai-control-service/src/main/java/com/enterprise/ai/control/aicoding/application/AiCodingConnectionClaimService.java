@@ -1,8 +1,5 @@
 package com.enterprise.ai.control.aicoding.application;
 
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationClient;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationCommand;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ActivationStatus;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskHandoffEntity;
@@ -18,16 +15,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 
-/**
- * Lets a person's own platform AI connection (the one set up once on 「AI 工具接入」) take over an AI Coding task,
- * instead of pasting a per-task Windows PowerShell handoff.
- *
- * <p>Handing a task to an AI stays a human step: {@link #claim} needs the one-time code that only a person can issue
- * on the console, and it goes through the same activation checks (expiry, attempt limit, single use) as the
- * PowerShell handoff. The issued task token is never returned; the claim is bound to the connection through the
- * handoff's client session reference, and later MCP calls are checked with
- * {@link AiCodingTaskTokenGuard#requireConnectionTaskAccess}.</p>
- */
+/** Binds a task to an authenticated platform connection after a one-time code or a creator check. */
 @Service
 @RequiredArgsConstructor
 public class AiCodingConnectionClaimService {
@@ -44,7 +32,7 @@ public class AiCodingConnectionClaimService {
 
     /** Claims a task with the one-time code a person issued on the console. */
     @Transactional(noRollbackFor = ResponseStatusException.class)
-    public ConnectionClaimView claim(String taskId, String claimCode, ConnectionIdentity identity, String publicBaseUrl) {
+    public ConnectionClaimView claim(String taskId, String claimCode, ConnectionIdentity identity) {
         requireIdentity(identity);
         AiCodingTaskEntity task = requireTask(taskId);
         if (!StringUtils.hasText(claimCode)) {
@@ -56,7 +44,7 @@ public class AiCodingConnectionClaimService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "no claim code is waiting for this task; issue a new one on the console");
         }
-        return activate(task, handoff.getHandoffId(), claimCode.trim(), identity, publicBaseUrl);
+        return activate(task, handoff.getHandoffId(), claimCode.trim(), identity);
     }
 
     /**
@@ -64,7 +52,7 @@ public class AiCodingConnectionClaimService {
      * creator may do this, and only while nobody holds the task yet.
      */
     @Transactional(noRollbackFor = ResponseStatusException.class)
-    public ConnectionClaimView claimAsCreator(String taskId, ConnectionIdentity identity, String publicBaseUrl) {
+    public ConnectionClaimView claimAsCreator(String taskId, ConnectionIdentity identity) {
         requireIdentity(identity);
         AiCodingTaskEntity task = requireTask(taskId);
         String username = identity.session().user().getUsername();
@@ -84,20 +72,12 @@ public class AiCodingConnectionClaimService {
         }
         AiCodingHandoffApplicationService.ConnectionActivation issued =
                 handoffService.issueForConnection(task.getTaskId(), username);
-        return activate(task, issued.handoffId(), issued.activationCode(), identity, publicBaseUrl);
+        return activate(task, issued.handoffId(), issued.activationCode(), identity);
     }
 
     private ConnectionClaimView activate(AiCodingTaskEntity task, String handoffId, String code,
-                                         ConnectionIdentity identity, String publicBaseUrl) {
-        ActivationView activation = handoffService.activateForConnection(
-                handoffId,
-                new ActivationCommand(
-                        AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                        code,
-                        new ActivationClient(
-                                task.getExecutorProvider(),
-                                AiCodingTaskTokenGuard.connectionSessionRef(identity.connectionId()))),
-                publicBaseUrl);
+                                         ConnectionIdentity identity) {
+        var activation = handoffService.activateForConnection(handoffId, code, identity.connectionId());
         AiCodingTaskEntity refreshed = requireTask(task.getTaskId());
         return new ConnectionClaimView(
                 refreshed.getTaskId(),

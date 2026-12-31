@@ -1,8 +1,6 @@
 package com.enterprise.ai.capability.externalapi;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
@@ -12,8 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ExternalApiCatalogServiceTest {
@@ -24,10 +20,6 @@ class ExternalApiCatalogServiceTest {
     private final ExternalApiVersionMapper versionMapper = mock(ExternalApiVersionMapper.class);
     private final ExternalApiOperationMapper operationMapper = mock(ExternalApiOperationMapper.class);
     private final ExternalApiVerificationMapper verificationMapper = mock(ExternalApiVerificationMapper.class);
-    private final ProjectExternalApiMapper integrationMapper = mock(ProjectExternalApiMapper.class);
-    private final ProjectExternalApiOperationMapper integrationOperationMapper =
-            mock(ProjectExternalApiOperationMapper.class);
-    private final ScanProjectMapper projectMapper = mock(ScanProjectMapper.class);
     private final ApiMarketHttpApiBindingService apiBindings = mock(ApiMarketHttpApiBindingService.class);
     private final ExternalApiCatalogService service = new ExternalApiCatalogService(
             sourceMapper,
@@ -36,9 +28,6 @@ class ExternalApiCatalogServiceTest {
             versionMapper,
             operationMapper,
             verificationMapper,
-            integrationMapper,
-            integrationOperationMapper,
-            projectMapper,
             new ObjectMapper(), apiBindings
     );
 
@@ -85,129 +74,59 @@ class ExternalApiCatalogServiceTest {
     }
 
     @Test
-    void createsProjectIntegrationWithoutPersistingCredentials() {
-        ExternalApiEntryEntity entry = entry();
-        ExternalApiVersionEntity version = version();
-        ExternalApiOperationEntity operation = operation();
-        ScanProjectEntity project = new ScanProjectEntity();
-        project.setId(7L);
-        project.setProjectCode("orders");
-        project.setName("订单系统");
-        project.setEnvironment("DEV");
-
-        when(entryMapper.selectOne(any())).thenReturn(entry);
-        when(projectMapper.selectById(7L)).thenReturn(project);
-        when(versionMapper.selectById(21L)).thenReturn(version);
-        when(operationMapper.selectBatchIds(any())).thenReturn(List.of(operation));
-        when(integrationMapper.selectOne(any())).thenReturn(null);
-        when(integrationMapper.insert(any())).thenAnswer(invocation -> {
-            ProjectExternalApiEntity entity = invocation.getArgument(0);
-            entity.setId(31L);
-            return 1;
-        });
-
-        ExternalApiCatalogViews.IntegrationView result = service.createIntegration(
-                "open-meteo",
-                new ExternalApiCatalogViews.IntegrationCreateRequest(
-                        7L, "orders", 21L, List.of(41L), "DEV", "天气查询"));
-
-        assertEquals(31L, result.id());
-        assertEquals("READY", result.status());
-        assertEquals(false, result.credentialRequired());
-        assertEquals("forecast", result.selectedOperations().get(0).operationKey());
-        verify(apiBindings).replace(any(), any(), any(), any(), any());
-        verify(integrationOperationMapper, never()).insert(any());
-    }
-
-    @Test
-    void rejectsAnOperationFromAnotherApiVersion() {
-        ExternalApiEntryEntity entry = entry();
-        ExternalApiVersionEntity version = version();
-        ExternalApiOperationEntity foreignOperation = operation();
-        foreignOperation.setVersionId(999L);
-        ScanProjectEntity project = new ScanProjectEntity();
-        project.setId(7L);
-        project.setProjectCode("orders");
-
-        when(entryMapper.selectOne(any())).thenReturn(entry);
-        when(projectMapper.selectById(7L)).thenReturn(project);
-        when(versionMapper.selectById(21L)).thenReturn(version);
-        when(operationMapper.selectBatchIds(any())).thenReturn(List.of(foreignOperation));
-
-        ExternalApiCatalogException error = assertThrows(
-                ExternalApiCatalogException.class,
-                () -> service.createIntegration(
-                        "open-meteo",
-                        new ExternalApiCatalogViews.IntegrationCreateRequest(
-                                7L, "orders", 21L, List.of(41L), "DEV", null)));
-
-        assertEquals("API_MARKET_OPERATION_INVALID", error.code());
-    }
-
-    @Test
-    void rejectsAnUnpublishedExplicitVersion() {
-        ExternalApiEntryEntity entry = entry();
-        ExternalApiVersionEntity version = version();
-        version.setPublicationStatus("DRAFT");
-        ScanProjectEntity project = new ScanProjectEntity();
-        project.setId(7L);
-        project.setProjectCode("orders");
-
-        when(entryMapper.selectOne(any())).thenReturn(entry);
-        when(projectMapper.selectById(7L)).thenReturn(project);
-        when(versionMapper.selectById(21L)).thenReturn(version);
-
-        ExternalApiCatalogException error = assertThrows(
-                ExternalApiCatalogException.class,
-                () -> service.createIntegration(
-                        "open-meteo",
-                        new ExternalApiCatalogViews.IntegrationCreateRequest(
-                                7L, "orders", 21L, List.of(41L), "DEV", null)));
-
-        assertEquals("API_MARKET_VERSION_INVALID", error.code());
-        verify(integrationMapper, never()).insert(any());
-    }
-
-    @Test
-    void refusesToClaimCredentialBackedIntegrationIsReadyWithoutRuntimeProof() {
-        ProjectExternalApiEntity integration = new ProjectExternalApiEntity();
-        integration.setId(31L);
-        integration.setEntryId(11L);
-        ExternalApiEntryEntity entry = entry();
-        entry.setAuthType("BEARER");
-
-        when(integrationMapper.selectById(31L)).thenReturn(integration);
+    void applicationResolutionRequiresCurrentSourceAndExactVersionProofWithoutProjectIdentity() {
+        var source = new ExternalApiSourceEntity();
+        source.setStatus("ACTIVE");
+        var provider = new ExternalApiProviderEntity();
+        provider.setStatus("ACTIVE");
+        var entry = entry();
+        entry.setSourceId(1L);
+        entry.setProviderId(2L);
+        var version = version();
+        version.setBaseUrl("https://weather.example/region/");
+        version.setSpecHash("a".repeat(64));
+        var op = operation();
+        op.setResponseContentType("application/json");
+        op.setResponseStatus(200);
+        op.setRequestSchemaJson("{\"type\":\"object\",\"properties\":{}}");
+        op.setResponseSchemaJson("{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}");
+        var proof = new ExternalApiVerificationEntity();
+        proof.setCheckedAt(java.time.LocalDateTime.now());
+        proof.setCheckedUrl("https://weather.example/region/v1/forecast");
+        proof.setStatus("VERIFIED");
+        proof.setHttpStatus(200);
+        when(sourceMapper.selectById(1L)).thenReturn(source);
+        when(providerMapper.selectById(2L)).thenReturn(provider);
         when(entryMapper.selectById(11L)).thenReturn(entry);
-
-        ExternalApiCatalogException error = assertThrows(
-                ExternalApiCatalogException.class,
-                () -> service.updateIntegrationStatus(
-                        31L, new ExternalApiCatalogViews.IntegrationStatusRequest("READY", null)));
-
-        assertEquals("API_MARKET_CREDENTIAL_PROOF_REQUIRED", error.code());
-        verify(integrationMapper, never()).updateById(any());
-    }
-
-    @Test
-    void rejectsUnknownIntegrationEnvironment() {
-        ScanProjectEntity project = new ScanProjectEntity();
-        project.setId(7L);
-        project.setProjectCode("orders");
-
-        when(entryMapper.selectOne(any())).thenReturn(entry());
-        when(projectMapper.selectById(7L)).thenReturn(project);
-        when(versionMapper.selectById(21L)).thenReturn(version());
-        when(operationMapper.selectBatchIds(any())).thenReturn(List.of(operation()));
-
-        ExternalApiCatalogException error = assertThrows(
-                ExternalApiCatalogException.class,
-                () -> service.createIntegration(
-                        "open-meteo",
-                        new ExternalApiCatalogViews.IntegrationCreateRequest(
-                                7L, "orders", 21L, List.of(41L), "personal-laptop", null)));
-
-        assertEquals("API_MARKET_ENVIRONMENT_INVALID", error.code());
-        verify(integrationMapper, never()).insert(any());
+        when(versionMapper.selectById(21L)).thenReturn(version);
+        when(operationMapper.selectById(41L)).thenReturn(op);
+        var json = new ObjectMapper();
+        var binding = new ApiMarketHttpApiBindingService(
+                new com.enterprise.ai.capability.catalog.httpapi.HttpApiContractCanonicalizer(json), json);
+        var catalog = new ExternalApiCatalogService(sourceMapper,providerMapper,entryMapper,versionMapper,operationMapper,
+                verificationMapper,json,binding);
+        assertEquals("API_MARKET_VERIFICATION_REQUIRED",
+                assertThrows(ExternalApiCatalogException.class, () -> catalog.executionContext(41L)).code());
+        when(verificationMapper.selectOne(any())).thenReturn(proof);
+        var resolved = catalog.executionContext(41L);
+        assertEquals("https://weather.example",resolved.origin());
+        assertEquals("/region/v1/forecast",resolved.acceptedContract().path("identity").path("routeTemplate").asText());
+        assertEquals("NONE",resolved.acceptedContract().path("authentication").path("state").asText());
+        org.junit.jupiter.api.Assertions.assertFalse(resolved.acceptedContract().has("scope"));
+        version.setSpecHash("b".repeat(64));
+        org.junit.jupiter.api.Assertions.assertNotEquals(resolved.sourceRevision(),catalog.executionContext(41L).sourceRevision());
+        entry.setAuthType("BEARER");
+        assertEquals("API_MARKET_AUTH_CONTRACT_UNSUPPORTED",
+                assertThrows(ExternalApiCatalogException.class, () -> catalog.executionContext(41L)).code());
+        entry.setAuthType("NONE");
+        source.setStatus("DISABLED");
+        assertThrows(ExternalApiCatalogException.class,() -> catalog.executionContext(41L));
+        source.setStatus("ACTIVE");
+        op.setHttpMethod("POST");
+        assertThrows(ExternalApiCatalogException.class,() -> catalog.executionContext(41L));
+        op.setHttpMethod("GET");
+        version.setBaseUrl("https://other.example/path");
+        assertThrows(ExternalApiCatalogException.class,() -> catalog.executionContext(41L));
     }
 
     private ExternalApiEntryEntity entry() {

@@ -42,9 +42,9 @@ public class McpEmployeeAccessController {
                 .orElse(new EmployeeAccessView(publicationId, null, null, null, false, true, 0, 0)));
     }
 
-    /** Single-call lookup of the project's employee publication to avoid N+1 scans from project onboarding/publish UIs. */
+    /** Same project-scoped read for the setup wizard and platform MCP tools. */
     @GetMapping("/employee-access/by-project")
-    public ProjectEmployeeAccessView getByProject(HttpServletRequest request, @RequestParam String projectCode) {
+    public ProjectEmployeeAccessView getByProject(HttpServletRequest request, @RequestParam("projectCode") String projectCode) {
         String code = projectCode == null ? "" : projectCode.trim();
         access.requireScoped(request, McpHubManagementAccess.READ, code);
         return service.findByProjectCode(code)

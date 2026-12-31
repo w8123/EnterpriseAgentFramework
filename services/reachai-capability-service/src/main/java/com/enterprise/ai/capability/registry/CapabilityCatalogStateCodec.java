@@ -34,7 +34,6 @@ final class CapabilityCatalogStateCodec {
         Map<String, Object> state = new LinkedHashMap<>();
         state.put("id", row.getId());
         state.put("projectId", row.getProjectId());
-        state.put("moduleId", row.getModuleId());
         state.put("name", row.getName());
         state.put("title", row.getTitle());
         state.put("description", row.getDescription());
@@ -78,7 +77,6 @@ final class CapabilityCatalogStateCodec {
         state.put("projectId", tool.getProjectId());
         state.put("projectCode", tool.getProjectCode());
         state.put("qualifiedName", tool.getQualifiedName());
-        state.put("moduleId", tool.getModuleId());
         state.put("enabled", tool.getEnabled());
         state.put("sideEffect", tool.getSideEffect());
         return state;

@@ -208,12 +208,12 @@ public class A2aTaskManagementService {
     public record TaskEventView(
             long sequence, String eventId, String eventType, String fromState, String toState,
             String actorType, String actorId, String resourceType, String resourceId,
-            String safeSummary, Long runtimeSequence, String traceId, LocalDateTime createdAt) {
+            String safeSummary, String traceId, LocalDateTime createdAt) {
         static TaskEventView from(EventRow value) {
             return new TaskEventView(
                     value.sequence(), value.eventId(), value.eventType(), value.fromState(), value.toState(),
                     value.actorType(), value.actorId(), value.resourceType(), value.resourceId(),
-                    value.safeSummary(), value.runtimeSequence(), value.traceId(), value.createdAt());
+                    value.safeSummary(), value.traceId(), value.createdAt());
         }
     }
 
@@ -232,13 +232,13 @@ public class A2aTaskManagementService {
     public record ArtifactSummaryView(
             String artifactId, String name, String description, long payloadBytes,
             String payloadSha256, List<String> mediaTypes, String contentClassification,
-            String safeSummary, int appendRevision, boolean lastChunk, boolean contentAvailable,
+            String safeSummary, boolean contentAvailable,
             LocalDateTime retentionExpiresAt, LocalDateTime updatedAt) {
         static ArtifactSummaryView from(ArtifactRow value) {
             return new ArtifactSummaryView(
                     value.artifactId(), value.name(), value.description(), value.payloadBytes(),
                     value.payloadSha256(), value.mediaTypes(), value.contentClassification(),
-                    value.safeSummary(), value.appendRevision(), value.lastChunk(),
+                    value.safeSummary(),
                     value.contentAvailable(), value.retentionExpiresAt(), value.updatedAt());
         }
     }

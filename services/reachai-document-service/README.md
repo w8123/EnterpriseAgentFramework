@@ -8,4 +8,4 @@ PDF 草稿沿用上述范围与版本表。通过 `PDF_CREATE` 从文件重新�
 
 服务以独立短时进程调用 PDFluent，使用 PDFium 和 Poppler 检查修改，单实例并发上限 2，单次超时 28 秒。运行环境见[配置 PDF 编辑环境](../../docs/admin/install.md#配置-pdf-编辑环境)，真实文件用例见[PDF 回归](../../docs/development.md#pdf-原文修改验证)。
 
-使用 JDK 17 在仓库根执行 `mvn -pl :reachai-document-service -am test`。测试使用隔离的内存数据库。部署、配置和已有库升级见[安装手册](../../docs/admin/install.md#按需开启文档工作台)与[数据库清单](../../sql/README.md)。客户端接入见[开发者手册](../../docs/developer/embed-documents.md)。
+使用 JDK 17 在仓库根执行 `mvn -pl :reachai-document-service -am test`。测试使用隔离的内存数据库。部署和配置见[安装手册](../../docs/admin/install.md#按需开启文档工作台)。文档表已纳入基线，已有库先做[版本检查](../../sql/README.md#版本检查与升级)。客户端接入见[开发者手册](../../docs/developer/embed-documents.md)。

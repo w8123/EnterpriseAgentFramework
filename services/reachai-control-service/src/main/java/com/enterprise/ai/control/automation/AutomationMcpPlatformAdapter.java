@@ -30,7 +30,7 @@ final class AutomationMcpPlatformAdapter implements McpPlatformAutomationPort {
             case RESUME -> automations.resume(request, key, body);
             case ARCHIVE -> automations.archive(request, key, ((Number) body.get("expectedRevision")).longValue());
             case RUN -> automations.runNow(request, key, body);
-            case RETRY -> automations.retry(request, key, occurrenceId);
+            case RETRY -> automations.retry(request, key, occurrenceId, body);
             case CANCEL -> automations.cancelOccurrence(request, key, occurrenceId, body);
         });
     }

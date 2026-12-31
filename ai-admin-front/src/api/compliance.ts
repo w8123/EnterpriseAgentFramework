@@ -7,6 +7,10 @@ import type {
 
 const ROOT = '/api/compliance/erasure-requests'
 
+export function listMemoryErasureRequests(limit = 20) {
+  return controlRequest.get<MemoryErasureRequest[]>(ROOT, { params: { limit } })
+}
+
 export function createMemoryErasureRequest(data: MemoryErasureCreateRequest) {
   return controlRequest.post<MemoryErasureRequest>(ROOT, data)
 }

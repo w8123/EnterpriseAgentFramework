@@ -14,17 +14,30 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RuntimeHttpEgressHostServiceTest {
+    @Test
+    void failedRefreshCannotReuseARevokedConsoleRule() {
+        var mapper = mock(RuntimeHttpEgressHostMapper.class);
+        var row = new RuntimeHttpEgressHostEntity();
+        row.setHost("private.example");
+        when(mapper.selectList(any())).thenReturn(List.of(row)).thenThrow(new IllegalStateException("unavailable"));
+        var service = new RuntimeHttpEgressHostService(mapper);
+        assertEquals(1, service.rules().size());
+        service.remove(7L);
+        assertEquals(List.of(), service.rules());
+        assertEquals(Set.of(), service.hosts());
+    }
+
 
     @Test
     void reducesWhatAnAdminPastesToAHostAndRefusesMetadataAddresses() {
-        assertEquals("erp.corp.local", RuntimeHttpEgressHostService.normalize(" http://ERP.corp.local:8080/api/login "));
-        assertEquals("192.168.1.20", RuntimeHttpEgressHostService.normalize("192.168.1.20:8443"));
-        assertEquals("localhost", RuntimeHttpEgressHostService.normalize("localhost"));
-        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.normalize("169.254.169.254"));
-        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.normalize("metadata.google.internal"));
-        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.normalize("http://user:pw@erp"));
-        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.normalize("*.corp.local"));
-        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.normalize(""));
+        assertEquals("erp.corp.local", RuntimeHttpEgressHostService.parseHostAndPort(" http://ERP.corp.local:8080/api/login ", null).host());
+        assertEquals("192.168.1.20", RuntimeHttpEgressHostService.parseHostAndPort("192.168.1.20:8443", null).host());
+        assertEquals("localhost", RuntimeHttpEgressHostService.parseHostAndPort("localhost", null).host());
+        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.parseHostAndPort("169.254.169.254", null).host());
+        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.parseHostAndPort("metadata.google.internal", null).host());
+        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.parseHostAndPort("http://user:pw@erp", null).host());
+        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.parseHostAndPort("*.corp.local", null).host());
+        assertThrows(IllegalArgumentException.class, () -> RuntimeHttpEgressHostService.parseHostAndPort("", null).host());
     }
 
     @Test
@@ -36,7 +49,7 @@ class RuntimeHttpEgressHostServiceTest {
         row.setHost("erp.corp.local");
         when(mapper.selectList(any())).thenReturn(List.of(row));
 
-        assertEquals("erp.corp.local", service.add("https://ERP.corp.local/", "ERP", "platform:1:admin").getHost());
+        assertEquals("erp.corp.local", service.add("https://ERP.corp.local/", null, null, "ERP", "platform:1:admin").getHost());
 
         verify(mapper).insert(any(RuntimeHttpEgressHostEntity.class));
         assertEquals(Set.of("erp.corp.local"), service.hosts());
@@ -54,7 +67,10 @@ class RuntimeHttpEgressHostServiceTest {
         assertEquals(WorkflowHttpEgressPolicy.ERROR_DNS, assertThrows(WorkflowHttpEgressPolicy.WorkflowHttpEgressException.class,
                 () -> policy.validateUri("http://erp.corp.local/api")).code());
 
-        policy.setConsoleAllowlist(() -> Set.of("erp.corp.local", "same-box", "sneaky"));
+        var hosts = mock(RuntimeHttpEgressHostService.class);
+        when(hosts.rules()).thenReturn(List.of("erp.corp.local", "same-box", "sneaky").stream()
+                .map(host -> new com.enterprise.ai.common.net.EgressIpPolicy.EgressAllowRule(host, 0, "")).toList());
+        policy.setConsoleAllowlist(hosts);
 
         assertEquals("192.168.1.20", policy.validateUri("http://erp.corp.local/api").primaryAddress().getHostAddress());
         assertEquals("127.0.0.1", policy.validateUri("http://same-box:8080/api").primaryAddress().getHostAddress());
@@ -82,7 +98,8 @@ class RuntimeHttpEgressHostServiceTest {
 
         WorkflowDnsResolver resolver = host -> new InetAddress[]{InetAddress.getByName("127.0.0.1")};
         WorkflowHttpEgressPolicy policy = new WorkflowHttpEgressPolicy(false, "", 3, resolver);
-        policy.setConsoleAllowlist(() -> Set.of("127.0.0.1:48080@yudao-erp"));
+        when(mapper.selectList(any())).thenReturn(List.of(saved));
+        policy.setConsoleAllowlist(service);
 
         assertEquals("127.0.0.1",
                 policy.validateUri("http://127.0.0.1:48080/api", "yudao-erp").primaryAddress().getHostAddress());

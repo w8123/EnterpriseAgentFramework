@@ -30,7 +30,7 @@ class ProjectOnboardingTaskAdmissionTest {
                 mock(AiCodingSensitiveJsonSanitizer.class), new ObjectMapper(), mock(AiCodingTaskJsonSupport.class),
                 mock(AiCodingTaskStateChanges.class), lock);
         CreateTaskCommand command = new CreateTaskCommand(12L, "erp", "PROJECT_ONBOARDING", "CODEX",
-                "接入", "接入", "user", java.util.List.of());
+                "接入", "接入", "user", java.util.List.of(), "EXTERNAL_CLIENT", null);
         ResponseStatusException failure = assertThrows(ResponseStatusException.class, () -> service.create(command));
         assertEquals(409, failure.getStatusCode().value());
         verify(lock).acquire("erp");

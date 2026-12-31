@@ -32,7 +32,6 @@ import com.enterprise.ai.runtime.runops.RuntimeGuardDecisionWriter;
 import com.enterprise.ai.runtime.sandbox.OfficeWorkspaceStore;
 import com.enterprise.ai.runtime.sandbox.SandboxHmacSigner;
 import com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor;
-import com.enterprise.ai.runtime.sandbox.SkillSandboxProperties;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDefinitionEntity;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDefinitionMapper;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionReader;
@@ -90,7 +89,8 @@ class SupervisorWorkspaceIntegrationTest {
         }, null);
 
         var ordinaryResult = adapter1.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
-                agent(), config(), List.of(), Map.of("message", "你好", "sessionId", "s-ordinary")));
+                agent(), config(), List.of(), Map.of("message", "你好", "sessionId", "s-ordinary"),
+                null, null, null, null, List.of(), null, List.of(), List.of(), null, null, null, null));
         assertTrue(ordinaryResult.success(), ordinaryResult.code());
         assertTrue(toolsWithoutWorkspace.get().stream().noneMatch(name -> name.startsWith("workspace_")));
         assertFalse(sysWithoutWorkspace.get().contains("Document Workspace environment"));
@@ -113,7 +113,8 @@ class SupervisorWorkspaceIntegrationTest {
 
         var malformedResult = adapter2.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
                 agent(), config(), List.of(),
-                Map.of("message", "你好", "sessionId", "s-bad-ws", "workspace", badWorkspace)));
+                Map.of("message", "你好", "sessionId", "s-bad-ws", "workspace", badWorkspace),
+                null, null, null, null, List.of(), null, List.of(), List.of(), null, null, null, null));
         assertTrue(malformedResult.success(), malformedResult.code());
         assertTrue(toolsWithBadWorkspace.get().stream().noneMatch(name -> name.startsWith("workspace_")));
         assertFalse(malformedResult.metadata().containsKey("workspaceResult"));
@@ -195,7 +196,7 @@ class SupervisorWorkspaceIntegrationTest {
 
         // Use EMBED_SESSION + natural mutation wording to verify workspace turns do not false-fail page checks
         WorkflowExecutionIdentity embedEmployee = WorkflowExecutionIdentity.fromEmbedSession(
-                "tenant-1", 7L, "qmssmp", "emp-101");
+                "tenant-1", 7L, "demoqa", "emp-101");
         var result = adapter.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
                 agent(),
                 config(),
@@ -206,7 +207,8 @@ class SupervisorWorkspaceIntegrationTest {
                 null,
                 RuntimeAgentExecutionEventSink.NOOP,
                 RuntimeAgentExecutionCancellation.NOOP,
-                embedEmployee));
+                embedEmployee,
+                List.of(), null, List.of(), List.of(), null, null, null, null));
 
         assertTrue(result.success(), result.code() + ": " + result.answer());
         assertEquals(4, capturedRequests.size());
@@ -281,7 +283,8 @@ class SupervisorWorkspaceIntegrationTest {
                         "workspace", Map.of(
                                 "type", "document", "documentId", "doc-no-guess", "revision", 2,
                                 "title", "草稿", "mode", "auto",
-                                "blocks", List.of(Map.of("id", "b1", "kind", "paragraph", "text", "本合同自签字盖章之日起生效。"))))));
+                                "blocks", List.of(Map.of("id", "b1", "kind", "paragraph", "text", "本合同自签字盖章之日起生效。")))),
+                null, null, null, null, List.of(), null, List.of(), List.of(), null, null, null, null));
         assertTrue(noToolTurn.success());
         Map<String, Object> emptyWsResult = (Map<String, Object>) noToolTurn.metadata().get("workspaceResult");
         assertNotNull(emptyWsResult);
@@ -319,7 +322,8 @@ class SupervisorWorkspaceIntegrationTest {
 
         var roResult = roAdapter.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
                 agent(), config(), List.of(),
-                Map.of("message", "修改这份只读文档", "sessionId", "s-ro", "workspace", readOnlyWorkspace)));
+                Map.of("message", "修改这份只读文档", "sessionId", "s-ro", "workspace", readOnlyWorkspace),
+                null, null, null, null, List.of(), null, List.of(), List.of(), null, null, null, null));
 
         assertTrue(roResult.success(), roResult.code());
         // Even a direct call that bypasses tool discovery must fail closed.
@@ -364,16 +368,18 @@ class SupervisorWorkspaceIntegrationTest {
 
         var ordinaryRes = ordinaryAdapter.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
                 agent(), config(), List.of(),
-                Map.of("message", "生成新文档", "sessionId", "s-newdoc-plain", "workspace", workspace)));
+                Map.of("message", "生成新文档", "sessionId", "s-newdoc-plain", "workspace", workspace),
+                null, null, null, null, List.of(), null, List.of(), List.of(), null, null, null, null));
         assertTrue(ordinaryRes.success());
         Map<String, Object> plainWsRes = (Map<String, Object>) ordinaryRes.metadata().get("workspaceResult");
         assertEquals("# 月度总结\n\n本月完成核心指标。", plainWsRes.get("content"));
         assertFalse(plainWsRes.containsKey("artifactId"));
 
         // 2. Authorized EMBED_SESSION with SANDBOX_REVIEWED Skill + OfficeWorkspaceStore (writeFiles=true)
-        OfficeWorkspaceStore officeStore = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office").toString());
+        OfficeWorkspaceStore officeStore = new OfficeWorkspaceStore(objectMapper,
+                tempDir.resolve("office").toString(), "local", java.util.Optional.empty());
         OfficeWorkspaceStore.Scope scope = new OfficeWorkspaceStore.Scope(
-                "tenant-a", "emp-1", "qmssmp", "team-assistant", "s-office-ws", 3L);
+                "tenant-a", "emp-1", "demoqa", "team-assistant", "s-office-ws", 3L);
         String uploadedInputId = officeStore.upload(scope, "seed.txt",
                 Base64.getEncoder().encodeToString("seed".getBytes(StandardCharsets.UTF_8))).id();
 
@@ -397,11 +403,7 @@ class SupervisorWorkspaceIntegrationTest {
                         0, false, 5L, "{}", "", false, false, null, null);
             }
         };
-        SkillSandboxProperties sandboxProps = new SkillSandboxProperties(
-                "sidecar", "http://127.0.0.1:18608", "secret", 5_000, 15_000, 65_536, 4,
-                "python", "", "", "python:3.12-slim", 120);
-        SupervisorSkillScriptToolbox skillScriptToolbox = new SupervisorSkillScriptToolbox(
-                sidecarStub, sandboxProps, objectMapper);
+        SupervisorSkillScriptToolbox skillScriptToolbox = SandboxTestConsumer.toolbox(sidecarStub, objectMapper, 10);
         skillScriptToolbox.setWorkspaceStore(officeStore);
 
         RuntimeAgentSkillRepositoryFactory skillRepoFactory = mock(RuntimeAgentSkillRepositoryFactory.class);
@@ -409,7 +411,7 @@ class SupervisorWorkspaceIntegrationTest {
                 List.of(), List.of(reviewedSkill), "", List.of(), Map.of("corp/doc-helper", tempDir)));
 
         WorkflowExecutionIdentity trustedEmbed = WorkflowExecutionIdentity.fromEmbedSession(
-                "tenant-a", 7L, "qmssmp", "emp-1");
+                "tenant-a", 7L, "demoqa", "emp-1");
         RuntimeAgentConfigSnapshot officeEnabledConfig = config().toBuilder()
                 .configJson("{\"sandbox\":{\"enabled\":true,\"readFiles\":true,\"writeFiles\":true,\"reuseFiles\":true}}")
                 .build();
@@ -426,7 +428,8 @@ class SupervisorWorkspaceIntegrationTest {
                         "officeFileIds", List.of(uploadedInputId),
                         "message", "看一下提纲",
                         "workspace", workspace),
-                null, RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP, trustedEmbed));
+                null, RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP, trustedEmbed,
+                List.of(), null, List.of(), List.of(), null, null, null, null));
         assertTrue(noNewFileRes.success(), noNewFileRes.code() + ": " + noNewFileRes.answer());
         Map<String, Object> noNewFileWs = (Map<String, Object>) noNewFileRes.metadata().get("workspaceResult");
         assertFalse(noNewFileWs.containsKey("artifactId"), "Uploaded input fileId must never be emitted as turn output artifactId");
@@ -452,7 +455,8 @@ class SupervisorWorkspaceIntegrationTest {
                         "officeFileIds", List.of(uploadedInputId),
                         "message", "生成正式月度经营汇报新文档",
                         "workspace", workspace),
-                null, RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP, trustedEmbed));
+                null, RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP, trustedEmbed,
+                List.of(), null, List.of(), List.of(), null, null, null, null));
         assertTrue(officeRes.success(), officeRes.code() + ": " + officeRes.answer());
         Map<String, Object> officeWsRes = (Map<String, Object>) officeRes.metadata().get("workspaceResult");
         assertEquals(generatedText, officeWsRes.get("content"));
@@ -498,7 +502,7 @@ class SupervisorWorkspaceIntegrationTest {
 
         RuntimeAgentExecutionContextResolver resolver = mock(RuntimeAgentExecutionContextResolver.class);
         RuntimeAgentExecutionView execView = new RuntimeAgentExecutionView(
-                "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", "desc",
+                "agent-1", 7L, "demoqa", "team-assistant", "班组助手", "desc",
                 "PROJECT", null, true, 7L, LocalDateTime.now(), LocalDateTime.now(), "STUDIO");
         when(resolver.resolve("team-assistant")).thenReturn(Optional.of(new RuntimeAgentExecutionContext(
                 execView, config(), List.of(queryTool), List.of(), List.of(), List.of(),
@@ -521,7 +525,7 @@ class SupervisorWorkspaceIntegrationTest {
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("agentId", "team-assistant");
-        body.put("projectCode", "qmssmp");
+        body.put("projectCode", "demoqa");
         body.put("entryType", "EMBED");
         body.put("sessionId", "s-http-ws");
         body.put("message", "核对订单金额并高亮");
@@ -538,8 +542,8 @@ class SupervisorWorkspaceIntegrationTest {
                 httpReq,
                 new TrustedAgentExecuteRequest(
                         body,
-                        new TrustedIdentityPayload("EMBED_SESSION", "tenant-1", "emp-9", "qmssmp", List.of("buyer")),
-                        null));
+                        new TrustedIdentityPayload("EMBED_SESSION", "tenant-1", "emp-9", "demoqa", List.of("buyer")),
+                        null, null, null, List.of(), false));
 
         assertEquals(200, httpResponse.getStatusCode().value());
         Map<String, Object> respBody = httpResponse.getBody();
@@ -563,10 +567,9 @@ class SupervisorWorkspaceIntegrationTest {
             RuntimeModelServiceClient modelClient,
             RuntimeAgentSkillRepositoryFactory skillRepositoryFactory) {
         SupervisorExecutionTraceService.TraceHandle handle =
-                new SupervisorExecutionTraceService.TraceHandle("trace-ws-1", "span-ws-1", 1L, LocalDateTime.now());
-        when(traceService.begin(any(), any(), any(), any())).thenReturn(handle);
+                new SupervisorExecutionTraceService.TraceHandle("trace-ws-1", "span-ws-1", 1L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("demoqa", "tenant-1", "demoqa", "AGENTSCOPE"));
         when(traceService.begin(any(), any(), any(), any(), any())).thenReturn(handle);
-        when(traceService.beginOrResume(any(), any(), any(), any())).thenReturn(handle);
         when(traceService.beginOrResume(any(), any(), any(), any(), any())).thenReturn(handle);
         when(traceService.resume(any())).thenReturn(handle);
 
@@ -584,7 +587,9 @@ class SupervisorWorkspaceIntegrationTest {
                 traceService,
                 objectMapper,
                 null,
-                skillRepositoryFactory);
+                skillRepositoryFactory,
+            new SupervisorMiddlewarePipeline(objectMapper, null),
+            new SupervisorWorkspaceToolbox(objectMapper));
         adapter.setBusinessMethodRiskGuard(mock(SupervisorBusinessMethodRiskGuard.class));
         return adapter;
     }
@@ -604,7 +609,7 @@ class SupervisorWorkspaceIntegrationTest {
         version.setVersion("1.0.0");
         version.setStatus("ACTIVE");
         version.setGraphSpecSnapshotJson("{\"nodes\":[],\"edges\":[]}");
-        version.setSnapshotJson("{\"defaultModelInstanceId\":null}");
+        version.setSnapshotJson("{\"id\":\"" + version.getWorkflowId() + "\",\"defaultModelInstanceId\":null}");
 
         when(workflowMapper.selectById(tool.getWorkflowId())).thenReturn(workflow);
         when(versionMapper.selectById(version.getId())).thenReturn(version);
@@ -671,7 +676,7 @@ class SupervisorWorkspaceIntegrationTest {
 
     private static RuntimeAgentView agent() {
         return new RuntimeAgentView(
-                "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", null,
+                "agent-1", 7L, "demoqa", "team-assistant", "班组助手", null,
                 "PROJECT", null, true,
                 7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
     }

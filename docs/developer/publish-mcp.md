@@ -17,7 +17,7 @@ MCP 是 AI 工具（Codex、Claude Code、Cursor 等）调用外部能力的通�
 
 ## 第 1 步：新建 MCP 服务
 
-左侧「开放与互联 → MCP 开放」，点 **新建 MCP 服务**：
+左侧「集成与开放 → MCP 开放」，点 **新建 MCP 服务**：
 
 ![新建 MCP 服务](../images/manual/dev-mcp-new.webp)
 

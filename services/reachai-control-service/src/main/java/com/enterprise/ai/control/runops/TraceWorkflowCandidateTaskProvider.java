@@ -195,7 +195,7 @@ public class TraceWorkflowCandidateTaskProvider
                             "current Workflow candidate validation")
                     : Map.of();
             boolean valid = currentDraft
-                    && booleanValue(validation.get("valid"));
+                    && Boolean.TRUE.equals(validation.get("valid"));
             String message;
             if (!"DRAFT".equalsIgnoreCase(status)) {
                 message = "候选已不处于 DRAFT；任务不接受提前发布或状态漂移";
@@ -250,20 +250,18 @@ public class TraceWorkflowCandidateTaskProvider
     }
 
     @Override
-    public List<VerificationGuideItem> verificationGuide(
-            TaskDescriptor task,
-            String taskRoot) {
+    public List<VerificationGuideItem> verificationGuide(TaskDescriptor task) {
         return List.of(new VerificationGuideItem(
                 "RELEASE_VALIDATION",
                 "OBSERVATION",
                 "Runtime 发布校验",
-                "Artifact 应用前平台先预校验 GraphSpec，创建 DRAFT 后再次校验。",
-                "POST",
+                "通过 MCP 提交候选 Artifact，平台在创建 DRAFT 前后分别执行 GraphSpec 校验。",
                 null,
-                List.of("提交符合契约的候选 Artifact"),
+                null,
+                List.of("使用 reachai_ai_coding_task_artifact 提交符合契约的候选 Artifact"),
                 List.of("RELEASE_VALIDATION"),
-                "valid=true；errors 为空；Workflow status=DRAFT",
-                "Runtime /api/workflows/runtime-validation 与 Workflow AI Coding validate"));
+                "valid=true，errors 为空且 Workflow 状态为 DRAFT",
+                "Runtime 发布预校验及候选草稿校验结果"));
     }
 
     @Override
@@ -274,23 +272,27 @@ public class TraceWorkflowCandidateTaskProvider
         String sourceTraceId = requireText(
                 artifact.content().path("sourceTraceId").asText(null),
                 "sourceTraceId");
-        if (!primary.targetKey().equals(sourceTraceId)) {
-            throw new IllegalArgumentException(
-                    "sourceTraceId must equal the primary RUNTIME_RUN target");
+        if (!TASK_KIND.equals(task.taskKind()) || !StringUtils.hasText(task.taskId())
+                || !"READ_WRITE".equals(task.accessMode()) || !"READ_WRITE".equals(primary.accessMode())
+                || !TraceWorkflowCandidateEligibility.PRIMARY_TARGET_TYPE.equals(primary.targetType())
+                || !sourceTraceId.equals(primary.targetKey())
+                || task.projectId() == null || task.projectId() <= 0 || !StringUtils.hasText(task.projectCode())) {
+            throw new IllegalArgumentException("a writable project task with the selected RUNTIME_RUN target is required");
         }
+        Map<String, Object> currentTrace = responseMap(
+                runtimeClient.runOpsDetail(sourceTraceId),
+                "current source trace detail");
         TraceWorkflowCandidateEligibility.EligibilityView eligibility =
-                eligibilityService.evaluate(sourceTraceId);
+                eligibilityService.evaluate(currentTrace, sourceTraceId);
         if (!eligibility.eligible()) {
             throw new IllegalArgumentException(
                     "selected trace is no longer eligible: "
                             + String.join("; ", eligibility.blockers()));
         }
 
+        requirePinnedSource(task, primary.snapshot(), eligibility);
         JsonNode workflow = artifact.content().path("workflow");
         JsonNode graphSpec = workflow.path("graphSpec");
-        Map<String, Object> currentTrace = responseMap(
-                runtimeClient.runOpsDetail(sourceTraceId),
-                "current source trace detail");
         JsonNode sourceVersion = loadExactSourceVersion(eligibility);
         assertReadOnlyLineage(
                 graphSpec,
@@ -307,7 +309,7 @@ public class TraceWorkflowCandidateTaskProvider
         Map<String, Object> preflight = validationResponse(
                 runtimeClient.validateWorkflowRuntime(preflightRequest),
                 "Runtime validation preflight");
-        if (!booleanValue(preflight.get("valid"))) {
+        if (!Boolean.TRUE.equals(preflight.get("valid"))) {
             ObjectNode rejected = objectMapper.createObjectNode();
             rejected.set("preflightValidation", objectMapper.valueToTree(preflight));
             return ArtifactApplyResult.rejected(
@@ -319,7 +321,6 @@ public class TraceWorkflowCandidateTaskProvider
                 task,
                 sourceTraceId,
                 eligibility,
-                artifact.content(),
                 workflow);
         Map<String, Object> context = responseMap(
                 runtimeClient.createTraceWorkflowCandidateDraft(createRequest),
@@ -333,7 +334,7 @@ public class TraceWorkflowCandidateTaskProvider
                         workflowId,
                         Map.of("mode", "CURRENT")),
                 "created Workflow validation");
-        if (!booleanValue(validation.get("valid"))) {
+        if (!Boolean.TRUE.equals(validation.get("valid"))) {
             throw new IllegalStateException(
                     "Runtime created a DRAFT that failed release validation");
         }
@@ -375,6 +376,22 @@ public class TraceWorkflowCandidateTaskProvider
                 result);
     }
 
+    private static void requirePinnedSource(TaskDescriptor task, JsonNode snapshot,
+                                            TraceWorkflowCandidateEligibility.EligibilityView current) {
+        if (snapshot == null
+                || !TraceWorkflowCandidateEligibility.ELIGIBILITY_SCHEMA.equals(snapshot.path("schema").textValue())
+                || !task.projectCode().equals(snapshot.path("projectCode").textValue())
+                || !task.projectCode().equals(current.projectCode())
+                || !current.traceId().equals(snapshot.path("traceId").textValue())
+                || !current.sourceWorkflowId().equals(snapshot.path("sourceWorkflowId").textValue())
+                || !snapshot.path("sourceWorkflowVersionId").isIntegralNumber()
+                || !snapshot.path("sourceWorkflowVersionId").canConvertToLong()
+                || snapshot.path("sourceWorkflowVersionId").longValue() != current.sourceWorkflowVersionId()
+                || !current.sourceWorkflowVersion().equals(snapshot.path("sourceWorkflowVersion").textValue())) {
+            throw new IllegalArgumentException("selected trace project or source version differs from the task snapshot");
+        }
+    }
+
     private JsonNode loadExactSourceVersion(
             TraceWorkflowCandidateEligibility.EligibilityView eligibility) {
         ResponseEntity<Object> response = runtimeClient.listWorkflowVersions(
@@ -388,7 +405,7 @@ public class TraceWorkflowCandidateTaskProvider
                 .filter(Map.class::isInstance)
                 .map(this::map)
                 .filter(version -> eligibility.sourceWorkflowVersionId()
-                        .equals(longValue(version.get("id"))))
+                        .equals(TraceWorkflowCandidateEligibility.longValue(version.get("id"))))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException(
                         "exact source Workflow version is no longer available"));
@@ -399,7 +416,6 @@ public class TraceWorkflowCandidateTaskProvider
             TaskDescriptor task,
             String sourceTraceId,
             TraceWorkflowCandidateEligibility.EligibilityView eligibility,
-            JsonNode content,
             JsonNode workflow) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("taskId", task.taskId());
@@ -437,13 +453,15 @@ public class TraceWorkflowCandidateTaskProvider
         JsonNode sourceGraph = sourceGraph(sourceVersion);
         Set<String> executedNodeIds = new LinkedHashSet<>();
         for (JsonNode item : executionPath) {
-            if ("WORKFLOW_NODE".equalsIgnoreCase(
-                    item.path("spanType").asText())
-                    && "SUCCESS".equalsIgnoreCase(
-                    item.path("status").asText())
-                    && StringUtils.hasText(item.path("nodeId").asText(null))) {
-                executedNodeIds.add(item.path("nodeId").asText());
+            if (!"WORKFLOW_NODE".equalsIgnoreCase(item.path("spanType").asText())) continue;
+            String nodeId = item.path("nodeId").textValue();
+            if (!"SUCCESS".equalsIgnoreCase(item.path("status").asText()) || !StringUtils.hasText(nodeId)) {
+                throw new IllegalArgumentException("source Workflow node has no successful execution evidence");
             }
+            executedNodeIds.add(nodeId);
+        }
+        if (executedNodeIds.isEmpty()) {
+            throw new IllegalArgumentException("source Workflow path is empty");
         }
         Set<String> sourceToolReferences = toolReferences(
                 sourceGraph, executedNodeIds);
@@ -537,19 +555,6 @@ public class TraceWorkflowCandidateTaskProvider
                         "source Workflow GraphSpec snapshot is invalid", ex);
             }
         }
-        JsonNode snapshotJson = sourceVersion.path("snapshotJson");
-        if (snapshotJson.isTextual()) {
-            try {
-                JsonNode snapshot = objectMapper.readTree(snapshotJson.asText());
-                JsonNode graph = snapshot.path("graphSpec");
-                return graph.isTextual()
-                        ? objectMapper.readTree(graph.asText())
-                        : graph;
-            } catch (Exception ex) {
-                throw new IllegalArgumentException(
-                        "source Workflow version snapshot is invalid", ex);
-            }
-        }
         throw new IllegalArgumentException(
                 "source Workflow version has no GraphSpec snapshot");
     }
@@ -575,12 +580,13 @@ public class TraceWorkflowCandidateTaskProvider
             if (!"TOOL".equals(type)) {
                 continue;
             }
+            JsonNode config = node.path("config");
+            if (config.has("qualifiedName") || config.has("toolName") || config.has("ref") || config.has("arguments")) {
+                throw new IllegalArgumentException("TOOL must use node.ref for its target and inputMapping for parameters");
+            }
             String reference = firstText(
                     node.path("ref").path("qualifiedName").asText(null),
-                    node.path("ref").path("name").asText(null),
-                    node.path("config").path("qualifiedName").asText(null),
-                    node.path("config").path("toolName").asText(null),
-                    node.path("config").path("ref").asText(null));
+                    node.path("ref").path("name").asText(null));
             if (!StringUtils.hasText(reference)) {
                 throw new IllegalArgumentException(
                         "tool-like node has no stable reference: "
@@ -737,20 +743,6 @@ public class TraceWorkflowCandidateTaskProvider
     private Map<String, Object> map(Object value) {
         if (!(value instanceof Map<?, ?> raw)) return Map.of();
         return new LinkedHashMap<>((Map<String, Object>) raw);
-    }
-
-    private static boolean booleanValue(Object value) {
-        if (value instanceof Boolean bool) return bool;
-        return value != null && "true".equalsIgnoreCase(String.valueOf(value));
-    }
-
-    private static Long longValue(Object value) {
-        if (value instanceof Number number) return number.longValue();
-        try {
-            return value == null ? null : Long.valueOf(String.valueOf(value));
-        } catch (NumberFormatException ex) {
-            return null;
-        }
     }
 
     private static String sha256(String value) {

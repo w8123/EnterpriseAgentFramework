@@ -1,6 +1,7 @@
 import { computed, ref, type Ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { WorkflowDebugStepResult } from '@/types/workflow'
+import { debugNodeOutput } from './workflowStudioTrace'
 
 export interface UseWorkflowDebugMockingOptions {
   pinnedOutputs: Ref<Record<string, unknown> | undefined>
@@ -84,7 +85,7 @@ export function useWorkflowDebugMocking({
   }
 
   function pinStepOutput(step: WorkflowDebugStepResult) {
-    const payload = step.output ?? step.rawOutput ?? step.statePatch
+    const payload = debugNodeOutput(step)
     if (payload === undefined) return
     onPinNodeOutput(step.nodeId, payload)
     notify.success(`已固定节点「${step.nodeName || step.nodeId}」的输出作为 Mock`)

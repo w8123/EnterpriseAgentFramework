@@ -112,7 +112,7 @@ class JdbcControlInternalAuthNonceStoreTest {
     }
 
     @Test
-    void normalRequestUsesOneStatementAndDoesNotSweepOrCountSeparately() {
+    void normalRequestCountsLiveRowsAndInsertsOnceWithoutSweeping() {
         JdbcTemplate observed = spy(jdbc);
         JdbcControlInternalAuthNonceStore store = new JdbcControlInternalAuthNonceStore(observed);
         long now = 1_700_000_000_000L;

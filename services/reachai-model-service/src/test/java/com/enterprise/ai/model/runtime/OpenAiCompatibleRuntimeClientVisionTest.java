@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OpenAiCompatibleRuntimeClientVisionTest {
 
-    private final OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(new ObjectMapper());
+    private final OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(new ObjectMapper());
 
     private ModelInstanceRuntime runtime() {
         return ModelInstanceRuntime.builder()

@@ -135,9 +135,9 @@ public class RuntimeWorkflowManagementService {
         return versions.validateRelease(workflowId);
     }
 
-    public RuntimeWorkflowVersionView publish(String workflowId, String version, int rolloutPercent,
+    public RuntimeWorkflowVersionView publish(String workflowId, String version,
                                                String note, String actor, String baseRevision) {
-        return RuntimeWorkflowVersionView.fromEntity(versions.publish(workflowId, version, rolloutPercent, note, actor, baseRevision));
+        return RuntimeWorkflowVersionView.fromEntity(versions.publish(workflowId, version, note, actor, baseRevision));
     }
 
     public RuntimeWorkflowVersionView rollback(String workflowId, Long versionId, String actor, String baseRevision) {

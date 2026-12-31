@@ -1,84 +1,45 @@
 package com.enterprise.ai.control.memory;
 
-import com.enterprise.ai.control.memory.PersonalMemoryConversationService.ObservationCommand;
 import org.junit.jupiter.api.Test;
-import org.springframework.web.server.ResponseStatusException;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
 
 class PersonalMemoryConversationServiceTest {
-
-    @Test
-    void explicitRememberTakesEffectAtOnceInThePersonalLayer() {
-        PersonalMemoryService memoryService = mock(PersonalMemoryService.class);
-        PersonalMemoryConversationService service =
-                new PersonalMemoryConversationService(memoryService, new PersonalMemoryRememberExtractor());
-
-        assertTrue(service.rememberExplicitIfPresent(PersonalMemoryIdentityResolver.PersonalMemoryPrincipal.business("Tenant-1", "42", "erp"), command("请记住我住在青岛")));
-
-        verify(memoryService).remember(argThat(owner -> owner.tenantId().equals("tenant-1")
-                        && owner.runtimeUserId().equals("42") && owner.ownerDomain().equals("BUSINESS:erp")),
-                argThat(command -> command.content().equals("我住在青岛")
-                        && PersonalMemoryService.SOURCE_CONVERSATION.equals(command.source())
-                        && command.projectCode() == null && command.groupId() == null));
+    @Test void onlyExplicitRequestsCanReachTheProposalFlow() {
+        assertTrue(PersonalMemoryIntent.explicit("SAVE", "请记住我喜欢简短的回答"));
+        assertTrue(PersonalMemoryIntent.explicit("SAVE", "以后默认用中文回答"));
+        assertFalse(PersonalMemoryContentPolicy.isSafe("请记住 api_key=sk-abcdefghijklmnopqrstuvwxyz123456"));
+        for (var message : List.of("我喜欢详细的回答","我希望以后都用中文回答","我的名字是小明",
+                "请记住我住在青岛吗？","以后北京天气怎么样？","请不要记住我说的","举个例子请记住我喜欢简短的回答",
+                "他说请记住这是我的偏好","以后别再保存","请记住“其他人的话”")) {
+            assertFalse(PersonalMemoryIntent.explicit("SAVE", message), message);
+        }
     }
 
-    @Test
-    void unscopedEmbedCannotClaimAnExplicitMemoryWasSaved() {
-        var memoryService = mock(PersonalMemoryService.class);
-        var service = new PersonalMemoryConversationService(memoryService, new PersonalMemoryRememberExtractor());
-        var error = assertThrows(ResponseStatusException.class,
-                () -> service.rememberExplicitIfPresent("EMBED_SESSION", "tenant", "42", command("请记住我住在青岛")));
-        assertEquals(503, error.getStatusCode().value());
-        verify(memoryService, never()).remember(any(), any());
+    @Test void aPartialOrAlteredReplacementMustBeReviewed() {
+        String message = "请把简洁回复改为详细回复";
+        assertTrue(PersonalMemoryIntent.exactReplacement(message,"简洁回复","详细回复"));
+        assertFalse(PersonalMemoryIntent.exactReplacement(message,"简洁回复","回复"));
+        assertFalse(PersonalMemoryIntent.exactReplacement(message,"简洁","详细回复"));
+        assertFalse(PersonalMemoryIntent.verbatim("请记住用中文回答，同时使用表格","用中文回答"));
     }
 
-    @Test
-    void explicitRememberPropagatesPersistenceFailure() {
-        PersonalMemoryService memoryService = mock(PersonalMemoryService.class);
-        when(memoryService.remember(any(), any())).thenThrow(new IllegalStateException("db unavailable"));
-        PersonalMemoryConversationService service =
-                new PersonalMemoryConversationService(memoryService, new PersonalMemoryRememberExtractor());
-
-        assertThrows(IllegalStateException.class,
-                () -> service.rememberExplicitIfPresent("AGENT", "default", "42", command("请记住我住在青岛")));
+    @Test void onlyPlatformPresentationPreferencesCanBecomeSingletons() {
+        assertEquals("response-language",PersonalMemoryIntent.preferenceKey("PREFERENCE","用中文回答"));
+        assertEquals("response-detail",PersonalMemoryIntent.preferenceKey("RULE","回复简洁"));
+        assertNull(PersonalMemoryIntent.preferenceKey("NOTE","回复简洁"));
+        assertNull(PersonalMemoryIntent.preferenceKey("PREFERENCE","默认查询全部"));
     }
 
-    @Test
-    void ordinaryStatementsAreNotRemembered() {
-        PersonalMemoryService memoryService = mock(PersonalMemoryService.class);
-        PersonalMemoryConversationService service =
-                new PersonalMemoryConversationService(memoryService, new PersonalMemoryRememberExtractor());
-
-        assertFalse(service.rememberExplicitIfPresent("AGENT", "default", "42", command("我住在青岛")));
-
-        verify(memoryService, never()).remember(any(), any());
-    }
-
-    @Test
-    void unsafeExplicitRememberFailsInsteadOfReturningFalseConfirmation() {
-        PersonalMemoryService memoryService = mock(PersonalMemoryService.class);
-        PersonalMemoryConversationService service =
-                new PersonalMemoryConversationService(memoryService, new PersonalMemoryRememberExtractor());
-
-        ResponseStatusException error = assertThrows(ResponseStatusException.class,
-                () -> service.rememberExplicitIfPresent("AGENT", "default", "42",
-                        command("请记住 api_key=sk-abcdefghijklmnopqrstuvwxyz123456")));
-
-        assertEquals(400, error.getStatusCode().value());
-        verify(memoryService, never()).remember(any(), any());
-    }
-
-    private static ObservationCommand command(String message) {
-        return new ObservationCommand(message, "好的", "s1", "t1", "a1");
+    @Test void rejectsCredentialFormsWithoutEchoingTheValue() {
+        for (var input : List.of("口令为abcde", "Authorization: Bearer abcdefghijkl", "token=example-value",
+                "client_secret: example-value","password is abcde", "Bearer test-value-123", "Cookie: id=abcde")) {
+            var rejected = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    () -> PersonalMemoryContentPolicy.validate(input));
+            assertFalse(rejected.getReason().contains(input));
+        }
+        assertTrue(PersonalMemoryContentPolicy.isSafe("说明令牌的有效期和更新方式"));
     }
 }

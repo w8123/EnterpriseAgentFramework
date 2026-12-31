@@ -130,10 +130,11 @@ withDefaults(defineProps<{
   disabled: false,
 })
 
-const MAX_DEPTH = 3
+const MAX_DEPTH = 4
 const SCHEMA_TYPES: FieldType[] = ['string', 'number', 'integer', 'boolean', 'object', 'array']
 
 function handleTypeChange(field: StudioFieldSchema) {
+  if (field.type === 'object' || field.type === 'array') delete field.defaultValue
   if (field.type === 'object') {
     field.properties ||= []
     delete field.itemType

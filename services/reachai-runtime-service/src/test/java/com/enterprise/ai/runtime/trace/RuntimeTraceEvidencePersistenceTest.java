@@ -80,7 +80,8 @@ class RuntimeTraceEvidencePersistenceTest {
                 "traceSummary", Map.of("statusCode", 200, "body", "private-http-body"));
         var result = Map.<String, Object>of("workflowNodeTraces", List.of(node),
                 "outcomeClass", "BUSINESS_TERMINAL".equals(expected) ? expected : "NORMAL");
-        supervisor.workflow(new SupervisorExecutionTraceService.TraceHandle("trace-1", "root-1", null, START),
+        supervisor.workflow(new SupervisorExecutionTraceService.TraceHandle("trace-1", "root-1", null, START,
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("项目一", "tenant-a", "项目一", "AGENTSCOPE")),
                 agent(), config(), Map.of("message", "private-question", "userId", "body-attacker",
                         "tenantId", "body-tenant", "projectCode", "body-project"),
                 "wf_tool", "wf-1", 11L, "3", Map.of("password", "private-password", "message", "private-argument"),
@@ -95,7 +96,7 @@ class RuntimeTraceEvidencePersistenceTest {
         assertEquals(parent.getSpanId(), child.getParentSpanId());
         assertEquals(expected, parent.getStatus());
         assertEquals(expected, child.getStatus());
-        assertEquals("LANGGRAPH4J", child.getRuntimeType());
+        assertEquals("GRAPH_SPEC", child.getRuntimeType());
         assertEquals("节点一", child.getNodeId());
         assertEquals("项目一", child.getProjectCode());
         assertEquals("tenant-a", child.getTenantId());
@@ -104,8 +105,10 @@ class RuntimeTraceEvidencePersistenceTest {
         assertEquals(2, json.readTree(child.getMetadataJson()).path("attempt").asInt());
         assertEquals("WAITING_USER".equals(expected), child.getEndedAt() == null);
         assertEquals("WAITING_USER".equals(expected), parent.getEndedAt() == null);
-        assertNull(child.getExternalUserId());
+        assertEquals("trace-1", child.getTraceId());
+        assertEquals(parent.getTraceId(), child.getTraceId());
         var tool = tools.selectOne(null);
+        assertEquals(child.getTraceId(), tool.getTraceId());
         assertEquals("tenant-a", tool.getTenantId());
         assertEquals("项目一", tool.getProjectCode());
         assertEquals("trusted-user", tool.getUserId());
@@ -225,7 +228,8 @@ class RuntimeTraceEvidencePersistenceTest {
         doThrow(new org.springframework.dao.DataAccessResourceFailureException("injected span failure"))
                 .when(spans).insert(any(RuntimeTraceSpanEntity.class));
         assertDoesNotThrow(() -> supervisor.workflow(
-                new SupervisorExecutionTraceService.TraceHandle("trace-1", "root-1", null, START),
+                new SupervisorExecutionTraceService.TraceHandle("trace-1", "root-1", null, START,
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("项目一", null, "项目一", "AGENTSCOPE")),
                 agent(), config(), Map.of("userId", "body-attacker"), "wf_tool", "wf-1", 11L, "3",
                 Map.of(), true, "OK", "private-answer", 3, Map.of(), null));
         assertEquals(1, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_tool_call_log", Integer.class));

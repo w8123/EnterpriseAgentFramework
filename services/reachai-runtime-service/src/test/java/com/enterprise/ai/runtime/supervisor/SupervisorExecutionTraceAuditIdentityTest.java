@@ -23,6 +23,30 @@ import static org.mockito.Mockito.when;
 class SupervisorExecutionTraceAuditIdentityTest {
 
     @Test
+    void personalWorkflowAuditKeepsIdentityAndVersionWithoutCapturingArgumentsOrBusinessResults() {
+        var logs = mock(RuntimeToolCallLogMapper.class);
+        var spans = mock(RuntimeTraceSpanMapper.class);
+        var lifecycle = mock(RuntimeRunLifecycleService.class);
+        var trace = new SupervisorExecutionTraceService(
+                new com.enterprise.ai.runtime.trace.RuntimeTraceEvidenceWriter(spans, logs),
+                lifecycle, new ObjectMapper(), new com.enterprise.ai.runtime.trace.RuntimeTraceRootService(spans, new ObjectMapper()),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceSpanTerminationService(spans));
+        var handle = new SupervisorExecutionTraceService.TraceHandle("personal", "root", 1L, java.time.LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope(null, null, null, "AGENTSCOPE"));
+        var person = WorkflowExecutionIdentity.personalAgent("platform-user:7", "bot", 7L);
+        trace.workflow(handle, agent(), publishedConfig(), Map.of(), "lookup", "wf", 8L, "v2",
+                Map.of("customer", "private-account"), true, "OK", "private-receipt", 2L,
+                Map.of("answer", "private-answer"), person);
+        var receipt = ArgumentCaptor.forClass(RuntimeToolCallLogEntity.class);
+        verify(logs).insert(receipt.capture());
+        assertEquals("platform-user:7", receipt.getValue().getUserId());
+        assertEquals("{}", receipt.getValue().getArgsJson());
+        assertEquals("[个人应用结果已省略]", receipt.getValue().getResultSummary());
+        org.junit.jupiter.api.Assertions.assertFalse(receipt.getValue().getRetrievalTraceJson().contains("private"));
+        org.junit.jupiter.api.Assertions.assertTrue(receipt.getValue().getRetrievalTraceJson().contains("workflowVersionId"));
+    }
+
+    @Test
     void toolCallLogUserIdUsesTrustedIdentityNotBodyAttacker() {
         RuntimeToolCallLogMapper toolLogMapper = mock(RuntimeToolCallLogMapper.class);
         RuntimeTraceSpanMapper spanMapper = mock(RuntimeTraceSpanMapper.class);
@@ -38,8 +62,9 @@ class SupervisorExecutionTraceAuditIdentityTest {
 
         SupervisorExecutionTraceService.TraceHandle trace =
                 new SupervisorExecutionTraceService.TraceHandle("trace-1", "span-root", 9L,
-                        java.time.LocalDateTime.of(2026, 7, 19, 12, 0));
-        WorkflowExecutionIdentity identity = WorkflowExecutionIdentity.fromAgent(7L, "orders", "42");
+                        java.time.LocalDateTime.of(2026, 7, 19, 12, 0),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("orders", null, "orders", "AGENTSCOPE"));
+        WorkflowExecutionIdentity identity = WorkflowExecutionIdentity.fromAgent("default", 7L, "orders", "42");
         Map<String, Object> input = Map.of("userId", "attacker", "sessionId", "s1");
 
         service.workflow(trace, agent(), publishedConfig(), input,
@@ -68,7 +93,8 @@ class SupervisorExecutionTraceAuditIdentityTest {
 
         SupervisorExecutionTraceService.TraceHandle trace =
                 new SupervisorExecutionTraceService.TraceHandle("trace-2", "span-root", 9L,
-                        java.time.LocalDateTime.of(2026, 7, 19, 12, 1));
+                        java.time.LocalDateTime.of(2026, 7, 19, 12, 1),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("orders", null, "orders", "AGENTSCOPE"));
 
         service.workflow(trace, agent(), publishedConfig(), Map.of("userId", "42"),
                 "wf_tool", "wf-1", 11L, "3",
@@ -94,9 +120,10 @@ class SupervisorExecutionTraceAuditIdentityTest {
 
         SupervisorExecutionTraceService.TraceHandle trace =
                 new SupervisorExecutionTraceService.TraceHandle("trace-3", "span-root", 9L,
-                        java.time.LocalDateTime.of(2026, 7, 19, 12, 2));
+                        java.time.LocalDateTime.of(2026, 7, 19, 12, 2),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("orders", null, "orders", "AGENTSCOPE"));
         WorkflowExecutionIdentity identity =
-                WorkflowExecutionIdentity.fromEmbedSession(7L, "orders", "embed-user");
+                WorkflowExecutionIdentity.fromEmbedSession("default", 7L, "orders", "embed-user");
 
         service.workflow(trace, agent(), publishedConfig(), Map.of("userId", "attacker"),
                 "wf_tool", "wf-1", 11L, "3",
@@ -120,8 +147,8 @@ class SupervisorExecutionTraceAuditIdentityTest {
                 .agentId("agent-1")
                 .versionNo(4)
                 .status("ARCHIVED")
-                .policyProfile("DEFAULT")
-                .toolCatalogMode("PUBLISHED")
+                .policyProfile("STANDARD")
+                .toolCatalogMode("ALLOW_LIST")
                 .build();
         return config;
     }

@@ -1,7 +1,7 @@
 package com.enterprise.ai.control.mcp.application.port;
 
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeCallResult;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeSession;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeCallResult;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeSession;
 
 import java.util.List;
 import java.util.Map;

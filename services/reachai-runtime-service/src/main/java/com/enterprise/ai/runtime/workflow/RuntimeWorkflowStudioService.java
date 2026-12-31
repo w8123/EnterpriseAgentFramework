@@ -1,28 +1,25 @@
 package com.enterprise.ai.runtime.workflow;
 
 import com.enterprise.ai.agent.graph.GraphSpec;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
-import java.util.Map;
-import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
 public class RuntimeWorkflowStudioService {
 
-    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
-    };
-
     private final RuntimeWorkflowManagementService workflowManagementService;
     private final RuntimeWorkflowVersionService workflowVersionService;
     private final ObjectMapper objectMapper;
+    private final RuntimeWorkflowImprovementReview improvementReview;
 
     public WorkflowWorkingCopyState getWorkingCopy(String workflowId) {
         RuntimeWorkflowDefinitionView workflow = requireWorkflow(workflowId);
@@ -109,7 +106,6 @@ public class RuntimeWorkflowStudioService {
                 workflow.getDefaultResourceConfigJson(),
                 workflow.getStatus(),
                 workflow.getExtraJson(),
-                workflow.getId(),
                 workflow.getInputSchemaJson(),
                 workflow.getOutputSchemaJson(),
                 workflow.getCreatedAt(),
@@ -117,7 +113,8 @@ public class RuntimeWorkflowStudioService {
                 workflow.getDeletable(),
                 revision(workflow),
                 toActiveVersionSummary(activeVersion),
-                hasUnpublishedChanges(workflow, activeVersion));
+                new RuntimeWorkflowDraftChanges(objectMapper).hasChanges(workflow, activeVersion),
+                improvementReview.pending(workflow));
     }
 
     private RuntimeWorkflowDefinitionView requireWorkflow(String workflowId) {
@@ -125,7 +122,7 @@ public class RuntimeWorkflowStudioService {
             throw new IllegalArgumentException("workflowId is required");
         }
         return workflowManagementService.findById(workflowId)
-                .orElseThrow(() -> new IllegalArgumentException("workflow not found: " + workflowId));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Workflow not found"));
     }
 
     private String requireGraphSpec(String graphSpecJson) {
@@ -165,87 +162,10 @@ public class RuntimeWorkflowStudioService {
         return new ActiveVersionSummary(
                 activeVersion.getId(),
                 activeVersion.getVersion(),
-                activeVersion.getRolloutPercent(),
                 activeVersion.getStatus(),
                 activeVersion.getPublishedBy(),
                 activeVersion.getPublishedAt(),
                 activeVersion.getNote());
-    }
-
-    private boolean hasUnpublishedChanges(RuntimeWorkflowDefinitionView workflow,
-                                          RuntimeWorkflowVersionEntity activeVersion) {
-        if (activeVersion == null) {
-            return true;
-        }
-        Map<String, Object> snapshot = readSnapshot(activeVersion.getSnapshotJson());
-        String originalGraph = snapshot != null && snapshot.get("draftGraphSpec") instanceof String draft
-                ? draft : activeVersion.getGraphSpecSnapshotJson();
-        if (!jsonEquals(workflow.getGraphSpecJson(), originalGraph)
-                || !jsonEquals(workflow.getCanvasJson(), activeVersion.getCanvasSnapshotJson())) {
-            return true;
-        }
-        if (snapshot == null) {
-            return true;
-        }
-        return differsWhenPresent(snapshot, "projectId", workflow.getProjectId())
-                || differsWhenPresent(snapshot, "projectCode", workflow.getProjectCode())
-                || differsWhenPresent(snapshot, "keySlug", workflow.getKeySlug())
-                || differsWhenPresent(snapshot, "name", workflow.getName())
-                || differsWhenPresent(snapshot, "description", workflow.getDescription())
-                || differsWhenPresent(snapshot, "workflowKind", workflow.getWorkflowKind())
-                || differsWhenPresent(snapshot, "executionEngine", workflow.getExecutionEngine())
-                || differsJsonWhenPresent(snapshot, "inputSchemaJson", workflow.getInputSchemaJson())
-                || differsJsonWhenPresent(snapshot, "outputSchemaJson", workflow.getOutputSchemaJson())
-                || differsWhenPresent(snapshot, "defaultModelInstanceId", workflow.getDefaultModelInstanceId())
-                || differsJsonWhenPresent(snapshot, "defaultResourceConfigJson", workflow.getDefaultResourceConfigJson())
-                || differsWhenPresent(snapshot, "definitionAuthority", workflow.getDefinitionAuthority())
-                || differsWhenPresent(snapshot, "creationChannel", workflow.getCreationChannel())
-                || differsJsonWhenPresent(snapshot, "extraJson", workflow.getExtraJson());
-    }
-
-    private boolean jsonEquals(String left, String right) {
-        if (!StringUtils.hasText(left) || !StringUtils.hasText(right)) {
-            return !StringUtils.hasText(left) && !StringUtils.hasText(right);
-        }
-        try {
-            JsonNode leftNode = objectMapper.readTree(left);
-            JsonNode rightNode = objectMapper.readTree(right);
-            return Objects.equals(leftNode, rightNode);
-        } catch (Exception ignored) {
-            return Objects.equals(left.trim(), right.trim());
-        }
-    }
-
-    private Map<String, Object> readSnapshot(String snapshotJson) {
-        if (!StringUtils.hasText(snapshotJson)) {
-            return null;
-        }
-        try {
-            return objectMapper.readValue(snapshotJson, MAP_TYPE);
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    private boolean differsWhenPresent(Map<String, Object> snapshot, String key, Object currentValue) {
-        if (!snapshot.containsKey(key)) {
-            return false;
-        }
-        Object snapshotValue = snapshot.get(key);
-        if (snapshotValue instanceof Number || currentValue instanceof Number) {
-            return !Objects.equals(
-                    snapshotValue == null ? null : snapshotValue.toString(),
-                    currentValue == null ? null : currentValue.toString());
-        }
-        return !Objects.equals(snapshotValue, currentValue);
-    }
-
-    private boolean differsJsonWhenPresent(Map<String, Object> snapshot, String key, String currentValue) {
-        if (!snapshot.containsKey(key)) {
-            return false;
-        }
-        Object snapshotValue = snapshot.get(key);
-        return !jsonEquals(snapshotValue == null ? null : snapshotValue.toString(), currentValue);
     }
 
     public record WorkflowWorkingCopyState(String workflowId,
@@ -264,7 +184,6 @@ public class RuntimeWorkflowStudioService {
                                            String defaultResourceConfigJson,
                                            String status,
                                            String extraJson,
-                                           String id,
                                            String inputSchemaJson,
                                            String outputSchemaJson,
                                            LocalDateTime createdAt,
@@ -272,7 +191,8 @@ public class RuntimeWorkflowStudioService {
                                            Boolean deletable,
                                            String revision,
                                            ActiveVersionSummary activeVersion,
-                                           boolean hasUnpublishedChanges) {
+                                           boolean hasUnpublishedChanges,
+                                           RuntimeWorkflowImprovementReview.Review improvementReview) {
 
     }
 
@@ -291,18 +211,10 @@ public class RuntimeWorkflowStudioService {
                                          String executionEngine,
                                          String definitionAuthority,
                                          String creationChannel) {
-
-        public SaveWorkingCopyCommand(String graphSpecJson,
-                                      String canvasJson,
-                                      String extraJson) {
-            this(graphSpecJson, canvasJson, extraJson, null, null, null, null, null, null,
-                    null, null, null, null, null, null);
-        }
     }
 
     public record ActiveVersionSummary(Long id,
                                        String version,
-                                       Integer rolloutPercent,
                                        String status,
                                        String publishedBy,
                                        LocalDateTime publishedAt,

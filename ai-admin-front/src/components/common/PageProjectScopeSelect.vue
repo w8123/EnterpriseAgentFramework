@@ -10,7 +10,6 @@
     :dropdown-title="dropdownTitle"
     :aria-label="ariaLabel"
     @update:model-value="handleScopeChange"
-    @change="handleScopeChange"
     @visible-change="handleVisibleChange"
   >
     <el-option

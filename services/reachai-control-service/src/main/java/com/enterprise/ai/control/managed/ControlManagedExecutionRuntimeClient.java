@@ -14,7 +14,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.util.UriUtils;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
@@ -421,10 +420,6 @@ public class ControlManagedExecutionRuntimeClient {
             String mediaType,
             String sha256,
             byte[] bytes) {
-
-        public InputStream inputStream() {
-            return new ByteArrayInputStream(bytes);
-        }
     }
 
     public static final class GatewayException extends RuntimeException {

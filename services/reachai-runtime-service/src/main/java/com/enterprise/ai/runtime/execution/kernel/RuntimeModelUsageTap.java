@@ -45,9 +45,15 @@ final class RuntimeModelUsageTap {
         return streamClient != null;
     }
 
+    com.enterprise.ai.runtime.client.ResourceUseClient resourceUse;
+
     private void assignContext(Map<String,Object> context,ModelChatRequest request) {
         var identity=RuntimeTrustedExecutionContexts.identity(context);
-        if (identity.projectTrusted()) request.setProjectCode(identity.projectCode());
+        if (identity.independentWorkflow()) {
+            if (resourceUse == null) throw new IllegalStateException("无法校验工作流模型权限");
+            resourceUse.require("WORKFLOW", identity.workflowId(), "MODEL", request.getModelInstanceId());
+            request.setProjectCode("WORKFLOW:" + identity.workflowId());
+        } else if (identity.projectTrusted()) request.setProjectCode(identity.projectCode());
         request.setCallSource("WORKFLOW");
     }
 
@@ -62,17 +68,6 @@ final class RuntimeModelUsageTap {
                     data.getUsage().getCompletionTokens());
         }
         return result;
-    }
-
-    /**
-     * Streams tokens from reachai-model-service with real in-flight cancellation wired to the
-     * graph cancellation token, recording usage against the root trace once completed.
-     */
-    StreamedChatResult streamChat(Map<String, Object> context,
-                                  ModelChatRequest request,
-                                  RuntimeGraphSpecExecutionCancellation cancellation,
-                                  Consumer<String> onContentDelta) {
-        return streamChatFull(context, request, cancellation, onContentDelta, null);
     }
 
     /**

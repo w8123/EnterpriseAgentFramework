@@ -32,7 +32,7 @@ public class KnowledgeBaseRequest {
 
     private String projectCode;
 
-    /** SHARED / WORKSPACE / PROJECT */
+    /** SHARED / WORKSPACE / PROJECT / RESOURCE */
     private String scope;
 
     private Integer dimension;

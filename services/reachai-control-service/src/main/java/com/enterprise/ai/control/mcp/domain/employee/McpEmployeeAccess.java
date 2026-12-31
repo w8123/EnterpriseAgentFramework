@@ -26,15 +26,6 @@ public record McpEmployeeAccess(
         displayName = McpDomainText.optionalText(displayName);
     }
 
-    public McpEmployeeAccess(Long id, long publicationId, Long projectId, String projectCode, String displayName,
-                             boolean enabled) {
-        this(id, publicationId, projectId, projectCode, displayName, enabled, true);
-    }
-
-    public McpEmployeeAccess(Long id, long publicationId, String projectCode, String displayName, boolean enabled) {
-        this(id, publicationId, null, projectCode, displayName, enabled, true);
-    }
-
     public String label() {
         return displayName.isEmpty() ? projectCode : displayName;
     }

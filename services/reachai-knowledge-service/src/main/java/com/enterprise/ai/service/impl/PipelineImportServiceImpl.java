@@ -4,7 +4,6 @@ import com.enterprise.ai.domain.dto.PipelineResult;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.PipelineException;
 import com.enterprise.ai.pipeline.PipelineStep;
-import com.enterprise.ai.pipeline.document.job.DocumentIndexExecutionStore;
 import com.enterprise.ai.pipeline.step.ChunkStep;
 import com.enterprise.ai.pipeline.step.EmbeddingStep;
 import com.enterprise.ai.pipeline.step.MetadataPersistStep;
@@ -20,7 +19,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static com.enterprise.ai.domain.KnowledgeBaseSettings.requireVectorCollectionName;
@@ -34,7 +32,6 @@ public class PipelineImportServiceImpl implements PipelineImportService {
 
     private final List<PipelineStep> steps;
     private final KnowledgeBaseLookup knowledgeBaseLookup;
-    private final DocumentIndexExecutionStore executions;
 
     @Autowired
     public PipelineImportServiceImpl(TextCleanStep textCleanStep,
@@ -42,18 +39,15 @@ public class PipelineImportServiceImpl implements PipelineImportService {
                                      EmbeddingStep embeddingStep,
                                      VectorStoreStep vectorStoreStep,
                                      MetadataPersistStep metadataPersistStep,
-                                     KnowledgeBaseLookup knowledgeBaseLookup,
-                                     DocumentIndexExecutionStore executions) {
+                                     KnowledgeBaseLookup knowledgeBaseLookup) {
         this(List.of(textCleanStep, chunkStep, embeddingStep, vectorStoreStep, metadataPersistStep),
-                knowledgeBaseLookup, executions);
+                knowledgeBaseLookup);
     }
 
     public PipelineImportServiceImpl(List<PipelineStep> steps,
-                                     KnowledgeBaseLookup knowledgeBaseLookup,
-                                     DocumentIndexExecutionStore executions) {
+                                     KnowledgeBaseLookup knowledgeBaseLookup) {
         this.steps = steps == null ? List.of() : List.copyOf(steps);
         this.knowledgeBaseLookup = knowledgeBaseLookup;
-        this.executions = executions;
     }
 
     @Override
@@ -63,30 +57,26 @@ public class PipelineImportServiceImpl implements PipelineImportService {
         String fileId = context.getFileId();
 
         try {
-            if (context.getImportJobId() != null && (context.getKnowledgeBaseId() == null
-                    || context.getVectorCollectionName() == null || context.getVectorCollectionName().isBlank())) {
+            if (context.getImportJobId() == null || context.getImportJobId().isBlank()
+                    || context.getImportLeaseOwner() == null || context.getImportLeaseOwner().isBlank()
+                    || context.getIndexExecutionId() != null || context.getIndexOperation() != null || context.getIndexTarget() != null) {
+                throw new IllegalArgumentException("异步导入必须携带唯一的任务和索引租约");
+            }
+            if (context.getKnowledgeBaseId() == null
+                    || context.getVectorCollectionName() == null || context.getVectorCollectionName().isBlank()) {
                 throw new IllegalArgumentException("异步导入缺少提交时的知识库和物理集合身份");
             }
-            var kb = context.getKnowledgeBaseId() == null ? knowledgeBaseLookup.requireByCode(kbCode)
-                    : knowledgeBaseLookup.requireById(context.getKnowledgeBaseId());
+            var kb = knowledgeBaseLookup.requireById(context.getKnowledgeBaseId());
             if (!Objects.equals(kbCode, kb.getCode())) {
                 throw new IllegalArgumentException("导入知识库身份不匹配");
             }
             String physical = requireVectorCollectionName(kb);
-            if (context.getImportJobId() != null && !Objects.equals(context.getVectorCollectionName(), physical)) {
+            if (!Objects.equals(context.getVectorCollectionName(), physical)) {
                 throw new IllegalArgumentException("原知识库物理集合已变化，拒绝执行旧导入任务");
             }
             context.setKnowledgeBaseId(kb.getId());
             context.setVectorCollectionName(physical);
             context.setKnowledgeBaseDimension(kb.getDimension());
-            if (context.getImportJobId() == null) {
-                if (context.getImportLeaseOwner() != null) {
-                    throw new IllegalArgumentException("非任务导入不能携带任务租约");
-                }
-                context.setIndexExecutionId(UUID.randomUUID().toString());
-                context.setIndexOperation("PIPELINE");
-                context.setIndexTarget(null);
-            }
 
             if (steps.isEmpty()
                     || !"METADATA_PERSIST".equals(steps.get(steps.size() - 1).getName())
@@ -95,20 +85,6 @@ public class PipelineImportServiceImpl implements PipelineImportService {
             }
 
             runSteps(kbCode, context);
-
-            if (context.isAborted()) {
-                log.warn("Pipeline 执行被中断: fileId={}, 原因: {}", fileId, context.getAbortReason());
-                return PipelineResult.builder()
-                        .fileId(fileId)
-                        .importJobId(context.getImportJobId())
-                        .knowledgeBaseCode(kbCode)
-                        .chunkCount(context.getChunks() != null ? context.getChunks().size() : 0)
-                        .vectorCount(context.getVectorIds() != null ? context.getVectorIds().size() : 0)
-                        .stepDurations(context.getStepDurations())
-                        .status("ABORTED")
-                        .errorMessage(context.getAbortReason())
-                        .build();
-            }
 
             if (!context.isImportPublished()) {
                 throw new PipelineException("METADATA_PERSIST", fileId, "流水线未提交索引发布事务");
@@ -150,15 +126,6 @@ public class PipelineImportServiceImpl implements PipelineImportService {
                     .status("FAILED")
                     .errorMessage("系统异常: " + e.getMessage())
                     .build();
-        } finally {
-            if (context.getImportJobId() == null && !context.isImportPublished()) {
-                try {
-                    executions.abandonStandalone(context);
-                } catch (RuntimeException cleanupFailure) {
-                    log.warn("索引执行将按持久化截止时间恢复: execution={}, errorType={}",
-                            context.getIndexExecutionId(), cleanupFailure.getClass().getSimpleName());
-                }
-            }
         }
     }
 
@@ -167,10 +134,6 @@ public class PipelineImportServiceImpl implements PipelineImportService {
         log.info("Pipeline[{}] 开始执行, fileId={}, 步骤链: {}", name, context.getFileId(), stepNames);
         long pipelineStart = System.currentTimeMillis();
         for (PipelineStep step : steps) {
-            if (context.isAborted()) {
-                log.warn("Pipeline[{}] 已中断, 跳过步骤 {}, 原因: {}", name, step.getName(), context.getAbortReason());
-                break;
-            }
             context.setCurrentStep(step.getName());
             long stepStart = System.currentTimeMillis();
             try {

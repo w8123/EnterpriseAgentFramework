@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type {
   DashboardLayoutDocument,
   DashboardWidgetConfig,
@@ -25,8 +25,6 @@ const props = withDefaults(
     canUndo: boolean
     canRedo: boolean
     saveError?: string | null
-    layoutSourceLabel: string
-    savedRevision: number
     ownerKey?: number
   }>(),
   {
@@ -43,7 +41,7 @@ const emit = defineEmits<{
   redo: []
   tidy: []
   resetDefault: []
-  addWidget: [widgetKey: string, config?: DashboardWidgetConfig]
+  addWidget: [widgetKey: string]
   removeWidget: [id: string]
   moveWidget: [id: string, dx: number, dy: number]
   resizeWidget: [id: string, dw: number, dh: number]
@@ -178,20 +176,14 @@ function removeWidget(id: string) {
 }
 
 function openSettings(id: string) {
-  if (editPaused.value) return
+  if (!props.editing || editPaused.value) return
   settingsId.value = id
 }
 
-function updateConfig(id: string, patch: Partial<DashboardWidgetConfig>) {
-  if (editPaused.value) return
-  emit('updateConfig', id, patch)
-}
-
-async function applySettings(patch: DashboardWidgetConfig) {
-  if (!settingsId.value || editPaused.value) return
-  updateConfig(settingsId.value, patch)
-  await nextTick()
-  if (props.editing || !props.saveError) settingsId.value = null
+function applySettings(patch: DashboardWidgetConfig) {
+  if (!settingsId.value || !props.editing || editPaused.value) return
+  emit('updateConfig', settingsId.value, patch)
+  settingsId.value = null
 }
 
 function openCatalog() {
@@ -199,9 +191,9 @@ function openCatalog() {
   catalogOpen.value = true
 }
 
-function addWidget(widgetKey: string, config?: DashboardWidgetConfig) {
+function addWidget(widgetKey: string) {
   if (editPaused.value) return
-  emit('addWidget', widgetKey, config)
+  emit('addWidget', widgetKey)
 }
 
 function resetDefault() {
@@ -236,14 +228,10 @@ function addFromEmptyState() {
   <div ref="rootRef" class="dash-layout">
     <DashboardLayoutToolbar
       v-if="editing"
-      :editing="editing"
       :can-undo="canUndo"
       :can-redo="canRedo"
       :save-error="saveError"
-      :layout-source-label="layoutSourceLabel"
-      :saved-revision="savedRevision"
       :narrow="narrow"
-      @begin-edit="beginEdit"
       @cancel="cancelEdit"
       @save="saveEdit"
       @open-catalog="openCatalog"
@@ -268,7 +256,6 @@ function addFromEmptyState() {
       :editing="editing && !narrow"
       :narrow="narrow"
       :row-height="rowHeight"
-      :selected-id="selectedId"
       @select="onSelect"
       @commit-rect="commitRect"
     >
@@ -302,8 +289,6 @@ function addFromEmptyState() {
     />
     <DashboardWidgetSettingsDialog
       :instance="settingsInstance"
-      :editing="editing"
-      :save-error="saveError"
       @close="settingsId = null"
       @apply="applySettings"
     />

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Check, Download, Refresh, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -16,6 +16,7 @@ import type {
   ManagedExecutionStatus,
 } from '@/types/aiCodingTask'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
+import { platformSessionId } from '@/auth/platformSession'
 
 const props = defineProps<{
   task: AiCodingTask
@@ -35,25 +36,47 @@ let pollTimer: ReturnType<typeof setTimeout> | null = null
 let streamAbort: AbortController | null = null
 let lastStreamFingerprint = ''
 let generation = 0
+let readSequence = 0
 const ARTIFACT_PREVIEW_MAX_BYTES = 512 * 1024
 
 const execution = computed(() => detail.value?.execution || null)
-const approval = computed(() => detail.value?.approval || null)
+const approval = computed(() => {
+  const current = execution.value
+  const request = detail.value?.approval
+  if (!current || !request || current.status !== 'WAITING_APPROVAL' || current.cancelRequested
+    || request.executionId !== current.executionId || !request.interactionId || !request.approvalRequestId
+    || request.interactionId !== current.pendingInteractionId
+    || request.approvalRequestId !== current.pendingApprovalRequestId) return null
+  return request
+})
+const waiting = computed(() => approval.value?.status === 'WAITING_USER')
+const approvalLabel = computed(() => {
+  switch (approval.value?.status) {
+    case 'WAITING_USER': return '需要一次性审批'
+    case 'RESUMING': return '已提交决定，等待执行器接收'
+    case 'EXPIRED': return '审批已过期'
+    default: return '本次审批已结束'
+  }
+})
 const artifacts = computed(() => detail.value?.artifacts || [])
 const active = computed(() => execution.value
   ? !['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(execution.value.status)
   : false)
 
 watch(
-  () => [
-    props.task.taskId,
-    props.task.executionMode,
-    props.task.managedExecutionId,
-  ] as const,
+  [
+    () => props.task.taskId,
+    () => props.task.executionMode,
+    () => props.task.managedExecutionId,
+    () => props.readOnly,
+    platformSessionId,
+  ],
   async () => {
     generation += 1
     stopPolling()
     stopStream()
+    loading.value = false
+    actionBusy.value = false
     detail.value = null
     previews.value = {}
     loadError.value = ''
@@ -67,7 +90,13 @@ watch(
   { immediate: true },
 )
 
+function refreshOnReturn() {
+  if (!document.hidden && active.value) void load()
+}
+
+onMounted(() => document.addEventListener('visibilitychange', refreshOnReturn))
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', refreshOnReturn)
   generation += 1
   stopPolling()
   stopStream()
@@ -79,10 +108,15 @@ async function load(
   manageTransport = true,
 ) {
   if (!props.task.managedExecutionId || loading.value) return
+  const read = ++readSequence
   if (!quiet) loading.value = true
   try {
     const response = await getManagedAiCodingExecution(props.task.taskId)
-    if (expectedGeneration !== generation) return
+    if (expectedGeneration !== generation || read !== readSequence) return
+    if (response.data.task.taskId !== props.task.taskId
+      || response.data.execution.executionId !== props.task.managedExecutionId) {
+      throw new Error('当前任务的执行记录已变化，请刷新任务详情。')
+    }
     detail.value = response.data
     loadError.value = ''
     if (!props.readOnly) emit('refreshTask', props.task.taskId)
@@ -91,7 +125,7 @@ async function load(
       else stopStream()
     }
   } catch (error) {
-    if (expectedGeneration !== generation) return
+    if (expectedGeneration !== generation || read !== readSequence) return
     loadError.value = (error as Error).message || '隔离执行状态暂时不可用'
     if (manageTransport) schedulePoll(expectedGeneration)
   } finally {
@@ -113,7 +147,9 @@ function startStream(expectedGeneration: number) {
   void streamManagedAiCodingExecution(
     props.task.taskId,
     (snapshot) => {
-      if (expectedGeneration !== generation || controller.signal.aborted) return
+      if (expectedGeneration !== generation || controller.signal.aborted
+        || snapshot.executionId !== props.task.managedExecutionId
+        || snapshot.lastEventSequence < (execution.value?.lastEventSequence ?? 0)) return
       const fingerprint = [
         snapshot.status,
         snapshot.cleanupStatus,
@@ -164,55 +200,85 @@ function stopStream() {
 }
 
 async function start() {
-  if (props.readOnly) return
+  if (props.readOnly || actionBusy.value) return
+  const expectedGeneration = generation
   actionBusy.value = true
   try {
     const response = await startManagedAiCodingExecution(props.task.taskId)
+    if (expectedGeneration !== generation) return
     detail.value = response.data
     loadError.value = ''
     ElMessage.success('隔离执行已启动')
     if (!props.readOnly) emit('refreshTask', props.task.taskId)
     startStream(generation)
   } catch (error) {
+    if (expectedGeneration !== generation) return
     ElMessage.error((error as Error).message || '启动隔离执行失败')
   } finally {
-    actionBusy.value = false
+    if (expectedGeneration === generation) actionBusy.value = false
   }
 }
 
 async function decide(decision: 'APPROVE' | 'REJECT') {
-  if (props.readOnly || !approval.value) return
+  const original = approval.value
+  if (!original || !waiting.value || props.readOnly || actionBusy.value || loading.value || loadError.value) return
+  const taskId = props.task.taskId
+  const expectedGeneration = generation
   const approving = decision === 'APPROVE'
-  await ElMessageBox.confirm(
-    approving
-      ? '只批准这一次操作。请确认下方命令或文件变更属于当前任务范围。'
-      : '拒绝后，本次操作不会执行；Codex 可能改用其他路径或结束任务。',
-    approving ? '批准一次' : '拒绝操作',
-    {
-      confirmButtonText: approving ? '批准一次' : '确认拒绝',
-      cancelButtonText: '返回',
-      type: approving ? 'warning' : 'info',
-    },
-  )
-  if (props.readOnly || !approval.value) return
   actionBusy.value = true
   try {
+    const confirmed = await ElMessageBox.confirm(
+      approving
+        ? '请核对本次命令或文件变更。批准仅对这次操作有效，执行器收到决定后会继续原任务。'
+        : '拒绝后，本次操作不会执行。执行器可能改用其他方式或结束任务。',
+      approving ? '批准一次' : '拒绝操作',
+      {
+        confirmButtonText: approving ? '批准一次' : '确认拒绝',
+        cancelButtonText: '返回',
+        type: approving ? 'warning' : 'info',
+      },
+    ).catch(() => null)
+    if (!confirmed || expectedGeneration !== generation || props.readOnly) return
+    // While the confirmation dialog was open the stream may have advanced to another request.
+    if (!waiting.value || loadError.value || loading.value
+      || approval.value?.interactionId !== original.interactionId
+      || approval.value.approvalRequestId !== original.approvalRequestId) {
+      ElMessage.warning('审批状态已变化，请核对当前申请。')
+      return
+    }
     const response = await resolveManagedAiCodingApproval(
-      props.task.taskId,
-      approval.value.interactionId,
+      taskId,
+      original.interactionId,
       {
         decision,
-        idempotencyKey: `${approval.value.interactionId}:${decision.toLowerCase()}`,
+        idempotencyKey: `${original.interactionId}:${decision.toLowerCase()}`,
       },
     )
+    if (expectedGeneration !== generation) return
+    if (response.data.task.taskId !== taskId || response.data.execution.executionId !== original.executionId
+      || response.data.execution.lastEventSequence < (execution.value?.lastEventSequence ?? 0)) {
+      await load()
+      return
+    }
+    ++readSequence
     detail.value = response.data
-    ElMessage.success(approving ? '已批准一次' : '已拒绝该操作')
-    if (!props.readOnly) emit('refreshTask', props.task.taskId)
+    if (approval.value?.interactionId === original.interactionId && approval.value.status === 'EXPIRED') {
+      ElMessage.warning('审批已过期，本次操作未获批准。')
+    } else if (approval.value?.interactionId === original.interactionId && waiting.value) {
+      ElMessage.warning('审批结果尚未确认，请刷新任务状态。')
+    } else if (approval.value?.interactionId === original.interactionId && approval.value.status === 'RESUMING') {
+      ElMessage.success('审批决定已提交，等待执行器接收。')
+    } else {
+      ElMessage.info('任务状态已更新，请查看原任务进度。')
+    }
+    emit('refreshTask', taskId)
     startStream(generation)
   } catch (error) {
-    ElMessage.error((error as Error).message || '写入审批结果失败')
+    if (expectedGeneration !== generation) return
+    ElMessage.error((error as Error).message || '审批结果尚未确认，请查看原任务状态。')
+    await load()
   } finally {
-    actionBusy.value = false
+    if (expectedGeneration === generation) actionBusy.value = false
   }
 }
 
@@ -227,33 +293,40 @@ async function previewArtifact(artifact: ManagedExecutionArtifact) {
     ElMessage.warning('该证据超过 512 KiB 预览上限，请下载后查看')
     return
   }
+  const expectedGeneration = generation
   actionBusy.value = true
   try {
     const response = await downloadManagedAiCodingArtifact(
       props.task.taskId,
       artifact.artifactId,
     )
+    if (generation !== expectedGeneration) return
     if (response.data.size > ARTIFACT_PREVIEW_MAX_BYTES) {
       throw new Error('证据响应超过 512 KiB 预览上限')
     }
+    const text = await response.data.text()
+    if (generation !== expectedGeneration) return
     previews.value = {
       ...previews.value,
-      [artifact.artifactId]: await response.data.text(),
+      [artifact.artifactId]: text,
     }
   } catch (error) {
+    if (generation !== expectedGeneration) return
     ElMessage.error((error as Error).message || '读取证据失败')
   } finally {
-    actionBusy.value = false
+    if (generation === expectedGeneration) actionBusy.value = false
   }
 }
 
 async function downloadArtifact(artifact: ManagedExecutionArtifact) {
+  const expectedGeneration = generation
   actionBusy.value = true
   try {
     const response = await downloadManagedAiCodingArtifact(
       props.task.taskId,
       artifact.artifactId,
     )
+    if (generation !== expectedGeneration) return
     const url = URL.createObjectURL(response.data)
     const anchor = document.createElement('a')
     anchor.href = url
@@ -261,9 +334,10 @@ async function downloadArtifact(artifact: ManagedExecutionArtifact) {
     anchor.click()
     setTimeout(() => URL.revokeObjectURL(url), 0)
   } catch (error) {
+    if (generation !== expectedGeneration) return
     ElMessage.error((error as Error).message || '下载证据失败')
   } finally {
-    actionBusy.value = false
+    if (generation === expectedGeneration) actionBusy.value = false
   }
 }
 
@@ -325,6 +399,13 @@ function formatRetention(value: string) {
   const parsed = new Date(value)
   return Number.isNaN(parsed.getTime()) ? '留存时间未知' : `保留至 ${parsed.toLocaleString('zh-CN')}`
 }
+
+function formatDuration(seconds: number) {
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  if (minutes === 0) return `${rest} 秒`
+  return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`
+}
 </script>
 
 <template>
@@ -340,7 +421,7 @@ function formatRetention(value: string) {
           effect="light"
           round
         >
-          {{ statusLabel(execution?.status) }}
+          {{ approval && !waiting ? '等待执行器回执' : statusLabel(execution?.status) }}
         </el-tag>
         <el-button
           v-if="task.managedExecutionId && !readOnly"
@@ -386,8 +467,8 @@ function formatRetention(value: string) {
           <dd>#{{ execution.lastEventSequence }}</dd>
         </div>
         <div>
-          <dt>最长时限</dt>
-          <dd>{{ Math.round(execution.maxWallTimeSeconds / 60) }} 分钟</dd>
+          <dt>执行时限</dt>
+          <dd>{{ formatDuration(execution.maxWallTimeSeconds) }}</dd>
         </div>
       </dl>
 
@@ -395,22 +476,30 @@ function formatRetention(value: string) {
         <header>
           <span>
             <el-icon><Warning /></el-icon>
-            <strong>需要一次性审批</strong>
+            <strong role="status">{{ approvalLabel }}</strong>
           </span>
           <el-tag type="warning" effect="plain">
             {{ approval.uiRequest.approvalKind || '操作' }}
           </el-tag>
         </header>
-        <p>{{ approval.uiRequest.message || approval.uiRequest.reason || 'Codex 请求执行当前任务范围内的一次操作。' }}</p>
+        <template v-if="waiting">
+          <p>
+            单次审批最长 {{ formatDuration(execution.approvalTimeoutSeconds) }}。
+            <strong v-if="approval.expiresAt">本次截止时间 {{ approval.expiresAt.replace('T', ' ').slice(0, 19) }}（平台时间）</strong>
+          </p>
+          <p>等待审批不占用执行时长。批准后，原任务会用剩余执行时间继续。</p>
+        </template>
+        <p>{{ approval.uiRequest.message || approval.uiRequest.reason || '执行器请求执行当前任务范围内的一次操作。' }}</p>
         <pre v-if="approval.uiRequest.command?.length">{{ approval.uiRequest.command.join(' ') }}</pre>
-        <footer v-if="!readOnly">
-          <el-button :disabled="actionBusy" @click="decide('REJECT')">
+        <footer v-if="!readOnly && waiting">
+          <el-button :disabled="actionBusy || loading || !!loadError" @click="decide('REJECT')">
             拒绝
           </el-button>
           <el-button
             type="warning"
             :icon="Check"
             :loading="actionBusy"
+            :disabled="loading || !!loadError"
             @click="decide('APPROVE')"
           >
             仅批准这一次

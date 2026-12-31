@@ -6,10 +6,11 @@ import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.identity.PlatformRequestAuthorization;
+import com.enterprise.ai.control.resources.ProjectResourceGrants.KnowledgeGrant;
+import com.enterprise.ai.control.resources.ProjectResourceGrants.ModelGrant;
 import feign.FeignException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -42,23 +43,21 @@ public class ProjectResourceGrantsAdminController {
     private final ProjectResourceGrants grants;
     private final ProjectResourceGrantStore store;
     private final PlatformAuthAuditService auditService;
-    private volatile CapabilityProjectOnboardingClient capabilityProjectClient;
+    private final CapabilityProjectOnboardingClient capabilityProjectClient;
+    private final com.enterprise.ai.control.client.model.ControlModelCatalogClient modelCatalog;
 
-    @Autowired(required = false)
-    public void setCapabilityProjectClient(CapabilityProjectOnboardingClient capabilityProjectClient) {
-        this.capabilityProjectClient = capabilityProjectClient;
-    }
-
-    @Autowired
-    private com.enterprise.ai.control.client.model.ControlModelCatalogClient modelCatalog;
-
-    private void validateChangedModels(String code, Map<String,String> requested) {
-        if (requested.isEmpty() || modelCatalog == null) return;
-        Map<String,String> previous = grants.findEffective(code).map(ProjectResourceGrants.Project::getModels)
+    private void validateChangedModels(String code, Map<String, ModelGrant> requested) {
+        if (requested.isEmpty()) return;
+        Map<String, ModelGrant> previous = grants.findEffective(code).map(ProjectResourceGrants.Project::getModels)
                 .orElseGet(Map::of);
         var checked = new java.util.HashSet<String>();
-        requested.forEach((alias, id) -> {
-            if (id.equals(previous.get(alias)) || !checked.add(id)) return;
+        requested.forEach((alias, grant) -> {
+            String id = grant.instanceId();
+            ModelGrant old = previous.get(alias);
+            // Removing a use must remain possible even if the model has been disabled.
+            if (old != null && id.equals(old.instanceId())
+                    && (!grant.direct() || old.direct()) && (!grant.definitions() || old.definitions())) return;
+            if (!checked.add(id)) return;
             if (!id.matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid model instance id");
             }
@@ -80,23 +79,23 @@ public class ProjectResourceGrantsAdminController {
     public record UpsertGrantRequest(
             Long projectId,
             String workspaceId,
-            Map<String, String> models,
+            Map<String, ModelGrant> models,
             Map<String, String> executors,
-            Map<String, Long> knowledge) {
+            Map<String, KnowledgeGrant> knowledge) {
     }
 
     public record GrantView(
             String projectCode,
             Long projectId,
             String workspaceId,
-            Map<String, String> models,
+            Map<String, ModelGrant> models,
             Map<String, String> executors,
-            Map<String, Long> knowledge,
+            Map<String, KnowledgeGrant> knowledge,
             boolean hasYamlBaseline,
             boolean hasDynamicOverride) {
     }
 
-    public record ModelGrantReference(String projectCode, String alias) {}
+    public record ModelGrantReference(String projectCode, String alias, boolean definitions, boolean direct) {}
 
     /** Show only the effective project aliases. A dynamic grant replaces the YAML baseline. */
     @GetMapping("/references/model/{modelId}")
@@ -108,8 +107,10 @@ public class ProjectResourceGrantsAdminController {
         effective.putAll(store.allDynamicGrants());
         var refs = new java.util.ArrayList<ModelGrantReference>();
         effective.forEach((project, grant) -> {
-            if (grant != null && grant.getModels() != null) grant.getModels().forEach((alias, id) -> {
-                if (modelId.equals(id)) refs.add(new ModelGrantReference(project, alias));
+            if (grant != null && grant.getModels() != null) grant.getModels().forEach((alias, model) -> {
+                if (model != null && (model.definitions() || model.direct()) && modelId.equals(model.instanceId())) {
+                    refs.add(new ModelGrantReference(project, alias, model.definitions(), model.direct()));
+                }
             });
         });
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(refs));
@@ -151,13 +152,14 @@ public class ProjectResourceGrantsAdminController {
         }
         Long authoritativeProjectId = resolveCanonicalProjectId(code, body.projectId());
         String workspaceId = sanitizeWorkspaceId(body.workspaceId());
-        Map<String, String> models = sanitizeModels(body.models());
-        validateChangedModels(code, models);
+        Map<String, ModelGrant> models = sanitizeModels(body.models());
         Map<String, String> executors = sanitizeExecutors(body.executors());
-        Map<String, Long> knowledge = sanitizeKnowledge(body.knowledge());
+        Map<String, KnowledgeGrant> knowledge = sanitizeKnowledge(body.knowledge());
+        validateChangedModels(code, models);
+        ProjectResourceGrants.Project effective;
         try {
             String actorName = actor.user() == null ? null : actor.user().getUsername();
-            store.upsert(authoritativeProjectId, code, workspaceId, models, executors, knowledge, actorName);
+            effective = store.upsert(authoritativeProjectId, code, workspaceId, models, executors, knowledge, actorName);
         } catch (IllegalArgumentException invalid) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage(), invalid);
         }
@@ -165,8 +167,11 @@ public class ProjectResourceGrantsAdminController {
                 "projectId", authoritativeProjectId,
                 "modelCount", models.size(),
                 "executorCount", executors.size(),
-                "knowledgeCount", knowledge.size()));
-        ProjectResourceGrants.Project effective = grants.findEffective(code).orElseThrow();
+                "knowledgeCount", knowledge.size(),
+                "definitionModelCount", effective.definitionModels().size(),
+                "directModelCount", effective.directModels().size(),
+                "definitionKnowledgeCount", effective.definitionKnowledge().size(),
+                "directKnowledgeCount", effective.directKnowledge().size()));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(new GrantView(
                 code,
                 effective.getProjectId(),
@@ -179,16 +184,9 @@ public class ProjectResourceGrantsAdminController {
     }
 
     private Long resolveCanonicalProjectId(String projectCode, Long requestedProjectId) {
-        CapabilityProjectOnboardingClient client = this.capabilityProjectClient;
-        if (client == null) {
-            if (requestedProjectId == null || requestedProjectId <= 0) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectId must be positive");
-            }
-            return requestedProjectId;
-        }
         Map<String, Object> project;
         try {
-            project = client.getProjectByCode(projectCode);
+            project = capabilityProjectClient.getProjectByCode(projectCode);
         } catch (FeignException.NotFound notFound) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + projectCode);
         } catch (FeignException unavailable) {
@@ -197,10 +195,7 @@ public class ProjectResourceGrantsAdminController {
         if (project == null || project.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + projectCode);
         }
-        Long actualId = parseLong(project.get("id"));
-        if (actualId == null) {
-            actualId = parseLong(project.get("projectId"));
-        }
+        Long actualId = CapabilityProjectOnboardingClient.summaryProjectId(project);
         String actualCode = project.get("projectCode") == null ? null : String.valueOf(project.get("projectCode")).trim();
         if (actualId == null || actualId <= 0 || !projectCode.equals(actualCode)) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "invalid project identity from capability service");
@@ -209,16 +204,6 @@ public class ProjectResourceGrantsAdminController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectId does not match projectCode");
         }
         return actualId;
-    }
-
-    private static Long parseLong(Object value) {
-        if (value instanceof Number number) return number.longValue();
-        if (value == null) return null;
-        try {
-            return Long.parseLong(String.valueOf(value).trim());
-        } catch (NumberFormatException ignored) {
-            return null;
-        }
     }
 
     private static String sanitizeWorkspaceId(String raw) {
@@ -251,17 +236,22 @@ public class ProjectResourceGrantsAdminController {
         return projectCode;
     }
 
-    private static Map<String, String> sanitizeModels(Map<String, String> raw) {
-        Map<String, String> out = new LinkedHashMap<>();
+    private static Map<String, ModelGrant> sanitizeModels(Map<String, ModelGrant> raw) {
+        Map<String, ModelGrant> out = new LinkedHashMap<>();
         if (raw == null) return out;
         if (raw.size() > 100) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "too many model aliases");
-        for (Map.Entry<String, String> entry : raw.entrySet()) {
+        for (Map.Entry<String, ModelGrant> entry : raw.entrySet()) {
             String alias = entry.getKey() == null ? "" : entry.getKey().trim();
-            String instanceId = entry.getValue() == null ? "" : entry.getValue().trim();
-            if (!alias.matches(ALIAS_PATTERN) || instanceId.isBlank() || instanceId.length() > 128) {
+            var grant = entry.getValue();
+            String instanceId = grant == null || grant.instanceId() == null ? "" : grant.instanceId().trim();
+            if (!alias.matches(ALIAS_PATTERN) || instanceId.isBlank() || instanceId.length() > 128
+                    || out.containsKey(alias)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid model grant alias: " + alias);
             }
-            out.put(alias, instanceId);
+            if (!grant.definitions() && !grant.direct()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请为模型别名选择至少一种 SDK 用途");
+            }
+            out.put(alias, new ModelGrant(instanceId, grant.definitions(), grant.direct()));
         }
         return out;
     }
@@ -281,17 +271,21 @@ public class ProjectResourceGrantsAdminController {
         return out;
     }
 
-    private static Map<String, Long> sanitizeKnowledge(Map<String, Long> raw) {
-        Map<String, Long> out = new LinkedHashMap<>();
+    private static Map<String, KnowledgeGrant> sanitizeKnowledge(Map<String, KnowledgeGrant> raw) {
+        Map<String, KnowledgeGrant> out = new LinkedHashMap<>();
         if (raw == null) return out;
         if (raw.size() > 100) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "too many knowledge aliases");
-        for (Map.Entry<String, Long> entry : raw.entrySet()) {
+        for (Map.Entry<String, KnowledgeGrant> entry : raw.entrySet()) {
             String alias = entry.getKey() == null ? "" : entry.getKey().trim();
-            Long baseId = entry.getValue();
-            if (!alias.matches(ALIAS_PATTERN) || baseId == null || baseId <= 0) {
+            var grant = entry.getValue();
+            if (!alias.matches(ALIAS_PATTERN) || grant == null || grant.baseId() == null || grant.baseId() <= 0
+                    || out.containsKey(alias)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid knowledge grant alias: " + alias);
             }
-            out.put(alias, baseId);
+            if (!grant.definitions() && !grant.direct()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请为知识库别名选择至少一种 SDK 用途");
+            }
+            out.put(alias, grant);
         }
         return out;
     }

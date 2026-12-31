@@ -12,7 +12,7 @@ export interface UseWorkflowStudioExternalSyncDeps {
 }
 
 export function workingCopyRevision(state: WorkflowWorkingCopyState | null | undefined): string {
-  return String(state?.revision || state?.updatedAt || '').trim()
+  return state?.revision?.trim() || ''
 }
 
 /**
@@ -51,7 +51,7 @@ export function useWorkflowStudioExternalSync(deps: UseWorkflowStudioExternalSyn
     const requestedWorkflowId = deps.workflowId.value
     const currentStudio = deps.studio.value
     const loadedRevision = workingCopyRevision(currentStudio)
-    if (!requestedWorkflowId || !currentStudio || !loadedRevision) return false
+    if (!requestedWorkflowId || currentStudio?.workflowId !== requestedWorkflowId || !loadedRevision) return false
     if (deps.loading.value || deps.saving.value || checkingExternalSync.value) return false
     const now = Date.now()
     if (!options.force && lastCheckedAt > 0 && now - lastCheckedAt < minIntervalMs) return false
@@ -63,6 +63,8 @@ export function useWorkflowStudioExternalSync(deps: UseWorkflowStudioExternalSyn
       if (
         sequence !== checkSequence
         || deps.workflowId.value !== requestedWorkflowId
+        || data?.workflowId !== requestedWorkflowId
+        || deps.studio.value?.workflowId !== requestedWorkflowId
         || workingCopyRevision(deps.studio.value) !== loadedRevision
       ) {
         return false

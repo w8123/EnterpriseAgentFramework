@@ -22,10 +22,6 @@ public final class TrustedPageDraftExecution {
         this.unhandledItemLabels = List.copyOf(unhandledItemLabels);
     }
 
-    public static TrustedPageDraftExecution fromRuntime(Map<String, Object> pin, Map<String, Object> args) {
-        return fromRuntime(pin, args, List.of());
-    }
-
     public static TrustedPageDraftExecution fromRuntime(Map<String, Object> pin, Map<String, Object> args, List<String> unhandledItemLabels) {
         if (pin == null || args == null || !(pin.get("declaration") instanceof Map<?, ?> declaration)
                 || !(declaration.get("approvalId") instanceof Number id) || id.longValue() <= 0
@@ -64,7 +60,6 @@ public final class TrustedPageDraftExecution {
         for (var entry : p.entrySet()) if (entry.getKey() instanceof String key) pin.put(key, entry.getValue()); else return null;
         for (var entry : a.entrySet()) if (entry.getKey() instanceof String key) args.put(key, entry.getValue()); else return null;
         Object rawLabels = state.get("unhandledItemLabels");
-        if (rawLabels == null) return fromRuntime(pin, args);
         if (!(rawLabels instanceof List<?> list) || list.stream().anyMatch(label -> !(label instanceof String))) return null;
         return fromRuntime(pin, args, list.stream().map(String.class::cast).toList());
     }

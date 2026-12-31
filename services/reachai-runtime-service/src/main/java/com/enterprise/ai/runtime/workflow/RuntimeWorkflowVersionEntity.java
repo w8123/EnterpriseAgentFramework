@@ -24,8 +24,6 @@ public class RuntimeWorkflowVersionEntity {
 
     private String canvasSnapshotJson;
 
-    private Integer rolloutPercent;
-
     private String status;
 
     private String publishedBy;

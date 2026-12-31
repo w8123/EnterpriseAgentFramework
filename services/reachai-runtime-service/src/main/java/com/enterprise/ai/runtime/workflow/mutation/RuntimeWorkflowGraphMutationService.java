@@ -31,17 +31,11 @@ public class RuntimeWorkflowGraphMutationService {
     private final ObjectMapper objectMapper;
     private final RuntimeWorkflowNodeCapabilityRegistry nodeCapabilityRegistry;
 
-    public RuntimeWorkflowGraphMutationService(ObjectMapper objectMapper) {
-        this(objectMapper, new RuntimeWorkflowNodeCapabilityRegistry());
-    }
-
     @Autowired
     public RuntimeWorkflowGraphMutationService(ObjectMapper objectMapper,
                                                RuntimeWorkflowNodeCapabilityRegistry nodeCapabilityRegistry) {
         this.objectMapper = objectMapper;
-        this.nodeCapabilityRegistry = nodeCapabilityRegistry == null
-                ? new RuntimeWorkflowNodeCapabilityRegistry()
-                : nodeCapabilityRegistry;
+        this.nodeCapabilityRegistry = java.util.Objects.requireNonNull(nodeCapabilityRegistry);
     }
 
     public MutationResult mutate(GraphSpec source, List<MutationOperation> operations) {
@@ -318,24 +312,20 @@ public class RuntimeWorkflowGraphMutationService {
                                           List<Map<String, Object>> directVariables,
                                           Map<String, Object> patch) {
         List<Map<String, Object>> resolved = new ArrayList<>();
-        Object rawList = directVariables != null ? directVariables
-                : (patch != null ? patch.get("variables") : null);
-        if (rawList != null) {
-            if (!(rawList instanceof List<?> items)) {
-                throw new IllegalArgumentException("SET_CONVERSATION_VARIABLES requires a list of variable definitions");
+        if (directVariables == null || (patch != null && !patch.isEmpty())) {
+            throw new IllegalArgumentException("SET_CONVERSATION_VARIABLES requires conversationVariables without patch");
+        }
+        for (Object item : directVariables) {
+            if (!(item instanceof Map<?, ?> rawMap)) {
+                throw new IllegalArgumentException("Each conversation variable must be an object");
             }
-            for (Object item : items) {
-                if (!(item instanceof Map<?, ?> rawMap)) {
-                    throw new IllegalArgumentException("Each conversation variable must be an object");
-                }
-                Map<String, Object> entry = mutableMap(rawMap);
-                String name = text(entry.get("name"));
-                if (!StringUtils.hasText(name)) {
-                    throw new IllegalArgumentException("Each conversation variable requires a non-empty name");
-                }
-                entry.put("name", name);
-                resolved.add(entry);
+            Map<String, Object> entry = mutableMap(rawMap);
+            String name = text(entry.get("name"));
+            if (!StringUtils.hasText(name)) {
+                throw new IllegalArgumentException("Each conversation variable requires a non-empty name");
             }
+            entry.put("name", name);
+            resolved.add(entry);
         }
         graph.setConversationVariables(resolved.isEmpty() ? null : resolved);
     }
@@ -431,17 +421,6 @@ public class RuntimeWorkflowGraphMutationService {
                                     String entryNodeId,
                                     List<String> exitNodeIds,
                                     List<Map<String, Object>> conversationVariables) {
-        public MutationOperation(Op op,
-                                 GraphSpec.Node node,
-                                 String nodeId,
-                                 Map<String, Object> patch,
-                                 GraphSpec.Edge edge,
-                                 String edgeId,
-                                 String entryNodeId,
-                                 List<String> exitNodeIds) {
-            this(op, node, nodeId, patch, edge, edgeId, entryNodeId, exitNodeIds, null);
-        }
-
         public enum Op {
             ADD_NODE,
             UPDATE_NODE,

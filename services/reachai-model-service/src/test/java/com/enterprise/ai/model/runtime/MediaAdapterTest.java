@@ -20,9 +20,9 @@ class MediaAdapterTest {
     private final AtomicReference<String> reply = new AtomicReference<>();
     private final MediaAdapter adapter =
             new MediaAdapter(
-                    new OpenAiCompatibleRuntimeClient(
+                    ModelRuntimeTestSupport.client(
                             json, host -> new InetAddress[] {InetAddress.getByName("192.0.2.51")}),
-                    json);
+                    json, ModelRuntimeTestSupport.meter());
     private HttpServer server;
 
     private ModelInstanceRuntime model(String type, boolean privateJson) {

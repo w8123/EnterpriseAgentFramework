@@ -13,7 +13,6 @@ export class ReachAiPageActionService implements ReachAiPageBridge, OnDestroy {
 
   constructor() {
     window.__REACHAI_PAGE_BRIDGE__ = this;
-    window.addEventListener('message', this.onMessage);
   }
 
   register<TArgs = unknown, TResult = unknown>(
@@ -77,30 +76,10 @@ export class ReachAiPageActionService implements ReachAiPageBridge, OnDestroy {
   }
 
   ngOnDestroy(): void {
-    window.removeEventListener('message', this.onMessage);
     if (window.__REACHAI_PAGE_BRIDGE__ === this) {
       delete window.__REACHAI_PAGE_BRIDGE__;
     }
   }
-
-  private readonly onMessage = async (event: MessageEvent): Promise<void> => {
-    const payload = event.data || {};
-    if (payload.type !== 'reachai.pageAction.execute') return;
-    const result = await this.execute(payload.pageKey, payload.actionKey, payload.args, {
-      confirmed: payload.confirmed,
-      requestId: payload.requestId,
-    });
-    const target = event.source as {
-      postMessage: (message: unknown, targetOrigin: string) => void;
-    } | null;
-    target?.postMessage({
-      type: 'reachai.pageAction.result',
-      requestId: payload.requestId,
-      pageKey: payload.pageKey,
-      actionKey: payload.actionKey,
-      result,
-    }, event.origin || '*');
-  };
 
   private keyOf(pageKey: string, actionKey: string): string {
     return `${pageKey}::${actionKey}`;

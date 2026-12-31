@@ -7,6 +7,7 @@ import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchObservationPort.ActionObservation;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchObservationPort.ConversationEvidence;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchObservationPort.SessionObservation;
+import com.enterprise.ai.control.pageworkbench.domain.PageWorkbenchValues.PageActionResultStatus;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ReadinessItem;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -169,7 +170,7 @@ public class PageWorkbenchPageReadinessApplicationService {
         } else if ("SUCCESS".equalsIgnoreCase(latestEvent.status())) {
             runtimeStatus = "PASS";
             runtimeMessage = "最近一次页面操作已由业务页面成功回传结果。";
-        } else if (isBusinessTerminalStatus(latestEvent.status())) {
+        } else if (PageActionResultStatus.isBusinessTerminal(latestEvent.status())) {
             runtimeStatus = "PASS";
             runtimeMessage = "最近一次页面操作已完成并返回业务终态："
                     + latestEvent.status() + "。这不是 ReachAI 或页面桥的技术故障。";
@@ -485,7 +486,7 @@ public class PageWorkbenchPageReadinessApplicationService {
                     evidence);
         }
         if (event != null && writeActions.contains(event.actionKey())) {
-            if (isBusinessTerminalStatus(event.status())) {
+            if (PageActionResultStatus.isBusinessTerminal(event.status())) {
                 return item(
                         "WRITE_ACTION_E2E_READY",
                         "写操作真实执行",
@@ -601,13 +602,6 @@ public class PageWorkbenchPageReadinessApplicationService {
 
     private ObjectNode evidence() {
         return objectMapper.createObjectNode();
-    }
-
-    private static boolean isBusinessTerminalStatus(String status) {
-        return "NO_DATA".equalsIgnoreCase(status)
-                || "PRECONDITION_FAILED".equalsIgnoreCase(status)
-                || "USER_CANCELLED".equalsIgnoreCase(status)
-                || "CANCELLED".equalsIgnoreCase(status);
     }
 
     private static String summaryStatus(

@@ -1,5 +1,7 @@
 package com.enterprise.ai.runtime.automation;
 
+import java.util.Map;
+
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.runtime.internalauth.VerifiedInternalServiceAuth;
 import jakarta.servlet.http.HttpServletRequest;
@@ -57,14 +59,28 @@ public class RuntimeAutomationInternalController {
 
     @PostMapping("/internal/runtime/automations/preview")
     public RuntimeAutomationViews.Preview preview(HttpServletRequest request, @RequestBody UpsertCommand command) {
-        return service.preview(command.projectCode(), command.projectId(), command.target(), command.schedule(), requireActor(request));
+        return service.preview(command.projectCode(), command.projectId(), command.target(), command.schedule(),
+                command.executionPolicy() == null ? null : command.executionPolicy().requireEmployee(), requireActor(request));
+    }
+
+    @GetMapping("/internal/runtime/automations/personal-work/items")
+    public List<RuntimeAutomationService.WorkItem> personalWork(HttpServletRequest request) {
+        var subject = requireActor(request);
+        var verified = (VerifiedInternalServiceAuth) request.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR);
+        if (!InternalServiceAuthHeaders.CALLER_CONTROL.equals(verified.caller())
+                || !subject.userId().matches("platform-user:[1-9][0-9]*")) {
+            throw new RuntimeAutomationException(HttpStatus.UNAUTHORIZED,
+                    "AUTOMATION_PLATFORM_IDENTITY_REQUIRED", "Control-attested platform identity is required");
+        }
+        return service.personalWork(subject);
     }
 
     @GetMapping("/internal/runtime/automations/{automationKey}/occurrences/page")
     public RuntimeAutomationViews.Page<OccurrenceView> historyPage(HttpServletRequest request,
             @PathVariable String automationKey, @RequestParam(required = false) String status,
+            @RequestParam(required = false) Long occurrenceId,
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
-        return service.historyPage(automationKey, status, page, size, requireActor(request));
+        return service.historyPage(automationKey, status, page, size, requireActor(request), occurrenceId);
     }
 
     @PostMapping("/internal/runtime/automations/{automationKey}/occurrences/{occurrenceId}:review")
@@ -160,7 +176,14 @@ public class RuntimeAutomationInternalController {
     public ResponseEntity<OccurrenceView> retry(
             HttpServletRequest request,
             @PathVariable String automationKey,
-            @PathVariable Long occurrenceId) {
+            @PathVariable Long occurrenceId,
+            @RequestBody(required = false) Map<String, Object> body) {
+        if (body != null && !body.isEmpty()) {
+            if (body.size() != 1 || !(body.get("deliveryId") instanceof String deliveryId)) {
+                throw RuntimeAutomationException.badRequest("AUTOMATION_DELIVERY_INVALID", "缺少交付标识");
+            }
+            return ResponseEntity.ok(service.retryDelivery(automationKey, occurrenceId, deliveryId, requireActor(request)));
+        }
         return ResponseEntity.accepted().body(
                 service.retry(automationKey, occurrenceId, requireActor(request)));
     }

@@ -4,8 +4,6 @@ export type SandboxComponentKind = 'language' | 'python' | 'node' | 'system'
 
 export type SandboxTaskState = 'RUNNING' | 'QUEUED' | 'SUCCESS' | 'FAILED' | 'TIMEOUT'
 
-export type SandboxScriptLanguage = 'python' | 'node' | 'shell'
-
 export interface SandboxPolicy {
   limit: number
   queue: boolean
@@ -31,6 +29,10 @@ export interface SandboxEnvironment {
   required: string[]
   /** OpenSandbox 模式下可选的环境级容器镜像 URI（留空则使用所选预置模板镜像） */
   image?: string
+  /** OpenSandbox 模式下最近一次校验通过的生效镜像标识 */
+  verifiedImage?: string
+  /** OpenSandbox 模式下最近一次校验通过的可用组件 ID 清单 */
+  verifiedComponents?: string[]
 }
 
 export interface SandboxComponent {
@@ -77,7 +79,16 @@ export interface SandboxChange {
   /** epoch 毫秒 */
   at: number
   actor: string
+  actorName?: string
   message: string
+}
+
+export interface SandboxHourlyMetric {
+  hourEpochMs: number
+  total: number
+  settled: number
+  success: number
+  totalDurationMs: number
 }
 
 export interface SandboxCheckItem {
@@ -95,6 +106,7 @@ export interface SandboxImageInspection {
 
 export interface SandboxOverview {
   imageInspections?: SandboxImageInspection[]
+  hourlyMetrics?: SandboxHourlyMetric[]
   backend: string
   workflowMode: string
   officeStorage: string

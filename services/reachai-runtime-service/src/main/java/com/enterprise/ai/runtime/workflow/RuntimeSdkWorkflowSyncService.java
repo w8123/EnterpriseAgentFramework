@@ -171,15 +171,13 @@ public class RuntimeSdkWorkflowSyncService implements RuntimeHostWorkflowSourceP
         }
         boolean changed = !item.digest().equals(source.get("sourceHash"));
         Long previous = revision(source.get("sourceRevision"));
-        if (previous != null && (item.revision() == null || item.revision() < previous
-                || changed && item.revision().equals(previous))) {
+        if (item.revision() < previous || changed && item.revision().equals(previous)) {
             throw new RuntimeWorkflowRevisionConflictException(current.getId(), Objects.toString(item.revision(), null), previous.toString());
         }
         return changed;
     }
 
     private Long revision(Object value) {
-        if (value == null) return null;
         if (value instanceof Integer || value instanceof Long) {
             long revision = ((Number) value).longValue();
             if (revision > 0) return revision;
@@ -201,14 +199,11 @@ public class RuntimeSdkWorkflowSyncService implements RuntimeHostWorkflowSourceP
         var sdk = new LinkedHashMap<String, Object>();
         sdk.put("source", "SDK"); sdk.put("projectCode", projectCode); sdk.put("graphCode", item.graphCode());
         sdk.put("syncId", syncId); sdk.put("lastSyncedAt", LocalDateTime.now().toString());
-        sdk.put("overwriteMode", "DRAFT_ONLY");
         sdk.put("sourceHash", item.digest());
-        if (item.revision() != null) sdk.put("sourceRevision", item.revision());
+        sdk.put("sourceRevision", item.revision());
         if (!item.metadata().isEmpty()) sdk.put("metadata", item.metadata());
         Map<String, Object> extra = existing == null ? new LinkedHashMap<>() : readMap(existing.getExtraJson(), "Workflow 元数据");
-        // This former recursive copy is not release history; published snapshots remain in the version table.
-        extra.remove("previousExtraJson");
-        extra.put("overwriteMode", "DRAFT_ONLY"); extra.put("sdkGraph", sdk);
+        extra.put("sdkGraph", sdk);
         Map<String, Map<String, Object>> existingOverrides = RuntimeSdkWorkflowHotTuneSupport.extractOverrides(extra);
         String effectiveGraphSpecJson = item.graphSpecJson();
         if (!existingOverrides.isEmpty()) {

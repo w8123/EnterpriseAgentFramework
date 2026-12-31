@@ -1,0 +1,47 @@
+.runtime-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: clamp(16px, 1.4vw, 22px);
+  color: var(--text-primary);
+
+  header, h2 {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  header {
+    justify-content: space-between;
+    min-height: 30px;
+    margin-bottom: 14px;
+  }
+  h2 { margin: 0; font-size: 18px; font-weight: 700; }
+  header :deep(.el-button), footer :deep(.el-button) { font-size: 13px; }
+  @media (min-width: 1131px) and (max-height: 790px) {
+    padding-block: 14px;
+    header { margin-bottom: 10px; }
+  }
+}
+.runtime-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+
+  li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    min-height: 36px;
+    border-top: 1px solid var(--border-divider);
+  }
+}
+.runtime-note {
+  margin: auto 0;
+  padding-block: 12px;
+  color: var(--text-secondary);
+  line-height: 1.65;
+  font-size: 13px;
+}

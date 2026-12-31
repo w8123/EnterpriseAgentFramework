@@ -14,17 +14,12 @@ public interface RuntimeWorkflowToolCatalogQuery {
 
     record Reference(String workflowId, Long versionId) { }
 
-    record Workflow(String id, String keySlug, String name, String description, boolean active) { }
+    record Workflow(String id, String keySlug, String name, String description, boolean active,
+                    Long projectId, String projectCode, String definitionAuthority) { }
 
     record Version(Long id, String version, boolean executable,
-                   String inputSchemaJson, String outputSchemaJson, String httpApiRiskFloor, String businessMethodRiskFloor) {
-        public Version(Long id, String version, boolean executable, String inputSchemaJson, String outputSchemaJson, String httpApiRiskFloor) {
-            this(id, version, executable, inputSchemaJson, outputSchemaJson, httpApiRiskFloor, null);
-        }
-        public Version(Long id, String version, boolean executable, String inputSchemaJson, String outputSchemaJson) {
-            this(id, version, executable, inputSchemaJson, outputSchemaJson, null, null);
-        }
-    }
+                   String inputSchemaJson, String outputSchemaJson, String httpApiRiskFloor, String businessMethodRiskFloor,
+                   boolean businessMounted, boolean localReadOnly, Long knowledgeBaseId) { }
 
     record Entry(Workflow workflow, Version version) {
         public boolean activeWorkflow() {

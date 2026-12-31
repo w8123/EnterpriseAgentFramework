@@ -2,7 +2,7 @@ import { businessMethodFixture } from '@/test/fixtures/businessMethod'
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
-import type { AgentForm, WorkflowCanvasSource } from '@/types/agent'
+import type { WorkflowCanvasSource } from '@/types/agent'
 import type { BusinessMethodInfo } from '@/types/businessMethod'
 import type { CanvasSnapshot, ToolNodeConfig } from '@/types/studio'
 import type { HttpApiDetail, HttpApiSummary } from '@/types/httpApi'
@@ -41,24 +41,9 @@ function toolData(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function workflowBase(overrides: Record<string, unknown> = {}) {
+function workflowBase(overrides: WorkflowCanvasSource = {}): WorkflowCanvasSource {
   return {
     keySlug: 'orders-workflow',
-    name: '订单 Workflow',
-    description: '',
-    agentMode: 'WORKFLOW',
-    projectId: 7,
-    projectCode: 'orders',
-    visibility: 'PROJECT',
-    allowedRoles: [],
-    intentType: 'GENERAL',
-    systemPrompt: '',
-    tools: [],
-    modelInstanceId: '',
-    runtimeType: 'LANGGRAPH4J',
-    runtimePlacement: 'CENTRAL',
-    runtimeConfig: {},
-    defaultResourceConfig: {},
     graphSpec: {
       schemaVersion: 2,
       entryNodeId: 'tool',
@@ -66,19 +51,8 @@ function workflowBase(overrides: Record<string, unknown> = {}) {
       nodes: [],
       edges: [],
     },
-    maxSteps: 20,
-    enabled: true,
-    type: 'single',
-    pipelineAgentIds: [],
-    knowledgeBaseGroupId: '',
-    promptTemplateId: '',
-    outputSchemaType: '',
-    triggerMode: 'MANUAL',
-    useMultiAgentModel: false,
-    extra: {},
-    allowIrreversible: false,
     ...overrides,
-  } as unknown as AgentForm
+  }
 }
 
 function businessMethod(overrides: Partial<BusinessMethodInfo> = {}): BusinessMethodInfo {
@@ -136,6 +110,23 @@ describe('ToolConfigPanel business-method regression targets', () => {
     wrapper.unmount()
   })
 
+  it('keeps JSON argument types when changing a mapping before choosing a method', async () => {
+    const data = toolData({ toolConfig: { inputMapping: { active: false, limit: 0 } } })
+    const wrapper = mount(ToolConfigPanel, {
+      props: { data, options: [], credentialOptions: [], projectId: 7, projectCode: 'orders' },
+      global: { plugins: [ElementPlus] },
+    })
+    const input = wrapper.get('textarea[placeholder*="customerId"]')
+    const args = { active: false, limit: 0, nested: { items: [1] }, query: 'params.query' }
+    await input.setValue(JSON.stringify(args))
+    await input.trigger('change')
+    expect(data.toolConfig.inputMapping).toEqual(args)
+    await input.setValue('invalid')
+    await input.trigger('change')
+    expect(data.toolConfig.inputMapping).toEqual(args)
+    wrapper.unmount()
+  })
+
   it('offers only typed owner selection and retires scan-derived and generic author selection', () => {
     const wrapper = mount(ToolConfigPanel, {
       props: {
@@ -155,23 +146,17 @@ describe('ToolConfigPanel business-method regression targets', () => {
     expect(wrapper.text()).toContain('引用能力')
   })
 
-  it('serializes an explicit zero-argument business method as args={} without catalog metadata', () => {
+  it('serializes an explicit zero-argument business method as inputMapping={} without catalog metadata', () => {
     const selectedConfig: ToolNodeConfig = {
-      ref: 'legacy.generic',
-      qualifiedName: 'legacy:generic',
+      ref: 'listOrders',
+      qualifiedName: 'orders:listOrders',
       projectCode: 'orders',
       inputMapping: { retired: 'params.retired' },
-      argumentSource: 'inputMapping',
       runtimeConfigExtras: {
         assetType: 'HTTP_API',
-        sourceQualifiedName: 'legacy:generic',
+        sourceQualifiedName: 'orders:listOrders',
         contractHash: 'a'.repeat(64),
-        legacyExecutionMode: 'compat-v1',
-      },
-      nestedConfigExtras: {
-        definitionId: 21,
-        frontendHash: 'b'.repeat(64),
-        legacyNested: { preserve: true },
+        maxRequestTimeMs: 10000,
       },
     }
     applyBusinessMethodSelection(selectedConfig, businessMethod(), 'orders')
@@ -198,19 +183,15 @@ describe('ToolConfigPanel business-method regression targets', () => {
     const saved = canvasToDefinition(workflowBase(), snapshot)
     const node = saved.graphSpec?.nodes.find((item) => item.id === 'tool')
     const config = node?.config as Record<string, unknown>
-    const nested = config.toolConfig as Record<string, unknown>
 
     expect(node?.ref).toMatchObject({ assetType: 'BUSINESS_METHOD', assetId: 701 })
     expect(config).not.toHaveProperty('assetReference')
-    expect(config.args).toEqual({})
-    expect(config).not.toHaveProperty('inputMapping')
+    expect(config.inputMapping).toEqual({})
+    expect(config).not.toHaveProperty('args')
     expect(config).not.toHaveProperty('assetType')
     expect(config).not.toHaveProperty('sourceQualifiedName')
     expect(config).not.toHaveProperty('contractHash')
-    expect(nested).not.toHaveProperty('assetType')
-    expect(nested).not.toHaveProperty('sourceQualifiedName')
-    expect(nested).not.toHaveProperty('definitionId')
-    expect(nested).not.toHaveProperty('contractHash')
+    expect(config).not.toHaveProperty('toolConfig')
   })
 
   it('preserves the published owner revision and execution binding through canvas editing', () => {
@@ -228,37 +209,33 @@ describe('ToolConfigPanel business-method regression targets', () => {
     expect(saved.graphSpec?.nodes[0]?.config).not.toHaveProperty('assetReference')
   })
 
-  it('round-trips legacy Tool runtime fields and native mapping values without turning them into catalog metadata', () => {
+  it('round-trips method runtime fields and native input mappings without catalog metadata', () => {
     const definition = workflowBase({
       graphSpec: {
         schemaVersion: 2,
-        entryNodeId: 'legacy',
-        exitNodeIds: ['legacy'],
+        entryNodeId: 'lookup',
+        exitNodeIds: ['lookup'],
         nodes: [{
-          id: 'legacy',
+          id: 'lookup',
           type: 'TOOL',
-          name: 'Legacy Tool',
-          ref: { kind: 'TOOL', name: 'legacyTool', qualifiedName: 'orders:legacyTool', projectCode: 'orders' },
+          name: '查询订单',
+          ref: { kind: 'TOOL', assetType: 'BUSINESS_METHOD', assetId: 701, name: 'lookup', qualifiedName: 'orders:lookup', projectCode: 'orders' },
           config: {
             inputMapping: {
               filter: { page: 1, enabled: false },
               ids: ['a', 'b'],
               nullable: null,
             },
-            contractHash: 'legacy-contract-hash',
-            legacyExecutionMode: 'compat-v1',
-            toolConfig: {
-              definitionId: 901,
-              legacyNested: { preserve: true },
-            },
+            maxRequestTimeMs: 10000,
+            retryPolicy: { maxAttempts: 2 },
           },
         }],
         edges: [],
       },
-    }) as unknown as WorkflowCanvasSource
+    })
 
     const snapshot = definitionToCanvas(definition)
-    const saved = canvasToDefinition(definition as unknown as AgentForm, snapshot)
+    const saved = canvasToDefinition(definition, snapshot)
     const config = saved.graphSpec?.nodes[0]?.config as Record<string, unknown>
 
     expect(config.inputMapping).toEqual({
@@ -266,10 +243,9 @@ describe('ToolConfigPanel business-method regression targets', () => {
       ids: ['a', 'b'],
       nullable: null,
     })
-    expect(config.contractHash).toBe('legacy-contract-hash')
-    expect(config.legacyExecutionMode).toBe('compat-v1')
-    expect((config.toolConfig as Record<string, unknown>).definitionId).toBe(901)
-    expect((config.toolConfig as Record<string, unknown>).legacyNested).toEqual({ preserve: true })
+    expect(config.maxRequestTimeMs).toBe(10000)
+    expect(config.retryPolicy).toMatchObject({ maxAttempts: 2 })
+    expect(config).not.toHaveProperty('toolConfig')
   })
 
   it('keeps a just-selected candidate and its retry action visible when the detail refresh fails', async () => {
@@ -324,7 +300,6 @@ describe('ToolConfigPanel business-method regression targets', () => {
         qualifiedName: selected.qualifiedName,
         projectCode: 'orders',
         inputMapping: { criteria: 'params.criteria', pageSize: 'params.pageSize' },
-        argumentSource: 'inputMapping',
       },
     })
     const serializedBeforeOpen = JSON.stringify(data)
@@ -384,9 +359,7 @@ describe('ToolConfigPanel business-method regression targets', () => {
         maxRequestTimeMs: 180000,
         inputMapping: { criteria: 'params.criteria', pageSize: 'params.pageSize' },
         mappingNote: '',
-        argumentSource: 'inputMapping',
         runtimeConfigExtras: {},
-        nestedConfigExtras: {},
       },
     })
     const beforeOpen = JSON.stringify(data)

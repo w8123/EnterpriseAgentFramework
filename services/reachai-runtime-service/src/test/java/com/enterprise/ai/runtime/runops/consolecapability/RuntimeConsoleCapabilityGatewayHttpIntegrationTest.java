@@ -277,13 +277,14 @@ class RuntimeConsoleCapabilityGatewayHttpIntegrationTest {
         }
 
         @Override public Map<String, Object> getToolDefinition(String qualifiedName) { throw unsupported(); }
-        @Override public CapabilityInvocationResponse invokeTool(String qualifiedName, Map<String, String> headers, byte[] body) { throw unsupported(); }
         @Override public Map<String, Object> getProject(String projectCode) { throw unsupported(); }
         @Override public Map<String, Object> getProjectById(Long projectId, Map<String, String> internalAuthHeaders) { throw unsupported(); }
         @Override public List<Map<String, Object>> listProjectTools(Long projectId) { throw unsupported(); }
         @Override public Map<String, Object> projectReadinessFacts(Long projectId) { throw unsupported(); }
         @Override public com.enterprise.ai.common.capability.HttpApiConsoleContracts.ExecutionContext httpApiExecutionContext(
                 Long apiId, Map<String, String> headers, byte[] body) { throw unsupported(); }
+        @Override public com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpExecutionContext httpApiMcpExecutionContext(
+                Map<String, String> headers, byte[] body) { throw unsupported(); }
         @Override public com.enterprise.ai.common.capability.ConsoleCapabilityInvocationContracts.InvocationContext businessMethodExecutionContext(
                 String qualifiedName, Map<String, String> headers, byte[] body) { throw unsupported(); }
 
@@ -305,7 +306,8 @@ class RuntimeConsoleCapabilityGatewayHttpIntegrationTest {
         private LocalCapabilityHandler(ObjectMapper json) {
             this.json = json;
             this.verifier = new CapabilityInternalAuthVerifier(
-                    new CapabilityInternalAuthProperties(SECRET, 300, 600, 1000, 1_048_576),
+                    new CapabilityInternalAuthProperties(SECRET, "", 300, 600, 1000, 1_048_576,
+                            new org.springframework.mock.env.MockEnvironment()),
                     (caller, nonce, now, ttl, max) -> true, json);
         }
 

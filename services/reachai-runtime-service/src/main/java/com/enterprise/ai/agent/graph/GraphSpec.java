@@ -9,6 +9,8 @@ import lombok.Singular;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
+import java.util.Set;
 
 @Data
 @Builder
@@ -67,6 +69,135 @@ public class GraphSpec {
         private RetryPolicy retry;
         private ErrorPolicy errorPolicy;
         private Map<String, Object> config;
+
+        public Map<String, Object> configOrEmpty() {
+            return config == null ? Map.of() : config;
+        }
+
+        /** TOOL and PAGE_ACTION use exactly one input source. Omission never forwards prior output. */
+        @SuppressWarnings("unchecked")
+        public Map<String, Object> actionInputs() {
+            var cfg = configOrEmpty();
+            Object source = cfg.get("inputMapping") instanceof Map<?, ?> mapping && !mapping.isEmpty()
+                    ? mapping : cfg.get("args");
+            return source instanceof Map<?, ?> ? (Map<String, Object>) source : Map.of();
+        }
+
+        /** Reject retired or malformed fields before publication or any node execution, including debug runs. */
+        public String unsupportedConfigField() {
+            return unsupportedConfigField(AgentGraphNodeType.find(type).orElse(null), config);
+        }
+
+        public static String unsupportedConfigField(AgentGraphNodeType kind, Map<String, ?> config) {
+            if (kind == null) return null;
+            if (config == null || config.isEmpty()) {
+                return kind == AgentGraphNodeType.PARAMETER_EXTRACT ? "extractMode" : null;
+            }
+            if (kind == AgentGraphNodeType.VARIABLE_ASSIGN) return unsupportedVariableAssignField(config);
+            List<String> aliases = switch (kind) {
+                case LLM -> List.of("systemPrompt", "userPrompt", "prompt", "options", "temperature", "maxTokens", "topP");
+                case TEMPLATE -> List.of("content");
+                case VARIABLE_AGGREGATOR -> List.of("mode");
+                case IF_ELSE -> List.of("groups", "cases");
+                case PARAMETER_EXTRACT -> List.of("parameters", "mode", "input");
+                case INTENT_CLASSIFIER -> List.of("categories", "input");
+                case LOOP -> List.of("itemExpression", "loopKey");
+                case PAGE_ACTION -> List.of("route", "confirmRequired");
+                case INTERACTION -> List.of("mode", "type", "renderer", "actionKey", "schema");
+                case TOOL -> List.of("qualifiedName", "ref", "toolName", "arguments");
+                case HUMAN_APPROVAL -> List.of("assigneeMode", "approvers", "approverUserIds", "approverRoleCodes", "timeoutAction");
+                case KNOWLEDGE_WRITE -> List.of("title", "content", "writeMode", "mode", "tags");
+                default -> List.of();
+            };
+            for (String alias : aliases) {
+                if (config.containsKey(alias)) return alias;
+            }
+            if (kind == AgentGraphNodeType.INTERACTION && config.get("renderSchema") instanceof Map<?, ?> schema
+                    && schema.containsKey("schema")) return "renderSchema.schema";
+            if (kind == AgentGraphNodeType.USER_INPUT && config.get("fields") instanceof List<?> fields) {
+                for (Object field : fields) {
+                    if (!(field instanceof Map<?, ?> map)) continue;
+                    if (map.containsKey("key")) return "fields.key";
+                    if (map.get("type") instanceof String type) {
+                        String fieldType = GraphSpecUserInputContract.normalizeType(type);
+                        if ("text".equals(fieldType) || "bool".equals(fieldType)) return "fields.type";
+                    }
+                }
+            }
+            if (kind == AgentGraphNodeType.LOOP && config.containsKey("loopVariables")
+                    && !(config.get("loopVariables") instanceof List<?>)) return "loopVariables";
+            if (kind == AgentGraphNodeType.PARAMETER_EXTRACT
+                    && !"expression".equals(config.get("extractMode")) && !"llm".equals(config.get("extractMode"))) {
+                return "extractMode";
+            }
+            if (kind == AgentGraphNodeType.VARIABLE_AGGREGATOR && config.get("items") instanceof List<?> items) {
+                for (Object item : items) {
+                    if (item instanceof Map<?, ?> map && map.containsKey("expression")) return "items.expression";
+                }
+            }
+            if (kind == AgentGraphNodeType.IF_ELSE && config.get("conditionGroups") instanceof List<?> groups) {
+                for (Object group : groups) {
+                    if (group instanceof Map<?, ?> map && map.get("conditions") instanceof List<?> conditions) {
+                        for (Object condition : conditions) {
+                            if (condition instanceof Map<?, ?> entry && entry.containsKey("variable")) {
+                                return "conditionGroups.conditions.variable";
+                            }
+                        }
+                    }
+                }
+            }
+            if (kind == AgentGraphNodeType.HUMAN_APPROVAL && config.containsKey("onTimeout")
+                    && !"fail".equals(config.get("onTimeout")) && !"route_timeout".equals(config.get("onTimeout"))) {
+                return "onTimeout";
+            }
+            if (kind == AgentGraphNodeType.PAGE_ACTION) {
+                if (config.containsKey("confirm") && !(config.get("confirm") instanceof Boolean)) return "confirm";
+                if (config.containsKey("routePattern") && !(config.get("routePattern") instanceof String)) return "routePattern";
+            }
+            if (kind == AgentGraphNodeType.INTERACTION && config.containsKey("interactionType")
+                    && !(config.get("interactionType") instanceof String)) return "interactionType";
+            if (kind == AgentGraphNodeType.TOOL || kind == AgentGraphNodeType.PAGE_ACTION) {
+                if (config.containsKey("inputMapping") && !(config.get("inputMapping") instanceof Map<?, ?>)) return "inputMapping";
+                if (config.containsKey("args") && !(config.get("args") instanceof Map<?, ?>)) return "args";
+            }
+            // Market HTTP is an independent binding contract. MarketBinding validates its full shape and pin.
+            if (kind == AgentGraphNodeType.HTTP_REQUEST && config.get("httpConfig") instanceof Map<?, ?> http
+                    && http.containsKey("marketBinding")) return null;
+            String field = switch (kind) {
+                case FILE_INPUT, FILE_OUTPUT -> "fileConfig";
+                case LIST_OPERATOR -> "listConfig";
+                case TEMPLATE, VARIABLE_ASSIGN -> null;
+                default -> kind.canvasKind() + "Config";
+            };
+            return field != null && config.containsKey(field) ? field : null;
+        }
+
+        private static final Set<String> VARIABLE_ASSIGN_OPERATORS = Set.of(
+                "set", "append", "extend", "clear", "increment", "decrement", "multiply", "divide");
+
+        /** Reject ambiguous writes before any node runs, including when errorPolicy would continue. */
+        public static String unsupportedVariableAssignField(Map<String, ?> config) {
+            Object assignments = config.get("assignments");
+            Object operations = config.get("operations");
+            if (config.containsKey("assignments") && !(assignments instanceof Map<?, ?>)) return "assignments";
+            if (config.containsKey("operations") && !(operations instanceof List<?>)) return "operations";
+            if (operations instanceof List<?> steps && !steps.isEmpty()) {
+                if (assignments instanceof Map<?, ?> values && !values.isEmpty()) {
+                    return "assignments + config.operations";
+                }
+                for (int i = 0; i < steps.size(); i++) {
+                    if (!(steps.get(i) instanceof Map<?, ?> op)) return "operations[" + i + "]";
+                    if (!(op.get("target") instanceof String target) || target.isBlank()) {
+                        return "operations[" + i + "].target";
+                    }
+                    if (op.containsKey("operator") && (!(op.get("operator") instanceof String name)
+                            || !VARIABLE_ASSIGN_OPERATORS.contains(name.trim().toLowerCase(Locale.ROOT)))) {
+                        return "operations[" + i + "].operator";
+                    }
+                }
+            }
+            return null;
+        }
 
         @JsonAnySetter
         private void rejectUnknownField(String field, Object value) {

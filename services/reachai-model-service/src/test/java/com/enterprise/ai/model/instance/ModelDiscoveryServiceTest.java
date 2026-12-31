@@ -30,7 +30,7 @@ class ModelDiscoveryServiceTest {
     void fillsPlaceholderModelNameAndReturnsUpstreamModels() {
         ModelInstanceRequest request = new ModelInstanceRequest();
         when(instances.buildRuntimeForDraft(any())).thenReturn(runtime);
-        when(client.listModels(runtime)).thenReturn(List.of(new UpstreamModel("qwen3-max", null, 1L, "LLM")));
+        when(client.listModels(runtime)).thenReturn(List.of(new UpstreamModel("qwen3-max", null, 1L, "LLM", Map.of())));
 
         ModelDiscoveryResponse response = service.discover(request);
 

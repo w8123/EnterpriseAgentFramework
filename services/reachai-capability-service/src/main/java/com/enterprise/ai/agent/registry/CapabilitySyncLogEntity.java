@@ -26,7 +26,5 @@ public class CapabilitySyncLogEntity {
 
     private String summaryJson;
 
-    private String errorMessage;
-
     private LocalDateTime createdAt;
 }

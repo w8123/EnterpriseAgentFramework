@@ -17,8 +17,8 @@ const render = () => mount(MethodRevisionCoverage, { props: { projectId: 7, proj
 
 describe('project method revision coverage', () => {
   beforeEach(() => list.mockReset())
-  it('resolves SDK and nested native graph references without treating HTTP operations as methods', () => {
-    const method = { id: 'q', type: 'tool', config: { implementationRevision: 'v1', toolConfig: { ref: { name: 'quote' } } } }
+  it('resolves SDK and native graph references without treating HTTP operations as methods', () => {
+    const method = { id: 'q', type: 'TOOL', ref: { name: 'quote' }, config: { implementationRevision: 'v1' } }
     expect(declaredMethodPins(JSON.stringify({ nodes: [method, {
       ...method, ref: { qualifiedName: 'http-api:health' },
     }] }))).toEqual([{ label: 'q', reference: 'quote', revision: 'v1' }])

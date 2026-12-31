@@ -35,11 +35,6 @@ public class MybatisA2aOutboundExecutionRepository implements A2aOutboundExecuti
     }
 
     @Override
-    public Optional<OutboundExecution> findByTaskRefId(long taskRefId) {
-        return Optional.ofNullable(mapper.findByTaskRefId(taskRefId)).map(this::toRecord);
-    }
-
-    @Override
     public Optional<OutboundExecution> lockByTaskRefId(long taskRefId) {
         return Optional.ofNullable(mapper.lockByTaskRefId(taskRefId)).map(this::toRecord);
     }

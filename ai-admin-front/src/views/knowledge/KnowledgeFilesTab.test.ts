@@ -7,6 +7,11 @@ import { commitDocumentImportJob, getDocumentImportJob, listDocumentImportJobs }
 import type { DocumentImportJob } from '@/types/import'
 
 const access = vi.hoisted(() => ({ write: true }))
+vi.mock('@/auth/platformSession', async () => {
+  const { ref } = await import('vue')
+  return { platformSessionId: ref('session'), platformSessionUser: ref({ userId: 1 }) }
+})
+import { platformSessionUser } from '@/auth/platformSession'
 vi.mock('@/auth/usePlatformCan', () => ({ usePlatformCan: () => ({ can: () => access.write }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/api/knowledge', () => ({ getFileChunks: vi.fn(), getKbFiles: vi.fn(), deleteFile: vi.fn(), reparseFile: vi.fn() }))
@@ -25,9 +30,9 @@ const preview = {
 }
 const completed: DocumentImportJob = { ...parsed, status: 'COMPLETED', stage: 'COMPLETED' }
 
-function render() {
+function render(workJob?: string) {
   return mount(KnowledgeFilesTab, {
-    props: { kbCode: 'kb_test', kb: null },
+    props: { kbCode: 'kb_test', kb: null, workJob },
     global: { plugins: [ElementPlus], stubs: { AppDrawer: { template: '<aside><slot /></aside>' }, LiquidGlassTable: { template: '<div><slot name="toolbar"/><slot/></div>' } } },
   })
 }
@@ -37,8 +42,9 @@ function button(wrapper: ReturnType<typeof render>, label: string) {
 
 beforeEach(() => {
   access.write = true
+  Object.assign(platformSessionUser.value!, { userId: 1 })
   window.sessionStorage.clear()
-  window.sessionStorage.setItem('reachai:knowledge:file-job:kb_test', 'upload:dij_review')
+  window.sessionStorage.setItem('reachai:knowledge:file-job:1:kb_test', 'upload:dij_review')
   vi.mocked(getKbFiles).mockReset().mockResolvedValue({ data: [] } as never)
   vi.mocked(commitDocumentImportJob).mockReset()
   vi.mocked(getDocumentImportJob).mockReset().mockImplementation(async (_id, includePreview) => ({
@@ -47,6 +53,41 @@ beforeEach(() => {
 })
 
 describe('knowledge file import review', () => {
+  it('isolates recovery across account changes including a delayed status response', async () => {
+    let finish!: () => void
+    vi.mocked(getDocumentImportJob).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ data: parsed } as never)
+    }))
+    const view = render()
+    await flushPromises()
+    Object.assign(platformSessionUser.value!, { userId: 2 })
+    await flushPromises()
+    finish()
+    await flushPromises()
+    expect(view.text()).not.toContain('演示.md')
+    expect(getDocumentImportJob).toHaveBeenCalledTimes(1)
+    expect(sessionStorage.getItem('reachai:knowledge:file-job:2:kb_test')).toBeNull()
+    Object.assign(platformSessionUser.value!, { userId: 1 })
+    await flushPromises()
+    expect(view.text()).toContain('演示库存低于 20 件时补货')
+    view.unmount()
+  })
+
+  it('按工作台的任务定位，校验知识库且不会自动提交', async () => {
+    window.sessionStorage.setItem('reachai:knowledge:file-job:1:kb_test', 'upload:dij_other')
+    const w = render('dij_review')
+    await flushPromises()
+    expect(getDocumentImportJob).toHaveBeenCalledWith('dij_review', false)
+    expect(w.text()).toContain('演示库存低于 20 件时补货')
+    expect(commitDocumentImportJob).not.toHaveBeenCalled()
+    w.unmount()
+    const mismatch = render('dij_other')
+    await flushPromises()
+    expect(mismatch.text()).toContain('任务不属于当前知识库')
+    expect(button(mismatch, '确认入库')).toBeUndefined()
+    mismatch.unmount()
+  })
+
   it('restores a parsed job, shows its preview and commits only after a deliberate action', async () => {
     const wrapper = render()
     await flushPromises()
@@ -66,12 +107,12 @@ describe('knowledge file import review', () => {
   })
 
   it('requires explicit review of re-enabled content and invalidates approval on a concurrent edit', async () => {
-    window.sessionStorage.setItem('reachai:knowledge:file-job:kb_test', 'reparse:dij_review')
-    const existing = { id: 2, content: '旧版规定', enabled: false, vectorId: 'v1' }
+    window.sessionStorage.setItem('reachai:knowledge:file-job:1:kb_test', 'reparse:dij_review')
+    const existing = { id: 2, content: '旧版规定', enabled: 0, vectorId: 'v1' }
     vi.mocked(getDocumentImportJob).mockResolvedValue({ data: { ...parsed, replaceFileId: 'old', preview } } as never)
     vi.mocked(getFileChunks).mockReset()
       .mockResolvedValueOnce({ data: [existing] } as never)
-      .mockResolvedValueOnce({ data: [{ ...existing, enabled: true }] } as never)
+      .mockResolvedValueOnce({ data: [{ ...existing, enabled: 1 }] } as never)
     const wrapper = render()
     await flushPromises()
     expect(wrapper.text()).toContain('原有 1 段已停用')
@@ -210,7 +251,7 @@ describe('knowledge file import review', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('当前账号没有入库权限')
     expect(button(wrapper, '检查任务状态')).toBeUndefined()
-    expect(window.sessionStorage.getItem('reachai:knowledge:file-job:kb_test')).toBe('upload:dij_review')
+    expect(window.sessionStorage.getItem('reachai:knowledge:file-job:1:kb_test')).toBe('upload:dij_review')
     wrapper.unmount()
   })
 })

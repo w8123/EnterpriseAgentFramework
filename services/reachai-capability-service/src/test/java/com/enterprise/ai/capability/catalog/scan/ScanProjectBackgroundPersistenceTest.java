@@ -2,12 +2,11 @@ package com.enterprise.ai.capability.catalog.scan;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanModuleMapper;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper;
-import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper;
-import com.enterprise.ai.agent.registry.CapabilitySnapshotMapper;
+import com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetMapper;
+import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiHttpApiInventoryExtractor;
 import com.enterprise.ai.agent.registry.CapabilitySyncLogMapper;
 import com.enterprise.ai.agent.registry.ProjectInstanceMapper;
 import com.enterprise.ai.agent.registry.RegistryContracts.InstanceHeartbeatRequest;
@@ -17,7 +16,6 @@ import com.enterprise.ai.agent.registry.RegistryCredentialMapper;
 import com.enterprise.ai.agent.registry.RegistryEnrollmentService;
 import com.enterprise.ai.agent.registry.RegistryEnrollmentTokenMapper;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
-import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService;
 import com.enterprise.ai.capability.internal.CapabilityProjectLookupService;
 import com.enterprise.ai.capability.registry.CapabilityRegistryService;
 import com.enterprise.ai.capability.registry.RegistryInstanceLifecycleService;
@@ -83,7 +81,7 @@ class ScanProjectBackgroundPersistenceTest {
         String baseline = Files.readString(sqlDir.resolve("initV2.sql"), StandardCharsets.UTF_8);
 
         for (String table : List.of(
-                "capability_scan_project",
+                "capability_retired_project", "capability_scan_project",
                 "capability_registry_project_credential",
                 "capability_registry_enrollment_token",
                 "capability_project_instance")) {
@@ -96,20 +94,6 @@ class ScanProjectBackgroundPersistenceTest {
                     .replaceAll("(?i)COLLATE \\w+", "")
                     .replaceAll("(?i)(KEY\\s+)`([^`]+)`", "$1`" + table + "_$2`")
                     .replaceAll("(?i)\\bJSON\\b", "LONGTEXT"));
-            var additions = Pattern.compile("CALL add_col_if_absent\\('" + table + "',\\s*'([^']+)',\\s*'((?:''|[^'])*)'\\);")
-                    .matcher(baseline);
-            while (additions.find()) {
-                jdbc.execute("ALTER TABLE `" + table + "` ADD COLUMN IF NOT EXISTS `" + additions.group(1) + "` "
-                        + additions.group(2).replace("''", "'")
-                        .replaceAll("(?i)\\s+AFTER\\s+`[^`]+`", "")
-                        .replaceAll("(?i)\\bJSON\\b", "LONGTEXT"));
-            }
-            var uniqueIndexes = Pattern.compile("CALL add_unique_idx_if_absent\\('" + table + "',\\s*'([^']+)',\\s*'([^']+)'\\);")
-                    .matcher(baseline);
-            while (uniqueIndexes.find()) {
-                jdbc.execute("CREATE UNIQUE INDEX `" + table + "_" + uniqueIndexes.group(1)
-                        + "` ON `" + table + "` (" + uniqueIndexes.group(2) + ")");
-            }
         }
 
         var config = new MybatisConfiguration();
@@ -167,24 +151,20 @@ class ScanProjectBackgroundPersistenceTest {
         context.registerBean(CapabilityScanProjectCatalogService.class, () -> {
             var readiness = new CapabilityScanProjectReadinessService(
                     instances,
-                    mock(CapabilitySnapshotMapper.class),
                     context.getBean(RegistrySecurityService.class),
                     objectMapper,
                     mock(CapabilitySyncLogMapper.class));
             return new CapabilityScanProjectCatalogService(
                     projects,
                     mock(ScanProjectToolMapper.class),
-                    mock(ScanModuleMapper.class),
                     credentials,
                     context.getBean(RegistryEnrollmentService.class),
                     context.getBean(RegistrySecurityService.class),
                     mock(CapabilityScanProjectBlockerService.class),
-                    mock(ToolDefinitionMapper.class),
-                    mock(CapabilityScannerClient.class),
-                    objectMapper,
+                    mock(HttpApiAssetMapper.class),
+                    mock(OpenApiHttpApiInventoryExtractor.class),
                     mock(ScannerHttpApiIntakeService.class),
-                    readiness,
-                    mock(CapabilityCatalogGroupingService.class));
+                readiness);
         });
         context.refresh();
 
@@ -241,7 +221,7 @@ class ScanProjectBackgroundPersistenceTest {
         assertEquals("yudao-erp", listed.get(0).getProjectCode());
         assertNull(listed.get(0).getProjectBackground());
 
-        // Legacy/null update preserves existing project_background in DB.
+        // A null background update preserves existing project_background in DB.
         catalogService.update(id, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
                 "芋道 ERP",
                 "yudao-erp",
@@ -252,7 +232,7 @@ class ScanProjectBackgroundPersistenceTest {
                 "https://erp-api.example.com",
                 "/admin-api",
                 null,
-                null));
+                null, null, null));
         assertEquals(initialBackground, catalogService.get(id).getProjectBackground());
 
         // Explicit blank update clears project_background to SQL NULL (not ignored by MyBatis-Plus NOT_NULL strategy).
@@ -278,7 +258,7 @@ class ScanProjectBackgroundPersistenceTest {
     void sdkFirstEnrollmentReregistrationAndHeartbeatNeverOverwriteProjectBackground() throws Exception {
         var issued = enrollmentService.create(new RegistryEnrollmentService.EnrollmentProject(
                 "newbee-mall", "新蜂商城", "prod", "电商组", "PROJECT",
-                "http://mall.local:8080", "/api", "java", true, null), 101L);
+                "http://mall.local:8080", "/api", "java", true, null, null), 101L);
         ScanProjectEntity pending = projects.selectOne(null);
         assertEquals("PENDING", pending.getSdkRegistrationStatus());
 
@@ -308,8 +288,6 @@ class ScanProjectBackgroundPersistenceTest {
                         "PROJECT",
                         "http://mall-1.local:8080",
                         "/api",
-                        null,
-                        null,
                         List.of("https://mall.example.com"),
                         List.of("mall-order-assistant"),
                         600,
@@ -329,8 +307,6 @@ class ScanProjectBackgroundPersistenceTest {
                         "PROJECT",
                         "http://mall-2.local:8080",
                         "/api",
-                        null,
-                        null,
                         List.of("https://mall.example.com"),
                         List.of("mall-order-assistant"),
                         900,
@@ -356,19 +332,14 @@ class ScanProjectBackgroundPersistenceTest {
     }
 
     @Test
-    void upgradeSqlScriptContainsIdempotentColumnCheckAndTargetColumnDefinition() throws Exception {
-        Path sqlDir = Files.exists(Path.of("../../sql/upgrade-20261215-project-background.sql"))
-                ? Path.of("../../sql")
-                : Path.of("sql");
-        Path upgradeFile = sqlDir.resolve("upgrade-20261215-project-background.sql");
-        assertTrue(Files.exists(upgradeFile), "upgrade-20261215-project-background.sql must exist");
-        String sql = Files.readString(upgradeFile, StandardCharsets.UTF_8);
-        assertTrue(sql.contains("INFORMATION_SCHEMA.TABLES"));
-        assertTrue(sql.contains("INFORMATION_SCHEMA.COLUMNS"));
-        assertTrue(sql.contains("capability_scan_project"));
-        assertTrue(sql.contains("ADD COLUMN `project_background` TEXT DEFAULT NULL"));
-        assertTrue(sql.contains("业务系统项目背景说明"), "upgrade SQL comments must retain valid UTF-8 Chinese");
-        assertFalse(sql.contains("\uFFFD"));
+    void projectBackgroundIsNullableInBothBaselines() throws Exception {
+        Path sqlDir = Files.exists(Path.of("../../sql/initV2.sql")) ? Path.of("../../sql") : Path.of("sql");
+        String mysql = Files.readString(sqlDir.resolve("initV2.sql"), StandardCharsets.UTF_8);
+        String dm = Files.readString(sqlDir.resolve("dm/init.sql"), StandardCharsets.UTF_8);
+        assertTrue(Pattern.compile("`project_background`\\s+TEXT\\s+DEFAULT NULL\\s+COMMENT '业务系统项目背景说明")
+                .matcher(mysql).find());
+        assertFalse(mysql.contains("\uFFFD"));
+        assertTrue(Pattern.compile("\"PROJECT_BACKGROUND\"\\s+CLOB\\s*,").matcher(dm).find());
     }
 
     private RegistrySecurityService.RegistrySignatureHeaders sign(RegistryProjectResponse credential) throws Exception {

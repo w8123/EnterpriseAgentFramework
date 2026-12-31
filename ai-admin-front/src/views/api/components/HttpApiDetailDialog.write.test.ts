@@ -7,8 +7,7 @@ import BusinessMethodInvocationInputEditor from '@/views/capability/components/B
 
 const mocks = vi.hoisted(() => ({ detail: vi.fn(), connection: vi.fn(), references: vi.fn(), credentials: vi.fn(), save: vi.fn(),
   invoke: vi.fn(), query: vi.fn(), push: vi.fn(), leaveGuard: null as null | (() => boolean | Promise<boolean>), session: null as Ref<string> | null, user: null as Ref<any> | null,
-  route: null as { params: Record<string, string>; query: Record<string, string> } | null,
-  scope: null as { requestKey: Ref<string>; requestParams: Ref<{ projectId: number }> } | null }))
+}))
 vi.mock('@/api/httpApi', () => ({ getHttpApi: mocks.detail, getHttpApiConnection: mocks.connection, getHttpApiReferences: mocks.references,
   invokeHttpApi: mocks.invoke, getHttpApiInvocation: mocks.query, acceptHttpApi: vi.fn(), saveHttpApiConnection: mocks.save,
   saveHttpApiProjectDefaultConnection: vi.fn(), removeHttpApiConnectionOverride: vi.fn(), removeManualHttpApi: vi.fn() }))
@@ -17,19 +16,14 @@ vi.mock('@/auth/platformSession', async () => {
   const { ref } = await import('vue'); mocks.session = ref('session-a'); mocks.user = ref({ userId: 7, permissionGrants: [] })
   return { platformSessionId: mocks.session, platformSessionUser: mocks.user }
 })
-vi.mock('@/composables/usePageProjectScope', async () => {
-  const { ref } = await import('vue')
-  mocks.scope = { requestKey: ref('orders:41'), requestParams: ref({ projectId: 41 }) }
-  return { usePageProjectScope: () => ({ ...mocks.scope, canLoadData: ref(true), status: ref('ready'), feedbackMessage: ref(''), recoveryAction: ref('') }) }
-})
-vi.mock('vue-router', async () => {
-  const { reactive } = await import('vue'); mocks.route = reactive({ params: {}, query: { apiDetail: '1' } })
-  return { useRoute: () => mocks.route, useRouter: () => ({ push: mocks.push }), onBeforeRouteLeave: (guard: () => boolean | Promise<boolean>) => { mocks.leaveGuard = guard } }
-})
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: mocks.push }), onBeforeRouteUpdate: vi.fn(),
+  onBeforeRouteLeave: (guard: () => boolean | Promise<boolean>) => { mocks.leaveGuard = guard },
+}))
 
 const hash = 'a'.repeat(64), source = 'b'.repeat(64), credentialRevision = 'c'.repeat(64)
 const firstId = '123e4567-e89b-42d3-a456-426614174000', nextId = '123e4567-e89b-42d3-a456-426614174001'
-const qualifiedName = 'orders.dev.POST./orders/{orderId}/notes'
+const qualifiedName = 'http-api:orders:dev:' + '3'.repeat(64)
 const grants = ['platform:read', 'platform:write', 'capability:invoke'].map(permissionCode => ({ permissionCode, scopeType: 'PROJECT', scopeValue: 'orders' }))
 function owner(environment = 'dev', projectCode = 'orders', id = 1) {
   const contract = { identity: { method: 'POST', routeTemplate: '/orders/{orderId}/notes' }, sideEffect: 'WRITE',
@@ -38,16 +32,16 @@ function owner(environment = 'dev', projectCode = 'orders', id = 1) {
     requestBody: { required: true, contentTypes: ['application/json'], schema: { type: 'object', required: ['note', 'apiKey'], properties: {
       note: { type: 'string', minLength: 1 }, apiKey: { type: 'string' }, notify: { type: 'boolean' }, priority: { type: 'integer' },
     } } }, responses: [] }
-  return { summary: { id, qualifiedName, projectId: 41, projectCode, environment, httpMethod: 'POST',
+  return { summary: { id, qualifiedName: `http-api:${projectCode}:${environment}:` + '3'.repeat(64), sourceKinds: ['MANUAL'], projectId: 41, projectCode, environment, httpMethod: 'POST',
     routeTemplate: '/orders/{orderId}/notes', sourceStatus: 'ACCEPTED', sourceConfirmed: true,
     candidateContractHash: hash, acceptedContractHash: hash, sourceSetRevision: source }, contract, acceptedContract: contract, sources: [] }
 }
 function result(id = firstId, status = 'UNKNOWN') { return { contractVersion: 1, invocationId: id, targetType: 'HTTP_API', qualifiedName,
   projectId: 41, projectCode: 'orders', environment: 'dev', runId: 7, traceId: 'trace-7', status, dispatchStage: 'UNCONFIRMED', terminal: true } }
 let wrapper: ReturnType<typeof mount> | null = null
-function start(apiId?: number) {
+function start(apiId = 1, resourceOwner = owner().summary) {
   wrapper = mount(HttpApiDetailDialog, {
-    props: { modelValue: true, ...(apiId !== undefined ? { apiId } : {}) },
+    props: { modelValue: true, apiId, resourceOwner },
     attachTo: document.body,
     global: { plugins: [ElementPlus], stubs: { RouterLink: { props: ['to'], template: '<a><slot /></a>' } } },
   })
@@ -78,9 +72,8 @@ beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear(); mocks.session!.value = 'session-a'
   mocks.save.mockReset()
   mocks.user!.value = { userId: 7, permissionGrants: grants.map(item => ({ ...item })) }
-  mocks.route!.query = { apiDetail: '1' }; mocks.scope!.requestKey.value = 'orders:41'; mocks.scope!.requestParams.value = { projectId: 41 }
   mocks.detail.mockResolvedValue({ data: owner() })
-  mocks.connection.mockResolvedValue({ data: { status: 'CONFIGURED', revision: 1, credentialRevision, origin: 'http://127.0.0.1:1', authMode: 'NONE' } })
+  mocks.connection.mockResolvedValue({ data: { status: 'CONFIGURED', revision: 3, overrideRevision: 1, overrideActive: true, configurationAllowed: true, credentialRevision, origin: 'http://127.0.0.1:1', authMode: 'NONE' } })
   mocks.credentials.mockResolvedValue({ data: [] }); mocks.references.mockResolvedValue({ data: { runtimeEvidence: 'COMPLETE', publicationEvidence: 'COMPLETE', references: [] } })
   mocks.invoke.mockResolvedValue({ data: result() }); mocks.query.mockResolvedValue({ data: result() })
   let count = 0; vi.stubGlobal('crypto', { randomUUID: () => count++ === 0 ? firstId : nextId })
@@ -90,31 +83,31 @@ afterEach(() => { wrapper?.unmount(); wrapper = null; document.body.innerHTML = 
 describe('write HTTP API confirmation and query-only recovery', () => {
   it('allows correcting an owner-approved blocked connection without enabling invocation before save', async () => {
     mocks.connection.mockResolvedValue({ data: { status: 'BLOCKED', configurationAllowed: true,
-      revision: 4, credentialRevision, origin: 'http://old.invalid', authMode: 'NONE',
+      revision: 7, overrideActive: true, overrideRevision: 3, credentialRevision, origin: 'http://old.invalid', authMode: 'NONE',
       blockingReason: '服务地址当前不可用，请检查连接配置' } })
     const { saveHttpApiConnection } = await import('@/api/httpApi')
     vi.mocked(saveHttpApiConnection).mockResolvedValueOnce({ data: { status: 'CONFIGURED', configurationAllowed: true,
-      revision: 5, credentialRevision, origin: 'http://127.0.0.1:8080', authMode: 'NONE' } } as never)
+      revision: 9, overrideActive: true, overrideRevision: 4, credentialRevision, origin: 'http://127.0.0.1:8080', authMode: 'NONE' } } as never)
     start(); await flushPromises()
     expect(Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === '确认写入试调用')?.disabled).toBe(true)
     const save = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === '保存连接')!
     expect(save.disabled).toBe(false)
     await setInput('input[placeholder="https://orders.example.com:8443"]', 'http://127.0.0.1:8080')
     await click('保存连接')
-    expect(saveHttpApiConnection).toHaveBeenCalledWith(1, { origin: 'http://127.0.0.1:8080', authMode: 'NONE', credentialRef: null, expectedRevision: 4 })
+    expect(saveHttpApiConnection).toHaveBeenCalledWith(1, { origin: 'http://127.0.0.1:8080', authMode: 'NONE', credentialRef: null, expectedRevision: 3 })
   })
 
   it('invalidates an open write confirmation after a repaired connection revision is saved', async () => {
     const { saveHttpApiConnection } = await import('@/api/httpApi')
     vi.mocked(saveHttpApiConnection).mockResolvedValueOnce({ data: { status: 'CONFIGURED', configurationAllowed: true,
-      revision: 2, credentialRevision: 'd'.repeat(64), origin: 'http://127.0.0.1:8080', authMode: 'NONE' } } as never)
+      revision: 5, overrideActive: true, overrideRevision: 2, credentialRevision: 'd'.repeat(64), origin: 'http://127.0.0.1:8080', authMode: 'NONE' } } as never)
     start(); await flushPromises(); await input(); await click('确认写入试调用')
     await setInput('input[placeholder="https://orders.example.com:8443"]', 'http://127.0.0.1:8080')
     await click('保存连接')
     expect(confirmationDialog().props('modelValue')).toBe(false)
     expect(mocks.invoke).not.toHaveBeenCalled()
     await click('确认写入试调用'); await click('确认并写入一次')
-    expect(mocks.invoke.mock.calls[0][1]).toMatchObject({ connectionRevision: 2, expectedCredentialRevision: 'd'.repeat(64) })
+    expect(mocks.invoke.mock.calls[0][1]).toMatchObject({ connectionRevision: 5, expectedCredentialRevision: 'd'.repeat(64) })
   })
 
   it.each(['IDEMPOTENT_WRITE', 'IRREVERSIBLE'])('requires explicit confirmation for %s operations even without a JSON body', async effect => {
@@ -204,8 +197,9 @@ describe('write HTTP API confirmation and query-only recovery', () => {
     start(1); await flushPromises(); await submitted(); wrapper!.unmount(); wrapper = null
     for (const change of ['account', 'project', 'environment', 'api']) {
       mocks.user!.value = { userId: change === 'account' ? 8 : 7, permissionGrants: grants }
-      mocks.detail.mockResolvedValue({ data: owner(change === 'environment' ? 'test' : 'dev', change === 'project' ? 'other' : 'orders', change === 'api' ? 2 : 1) })
-      mocks.query.mockClear(); start(change === 'api' ? 2 : 1); await flushPromises()
+      const next = owner(change === 'environment' ? 'test' : 'dev', change === 'project' ? 'other' : 'orders', change === 'api' ? 2 : 1)
+      mocks.detail.mockResolvedValue({ data: next })
+      mocks.query.mockClear(); start(next.summary.id, next.summary); await flushPromises()
       expect(mocks.query).not.toHaveBeenCalled(); expect(document.body.textContent).not.toContain(firstId)
       wrapper!.unmount(); wrapper = null
     }

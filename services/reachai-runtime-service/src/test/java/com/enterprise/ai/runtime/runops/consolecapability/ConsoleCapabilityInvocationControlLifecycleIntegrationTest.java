@@ -124,7 +124,7 @@ class ConsoleCapabilityInvocationControlLifecycleIntegrationTest {
     @Test
     void controlGeneratedNestedDtoSensitiveAliasesRedactFlatAndWrappedInputsInRuntime() {
         ControlFixture control = controlFixture();
-        when(control.capabilityGateway().getBusinessMethodInvocationContext("orders.lookup", "42"))
+        when(control.capabilityGateway().getBusinessMethodInvocationContext("orders:lookup", "42"))
                 .thenReturn(ResponseEntity.ok(nestedDtoContext()));
         List<ConsoleCapabilityInvocationContracts.InvocationCommand> forwarded = new ArrayList<>();
         when(control.runtimeGateway().invoke(any(), eq("42"))).thenAnswer(call -> {
@@ -132,7 +132,7 @@ class ConsoleCapabilityInvocationControlLifecycleIntegrationTest {
             forwarded.add(command);
             return ResponseEntity.ok(wire(runtime.invoke(command)));
         });
-        when(capabilities.invokeTool(eq("orders.lookup"), anyMap())).thenAnswer(call -> {
+        when(capabilities.invokeTool(eq("orders:lookup"), anyMap())).thenAnswer(call -> {
             Map<?, ?> request = call.getArgument(1);
             String invocationId = String.valueOf(request.get("invocationId"));
             return success(invocationId, Map.of("echo", request.get("input"), "alias", request.get("input")));
@@ -140,7 +140,7 @@ class ConsoleCapabilityInvocationControlLifecycleIntegrationTest {
 
         String flatPhone = "flat-nested-phone";
         String flatArrayPhone = "flat-array-phone";
-        ResponseEntity<Object> flat = control.controller().invoke(control.request(), "orders.lookup", request(
+        ResponseEntity<Object> flat = control.controller().invoke(control.request(), "orders:lookup", request(
                 Map.of("shipping", Map.of("phone", flatPhone),
                         "items", List.of(Map.of("phone", flatArrayPhone, "sku", "normal-flat")))));
         assertEquals(HttpStatus.OK, flat.getStatusCode());
@@ -150,7 +150,7 @@ class ConsoleCapabilityInvocationControlLifecycleIntegrationTest {
 
         String wrappedPhone = "wrapped-nested-phone";
         String wrappedArrayPhone = "wrapped-array-phone";
-        ResponseEntity<Object> wrapped = control.controller().invoke(control.request(), "orders.lookup", request(
+        ResponseEntity<Object> wrapped = control.controller().invoke(control.request(), "orders:lookup", request(
                 Map.of("request", Map.of("shipping", Map.of("phone", wrappedPhone),
                         "items", List.of(Map.of("phone", wrappedArrayPhone, "sku", "normal-wrapped"))))));
         assertEquals(HttpStatus.OK, wrapped.getStatusCode());
@@ -194,12 +194,12 @@ class ConsoleCapabilityInvocationControlLifecycleIntegrationTest {
                                                                              List<String> sensitive) {
         return new ConsoleCapabilityInvocationContracts.InvocationCommand(
                 ConsoleCapabilityInvocationContracts.CONTRACT_VERSION, invocationId, "42", 7L, "orders",
-                "orders.lookup", "a".repeat(64), "d".repeat(64), input, sensitive, "READ_ONLY", false,
+                "orders:lookup", "a".repeat(64), "d".repeat(64), input, sensitive, "READ_ONLY", false,
                 System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30));
     }
 
     private CapabilityInvocationResponse success(String invocationId, Object data) {
-        return new CapabilityInvocationResponse(1, invocationId, "orders.lookup", "lookup", "Lookup",
+        return new CapabilityInvocationResponse(1, invocationId, "orders:lookup", "lookup", "Lookup",
                 CapabilityInvocationStatus.SUCCEEDED, true, data, null, null,
                 CapabilityInvocationFailureCategory.NONE, false, 1L, 1, null, Map.of("statusCode", 200));
     }
@@ -220,7 +220,7 @@ class ConsoleCapabilityInvocationControlLifecycleIntegrationTest {
                 List.of(new PlatformPermissionGrant(PlatformPermissions.PLATFORM_READ, "GLOBAL", "*"),
                         new PlatformPermissionGrant(PlatformPermissions.CAPABILITY_INVOKE, "GLOBAL", "*")));
         when(authorization.requirePermission(eq(request), anyString())).thenReturn(session);
-        when(acl.decide(any(), eq(7L), eq("orders"), eq("TOOL"), eq("orders.lookup")))
+        when(acl.decide(any(), eq(7L), eq("orders"), eq("TOOL"), eq("orders:lookup")))
                 .thenReturn(ControlToolAclDecisionService.DECISION_ALLOW);
         return new ControlFixture(new CapabilityInvocationConsoleController(capabilityGateway, runtimeGateway,
                 authorization, acl, json), capabilityGateway, runtimeGateway, request);
@@ -229,9 +229,9 @@ class ConsoleCapabilityInvocationControlLifecycleIntegrationTest {
     private Map<String, Object> nestedDtoContext() {
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("contractVersion", ConsoleCapabilityInvocationContracts.CONTRACT_VERSION);
-        context.put("name", "orders.lookup");
-        context.put("qualifiedName", "orders.lookup");
-        context.put("sourceQualifiedName", "orders.lookup");
+        context.put("name", "orders_lookup");
+        context.put("qualifiedName", "orders:lookup");
+        context.put("sourceQualifiedName", "orders:lookup");
         context.put("assetType", "BUSINESS_METHOD");
         context.put("projectId", 7L);
         context.put("projectCode", "orders");
@@ -254,7 +254,7 @@ class ConsoleCapabilityInvocationControlLifecycleIntegrationTest {
         context.put("requestBodyType", "json");
         context.put("responseType", "json");
         context.put("targetDescription", "POST · 已接受项目契约");
-        context.put("targetInstanceStatus", "READY");
+        context.put("targetInstanceStatus", "UNKNOWN");
         context.put("credentialAvailable", true);
         context.put("businessIdentityRequired", false);
         context.put("executable", true);

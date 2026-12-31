@@ -155,19 +155,6 @@ export interface AiCodingAcceptanceVerification {
   blockers: string[]
 }
 
-export interface AiCodingTaskCreateRequest {
-  projectId: number
-  projectCode: string
-  taskKind: string
-  executorProvider: AiCodingExecutorProvider
-  executionMode?: AiCodingExecutionMode
-  sandboxProfile?: AiCodingSandboxProfile
-  title: string
-  objective: string
-  createdBy?: string
-  targets: Omit<AiCodingTaskTarget, 'id'>[]
-}
-
 export interface ManagedExecutionStartRequest {
   modelRef?: string
   acceptanceProfile?: string
@@ -281,7 +268,6 @@ export interface AiCodingHandoffPackage {
 export interface AiCodingAcceptanceRequest {
   passed: boolean
   message: string
-  actor?: string
 }
 
 export interface AiCodingCredentialPolicy {

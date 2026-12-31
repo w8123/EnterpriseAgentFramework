@@ -1,9 +1,15 @@
 package com.enterprise.ai.runtime.workflow;
 
+import com.enterprise.ai.common.workflow.TraceWorkflowCandidateDrafts;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelCatalogClient;
 import com.enterprise.ai.runtime.internal.RuntimePageWorkbenchInternalController;
+import com.enterprise.ai.runtime.internal.RuntimeTraceWorkflowCandidateInternalController;
+import com.enterprise.ai.runtime.internalauth.InMemoryInternalAuthNonceStore;
+import com.enterprise.ai.runtime.internalauth.InternalServiceAuthFilter;
+import com.enterprise.ai.runtime.internalauth.InternalServiceAuthProperties;
+import com.enterprise.ai.runtime.internalauth.InternalServiceAuthVerifier;
 import com.enterprise.ai.runtime.internal.RuntimePageWorkbenchPublishedQueryService;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsQueryService;
 import com.enterprise.ai.runtime.runops.RuntimeRunMapper;
@@ -99,6 +105,17 @@ public final class RuntimeWorkflowDraftRecoveryTestHost {
                 registration.setLoadOnStartup(1);
                 return registration;
             });
+            context.registerBean("candidateDraftAuth", FilterRegistrationBean.class, () -> {
+                String secret = System.getProperty("reachai.internal.service-secret");
+                if (secret == null || secret.isBlank()) throw new IllegalStateException("Missing fixture signing key");
+                var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024,
+                        context.getEnvironment());
+                var verifier = new InternalServiceAuthVerifier(properties, new InMemoryInternalAuthNonceStore());
+                var registration = new FilterRegistrationBean<>(new InternalServiceAuthFilter(verifier, properties));
+                registration.addUrlPatterns(TraceWorkflowCandidateDrafts.PATH);
+                registration.setOrder(0);
+                return registration;
+            });
             context.registerBean(FilterRegistrationBean.class, () -> {
                 var registration = new FilterRegistrationBean<>(new ResponseFaultFilter(fault, json));
                 registration.addUrlPatterns("/*");
@@ -118,11 +135,12 @@ public final class RuntimeWorkflowDraftRecoveryTestHost {
             context.registerBean(RuntimeWorkflowReleaseValidationService.class,
                     () -> new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), json,
                             new RuntimeWorkflowNodeCapabilityRegistry(), context.getBean(RuntimeWorkflowResourceBindingService.class)));
+            context.registerBean(RuntimeWorkflowImprovementReview.class, () -> mock(RuntimeWorkflowImprovementReview.class));
             context.registerBean(RuntimeWorkflowVersionService.class, () -> new RuntimeWorkflowVersionService(
                     db.mapper(RuntimeWorkflowVersionMapper.class), context.getBean(RuntimeWorkflowDefinitionService.class),
                     context.getBean(RuntimeWorkflowReleaseValidationService.class), json,
                     mock(RuntimeCapabilityContractPins.class), mock(RuntimeWorkflowReleaseEventMapper.class),
-                    context.getBean(RuntimeWorkflowReferenceIndex.class)));
+                    context.getBean(RuntimeWorkflowReferenceIndex.class), context.getBean(RuntimeWorkflowImprovementReview.class)));
             context.registerBean(RuntimeTraceQueryService.class, () -> new RuntimeTraceQueryService(
                     db.mapper(RuntimeToolCallLogMapper.class), db.mapper(RuntimeTraceSpanMapper.class), json));
             context.registerBean(RuntimeRunOpsQueryService.class, () -> new RuntimeRunOpsQueryService(

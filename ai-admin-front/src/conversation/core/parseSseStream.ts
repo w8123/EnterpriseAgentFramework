@@ -1,17 +1,14 @@
-export interface ParsedSseFrame {
-  event: string
-  data: unknown
-  rawData: string
-  id?: string
-}
+import { decodeSseFrame, splitSseBuffer, type ParsedSseFrame } from '@/utils/sseFrames'
+export type { ParsedSseFrame } from '@/utils/sseFrames'
 
 export interface ParseSseOptions {
   signal?: AbortSignal
 }
 
 function parseDataPayload(rawData: string): unknown {
+  if (!rawData) return ''
   const trimmed = rawData.trim()
-  if (!trimmed) return ''
+  if (!trimmed) return rawData
   try {
     return JSON.parse(trimmed)
   } catch {
@@ -19,60 +16,12 @@ function parseDataPayload(rawData: string): unknown {
   }
 }
 
-/**
- * 将已完整的 SSE frame 文本解析为事件。
- * 支持多行 data:、event:、id:。
- */
-export function parseSseFrame(block: string): ParsedSseFrame | null {
-  const normalized = block.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
-  const lines = normalized.split('\n')
-  let event = 'message'
-  let id: string | undefined
-  const dataLines: string[] = []
-
-  for (const line of lines) {
-    if (!line || line.startsWith(':')) continue
-    if (line.startsWith('event:')) {
-      event = line.slice(6).trim()
-      continue
-    }
-    if (line.startsWith('id:')) {
-      id = line.slice(3).trim()
-      continue
-    }
-    if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).replace(/^ /, ''))
-    }
-  }
-
-  if (!dataLines.length && event === 'message') return null
-  const rawData = dataLines.join('\n')
-  return {
-    event,
-    rawData,
-    data: parseDataPayload(rawData),
-    id,
-  }
+export function parseSseFrame(block: string) {
+  return decodeSseFrame(block, parseDataPayload)
 }
 
-/**
- * 增量缓冲解析：返回已完成 frames 与剩余 buffer。
- * 同时识别 \n\n 与 \r\n\r\n 分帧。
- */
-export function parseSseBuffer(buffer: string): { frames: ParsedSseFrame[]; rest: string } {
-  const frames: ParsedSseFrame[] = []
-  let rest = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
-
-  let boundary = rest.indexOf('\n\n')
-  while (boundary >= 0) {
-    const block = rest.slice(0, boundary)
-    rest = rest.slice(boundary + 2)
-    const frame = parseSseFrame(block)
-    if (frame) frames.push(frame)
-    boundary = rest.indexOf('\n\n')
-  }
-
-  return { frames, rest }
+export function parseSseBuffer(buffer: string) {
+  return splitSseBuffer(buffer, parseDataPayload)
 }
 
 /**

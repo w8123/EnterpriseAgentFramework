@@ -24,6 +24,12 @@ mvn -pl :reachai-model-service -am test
 | ASR | `/audio/transcriptions`，multipart 文件 | `/asr`，音频，结果为 `text` 和可选的 `duration`、`segments` |
 | TTS | `/audio/speech`，返回 MP3 或 WAV 字节 | `/tts`，结果的 `data` 为对应格式音频的 Base64 |
 
+使用通义千问的百炼工作空间兼容地址和默认路径时，以下型号自动使用同一工作空间的原生接口。Token Plan、私有协议和自定义路径沿用各自配置。
+
+- [qwen3-tts-flash](https://help.aliyun.com/zh/model-studio/qwen-tts-api) 从 SSE 读取 PCM，封装为 24 kHz 单声道 WAV。仅支持默认语速。服务不访问响应里的音频下载链接。
+- [qwen-audio-3.0-asr-flash](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api) 使用音频 Data URI 和可选语言提示，读取转写文本和时长。
+- [qwen3.7-text-rerank](https://help.aliyun.com/zh/model-studio/text-rerank-api) 使用原生重排接口，按上游结果顺序返回文档索引和分数。
+
 私有协议发送 JSON POST，包含 `model` 和大写 `operation`。OCR 和 ASR 发送 `data`（纯 Base64）、`mimeType` 及可选 `language`。TTS 发送 `text`、`voice`、`format` 与 `speed`。图片支持 PNG、JPEG、WebP，音频输入支持 WAV、MP3、MP4、OGG、WebM 和 FLAC。
 
 `defaultOptions.reachai` 中的能力覆盖、价格、向量空间与语音参数由网关消费。备选模型须保留请求需要的能力，向量服务跨模型切换需声明相同的空间。未定价或缺失 Token 用量时不估算费用。用量口径见[管理说明](../../docs/developer/model-setup.md#用量与限额)。

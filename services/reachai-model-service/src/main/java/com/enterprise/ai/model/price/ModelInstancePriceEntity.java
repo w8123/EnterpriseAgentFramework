@@ -1,6 +1,8 @@
 package com.enterprise.ai.model.price;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -16,8 +18,10 @@ public class ModelInstancePriceEntity {
     @TableId(type = IdType.INPUT)
     private String modelInstanceId;
 
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal inputPricePerMillion;
 
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal outputPricePerMillion;
 
     private String currency;

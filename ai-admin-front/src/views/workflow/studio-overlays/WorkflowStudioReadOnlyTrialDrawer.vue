@@ -90,6 +90,7 @@
 </template>
 
 <script setup lang="ts">
+import { debugStepStatus } from '../composables/workflowStudioTrace'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import { nextTick, toRef, watch } from 'vue'
 import AppDrawer from '@/components/common/AppDrawer.vue'
@@ -135,10 +136,9 @@ function statusLabel(status: string) {
   return STATUS_LABELS[(status || '').toUpperCase()] || status || '未知'
 }
 function stepTone(status: string) {
-  const value = (status || '').toUpperCase()
-  if (['ERROR', 'FAILED', 'TIMEOUT'].includes(value)) return 'danger'
-  if (value === 'SKIPPED') return 'muted'
-  return 'success'
+  const state = debugStepStatus(status)
+  if (state === 'error') return 'danger'
+  return state === 'success' ? 'success' : 'muted'
 }
 function formatOutput(output: unknown) {
   return typeof output === 'string' ? output : JSON.stringify(output, null, 2)

@@ -21,7 +21,7 @@ import {
   WORKFLOW_DEBUG_UNCONFIRMED_MESSAGE,
 } from '../core/adapters/adaptWorkflowSessionView'
 import type { ConversationEventEnvelope } from '../core/conversationEvents'
-import { createEvent } from '../core/conversationEvents'
+import { createEvent, isTerminalTurn } from '../core/conversationEvents'
 import { parseSseStream } from '../core/parseSseStream'
 import {
   canFallbackFromStreamFailure,
@@ -51,13 +51,9 @@ export interface WorkflowWorkingCopyTransportOptions {
 }
 
 async function unwrapView(
-  promise: Promise<{ data: WorkflowDebugSessionView } | WorkflowDebugSessionView>,
+  promise: Promise<{ data: WorkflowDebugSessionView }>,
 ): Promise<WorkflowDebugSessionView> {
-  const result = await promise
-  if (result && typeof result === 'object' && 'data' in result) {
-    return (result as { data: WorkflowDebugSessionView }).data
-  }
-  return result as WorkflowDebugSessionView
+  return (await promise).data
 }
 
 export function createWorkflowWorkingCopyTransport(
@@ -165,6 +161,7 @@ export function createWorkflowWorkingCopyTransport(
 
     try {
       for await (const frame of parseSseStream(response.body, { signal })) {
+        if (terminalReceived) continue
         for (const event of expandWorkflowDebugAdapted(
           adaptWorkflowDebugStreamEvent(frame.event, frame.data, { sessionId: streamSessionId }),
         )) {
@@ -176,9 +173,7 @@ export function createWorkflowWorkingCopyTransport(
             && Array.isArray(data.messages) && Array.isArray(data.steps)) {
             remember(data as unknown as WorkflowDebugSessionView)
           }
-          if (['turn.completed', 'turn.waiting', 'turn.failed', 'turn.cancelled'].includes(event.type)) {
-            terminalReceived = true
-          }
+          if (isTerminalTurn(event.type)) terminalReceived = true
           yield event
         }
       }

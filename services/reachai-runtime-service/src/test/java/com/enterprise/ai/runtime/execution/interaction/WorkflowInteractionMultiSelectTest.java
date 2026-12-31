@@ -44,6 +44,27 @@ class WorkflowInteractionMultiSelectTest {
         assertTrue(submit(form(), Map.of("items", "a")).isWaitingUser());
     }
 
+    @Test
+    void onlyReceiptsForTheExactPendingNodeCanResume() {
+        var node = form();
+        for (Object wrong : java.util.Arrays.asList(null, "", "  ", "other", " form ", 1)) {
+            Map<String, Object> context = new LinkedHashMap<>();
+            var waiting = WorkflowInteractionNodeHandler.execute(node, context);
+            var receipt = new LinkedHashMap<String, Object>();
+            receipt.put("interactionId", waiting.interactionId());
+            receipt.put("action", "submit");
+            receipt.put("values", Map.of("items", List.of("a")));
+            if (wrong != null) receipt.put("nodeId", wrong);
+            context.put(WorkflowInteractionCodes.RESUME_CONTEXT_KEY, receipt);
+            var blocked = WorkflowInteractionNodeHandler.execute(node, context);
+            assertTrue(blocked.isWaitingUser());
+            assertEquals(waiting.interactionId(), blocked.interactionId());
+            receipt.put("nodeId", node.getId());
+            context.put(WorkflowInteractionCodes.RESUME_CONTEXT_KEY, receipt);
+            assertTrue(WorkflowInteractionNodeHandler.execute(node, context).success());
+        }
+    }
+
     private GraphSpec.Node choice() {
         return GraphSpec.Node.builder().id("choose").type("INTERACTION").config(Map.of(
                 "interactionType", "USER_CHOICE", "component", "multi_select", "options", OPTIONS)).build();
@@ -60,7 +81,8 @@ class WorkflowInteractionMultiSelectTest {
         var waiting = WorkflowInteractionNodeHandler.execute(node, context);
         assertTrue(waiting.isWaitingUser());
         context.put(WorkflowInteractionCodes.RESUME_CONTEXT_KEY, Map.of("interactionId", waiting.interactionId(),
-                "nodeId", node.getId(), "action", "choose", "values", values));
+                "nodeId", node.getId(), "action",
+                "USER_CHOICE".equals(node.configOrEmpty().get("interactionType")) ? "choose" : "submit", "values", values));
         return WorkflowInteractionNodeHandler.execute(node, context);
     }
 }

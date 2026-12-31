@@ -18,6 +18,8 @@ export function isWorkflowSessionInFlight(status?: string): boolean {
   return status?.toUpperCase() === 'RUNNING' || status?.toUpperCase() === 'RESUMING'
 }
 
+const CONFIRMED_STATUSES = new Set(['COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED', 'SUSPENDED'])
+
 export interface WorkflowDebugStepLike {
   index?: number
   nodeId?: string
@@ -82,9 +84,9 @@ function mapMessage(raw: WorkflowDebugMessageLike): ConversationMessage {
 
 export function adaptWorkflowSessionViewToSnapshot(view: WorkflowDebugSessionViewLike): ConversationSnapshot {
   const snapshot = createEmptySnapshot(view.sessionId)
-  const inFlight = isWorkflowSessionInFlight(view.status)
   const status = String(view.status || '').toUpperCase()
-  const waiting = status === 'SUSPENDED' || status === 'WAITING' || status === 'WAITING_USER'
+  const confirmed = CONFIRMED_STATUSES.has(status)
+  const waiting = status === 'SUSPENDED'
   snapshot.messages = (view.messages || []).map(mapMessage)
   if (!waiting) {
     for (const message of snapshot.messages) {
@@ -94,7 +96,7 @@ export function adaptWorkflowSessionViewToSnapshot(view: WorkflowDebugSessionVie
     }
   }
 
-  if (view.uiRequest && !inFlight) {
+  if (view.uiRequest && confirmed) {
     const ui = normalizeUiRequest(view.uiRequest)
     const lastAssistant = [...snapshot.messages].reverse().find((m) => m.role === 'assistant')
     if (ui && lastAssistant && isCardOnlyUiRequest(ui)) {
@@ -123,13 +125,13 @@ export function adaptWorkflowSessionViewToSnapshot(view: WorkflowDebugSessionVie
     }
   }
 
-  if (inFlight) {
+  if (!confirmed) {
     // This is a detached conversation, not a live stream or a completed Workflow.
     snapshot.turnStatus = 'failed'
     snapshot.error = WORKFLOW_DEBUG_UNCONFIRMED_MESSAGE
   } else if (waiting) {
     snapshot.turnStatus = 'waiting'
-  } else if (status === 'FAILED' || status === 'ERROR' || status === 'EXPIRED') {
+  } else if (status === 'FAILED' || status === 'EXPIRED') {
     snapshot.turnStatus = 'failed'
     snapshot.error = view.errorMessage || view.answer || 'Workflow 调试失败'
   } else if (status === 'CANCELLED') {
@@ -150,13 +152,6 @@ export function adaptWorkflowSessionViewToSnapshot(view: WorkflowDebugSessionVie
 /**
  * 将 WorkflowDebugSessionView REST 快照转为公共事件 + 节点调试事件。
  */
-export function adaptWorkflowSessionView(
-  view: WorkflowDebugSessionViewLike,
-  _options: { isRestore?: boolean } = {},
-): { snapshot: ConversationSnapshot } {
-  return { snapshot: adaptWorkflowSessionViewToSnapshot(view) }
-}
-
 export function* adaptWorkflowSessionViewToEvents(
   view: WorkflowDebugSessionViewLike,
   options: { previousStepCount?: number } = {},
@@ -209,12 +204,12 @@ export function* adaptWorkflowSessionViewToEvents(
   const completionAnswer = view.answer ? String(view.answer) : visibleAnswer
 
   const status = String(view.status || '').toUpperCase()
-  if (isWorkflowSessionInFlight(status)) {
+  if (!CONFIRMED_STATUSES.has(status)) {
     yield createEvent('turn.failed', {
       message: WORKFLOW_DEBUG_UNCONFIRMED_MESSAGE,
       status,
     }, { sessionId, traceId })
-  } else if (status === 'SUSPENDED' || status === 'WAITING' || status === 'WAITING_USER') {
+  } else if (status === 'SUSPENDED') {
     if (visibleAnswer) yield createEvent('message.delta', { text: visibleAnswer }, { sessionId, traceId })
     if (effectiveUiRequest && !isTextOnlyUiRequest(effectiveUiRequest)) {
       yield createEvent('ui.requested', {
@@ -228,7 +223,7 @@ export function* adaptWorkflowSessionViewToEvents(
       traceId,
       result: view,
     }, { sessionId, traceId })
-  } else if (status === 'FAILED' || status === 'ERROR' || status === 'EXPIRED') {
+  } else if (status === 'FAILED' || status === 'EXPIRED') {
     yield createEvent('turn.failed', {
       message: view.errorMessage || view.answer || 'Workflow 调试失败',
       error: view.errorMessage,

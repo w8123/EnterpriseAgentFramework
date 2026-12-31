@@ -29,13 +29,22 @@ import static org.mockito.Mockito.when;
 class RuntimeHitlAdvancedTest {
 
     @Test
+    void expiryRecognizesOnlyCanonicalRouteTimeoutPolicy() {
+        assertTrue(RuntimeWorkflowApprovalService.isTimeoutRouteEnabled(Map.of("onTimeout", "route_timeout")));
+        for (String value : List.of("fail", "route", "route:timeout", "ROUTE_TIMEOUT", "timeout")) {
+            assertFalse(RuntimeWorkflowApprovalService.isTimeoutRouteEnabled(Map.of("onTimeout", value)));
+        }
+        assertFalse(RuntimeWorkflowApprovalService.isTimeoutRouteEnabled(Map.of()));
+    }
+
+    @Test
     void humanApprovalTimeoutActionRoutesStrictlyToTimeoutBranch() {
         ObjectMapper objectMapper = new ObjectMapper();
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         String graphJson = """
                 {
@@ -72,6 +81,16 @@ class RuntimeHitlAdvancedTest {
                   ]
                 }
                 """;
+
+        String assigned = graphJson.replace("\"timeoutSeconds\": 120",
+                "\"approverMode\":\"ASSIGNED\",\"approverUsers\":[\"A\"]");
+        var defaultWait = executor.execute(assigned, Map.of("message", "refund 999"));
+        assertEquals(86400, ((Map<?, ?>) defaultWait.uiRequest()).get("ttlSeconds"));
+        String explicit = assigned.replace("\"approverMode\":", "\"timeoutSeconds\":3600,\"approverMode\":");
+        var oneHourWait = executor.execute(explicit, Map.of("message", "refund 999"));
+        assertEquals(3600, ((Map<?, ?>) oneHourWait.uiRequest()).get("ttlSeconds"));
+        assertEquals("RUNTIME_GRAPH_NODE_CONFIG_UNSUPPORTED", executor.execute(
+                assigned.replace("route_timeout", "timeout"), Map.of("message", "refund 999")).code());
 
         // Step 1: initial run pauses with approvalPolicy metadata
         RuntimeGraphSpecExecutionResult waiting = executor.execute(graphJson, Map.of("message", "refund 999"));
@@ -251,10 +270,11 @@ class RuntimeHitlAdvancedTest {
 
         Map<String, Object> feishu = RuntimeWorkflowWebhookDispatcher.buildApprovalCardPayload(
                 "feishu", notification, "https://reachai.example.com/");
-        assertTrue(feishu.toString().contains("https://reachai.example.com/me/ai-approvals?tab=workflows&interactionId=int_mobile_99"));
+        String approvalPage = "https://reachai.example.com/me/work?tab=todo&kind=workflow&ref=int_mobile_99";
+        assertTrue(feishu.toString().contains(approvalPage));
 
         Map<String, Object> wecom = RuntimeWorkflowWebhookDispatcher.buildApprovalCardPayload(
                 "wecom", notification, "https://reachai.example.com");
-        assertTrue(wecom.toString().contains("[打开 ReachAI 处理此项审批](https://reachai.example.com/me/ai-approvals?tab=workflows&interactionId=int_mobile_99)"));
+        assertTrue(wecom.toString().contains("[打开 ReachAI 处理此项审批](" + approvalPage + ")"));
     }
 }

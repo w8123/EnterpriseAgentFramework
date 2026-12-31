@@ -81,6 +81,8 @@ class ControlRuntimeAgentCookieAuthenticationTest {
         mvc = MockMvcBuilders.webAppContextSetup(context).build();
         proxy = context.getBean(RuntimeProxyClient.class);
         gateway = context.getBean(RuntimeTrustedAgentExecutionGateway.class);
+        when(gateway.executionTarget("audit-agent")).thenReturn(ResponseEntity.ok(
+                Map.of("id","audit-agent","projectCode","audit","enabled",true,"activeConfigVersionId",3L)));
         stream = context.getBean(RuntimeAgentStreamProxy.class);
         PlatformBearerAuthService auth = context.getBean(PlatformBearerAuthService.class);
         when(auth.resolveSessionToken("cookie-valid")).thenReturn(Optional.of(session(7)));
@@ -195,7 +197,8 @@ class ControlRuntimeAgentCookieAuthenticationTest {
         ArgumentCaptor<Map<String, Object>> forwarded = ArgumentCaptor.forClass(Map.class);
         verify(proxy).executeAgent(forwarded.capture());
         assertTrustFieldsRemoved(forwarded.getValue());
-        verifyNoInteractions(gateway);
+        verify(gateway).executionTarget("audit-agent");
+        verify(gateway,never()).executeTrusted(anyMap(),any(),any());
     }
 
     private static void assertTrustFieldsRemoved(Map<String, Object> body) {
@@ -231,11 +234,16 @@ class ControlRuntimeAgentCookieAuthenticationTest {
         @Bean PersonalMemoryIdentityResolver identities() { return mock(PersonalMemoryIdentityResolver.class); }
         @Bean AgentPluginCatalog plugins() { return mock(AgentPluginCatalog.class); }
         @Bean ControlRuntimePublicController controller() {
-            return new ControlRuntimePublicController(proxy(), null, stream(), gateway(), bearerAuth(), identities());
+            return new RuntimeControllerFixture(proxy()).stream(stream()).execution(gateway())
+                    .auth(bearerAuth()).identities(identities()).build();
         }
         @Bean RuntimeDebugSessionGateway debugSessions() { return mock(RuntimeDebugSessionGateway.class); }
         @Bean RuntimeWorkflowReleaseGateway workflowReleases() { return mock(RuntimeWorkflowReleaseGateway.class); }
         @Bean WorkflowSandboxBindingGuard workflowSandboxGuard() { return mock(WorkflowSandboxBindingGuard.class); }
+        @Bean com.enterprise.ai.control.identity.ResourceAccessService resourceAccess() {
+            return mock(com.enterprise.ai.control.identity.ResourceAccessService.class);
+        }
+        @Bean WorkflowExternalApiAccessService workflowApiAccess() { return mock(WorkflowExternalApiAccessService.class); }
         @Bean RuntimeManagementAccess management() { return mock(RuntimeManagementAccess.class); }
         @Bean RuntimeTrustedRunOpsReplayGateway runOpsReplays() { return mock(RuntimeTrustedRunOpsReplayGateway.class); }
         @Bean RuntimeAgentDraftGateway agentDrafts() { return mock(RuntimeAgentDraftGateway.class); }

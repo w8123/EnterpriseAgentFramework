@@ -53,13 +53,12 @@ class RuntimeRouteEvaluationPersistenceTest {
         List<Object[]> rows = new ArrayList<>();
         for (int index = 1; index <= 1001; index++) {
             rows.add(new Object[] {index, "trace-" + index, "intent-" + index % 2, "agent-" + index % 3,
-                    index % 2 == 0 ? "[]" : null, now});
+                    index % 2 == 0 ? "{}" : null, now});
         }
         insert(rows);
         var result = evaluation.evaluate(30);
         assertEquals(1001, result.logCount());
         assertEquals(1001, result.traceCount());
-        assertEquals(500, result.retrievalTraceCount());
         assertTrue(result.intentClassifierReady());
         assertEquals("意图标签样本已足够，可试点规则 + 小模型两阶段 IntentClassifier。",
                 result.recommendation());
@@ -69,13 +68,13 @@ class RuntimeRouteEvaluationPersistenceTest {
 
     @Test
     void statisticsNeverSelectUnrelatedInvocationBodiesOrIdentityDetails() {
-        insert(List.<Object[]>of(new Object[] {1, "trace-1", "意图", "Agent", "[]", now}));
+        insert(List.<Object[]>of(new Object[] {1, "trace-1", "意图", "Agent", "{}", now}));
         database.jdbc().update("UPDATE runtime_tool_call_log SET args_json = ?, result_summary = ?, user_id = ?",
                 "private-arguments".repeat(500), "private-result".repeat(500), "private-user");
         assertEquals(1, evaluation.evaluate(30).logCount());
         for (var query : queries.queries()) {
             String sql = query.sql().toLowerCase(Locale.ROOT);
-            assertFalse(sql.contains("args_json") || sql.contains("result_summary") || sql.contains("user_id"),
+            assertFalse(sql.contains("retrieval_trace_json") || sql.contains("args_json") || sql.contains("result_summary") || sql.contains("user_id"),
                     "Statistics must not load call bodies or user identity columns");
         }
     }
@@ -84,7 +83,7 @@ class RuntimeRouteEvaluationPersistenceTest {
     void preservesExactJavaKeysAndHasTextSemantics() {
         insert(List.of(
                 new Object[] {1, "Trace", "Intent", "Agent", null, now},
-                new Object[] {2, "trace", "intent", "agent", "[]", now},
+                new Object[] {2, "trace", "intent", "agent", "{}", now},
                 new Object[] {3, " Trace ", " Intent ", " Agent ", "\t\n\u3000", now},
                 new Object[] {4, "Trace", "Intent", "Agent", "{}", now},
                 new Object[] {5, "\t\u3000", "\t", "\u3000", "{}", now},
@@ -92,7 +91,6 @@ class RuntimeRouteEvaluationPersistenceTest {
         var result = evaluation.evaluate(30);
         assertEquals(6, result.logCount());
         assertEquals(4, result.traceCount());
-        assertEquals(3, result.retrievalTraceCount());
         assertEquals(Map.of("Intent", 2L, "intent", 1L, " Intent ", 1L, "\u00a0", 1L), result.intentCounts());
         assertEquals(Map.of("Agent", 2L, "agent", 1L, " Agent ", 1L, "\u00a0", 1L), result.agentCounts());
     }
@@ -154,42 +152,33 @@ class RuntimeRouteEvaluationPersistenceTest {
     }
 
     @Test
-    void sqlRetrievalPresenceMatchesAllJavaWhitespaceCharactersAndNonWhitespaceUnicode() {
-        List<String> values = new ArrayList<>();
-        StringBuilder allWhitespace = new StringBuilder();
-        for (int code = 0; code <= Character.MAX_VALUE; code++) {
-            if (Character.isWhitespace((char) code)) {
-                values.add(String.valueOf((char) code));
-                allWhitespace.append((char) code);
-            }
-        }
-        values.add(allWhitespace.toString());
-        values.add(""); values.add(null);
-        values.add("\u00a0"); values.add("\u2007"); values.add("\u202f"); values.add("\u200b");
-        values.add(allWhitespace + "{}" + allWhitespace);
-        values.add("{\"hit\":\"" + "large-retrieval".repeat(40_000) + "\"}");
+    void workflowOriginsAndObservationJsonDoNotQualifyAsIntentLabels() {
         List<Object[]> rows = new ArrayList<>();
-        for (int index = 0; index < values.size(); index++) {
-            rows.add(new Object[] {index + 1, "trace-" + index, "intent", "agent", values.get(index), now});
+        for (int index = 1; index <= 1001; index++) {
+            rows.add(new Object[] {index, "trace-" + index,
+                    index % 2 == 0 ? "PROJECT_WORKFLOW_API_NODE" : "AUTOMATION_WORKFLOW_NODE", "agent",
+                    "{\"workflowResult\":{\"status\":\"SUCCESS\"}}", now});
         }
         insert(rows);
-        var result = statistics.summarizeSince(now.minusDays(1));
-        assertEquals(values.size(), result.logCount());
-        assertEquals(6, result.retrievalTraceCount());
+        var result = evaluation.evaluate(30);
+        assertEquals(1001, result.traceCount());
+        assertTrue(result.intentCounts().isEmpty());
+        assertFalse(result.intentClassifierReady());
+        assertFalse(new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(result).has("retrievalTraceCount"));
     }
 
     @Test
-    void aRepeatedTraceGainsRetrievalEvidenceOnceAcrossDifferentPages() {
+    void aRepeatedTraceCountsOnceAcrossDifferentPages() {
         List<Object[]> rows = new ArrayList<>();
         for (int index = 1; index <= 1203; index++) {
             rows.add(new Object[] {index, "trace-" + index % 601, "intent", "agent",
-                    index % 3 == 0 ? "[]" : null, now.minusHours(index % 7)});
+                    index % 3 == 0 ? "{}" : null, now.minusHours(index % 7)});
         }
         insert(rows);
         var result = statistics.summarizeSince(now.minusDays(1));
         assertEquals(1203, result.logCount());
         assertEquals(601, result.traceCount());
-        assertEquals(401, result.retrievalTraceCount());
+        assertEquals(601, result.labeledTraceCount());
     }
 
     @Test
@@ -234,7 +223,7 @@ class RuntimeRouteEvaluationPersistenceTest {
         for (int index = 1; index <= 501; index++) rows.add(new Object[] {index, "trace-" + index, "intent", "agent", null, now});
         insert(rows);
         doThrow(new IllegalStateException("page unavailable")).when(mapper)
-                .findUsagePage(any(), anyLong(), notNull(), notNull(), anyList());
+                .findUsagePage(any(), anyLong(), notNull(), notNull());
         assertThrows(IllegalStateException.class, () -> statistics.summarizeSince(now.minusDays(1)));
         assertEquals(2, queries.queries().size());
     }

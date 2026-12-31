@@ -17,13 +17,14 @@ public final class AiToolSetupInstructions {
     public static Setup forTool(AiToolKind kind, String baseUrl, String secret) {
         String url = trimTrailingSlash(baseUrl) + EMPLOYEE_ENDPOINT_PATH;
         return switch (kind) {
-            case WORKBUDDY -> new Setup(url, "CONFIG",
+            case WORKBUDDY, OTHER -> new Setup(url, "CONFIG",
                     "{\n  \"mcpServers\": {\n    \"" + SERVER_NAME + "\": {\n"
                             + "      \"type\": \"http\",\n"
                             + "      \"url\": \"" + url + "\",\n"
                             + "      \"headers\": { \"Authorization\": \"Bearer " + secret + "\" }\n"
                             + "    }\n  }\n}\n",
-                    "打开 WorkBuddy「连接器 → 自定义连接器」，按上方配置添加服务并启用连接器。");
+                    kind == AiToolKind.WORKBUDDY ? "打开 WorkBuddy「连接器 → 自定义连接器」，按上方配置添加服务并启用连接器。"
+                            : "粘贴到 AI 工具的 MCP 配置里，然后重新打开该工具。");
             case CLAUDE_CODE -> new Setup(url, "COMMAND",
                     "claude mcp add --transport http " + SERVER_NAME + " " + url
                             + " --header \"Authorization: Bearer " + secret + "\"",
@@ -33,13 +34,7 @@ public final class AiToolSetupInstructions {
                             + "url = \"" + url + "\"\n"
                             + "http_headers = { \"Authorization\" = \"Bearer " + secret + "\" }\n",
                     "粘贴到 ~/.codex/config.toml 末尾，然后重新打开 Codex。");
-            case OTHER, ASSISTANT -> new Setup(url, "CONFIG",
-                    "{\n  \"mcpServers\": {\n    \"" + SERVER_NAME + "\": {\n"
-                            + "      \"type\": \"http\",\n"
-                            + "      \"url\": \"" + url + "\",\n"
-                            + "      \"headers\": { \"Authorization\": \"Bearer " + secret + "\" }\n"
-                            + "    }\n  }\n}\n",
-                    "粘贴到 AI 工具的 MCP 配置里，然后重新打开该工具。");
+            case ASSISTANT -> throw new IllegalArgumentException("assistant connections are internal");
         };
     }
 

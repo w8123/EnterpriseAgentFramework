@@ -11,11 +11,13 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -51,13 +53,11 @@ class PlatformConsoleAuthInterceptorTest {
     }
 
     @Test
-    void attachesAuthenticatedUserAndAllowsConsoleRequest() {
+    void attachesSessionAndActorAndAllowsConsoleRequest() {
         PlatformBearerAuthService authService =
                 mock(PlatformBearerAuthService.class);
         PlatformUserEntity user = new PlatformUserEntity();
         user.setId(7L);
-        PlatformLoginSessionEntity loginSession = new PlatformLoginSessionEntity();
-        loginSession.setSessionId("pls_7");
         PlatformAuthenticatedSession session = new PlatformAuthenticatedSession(
                 PlatformPrincipal.fromUser(user),
                 "pls_7",
@@ -80,10 +80,7 @@ class PlatformConsoleAuthInterceptorTest {
                 request,
                 new MockHttpServletResponse(),
                 new Object()));
-        assertSame(
-                session.user(),
-                request.getAttribute(
-                        PlatformConsoleAuthInterceptor.USER_REQUEST_ATTRIBUTE));
+        assertNull(request.getAttribute("reachai.platform.authenticated-user"));
         assertSame(
                 session,
                 request.getAttribute(
@@ -205,7 +202,7 @@ class PlatformConsoleAuthInterceptorTest {
     }
 
     @Test
-    void skipsAStaleApiScopedCookieAndReachesKnowledgeWithTheLiveSession() {
+    void skipsInvalidDuplicateAndUsesLiveSessionWithoutRewritingCookies() {
         PlatformBearerAuthService authService = mock(PlatformBearerAuthService.class);
         when(authService.resolveSessionToken("stale-api-token")).thenReturn(Optional.empty());
         when(authService.resolveSessionToken("live-token"))
@@ -220,9 +217,7 @@ class PlatformConsoleAuthInterceptorTest {
 
         assertTrue(interceptor.preHandle(request, response, new Object()));
 
-        String setCookie = response.getHeader(HttpHeaders.SET_COOKIE);
-        assertTrue(setCookie.contains("Path=/api"));
-        assertTrue(setCookie.contains("Max-Age=0"));
+        assertNull(response.getHeader(HttpHeaders.SET_COOKIE));
     }
 
     private static PlatformSessionCookieService cookieService() {
@@ -232,7 +227,7 @@ class PlatformConsoleAuthInterceptorTest {
     private static MockHttpServletRequest cookieRequest(String method, String token) {
         MockHttpServletRequest request = new MockHttpServletRequest(
                 method,
-                "/api/platform/users");
+                "/api/platform/account-management/users");
         request.setCookies(new Cookie(
                 PlatformSessionCookieService.SESSION_COOKIE_NAME,
                 token));
@@ -245,7 +240,7 @@ class PlatformConsoleAuthInterceptorTest {
         return new PlatformAuthenticatedSession(
                 PlatformPrincipal.fromUser(user),
                 sessionId,
-                null,
+                java.time.LocalDateTime.now().plusHours(1),
                 java.util.List.of("PLATFORM_ADMIN"),
                 java.util.List.of("*"),
                 java.util.List.of(new PlatformPermissionGrant("*", "GLOBAL", "*")));
@@ -258,7 +253,7 @@ class PlatformConsoleAuthInterceptorTest {
         return new PlatformAuthenticatedSession(
                 PlatformPrincipal.fromUser(user),
                 "pls_scoped",
-                null,
+                java.time.LocalDateTime.now().plusHours(1),
                 java.util.List.of("CUSTOM"),
                 grantList.stream().map(PlatformPermissionGrant::permissionCode).distinct().toList(),
                 grantList);
@@ -272,6 +267,25 @@ class PlatformConsoleAuthInterceptorTest {
         request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer scoped");
         return new PlatformConsoleAuthInterceptor(authService, cookieService())
                 .preHandle(request, response, new Object());
+    }
+
+    @Test
+    void personalAppsUseTheLoginWhileGrantManagementRequiresAnEditingPermission() {
+        var member = sessionWith();
+        var developer = sessionWith(new PlatformPermissionGrant(PlatformPermissions.AGENT_WRITE,"INDEPENDENT","*"));
+        var projectOnly = sessionWith(new PlatformPermissionGrant(PlatformPermissions.AGENT_WRITE,"PROJECT","erp"));
+        for (String path : java.util.List.of("/api/me/apps", "/api/me/apps/a1/run")) {
+            assertTrue(admitsBearer(member, "GET", path, new MockHttpServletResponse()));
+            assertTrue(admitsBearer(member, "POST", path, new MockHttpServletResponse()));
+        }
+        for (String path : java.util.List.of("/api/platform/resource-access",
+                "/api/platform/resource-access/AGENT/a1", "/api/platform/resource-access/AGENT/a1/preview")) {
+            assertFalse(admitsBearer(member, "GET", path, new MockHttpServletResponse()));
+            assertFalse(admitsBearer(projectOnly, "GET", path, new MockHttpServletResponse()));
+            assertTrue(admitsBearer(developer, "GET", path, new MockHttpServletResponse()));
+            assertTrue(admitsBearer(developer, "PUT", path, new MockHttpServletResponse()));
+        }
+        assertFalse(admitsBearer(developer, "GET", "/api/platform/personnel", new MockHttpServletResponse()));
     }
 
     @Test
@@ -324,6 +338,31 @@ class PlatformConsoleAuthInterceptorTest {
                 new MockHttpServletResponse()));
         assertFalse(admitsBearer(orders, "GET", "/api/registry/projects/billing/instances",
                 new MockHttpServletResponse()));
+    }
+
+    @Test
+    void internalToolsStayInsideTheProjectAndMarketConnectionsRequireGlobalManagement() {
+        var orders = sessionWith(new PlatformPermissionGrant("platform:read", "PROJECT", "orders"),
+                new PlatformPermissionGrant("platform:write", "PROJECT", "orders"));
+        var global = sessionWith(new PlatformPermissionGrant("platform:write", "GLOBAL", "*"));
+        assertTrue(admitsBearer(orders, "PUT", "/api/registry/projects/orders/internal-tools", new MockHttpServletResponse()));
+        assertTrue(admitsBearer(orders, "POST", "/api/registry/projects/orders/internal-tools/preview", new MockHttpServletResponse()));
+        assertFalse(admitsBearer(sessionWith(new PlatformPermissionGrant("platform:read", "PROJECT", "orders")),
+                "POST", "/api/registry/projects/orders/internal-tools/preview", new MockHttpServletResponse()));
+        assertFalse(admitsBearer(orders, "POST", "/api/registry/projects/other/internal-tools/preview", new MockHttpServletResponse()));
+        assertFalse(admitsBearer(orders, "GET", "/api/registry/projects/other/internal-tools", new MockHttpServletResponse()));
+        assertTrue(admitsBearer(sessionWith(), "GET", "/api/api-market/entries/maps", new MockHttpServletResponse()));
+        assertTrue(admitsBearer(sessionWith(), "POST", "/api/api-market/connections/options", new MockHttpServletResponse()));
+        for (String resource : List.of("applications", "connections/list", "connections/save")) {
+            String method = resource.equals("applications") ? "GET" : "POST";
+            assertFalse(admitsBearer(orders, method, "/api/api-market/" + resource, new MockHttpServletResponse()));
+            assertTrue(admitsBearer(global, method, "/api/api-market/" + resource, new MockHttpServletResponse()));
+        }
+        assertFalse(admitsBearer(global, "POST", "/api/api-market/entries/maps/integrations", new MockHttpServletResponse()));
+        assertFalse(admitsBearer(orders, "PUT", "/api/api-market/integrations/1/status", new MockHttpServletResponse()));
+        assertFalse(admitsBearer(global, "PUT", "/api/api-market/integrations/1/status", new MockHttpServletResponse()));
+        assertFalse(admitsBearer(global, "GET", "/api/api-market/integrations", new MockHttpServletResponse()));
+        assertFalse(admitsBearer(global, "GET", "/api/api-market/integrations/1", new MockHttpServletResponse()));
     }
 
     @Test

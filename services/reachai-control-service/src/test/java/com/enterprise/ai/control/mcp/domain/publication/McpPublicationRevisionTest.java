@@ -39,6 +39,6 @@ class McpPublicationRevisionTest {
     private McpToolProjection tool(String name) {
         return new McpToolProjection(
                 name, name, "{\"type\":\"object\"}",
-                McpPublicationItemKind.CAPABILITY, "orders." + name, null, "READ");
+                McpPublicationItemKind.CAPABILITY, "orders:" + name, null, "READ", "a".repeat(64), "READ", 1);
     }
 }

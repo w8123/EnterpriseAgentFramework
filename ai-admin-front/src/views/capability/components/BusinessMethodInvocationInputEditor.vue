@@ -164,7 +164,7 @@
 
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
-import type { ToolParameter } from '@/types/tool'
+import type { AssetParameter } from '@/types/assetParameter'
 import {
   containsSensitiveParameter,
   explicitSampleInput,
@@ -195,11 +195,11 @@ interface BusinessMethodInvocationDraftState {
 }
 
 const props = withDefaults(defineProps<{
-  parameters: ToolParameter[]
+  parameters: AssetParameter[]
   /** Named Console variant reuses this editor without a second form/JSON implementation. */
   title?: string
   /** Full owner declaration tree used only for safe display masking. */
-  sourceParameters?: ToolParameter[]
+  sourceParameters?: AssetParameter[]
   modelValue: unknown
   /** HTTP Console variant; business-method inputs retain their object-only contract. */
   httpJsonBody?: boolean
@@ -298,7 +298,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-function fieldValue(parameter: ToolParameter, value: unknown) {
+function fieldValue(parameter: AssetParameter, value: unknown) {
   if (value === undefined || value === null) return ''
   if (isComplexParameter(parameter)) return safeJson(value)
   if (isBooleanParameter(parameter)) return value === true ? 'true' : value === false ? 'false' : String(value)
@@ -359,18 +359,18 @@ function syncJsonText() {
     : safeJson(draftValue.value)) ?? ''
 }
 
-function fieldFor(parameter: ToolParameter) {
+function fieldFor(parameter: AssetParameter) {
   if (!fields.value[parameter.name]) {
     fields.value[parameter.name] = { present: parameter.required, value: '', isNull: false, error: '' }
   }
   return fields.value[parameter.name]
 }
 
-function parameterLabel(parameter: ToolParameter) {
+function parameterLabel(parameter: AssetParameter) {
   return parameter.name
 }
 
-function parameterContainsSensitive(parameter: ToolParameter) {
+function parameterContainsSensitive(parameter: AssetParameter) {
   if (props.httpJsonBody) {
     const properties = (props.httpBodySchema?.properties || {}) as Record<string, Record<string, unknown>>
     return isSensitiveParameter(parameter) || httpSensitive(properties[parameter.name], resolveFormPayload().payload?.[parameter.name])
@@ -378,7 +378,7 @@ function parameterContainsSensitive(parameter: ToolParameter) {
   return singleDtoRootSensitive.value || containsSensitiveParameter([parameter])
 }
 
-function maskedFieldPreview(parameter: ToolParameter) {
+function maskedFieldPreview(parameter: AssetParameter) {
   if (singleDtoRootSensitive.value) return '••••••'
   const binding = resolveFormPayload()
   const raw = binding.payload?.[parameter.name]
@@ -392,29 +392,40 @@ function maskedFieldPreview(parameter: ToolParameter) {
   return isComplexParameter(parameter) ? safeJson(projection) : '••••••'
 }
 
-function complexPlaceholder(parameter: ToolParameter) {
+function complexPlaceholder(parameter: AssetParameter) {
   return isArrayParameter(parameter) ? '[\n  ...\n]' : '{\n  ...\n}'
 }
 
-function inputPlaceholder(parameter: ToolParameter) {
+function inputPlaceholder(parameter: AssetParameter) {
   if (isNumericParameter(parameter)) return '输入数字'
   if (parameterContainsSensitive(parameter)) return '输入敏感值'
   return '输入值'
 }
 
-function parseComplex(parameter: ToolParameter, text: string): unknown | null {
+function safeNumericValue(value: number) {
+  return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value))
+}
+
+function parseTrialJson(text: string) {
+  return JSON.parse(text, (_key, value) => {
+    if (typeof value === 'number' && !safeNumericValue(value)) throw new RangeError('请输入有限数字，整数须在安全范围内。')
+    return value
+  })
+}
+
+function parseComplex(parameter: AssetParameter, text: string): unknown | null {
   try {
-    const parsed = JSON.parse(text)
+    const parsed = parseTrialJson(text)
     if (isArrayParameter(parameter) && !Array.isArray(parsed)) throw new Error('array')
     if (!isArrayParameter(parameter) && !asRecord(parsed)) throw new Error('object')
     return parsed
-  } catch {
-    fieldFor(parameter).error = isArrayParameter(parameter) ? '请输入合法 JSON 数组。' : '请输入合法 JSON 对象。'
+  } catch (error) {
+    fieldFor(parameter).error = error instanceof RangeError ? error.message : isArrayParameter(parameter) ? '请输入合法 JSON 数组。' : '请输入合法 JSON 对象。'
     return null
   }
 }
 
-function normalizeInteger(parameter: ToolParameter) {
+function normalizeInteger(parameter: AssetParameter) {
   return ['integer', 'int', 'long', 'short', 'byte', 'java.lang.integer', 'java.lang.long'].includes(String(parameter.type || '').trim().toLowerCase())
 }
 
@@ -460,8 +471,8 @@ function formInput(showErrors: boolean): Record<string, unknown> | null {
     }
     if (isNumericParameter(parameter)) {
       const numeric = Number(field.value)
-      if (!field.value.trim() || !Number.isFinite(numeric) || (normalizeInteger(parameter) && !Number.isInteger(numeric))) {
-        if (showErrors) field.error = normalizeInteger(parameter) ? '请输入有限整数。' : '请输入有限数字。'
+      if (!field.value.trim() || !safeNumericValue(numeric) || (normalizeInteger(parameter) && !Number.isInteger(numeric))) {
+        if (showErrors) field.error = normalizeInteger(parameter) ? '请输入安全范围内的整数。' : '请输入有限数字。'
         valid = false
       } else result[parameter.name] = numeric
       continue
@@ -517,25 +528,25 @@ function onFormChanged() {
   }
 }
 
-function onTextChanged(parameter: ToolParameter, value: unknown) {
+function onTextChanged(parameter: AssetParameter, value: unknown) {
   const field = fieldFor(parameter)
   field.value = value === null || value === undefined ? '' : String(value)
   field.isNull = false
   onFormChanged()
 }
 
-function onSelectChanged(parameter: ToolParameter, value: unknown) {
+function onSelectChanged(parameter: AssetParameter, value: unknown) {
   fieldFor(parameter).value = value === 'true' || value === 'false' ? value : ''
   fieldFor(parameter).isNull = false
   onFormChanged()
 }
 
-function onPresenceChanged(parameter: ToolParameter, value: unknown) {
+function onPresenceChanged(parameter: AssetParameter, value: unknown) {
   fieldFor(parameter).present = value === true
   onFormChanged()
 }
 
-function onNullChanged(parameter: ToolParameter, value: unknown) {
+function onNullChanged(parameter: AssetParameter, value: unknown) {
   fieldFor(parameter).isNull = value === true
   if (fieldFor(parameter).isNull) fieldFor(parameter).error = ''
   onFormChanged()
@@ -577,14 +588,14 @@ function changeMode(nextMode: EditorMode) {
 function onJsonInput() {
   if (hasSensitiveParameters.value && !jsonSensitiveRevealed.value) return
   try {
-    const parsed = props.httpJsonBody && !jsonText.value.trim() ? undefined : JSON.parse(jsonText.value)
+    const parsed = props.httpJsonBody && !jsonText.value.trim() ? undefined : parseTrialJson(jsonText.value)
     if (!props.httpJsonBody && !asRecord(parsed)) throw new Error('object')
     jsonError.value = ''
     formModeNotice.value = ''
     hiddenSensitiveJsonDraft.value = null
     commitInput(parsed, true)
-  } catch {
-    jsonError.value = props.httpJsonBody ? '请输入合法的 JSON 请求体；修正前不会提交此前的输入。' : '请输入合法的 JSON 对象；修正前不会提交此前的输入。'
+  } catch (error) {
+    jsonError.value = error instanceof RangeError ? error.message : props.httpJsonBody ? '请输入合法的 JSON 请求体；修正前不会提交此前的输入。' : '请输入合法的 JSON 对象；修正前不会提交此前的输入。'
     emitDraft(false, true)
   }
 }
@@ -629,13 +640,13 @@ function validate() {
       return { valid: isValidDraft.value, revision: revision.value, mode: mode.value }
     }
     try {
-      const parsed = props.httpJsonBody && !jsonText.value.trim() ? undefined : JSON.parse(jsonText.value)
+      const parsed = props.httpJsonBody && !jsonText.value.trim() ? undefined : parseTrialJson(jsonText.value)
       if (!props.httpJsonBody && !asRecord(parsed)) throw new Error('object')
       jsonError.value = ''
       const valid = commitInput(parsed, false, false)
       return { valid, revision: revision.value, mode: mode.value }
-    } catch {
-      jsonError.value = props.httpJsonBody ? '请输入合法的 JSON 请求体；修正前不会提交此前的输入。' : '请输入合法的 JSON 对象；修正前不会提交此前的输入。'
+    } catch (error) {
+      jsonError.value = error instanceof RangeError ? error.message : props.httpJsonBody ? '请输入合法的 JSON 请求体；修正前不会提交此前的输入。' : '请输入合法的 JSON 对象；修正前不会提交此前的输入。'
       emitDraft(false)
       return { valid: false, revision: revision.value, mode: mode.value }
     }

@@ -11,8 +11,8 @@ import org.springframework.stereotype.Service;
 public class ProjectOnboardingMcpService {
     private final McpPlatformProjectOnboardingPort onboarding;
 
-    public ResponseEntity<?> start(ConnectionIdentity actor, String projectCode, String sdkLanguage, String executorProvider) {
-        return PlatformAiDirectWrites.once(() -> onboarding.start(actor, projectCode, sdkLanguage, executorProvider),
+    public ResponseEntity<?> start(ConnectionIdentity actor, String projectCode, String sdkLanguage, String executorProvider, Boolean embedChat) {
+        return PlatformAiDirectWrites.once(() -> onboarding.start(actor, projectCode, sdkLanguage, executorProvider, embedChat),
                 "项目接入任务状态未确认，请先用 reachai_ai_coding_tasks 查看，不要直接重试。");
     }
 }

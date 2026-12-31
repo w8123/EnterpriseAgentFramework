@@ -92,7 +92,7 @@ class McpPlatformPublicationServiceTest {
 
     private static Map<String, Object> detail(String itemUpdatedAt) {
         return Map.of("publication", Map.of("id", 3, "name", "订单工具", "state", "DRAFT"),
-                "items", List.of(Map.of("id", 5, "sourceKind", "BUSINESS_METHOD", "sourceRef", "orders.create", "enabled", true, "updatedAt", itemUpdatedAt)),
+                "items", List.of(Map.of("id", 5, "sourceKind", "CAPABILITY", "sourceRef", "orders:create", "enabled", true, "updatedAt", itemUpdatedAt)),
                 "revisions", List.of(Map.of("id", 11, "revisionNo", 1)), "clients", List.of(), "availableToolNames", List.of());
     }
 

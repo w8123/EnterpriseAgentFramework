@@ -65,13 +65,18 @@ class WorkflowEphemeralFileServiceTest {
     @Test
     void uploadsResolvesIsolatesWorkflowsAndEnforcesTtl() {
         InMemoryArtifactBackend backend = new InMemoryArtifactBackend();
+        var lifecycle = org.mockito.Mockito.mock(DocumentArtifactLifecycleStore.class);
         ObjectMapper mapper = new ObjectMapper();
         Instant t0 = Instant.parse("2026-12-06T00:00:00Z");
         WorkflowEphemeralFileService service = new WorkflowEphemeralFileService(
-                backend, mapper, Clock.fixed(t0, ZoneOffset.UTC));
+                backend, lifecycle, mapper, Clock.fixed(t0, ZoneOffset.UTC));
 
         byte[] pdfBytes = "%PDF-1.7 sample".getBytes(StandardCharsets.UTF_8);
         var uploaded = service.upload("wf_1", "contract.pdf", "application/pdf", pdfBytes);
+        org.mockito.Mockito.verify(lifecycle, org.mockito.Mockito.times(2)).registerEphemeral(
+                org.mockito.ArgumentMatchers.eq(backend.storageId()), org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verify(lifecycle, org.mockito.Mockito.times(2)).acknowledgeEphemeral(
+                org.mockito.ArgumentMatchers.eq(backend.storageId()), org.mockito.ArgumentMatchers.anyString());
         assertTrue(uploaded.fileId().startsWith("wff_"));
         assertEquals("reachai-file://" + uploaded.fileId(), uploaded.fileRef());
         assertEquals("contract.pdf", uploaded.fileName());
@@ -86,7 +91,7 @@ class WorkflowEphemeralFileServiceTest {
 
         // After 24h TTL, file is rejected as expired
         WorkflowEphemeralFileService expiredService = new WorkflowEphemeralFileService(
-                backend, mapper, Clock.fixed(t0.plusSeconds(25 * 3600), ZoneOffset.UTC));
+                backend, lifecycle, mapper, Clock.fixed(t0.plusSeconds(25 * 3600), ZoneOffset.UTC));
         IllegalArgumentException expired = assertThrows(
                 IllegalArgumentException.class, () -> expiredService.resolve("wf_1", uploaded.fileId()));
         assertTrue(expired.getMessage().contains("已过期"));

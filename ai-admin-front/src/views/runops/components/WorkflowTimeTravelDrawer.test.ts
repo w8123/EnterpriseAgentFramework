@@ -35,8 +35,10 @@ describe('WorkflowTimeTravelDrawer', () => {
         traceId: 'trace_1001',
         projectCode: 'orders',
         workflowCode: 'refund-review',
-        version: 'v1.0.0',
-        status: 'BREAKPOINT_PAUSED',
+        workflowId: 'wf-refund',
+        versionId: 88,
+        status: 'WAITING_INPUT',
+        code: 'WORKFLOW_BREAKPOINT_PAUSED',
       },
     })
     govApi.listConsoleWorkflowCheckpoints.mockResolvedValue({
@@ -65,6 +67,7 @@ describe('WorkflowTimeTravelDrawer', () => {
         checkpointId: 'cp_01',
         executionId: 'wfexec_1001',
         stepIndex: 1,
+        params: { query: '核对退款' },
         phase: 'AFTER_NODE',
         nodeId: 'calc_quote',
         nodeType: 'CODE',
@@ -101,7 +104,7 @@ describe('WorkflowTimeTravelDrawer', () => {
         {
           id: 42,
           targetType: 'WORKFLOW',
-          targetId: 'refund-review',
+          targetId: 'wf-refund',
           name: '退款回归评测集',
           status: 'ACTIVE',
           versionCount: 2,
@@ -117,6 +120,73 @@ describe('WorkflowTimeTravelDrawer', () => {
         clientSpans: [{ spanId: 'sp_client_1', name: 'erp.refund.quote', status: 'OK' }],
       },
     })
+  })
+
+  function mountDrawer() {
+    return mount(WorkflowTimeTravelDrawer, {
+      props: {
+        modelValue: true,
+        projectCode: 'orders',
+        initialExecutionId: 'wfexec_1001',
+        canOperate: true,
+      },
+      global: {
+        plugins: [ElementPlus],
+        stubs: {
+          AppDrawer: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="drawer-stub"><slot /></div>',
+          },
+          AppDialog: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue" class="dialog-stub"><slot /><slot name="footer" /></div>',
+          },
+        },
+      },
+    })
+
+  }
+
+  it.each(['AFTER_NODE', 'STATE_PATCH'])('blocks terminal recovery at %s without a successor', async (phase) => {
+    govApi.getConsoleWorkflowCheckpoint.mockResolvedValueOnce({
+      data: { checkpointId: 'cp_01', executionId: 'wfexec_1001', stepIndex: 1, phase, nodeId: 'write', nextNodeId: null },
+    })
+    const wrapper = mountDrawer()
+    await flushPromises()
+    const recover = wrapper.get('[data-testid="tt-recover-btn"]')
+    expect(recover.attributes('disabled')).toBeDefined()
+    expect(recover.text()).toContain('已到终点')
+    await recover.trigger('click')
+    expect(govApi.recoverConsoleWorkflowExecution).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('uses first checkpoint input for a new dataset without changing the selected last checkpoint', async () => {
+    const checkpoint = (id: string, stepIndex: number) => ({
+      checkpointId: id, stepIndex, executionId: 'wfexec_1001', phase: 'AFTER_NODE', nodeId: id,
+      status: 'COMPLETED', sideEffectCommitted: false,
+    })
+    const first = checkpoint('first', 1)
+    const latest = checkpoint('last', 2)
+    govApi.listConsoleWorkflowCheckpoints.mockResolvedValueOnce({ data: { items: [first, latest] } })
+    govApi.getConsoleWorkflowCheckpoint.mockResolvedValueOnce({ data: { ...latest, params: { query: '最后一步' } } })
+      .mockResolvedValueOnce({ data: { ...first, params: { query: '首步问题' } } })
+    evalApi.listEvalOpsDatasets.mockResolvedValueOnce({ data: [] })
+    evalApi.createEvalOpsDataset.mockResolvedValueOnce({ data: { id: 50 } })
+    const wrapper = mountDrawer()
+    await flushPromises()
+    await wrapper.get('[data-testid="tt-import-feedback-eval-btn"]').trigger('click')
+    await flushPromises()
+    expect(govApi.getConsoleWorkflowCheckpoint).toHaveBeenLastCalledWith('wfexec_1001', 'first', 'orders')
+    expect((wrapper.vm as unknown as { selectedCheckpointId: string }).selectedCheckpointId).toBe('last')
+    await wrapper.get('[data-testid="fb-eval-confirm-btn"]').trigger('click')
+    await flushPromises()
+    expect(evalApi.createEvalOpsDataset).toHaveBeenCalledWith(expect.objectContaining({
+      targetType: 'WORKFLOW', targetId: 'wf-refund', items: [expect.objectContaining({
+        input: { query: '首步问题' }, expected: { success: true, answerEquals: '标准退款 88 元' },
+      })],
+    }))
+    wrapper.unmount()
   })
 
   it('auto-loads checkpoints on open, forks with patched state, recovers execution, and submits human feedback', async () => {
@@ -157,28 +227,7 @@ describe('WorkflowTimeTravelDrawer', () => {
       },
     })
 
-    const wrapper = mount(WorkflowTimeTravelDrawer, {
-      props: {
-        modelValue: true,
-        projectCode: 'orders',
-        initialExecutionId: 'wfexec_1001',
-        canOperate: true,
-      },
-      global: {
-        plugins: [ElementPlus],
-        stubs: {
-          AppDrawer: {
-            props: ['modelValue'],
-            template: '<div v-if="modelValue" class="drawer-stub"><slot /></div>',
-          },
-          AppDialog: {
-            props: ['modelValue'],
-            template: '<div v-if="modelValue" class="dialog-stub"><slot /><slot name="footer" /></div>',
-          },
-        },
-      },
-    })
-
+    const wrapper = mountDrawer()
     await flushPromises()
     expect(govApi.getConsoleWorkflowExecution).toHaveBeenCalledWith('wfexec_1001', 'orders')
     expect(govApi.listConsoleWorkflowCheckpoints).toHaveBeenCalledWith('wfexec_1001', 'orders')
@@ -221,7 +270,7 @@ describe('WorkflowTimeTravelDrawer', () => {
     await wrapper.get('[data-testid="tt-import-feedback-eval-btn"]').trigger('click')
     await flushPromises()
     expect(evalApi.listEvalOpsDatasets).toHaveBeenCalledWith({
-      targetId: 'refund-review',
+      targetId: 'wf-refund',
       targetType: 'WORKFLOW',
     })
     await wrapper.get('[data-testid="fb-eval-confirm-btn"]').trigger('click')
@@ -232,14 +281,11 @@ describe('WorkflowTimeTravelDrawer', () => {
         projectCode: 'orders',
         executionId: 'wfexec_1001',
         feedbackId: 'wffb_1',
-        expected: expect.objectContaining({
-          success: true,
-          expectedAnswer: '标准退款 88 元',
-          answerEquals: '标准退款 88 元',
-        }),
+        input: { query: '核对退款' },
       }),
     )
 
+    expect(evalApi.createEvalOpsDatasetVersionFromFeedback.mock.calls[0][1]).not.toHaveProperty('expected')
     wrapper.unmount()
   })
 })

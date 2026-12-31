@@ -16,7 +16,6 @@ public final class PlatformConsoleRoutePolicy {
         PLATFORM_SESSION,
         PUBLIC_LOGIN,
         INDEPENDENT_PROTOCOL,
-        COMPATIBILITY_PENDING,
         UNCLASSIFIED
     }
 
@@ -43,6 +42,17 @@ public final class PlatformConsoleRoutePolicy {
             "/api/ai-coding-console/**",
             "/api/ai-assist/projects/*/**",
             "/api/registry/projects/*/page-workbench/**",
+            "/api/registry/projects/*/host-grants",
+            "/api/registry/projects/*/host-grants/*/decision",
+            "/api/projects/*/input-default-policy",
+            "/api/registry/projects/*/internal-tools",
+            "/api/registry/projects/*/internal-tools/applications",
+            "/api/registry/projects/*/internal-tools/preview",
+            "/api/registry/projects/*/internal-tools/write-preview",
+            "/api/registry/projects/*/business-resources",
+            "/api/registry/projects/*/business-resources/**",
+            "/api/registry/projects/*/semantics",
+            "/api/registry/projects/*/semantics/**",
             "/api/registry/projects/*/retrofit-records",
             "/api/registry/projects/*/retrofit-records/**",
             "/api/registry/projects/*/onboarding-checkpoint",
@@ -50,12 +60,9 @@ public final class PlatformConsoleRoutePolicy {
             "/api/internal-services/health",
             "/api/me/**",
             "/api/compliance/**",
-            "/api/runtime-user-mappings",
-            "/api/runtime-user-mappings/**",
             "/api/tool-acl/**",
             "/api/a2a-hub/**",
             "/api/mcp/**",
-            "/api/market/**",
             "/api/workflows/**",
             "/api/agents/**",
             "/api/prompts",
@@ -70,9 +77,7 @@ public final class PlatformConsoleRoutePolicy {
             "/api/runops/**",
             "/api/automations",
             "/api/automations/**",
-            "/api/trace-center/**",
             "/api/runtime/evals/**",
-            "/api/learned-flows/**",
             "/api/flow-evolution/**",
             "/api/runtime/agents/sessions/**",
             "/api/runtime/session-retention/**",
@@ -81,9 +86,16 @@ public final class PlatformConsoleRoutePolicy {
             "/api/runtime/compositions/**",
             "/api/runtime/interactions/**",
             "/api/runtime/debug-sessions/**",
-            "/api/capabilities/**",
             "/api/capability-review/**",
-            "/api/api-market/**",
+            "/api/api-market/entries",
+            "/api/api-market/entries/*",
+            "/api/api-market/stats",
+            "/api/api-market/categories",
+            "/api/api-market/sources",
+            "/api/api-market/applications",
+            "/api/api-market/connections/list",
+            "/api/api-market/connections/save",
+            "/api/api-market/connections/options",
             "/api/tools/**",
             "/api/business-methods/**",
             "/api/business-capabilities/**",
@@ -106,8 +118,6 @@ public final class PlatformConsoleRoutePolicy {
      */
     public static final List<String> AI_CODING_KEY_PATH_PATTERNS = List.of(
             "/api/ai-coding/projects/**",
-            "/api/ai-coding/tasks/**",
-            "/api/ai-coding/handoffs/**",
             "/api/workflows/ai-coding/**",
             "/api/workflows/*/ai-coding/**");
 
@@ -120,6 +130,20 @@ public final class PlatformConsoleRoutePolicy {
 
     private static List<String> independentProtocolPatterns() {
         List<String> patterns = new ArrayList<>(List.of(
+                "/api/registry/projects/register",
+                "/api/registry/projects/*/instances/heartbeat",
+                "/api/registry/projects/*/instances/offline",
+                "/api/registry/projects/*/capabilities/sync",
+                "/api/registry/projects/*/agent-graphs/sync",
+                "/api/registry/projects/*/workflow-run-events",
+                "/api/registry/projects/*/agents/sync",
+            "/api/ai-review/exchange",
+            "/api/ai-review/preview",
+            "/api/ai-review/approve",
+            "/api/ai-review/reject",
+            "/api/ai-review/managed/preview",
+            "/api/ai-review/managed/approve",
+            "/api/ai-review/managed/reject",
             "/api/iam/personnel/preview",
             "/api/iam/personnel/confirm",
             "/api/embed/**",
@@ -173,19 +197,6 @@ public final class PlatformConsoleRoutePolicy {
         return List.copyOf(patterns);
     }
 
-    /**
-     * Legacy SDK/console compatibility paths are deliberately classified but
-     * cannot be treated as closed until their platform-session-or-SDK-signature
-     * adapter is implemented.
-     */
-    public static final List<String> COMPATIBILITY_PENDING_PATH_PATTERNS = List.of(
-            "/api/registry/**");
-
-    /**
-     * Returns the unique credential domain selected for a mapped Control
-     * endpoint. Platform-session mappings intentionally take precedence over
-     * broad compatibility paths such as /api/registry/**.
-     */
     public static CredentialDomain credentialDomainFor(String path) {
         if (matches(EXCLUDED_PATH_PATTERNS, path)) {
             return CredentialDomain.PUBLIC_LOGIN;
@@ -198,9 +209,6 @@ public final class PlatformConsoleRoutePolicy {
         }
         if (matches(PROTECTED_PATH_PATTERNS, path)) {
             return CredentialDomain.PLATFORM_SESSION;
-        }
-        if (matches(COMPATIBILITY_PENDING_PATH_PATTERNS, path)) {
-            return CredentialDomain.COMPATIBILITY_PENDING;
         }
         return CredentialDomain.UNCLASSIFIED;
     }

@@ -47,8 +47,8 @@ public class A2aPublicationApplicationService {
     @Transactional(readOnly = true)
     public A2aPageView<PublicationView> list(
             String search, String requestedStatus, Integer requestedLimit, Integer requestedOffset) {
-        int limit = requestedLimit == null ? 20 : Math.max(1, Math.min(requestedLimit, 100));
-        int offset = requestedOffset == null ? 0 : Math.max(0, requestedOffset);
+        int limit = A2aPageView.limit(requestedLimit);
+        int offset = A2aPageView.offset(requestedOffset);
         String status = requestedStatus == null || requestedStatus.isBlank()
                 ? null : A2aPublicationStatus.parse(requestedStatus).name();
         A2aPublicationRepository.Page page = repository.findPage(search, status, limit, offset);
@@ -139,10 +139,10 @@ public class A2aPublicationApplicationService {
         A2aPublicationRevision revision = requireRevision(publicationId, revisionId);
         requireApplicableTrust(publication.trustProfileId(), publication.environment(),
                 publication.publicationKey(), publication.tenantScope(), revision);
-        if (publication.environment().isProduction()
-                && !"PASSED".equalsIgnoreCase(revision.conformanceStatus())) {
-            throw new A2aDomainException("A2A_PRODUCTION_CONFORMANCE_REQUIRED",
-                    "production publication requires a passing A2A conformance run");
+        // External conformance is optional. A recorded failure differs from an untested revision.
+        if (publication.environment().isProduction() && "FAILED".equalsIgnoreCase(revision.conformanceStatus())) {
+            throw new A2aDomainException("A2A_PRODUCTION_CONFORMANCE_FAILED",
+                    "该修订的一致性验证未通过，请修复后发布新修订");
         }
         LocalDateTime now = LocalDateTime.now(clock);
         A2aPublicationRevision publishedRevision = repository.saveRevision(revision.markPublished(now));
@@ -198,7 +198,7 @@ public class A2aPublicationApplicationService {
                 null, publication.id(), revisionNo, agent.configVersionId(), source.agentVersion(),
                 source.name(), source.description(), source.providerOrganization(), source.providerUrl(),
                 source.documentationUrl(), source.iconUrl(), source.publicOrigin(), source.protocolBasePath(),
-                "HTTP+JSON", "1.0", source.streamingSupported(),
+                "HTTP+JSON", A2aPublicationRevision.PROTOCOL_VERSION, source.streamingSupported(),
                 source.pushNotificationsSupported(), source.extendedCardSupported(),
                 inputModes, outputModes, skills, card, "NOT_CONFIGURED", "NOT_RUN",
                 A2aPublicationRevisionStatus.DRAFT, actor, null, null);

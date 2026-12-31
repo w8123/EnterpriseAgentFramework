@@ -21,7 +21,6 @@ public class ManagedArtifactEntity {
     private String mediaType;
     private String validationStatus;
     private String scanStatus;
-    private String rejectionCode;
     private LocalDateTime retentionExpiresAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

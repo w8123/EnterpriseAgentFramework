@@ -1,12 +1,16 @@
 package com.enterprise.ai.runtime.workflow;
 
+import com.enterprise.ai.agent.graph.BusinessReadBinding;
+import com.enterprise.ai.runtime.execution.business.RuntimeBusinessReadService;
+import com.enterprise.ai.runtime.execution.market.MarketBinding;
+import com.enterprise.ai.runtime.execution.market.RuntimeMarketExecution;
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.agent.graph.GraphSpec;
+import com.enterprise.ai.agent.graph.GraphSpecSop;
 import com.enterprise.ai.runtime.prompt.RuntimePromptReferences;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityDescriptor;
 import com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry;
-import com.enterprise.ai.runtime.workflow.node.WorkflowNodeMaturity;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -17,12 +21,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.effectiveNodeConfig;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.firstText;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.text;
 
 @Service
 public class RuntimeWorkflowReleaseValidationService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RuntimeBusinessReadService businessReads;
+    @Autowired
+    private RuntimeWorkflowVersionMapper versions;
 
     private final ObjectMapper objectMapper;
     private final RuntimeControlCatalogClient controlCatalogClient;
@@ -30,20 +37,12 @@ public class RuntimeWorkflowReleaseValidationService {
     private final RuntimeWorkflowGraphValidator graphValidator = new RuntimeWorkflowGraphValidator();
     private final RuntimeWorkflowInteractionValidator interactionValidator = new RuntimeWorkflowInteractionValidator();
     private final RuntimeWorkflowNodeConfigValidator nodeConfigValidator = new RuntimeWorkflowNodeConfigValidator();
+    @Autowired
+    private com.enterprise.ai.runtime.client.ResourceUseClient resourceUse;
+    @Autowired(required = false)
+    private RuntimeMarketExecution market;
     private final RuntimeWorkflowResourceValidator resourceValidator;
 
-    public RuntimeWorkflowReleaseValidationService(RuntimeControlCatalogClient controlCatalogClient,
-                                                   ObjectMapper objectMapper) {
-        this(controlCatalogClient, objectMapper, new RuntimeWorkflowNodeCapabilityRegistry(), null);
-    }
-
-    public RuntimeWorkflowReleaseValidationService(RuntimeControlCatalogClient controlCatalogClient,
-                                                   ObjectMapper objectMapper,
-                                                   RuntimeWorkflowNodeCapabilityRegistry nodeCapabilityRegistry) {
-        this(controlCatalogClient, objectMapper, nodeCapabilityRegistry, null);
-    }
-
-    @Autowired
     public RuntimeWorkflowReleaseValidationService(
             RuntimeControlCatalogClient controlCatalogClient,
             ObjectMapper objectMapper,
@@ -51,10 +50,9 @@ public class RuntimeWorkflowReleaseValidationService {
             RuntimeWorkflowResourceBindingService resourceBindingService) {
         this.objectMapper = objectMapper;
         this.controlCatalogClient = controlCatalogClient;
-        this.nodeCapabilityRegistry = nodeCapabilityRegistry == null
-                ? new RuntimeWorkflowNodeCapabilityRegistry()
-                : nodeCapabilityRegistry;
-        this.resourceValidator = new RuntimeWorkflowResourceValidator(controlCatalogClient, resourceBindingService);
+        this.nodeCapabilityRegistry = java.util.Objects.requireNonNull(nodeCapabilityRegistry);
+        this.resourceValidator = new RuntimeWorkflowResourceValidator(controlCatalogClient,
+                java.util.Objects.requireNonNull(resourceBindingService));
     }
 
     @Autowired(required=false)
@@ -78,7 +76,7 @@ public class RuntimeWorkflowReleaseValidationService {
     private static final java.util.Set<String> SUB_WORKFLOW_FORBIDDEN_CHILD_TYPES =
             java.util.Set.of("HUMAN_APPROVAL", "PAGE_ACTION", "SUB_WORKFLOW");
 
-    /** The child must be a published version in the same project and must never pause or need a page. */
+    /** A pinned child must belong to the same project. Only allowPause permits human interaction, never page actions. */
     private void validatePinnedSubWorkflow(RuntimeWorkflowDefinitionEntity workflow, GraphSpec.Node node,
                                            String workflowId, Long versionId,
                                            RuntimeWorkflowReleaseValidationResult.Builder report) {
@@ -93,17 +91,29 @@ public class RuntimeWorkflowReleaseValidationService {
             report.error("GRAPH_SUB_WORKFLOW_NOT_FOUND", node.getId(), "子流程的发布版本不存在或已不可用，请重新选择");
             return;
         }
-        if (StringUtils.hasText(workflow.getProjectCode()) && StringUtils.hasText(snapshot.projectCode())
-                && !workflow.getProjectCode().equals(snapshot.projectCode())) {
+        if (!java.util.Objects.equals(workflow.getProjectCode(), snapshot.projectCode())) {
             report.error("GRAPH_SUB_WORKFLOW_PROJECT_MISMATCH", node.getId(), "子流程必须属于同一个项目");
         }
-        Map<String, Object> subConfig = effectiveNodeConfig(node, "subWorkflowConfig");
+        Map<String, Object> subConfig = node.configOrEmpty();
         boolean allowPause = Boolean.TRUE.equals(subConfig.get("allowPause"))
                 || "true".equalsIgnoreCase(text(subConfig.get("allowPause")));
         try {
             GraphSpec child = objectMapper.readValue(snapshot.graphSpecJson(), GraphSpec.class);
+            if (RuntimeBusinessWorkflowPolicy.mounted(child) && (allowPause
+                    || !RuntimeBusinessWorkflowPolicy.readOnly(child)
+                    || workflow.getProjectId() != null || StringUtils.hasText(workflow.getProjectCode())
+                    || workflow.getGraphSpecJson() == null
+                    || !RuntimeBusinessWorkflowPolicy.localParent(workflow.getGraphSpecJson()))) {
+                report.error("GRAPH_SUB_WORKFLOW_EGRESS_DENIED", node.getId(), "挂载业务来源的子流程只能由无外发和暂停操作的独立父流程引用");
+                return;
+            }
             for (GraphSpec.Node childNode : child.getNodes() == null ? java.util.List.<GraphSpec.Node>of() : child.getNodes()) {
                 String childType = AgentGraphNodeType.normalize(childNode.getType());
+                if (childNode.unsupportedConfigField() != null) {
+                    report.error("GRAPH_SUB_WORKFLOW_CHILD_UNSUPPORTED", node.getId(),
+                            "子流程节点配置不受支持，请更新子流程：" + childNode.getId());
+                    return;
+                }
                 if ("PAGE_ACTION".equals(childType)) {
                     report.error("GRAPH_SUB_WORKFLOW_CHILD_UNSUPPORTED", node.getId(),
                             "子流程里不能有页面动作节点：" + childNode.getId());
@@ -112,15 +122,9 @@ public class RuntimeWorkflowReleaseValidationService {
                 if (allowPause) {
                     continue;
                 }
-                boolean blockingInteraction = false;
-                if ("INTERACTION".equals(childType)) {
-                    Map<String, Object> cfg = effectiveNodeConfig(childNode, "interactionConfig");
-                    Object rawVariant = cfg.get("interactionType");
-                    if (rawVariant == null) rawVariant = cfg.get("mode");
-                    if (rawVariant == null) rawVariant = cfg.get("type");
-                    blockingInteraction = com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType
-                            .from(rawVariant).blocking();
-                }
+                boolean blockingInteraction = "INTERACTION".equals(childType)
+                        && com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType
+                        .resolve(childNode.configOrEmpty()).blocking();
                 if (SUB_WORKFLOW_FORBIDDEN_CHILD_TYPES.contains(childType) || blockingInteraction) {
                     report.error("GRAPH_SUB_WORKFLOW_CHILD_UNSUPPORTED", node.getId(),
                             "子流程里不能有人工审批、页面动作、交互暂停或再嵌套子流程（如需在子流程暂停恢复请开启 allowPause）：" + childNode.getId());
@@ -129,6 +133,59 @@ public class RuntimeWorkflowReleaseValidationService {
             }
         } catch (Exception ex) {
             report.error("GRAPH_SUB_WORKFLOW_NOT_FOUND", node.getId(), "子流程的发布版本无法读取");
+        }
+    }
+
+    private void validateApplicationResource(RuntimeWorkflowDefinitionEntity workflow, GraphSpec.Node node, String type,
+                                             RuntimeWorkflowReleaseValidationResult.Builder report) {
+        if (BusinessReadBinding.present(node)) {
+            try {
+                if (workflow == null || workflow.getProjectId() != null || StringUtils.hasText(workflow.getProjectCode())
+                        || "SDK".equals(workflow.getDefinitionAuthority()) || businessReads == null) {
+                    throw new IllegalArgumentException();
+                }
+                businessReads.verify(workflow.getId(), node);
+            } catch (RuntimeException error) {
+                report.error("WORKFLOW_BUSINESS_READ_DENIED", node.getId(), "请核对独立流程、业务系统授权与只读版本");
+            }
+            return;
+        }
+        if ("HTTP_REQUEST".equals(type) && MarketBinding.present(node.getConfig())) {
+            try {
+                if (market == null || workflow == null || workflow.getProjectId() != null
+                        || StringUtils.hasText(workflow.getProjectCode()) || "SDK".equals(workflow.getDefinitionAuthority())) {
+                    throw new IllegalArgumentException("请选择独立工作流");
+                }
+                market.requireWorkflow(workflow.getId(), node.getConfig());
+            } catch (RuntimeException denied) {
+                report.error("WORKFLOW_MARKET_OPERATION_DENIED", node.getId(), "请核对市场连接、应用授权、修订和参数映射");
+            }
+            return;
+        }
+        if (workflow == null || workflow.getProjectId() != null || StringUtils.hasText(workflow.getProjectCode())
+                || resourceUse == null) return;
+        try {
+            if ("KNOWLEDGE_RETRIEVAL".equals(type)) {
+                var config = node.configOrEmpty();
+                if (config.get("expectedBaseId") == null || config.containsKey("sdkKnowledgeBindings")) {
+                    throw new IllegalArgumentException("请选择有授权的知识库");
+                }
+                resourceUse.require("WORKFLOW", workflow.getId(), "KNOWLEDGE", String.valueOf(config.get("expectedBaseId")));
+            } else if ("SUB_WORKFLOW".equals(type)) {
+                var config = node.configOrEmpty();
+                resourceUse.require("WORKFLOW", workflow.getId(), "WORKFLOW", text(config.get("workflowId")));
+            } else if ("KNOWLEDGE_WRITE".equals(type) || "PAGE_ACTION".equals(type) || "TOOL".equals(type)
+                    || "HTTP_REQUEST".equals(type)) {
+                throw new IllegalArgumentException("独立工作流不能使用未授权的业务操作或网络出口");
+            } else {
+                if (!Set.of("LLM", "INTENT_CLASSIFIER", "PARAMETER_EXTRACT", "SKILL").contains(type)) return;
+                var config = node.configOrEmpty();
+                String model = text(config.get("modelInstanceId"));
+                if (!StringUtils.hasText(model)) model = workflow.getDefaultModelInstanceId();
+                if (StringUtils.hasText(model)) resourceUse.require("WORKFLOW", workflow.getId(), "MODEL", model);
+            }
+        } catch (RuntimeException denied) {
+            report.error("WORKFLOW_RESOURCE_DENIED", node.getId(), "未获资源使用授权或当前无法核验");
         }
     }
 
@@ -241,7 +298,18 @@ public class RuntimeWorkflowReleaseValidationService {
             report.error("GRAPH_SCHEMA_VERSION_INVALID", null, "GraphSpec schemaVersion must be 2");
         }
         nodeConfigValidator.validateConversationVariables(graph.getConversationVariables(), report);
+        if (RuntimeBusinessWorkflowPolicy.mounted(graph) && !RuntimeBusinessWorkflowPolicy.readOnly(graph)) {
+            report.error("WORKFLOW_BUSINESS_EGRESS_DENIED", null, "跨系统只读流程仅支持本地数据处理与已授权的业务查询");
+        }
         List<GraphSpec.Node> nodes = graph.getNodes() == null ? List.of() : graph.getNodes();
+        if (versions != null && workflow != null && workflow.getProjectId() == null
+                && !StringUtils.hasText(workflow.getProjectCode()) && nodes.stream().anyMatch(n ->
+                n != null && "SUB_WORKFLOW".equals(AgentGraphNodeType.normalize(n.getType())))) {
+            var risk = RuntimeWorkflowPersonalRisk.inspect(objectMapper.valueToTree(graph).toString(), versions);
+            if (risk.mounted() && !risk.readOnly()) {
+                report.error("GRAPH_SUB_WORKFLOW_EGRESS_DENIED", null, "含业务查询的流程必须核验所有子流程，禁止混合外发或暂停");
+            }
+        }
         if (nodes.isEmpty()) {
             report.error("GRAPH_NODE_EMPTY", null, "GraphSpec requires at least one node");
             return;
@@ -267,10 +335,22 @@ public class RuntimeWorkflowReleaseValidationService {
             AgentGraphNodeType canonicalType = AgentGraphNodeType.find(node.getType()).orElse(null);
             boolean knownType = canonicalType != null && canonicalType.type().equals(node.getType());
             String type = knownType ? canonicalType.type() : String.valueOf(node.getType());
+            String unsupported = node.unsupportedConfigField();
+            if (unsupported != null) {
+                report.error("GRAPH_NODE_CONFIG_UNSUPPORTED", nodeId,
+                        "GraphSpec " + type + " 的 config." + unsupported + " 不受支持或类型错误");
+                continue;
+            }
+            if (node.getConfig() != null && node.getConfig().containsKey(GraphSpecSop.KEY)) {
+                try {
+                    GraphSpecSop.requirement(node);
+                } catch (IllegalArgumentException invalid) {
+                    report.error("GRAPH_SOP_REQUIREMENT_INVALID", nodeId, invalid.getMessage());
+                }
+            }
+            validateApplicationResource(workflow, node, type, report);
             RuntimeWorkflowNodeCapabilityDescriptor capability = nodeCapabilityRegistry.find(type).orElse(null);
             boolean runtimeExecutable = capability != null && capability.runtimeExecutable();
-            // The capability registry applies variant-level openness. PRESENT_OUTPUT can publish
-            // independently while blocking INTERACTION variants remain behind the pause/resume gate.
             boolean publishable = capability != null
                     && nodeCapabilityRegistry.isPublishable(type, node.getConfig());
             if (!knownType) {
@@ -290,39 +370,22 @@ public class RuntimeWorkflowReleaseValidationService {
                         ? ("Graph node type is not publishable: " + type)
                         : capability.unavailableReason();
                 report.error("GRAPH_NODE_NOT_PUBLISHABLE", nodeId, reason);
-                // LOOP structure must still fail-closed while BETA is closed (Debug/tests).
                 if ("LOOP".equals(type)) {
                     graphValidator.validateLoopNode(node, byId, edges, report);
                     nodeConfigValidator.validateOutputAlias(node, outputAliases, report);
                     nodeConfigValidator.validateRetryPolicy(node, report);
                 }
             } else {
-                if (capability.maturity() == WorkflowNodeMaturity.BETA) {
-                    String betaHint = switch (type) {
-                        case "PAGE_ACTION" -> " depends on a valid project/page/action catalog and Page Bridge context";
-                        case "KNOWLEDGE_RETRIEVAL" -> " depends on Knowledge service availability and ACL";
-                        case "HTTP_REQUEST" -> " depends on egress policy, credentials and remote endpoint availability";
-                        case "LOOP" -> " FOREACH/WHILE are bounded";
-                        case "PARALLEL" -> " branches run on isolated variables and must meet at one join node";
-                        case "CODE" -> " JavaScript/Python runs in a sandbox without network or files (3s default limit)";
-                        case "DOCUMENT_EXTRACT" -> " parses in-memory text, HTML, Markdown, CSV, JSON and binary documents via Knowledge Docling";
-                        case "MCP_CALL" -> " calls an external MCP server over Streamable HTTP (JSON-RPC 2.0) subject to egress policy and credentials";
-                        case "SUB_WORKFLOW" -> " runs the pinned published version; the child cannot pause";
-                        case "INTERACTION" -> " supports PRESENT_OUTPUT display cards and interactive pause/resume flows";
-                        default -> "";
-                    };
-                    report.warn("GRAPH_NODE_BETA", nodeId, "Node type " + type + " is BETA" + betaHint);
-                }
                 if ("INTENT_CLASSIFIER".equals(type)) {
-                    Map<String, Object> config = effectiveNodeConfig(node, "classifierConfig");
+                    Map<String, Object> config = node.configOrEmpty();
                     nodeConfigValidator.validateIntentClassifier(node, config, edges, report);
                     if (nodeConfigValidator.classifierRequiresModelInstance(config)) {
                         resourceValidator.validateModelInstance(workflow, node, config, report);
                     }
                 } else if ("IF_ELSE".equals(type)) {
-                    nodeConfigValidator.validateConditionRoutes(node, effectiveNodeConfig(node, "conditionConfig"), edges, report);
+                    nodeConfigValidator.validateConditionRoutes(node, node.configOrEmpty(), edges, report);
                 } else if ("LLM".equals(type)) {
-                    Map<String,Object> mediaConfig=effectiveNodeConfig(node,"llmConfig");
+                    Map<String,Object> mediaConfig=node.configOrEmpty();
                     String operation=java.util.Objects.toString(mediaConfig.get("modelOperation"),"");
                     if (!operation.isBlank()) {
                         String id=java.util.Objects.toString(mediaConfig.get("modelInstanceId"),"");
@@ -342,21 +405,21 @@ public class RuntimeWorkflowReleaseValidationService {
                     nodeConfigValidator.validateLlm(node, report);
                     try {
                         new RuntimePromptReferences(controlCatalogClient).llm(
-                                workflow.getProjectId(), effectiveNodeConfig(node, "llmConfig"));
+                                workflow.getProjectId(), workflow.getProjectCode() == null ? workflow.getId() : null,
+                                node.configOrEmpty());
                     } catch (IllegalArgumentException ex) {
                         report.error("GRAPH_LLM_PROMPT_REFERENCE_INVALID", node.getId(), ex.getMessage());
                     }
                     resourceValidator.validateModelInstance(workflow, node, report);
                     }
                 } else if ("PARAMETER_EXTRACT".equals(type)) {
-                    Map<String, Object> config = effectiveNodeConfig(node, "parameterConfig");
+                    Map<String, Object> config = node.configOrEmpty();
                     nodeConfigValidator.validateParameterExtract(node, config, report);
-                    String mode = firstText(text(config.get("extractMode")), text(config.get("mode")), "expression");
-                    if ("LLM".equalsIgnoreCase(mode)) {
+                    if ("llm".equals(config.get("extractMode"))) {
                         resourceValidator.validateModelInstance(workflow, node, config, report);
                     }
                 } else if ("TOOL".equals(type)) {
-                    nodeConfigValidator.validateToolReference(node, type, report);
+                    if (!BusinessReadBinding.present(node)) nodeConfigValidator.validateToolReference(node, type, report);
                 } else if ("INTERACTION".equals(type)) {
                     interactionValidator.validateInteractionNode(node, edges, graph.getExitNodeIds(), report);
                 } else if ("HUMAN_APPROVAL".equals(type)) {
@@ -367,7 +430,7 @@ public class RuntimeWorkflowReleaseValidationService {
                     if (!RuntimeWorkflowValidationSupport.hasRouteEdge(edges, nodeId, "rejected")) {
                         report.warn("GRAPH_APPROVAL_REJECTED_ROUTE_MISSING", nodeId, "拒绝时流程将在此安全结束");
                     }
-                    nodeConfigValidator.validateHumanApproval(node, effectiveNodeConfig(node, "approvalConfig"), edges, report);
+                    nodeConfigValidator.validateHumanApproval(node, node.configOrEmpty(), edges, report);
                 } else if ("VARIABLE_ASSIGN".equals(type)) {
                     nodeConfigValidator.validateVariableAssign(node, report);
                 } else if ("TEMPLATE".equals(type)) {
@@ -387,7 +450,7 @@ public class RuntimeWorkflowReleaseValidationService {
                     validateCodeSandboxReadiness(workflow, node, report);
                 } else if ("SKILL".equals(type)) {
                     nodeConfigValidator.validateSkill(node, report);
-                    Map<String, Object> skillConfig = effectiveNodeConfig(node, "skillConfig");
+                    Map<String, Object> skillConfig = node.configOrEmpty();
                     if ("AI".equalsIgnoreCase(text(skillConfig.get("mode")))) {
                         resourceValidator.validateModelInstance(workflow, node, skillConfig, report);
                     }
@@ -428,6 +491,11 @@ public class RuntimeWorkflowReleaseValidationService {
         graphValidator.validateImplicitDagFanOut(byId, edges, graph.getExitNodeIds(), report);
 
         graphValidator.validateBoundariesAndEdges(graph, byId, edges, report);
+        try {
+            com.enterprise.ai.runtime.execution.kernel.RuntimeSopPlan.validateRequiredPaths(graph);
+        } catch (IllegalArgumentException invalid) {
+            report.error("GRAPH_SOP_REQUIRED_PATH_INVALID", null, invalid.getMessage());
+        }
     }
 
     private void validateCodeSandboxReadiness(RuntimeWorkflowDefinitionEntity workflow,
@@ -452,7 +520,7 @@ public class RuntimeWorkflowReleaseValidationService {
         if (sandboxConsumerService == null) {
             return;
         }
-        Map<String, Object> config = effectiveNodeConfig(node, "codeConfig");
+        Map<String, Object> config = node.configOrEmpty();
         String runtime = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
                 .resolveCodeSandboxRuntime(config.get("language"));
         if (runtime == null) {

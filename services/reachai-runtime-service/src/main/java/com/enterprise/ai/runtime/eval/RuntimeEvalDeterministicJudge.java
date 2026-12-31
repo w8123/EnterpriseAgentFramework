@@ -12,8 +12,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
-import static com.enterprise.ai.common.util.Texts.firstText;
-
 @Component
 @RequiredArgsConstructor
 class RuntimeEvalDeterministicJudge {
@@ -24,13 +22,6 @@ class RuntimeEvalDeterministicJudge {
     @Autowired(required = false)
     void setLlmJudge(RuntimeEvalLlmJudge llmJudge) {
         this.llmJudge = llmJudge;
-    }
-
-    Judgement evaluate(Map<String, Object> response,
-                       Map<String, Object> expected,
-                       Map<String, Object> suiteConfig,
-                       int elapsedMs) {
-        return evaluate(response, expected, suiteConfig, elapsedMs, Map.of());
     }
 
     Judgement evaluate(Map<String, Object> response,
@@ -83,7 +74,7 @@ class RuntimeEvalDeterministicJudge {
                                        boolean runtimeSuccess) {
         List<Map<String, Object>> checks = new ArrayList<>();
         check(checks, "success", booleanValue(expected.get("success"), true), runtimeSuccess);
-        String answer = firstText(text(response, "answer"), "");
+        String answer = Objects.toString(text(response, "answer"), "");
         if (expected.containsKey("answerEquals")) {
             check(checks, "answerEquals", text(expected, "answerEquals"), answer);
         }
@@ -105,8 +96,8 @@ class RuntimeEvalDeterministicJudge {
 
         Map<String, Object> metadata = json.map(response.get("metadata"));
         if (expected.containsKey("usedBusinessData")) {
-            // The answer came from the business system (a capability call or a Workflow), not from the model alone.
-            boolean used = number(metadata.get("capabilityCallCount")) + number(metadata.get("workflowCallCount")) > 0;
+            // A Workflow can contain only ANSWER, and a failed call still increments call counts.
+            boolean used = Boolean.TRUE.equals(metadata.get("confirmedBusinessData"));
             check(checks, "usedBusinessData", booleanValue(expected.get("usedBusinessData"), true), used);
         }
         minimum(checks, expected, metadata, "minWorkflowCalls", "workflowCallCount");
@@ -133,7 +124,7 @@ class RuntimeEvalDeterministicJudge {
         List<Map<String, Object>> steps = json.mapList(response.get("steps"));
         List<String> calledTools = steps.stream()
                 .filter(step -> "workflow".equalsIgnoreCase(text(step, "name")))
-                .map(step -> stepEvidence(step, "toolName"))
+                .map(step -> text(step, "toolName"))
                 .filter(StringUtils::hasText)
                 .toList();
         for (String tool : stringList(expected.get("calledTools"))) {
@@ -146,15 +137,16 @@ class RuntimeEvalDeterministicJudge {
             String decision = text(expected, "policyDecision");
             boolean found = steps.stream()
                     .filter(step -> "policy".equalsIgnoreCase(text(step, "name")))
-                    .map(step -> stepEvidence(step, "decision"))
+                    .map(step -> text(step, "decision"))
                     .anyMatch(value -> decision != null && decision.equalsIgnoreCase(value));
             check(checks, "policyDecision", true, found);
         }
 
         int passed = (int) checks.stream().filter(value -> Boolean.TRUE.equals(value.get("passed"))).count();
-        double score = checks.isEmpty() ? (runtimeSuccess ? 1 : 0) : (double) passed / checks.size();
+        double score = (double) passed / checks.size();
         boolean allPassed = passed == checks.size();
-        String reason = allPassed ? "All deterministic assertions passed" : checks.stream()
+        String reason = allPassed ? (checks.size() == 1 ? "仅验证运行状态" : "All deterministic assertions passed")
+                : checks.stream()
                 .filter(value -> !Boolean.TRUE.equals(value.get("passed")))
                 .map(value -> String.valueOf(value.get("name")))
                 .reduce((left, right) -> left + ", " + right)
@@ -175,17 +167,6 @@ class RuntimeEvalDeterministicJudge {
         }
         return answer.length() <= 40 || answer.matches("(?s).*" + java.util.regex.Pattern.quote(phrase)
                 + "(?:相关|任何|可用)?(?:数据|记录|订单|客户|商品|结果|信息|内容).*");
-    }
-
-    private static long number(Object value) {
-        return value instanceof Number number ? number.longValue() : 0L;
-    }
-
-    private String stepEvidence(Map<String, Object> step, String key) {
-        String structured = text(step, key);
-        if (StringUtils.hasText(structured)) return structured;
-        // Older structured responses used detail maps. Human-facing phase text is never evidence.
-        return step.get("detail") instanceof Map<?, ?> ? text(json.map(step.get("detail")), key) : null;
     }
 
     private ScoreResult latencyScore(String key,

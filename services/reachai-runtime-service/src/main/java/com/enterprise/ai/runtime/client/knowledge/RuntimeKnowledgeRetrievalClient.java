@@ -40,6 +40,8 @@ public interface RuntimeKnowledgeRetrievalClient {
         private String identityDomain;
         private String executionProjectCode;
         private Long expectedBaseId;
+        private Boolean resourceAuthorized;
+        private Boolean externalQuery;
         private Integer topK;
         private Float similarityThreshold;
         private String searchMode;
@@ -80,17 +82,11 @@ public interface RuntimeKnowledgeRetrievalClient {
         private String query;
         private List<KnowledgeHit> hits;
         private Integer hitCount;
-        /** HIT / NO_EVIDENCE; absent on older Knowledge deployments. */
+        /** HIT / NO_EVIDENCE */
         private String outcome;
         private Boolean empty;
         /** Non-sensitive counters/timings only; never query or evidence content. */
         private Map<String, Object> diagnostics;
-
-        public KnowledgeRetrievalData(String query, List<KnowledgeHit> hits, Integer hitCount) {
-            this.query = query;
-            this.hits = hits;
-            this.hitCount = hitCount;
-        }
     }
 
     @Data

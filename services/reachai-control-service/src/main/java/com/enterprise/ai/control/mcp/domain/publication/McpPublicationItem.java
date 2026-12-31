@@ -28,6 +28,10 @@ public record McpPublicationItem(
             throw new McpDomainException("MCP_REQUIRED_FIELD", "sourceKind is required");
         }
         sourceRef = McpDomainText.requireText(sourceRef, "sourceRef");
+        if (sourceRef.length() > 192) {
+            throw new McpDomainException("MCP_SOURCE_REF_TOO_LONG",
+                    "sourceRef exceeds 192 characters: " + sourceRef.length());
+        }
         alias = McpDomainText.optionalText(alias);
         descriptionOverride = McpDomainText.optionalText(descriptionOverride);
         riskLevelOverride = riskLevelOverride == null || riskLevelOverride.isBlank()

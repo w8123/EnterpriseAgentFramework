@@ -48,6 +48,54 @@ describe('AgentDebugExecutionPanel', () => {
 })
 
 describe('AgentDebugApprovalPanel', () => {
+  const uiRequest = {
+    schemaVersion: '1.0', component: 'confirm', type: 'CONFIRM_ACTION', interactionId: 'i1', message: '确认出库',
+  }
+  const approval: PendingHumanApproval = { interactionId: 'i1', nodeId: 'review', status: 'PENDING', uiRequest }
+
+  it.each(['approve', 'reject', 'cancel'])('forwards one action per renderer %s', action => {
+    const wrapper = mount(AgentDebugApprovalPanel, {
+      global: { ...global, stubs: { UnifiedInteractionRenderer: true } },
+      props: { approvals: [approval], loading: false },
+    })
+    const renderer = wrapper.getComponent({ name: 'UnifiedInteractionRenderer' })
+    const values = { comment: '理由', confirm: action === 'approve' }
+    if (action === 'cancel') renderer.vm.$emit('cancel')
+    else renderer.vm.$emit('submit', action, values)
+    renderer.vm.$emit('action', action, values)
+    expect(wrapper.emitted('submit')).toEqual(action === 'cancel' ? undefined : [[approval, action, values]])
+    expect(wrapper.emitted('cancel')).toEqual(action === 'cancel' ? [[approval]] : undefined)
+    expect(wrapper.emitted('action')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['确认', 'confirm'], ['拒绝', 'reject'], ['取消', 'cancel'],
+  ])('forwards one receipt for the actual %s button', async (label, action) => {
+    const wrapper = mount(AgentDebugApprovalPanel, { global, props: { approvals: [approval], loading: false } })
+    try {
+      const card = wrapper.get('.dynamic-interaction')
+      const button = card.findAll('button').find(candidate => candidate.text() === label)!
+      await button.trigger('click')
+      expect(wrapper.emitted('submit')).toEqual(action === 'cancel'
+        ? undefined : [[approval, action, { confirm: action === 'confirm' }]])
+      expect(wrapper.emitted('cancel')).toEqual(action === 'cancel' ? [[approval]] : undefined)
+      expect(wrapper.emitted('action')).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+
+  it('does not offer actions for an unversioned confirmation request', () => {
+    const unversioned = { component: 'confirm', type: 'CONFIRM_ACTION', interactionId: 'i1' }
+    const wrapper = mount(AgentDebugApprovalPanel, {
+      global, props: { approvals: [{ ...approval, uiRequest: unversioned }], loading: false },
+    })
+    try {
+      expect(wrapper.find('.dynamic-interaction').exists()).toBe(false)
+      expect(wrapper.emitted('submit')).toBeUndefined()
+      expect(wrapper.emitted('cancel')).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+
   it('lists approvals and forwards refresh and trace clicks', async () => {
     const approvals = [
       { interactionId: 'i1', title: '确认出库', status: 'PENDING', nodeId: 'approve', traceId: 't1', message: '请确认' },

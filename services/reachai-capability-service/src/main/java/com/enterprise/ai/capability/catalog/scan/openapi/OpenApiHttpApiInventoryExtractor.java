@@ -1,5 +1,10 @@
 package com.enterprise.ai.capability.catalog.scan.openapi;
 
+import com.enterprise.ai.capability.catalog.httpapi.HttpApiImportRisk;
+
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import org.springframework.stereotype.Component;
+import java.io.IOException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -26,13 +31,14 @@ import java.util.regex.Pattern;
 /**
  * Secret-free, deliberately conservative OpenAPI 3.x operation inventory.
  *
- * <p>The legacy OpenAPI scanner still creates {@code ToolDefinition} rows for compatibility.
- * This extractor is separate so a Tool name, operationId, description, server URL, example, or
- * default value can never become an HTTP API identity or source contract fact. Any operation the
+ * <p>Text hints never become API identities or stored descriptions. They may trigger a risk review.
+ * Server URLs, examples and defaults are not contract facts. Any operation the
  * small static model cannot prove is omitted and makes the inventory partial; Capability can then
  * observe reported facts but cannot treat the response as a source-removal list.</p>
  */
-final class OpenApiHttpApiInventoryExtractor {
+@Component
+public class OpenApiHttpApiInventoryExtractor {
+    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
 
     private static final int MAX_REF_DEPTH = 32;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -68,10 +74,30 @@ final class OpenApiHttpApiInventoryExtractor {
     private static final Pattern SENSITIVE_LITERAL = Pattern.compile(
             "(?i)(?:bearer\\s+|api[_-]?key|password|token|secret|credential)");
 
-    Result extract(JsonNode root,
-                   String relativeSpecPath,
-                   ProjectMetadata project,
-                   ScanOptions options) {
+    private JsonNode readSpec(String specName, String specContent) {
+        try {
+            String trimmed = specContent.stripLeading();
+            boolean json = specName.toLowerCase(Locale.ROOT).endsWith(".json") || trimmed.startsWith("{");
+            JsonNode root = json ? JSON.readTree(specContent) : YAML.readTree(specContent);
+            if (root == null || !root.isObject()) throw new IllegalArgumentException("OpenAPI spec must be an object");
+            return root;
+        } catch (IOException ex) {
+            throw new IllegalArgumentException("OpenAPI spec is not valid JSON or YAML");
+        }
+    }
+
+    private static String normalizeSpecFileName(String specFileName) {
+        if (specFileName == null || specFileName.isBlank()) return "openapi.yaml";
+        String name = specFileName.replace('\\', '/');
+        name = name.substring(name.lastIndexOf('/') + 1).trim();
+        return name.isEmpty() ? "openapi.yaml" : name;
+    }
+
+    /** The normalized file name scopes the source key. Only the saved project supplies the route prefix. */
+    public Result scan(String specFileName, String content, String contextPath) {
+        if (content == null || content.isBlank()) throw new IllegalArgumentException("OpenAPI spec content is required");
+        String relativeSpecPath = normalizeSpecFileName(specFileName);
+        JsonNode root = readSpec(relativeSpecPath, content);
         if (!isOpenApi3(root) || root == null || !root.path("paths").isObject() || !validInfo(root.get("info"))) {
             return Result.partial();
         }
@@ -97,21 +123,12 @@ final class OpenApiHttpApiInventoryExtractor {
             for (Map.Entry<String, JsonNode> field : sortedFields(pathItem)) {
                 String method = field.getKey().toLowerCase(Locale.ROOT);
                 if (HTTP_METHODS.contains(method)) {
-                    if (!isHttpMethodAllowed(method, options)) {
-                        complete = false;
-                        continue;
-                    }
                     if (!field.getValue().isObject()) {
                         complete = false;
                         continue;
                     }
                     JsonNode operation = field.getValue();
-                    if (Boolean.TRUE.equals(options == null ? null : options.getSkipDeprecated())
-                            && operation.path("deprecated").asBoolean(false)) {
-                        complete = false;
-                        continue;
-                    }
-                    Outcome<HttpApiOperation> parsed = parseOperation(root, relativeSpecPath, project,
+                    Outcome<HttpApiOperation> parsed = parseOperation(root, relativeSpecPath, contextPath,
                             endpointPath, method, pathItem, operation);
                     if (!parsed.supported()) {
                         complete = false;
@@ -134,19 +151,19 @@ final class OpenApiHttpApiInventoryExtractor {
                 return Result.partial();
             }
         }
-        return new Result(List.copyOf(operations), complete);
+        return new Result(operations, complete);
     }
 
     private Outcome<HttpApiOperation> parseOperation(JsonNode root,
                                                       String relativeSpecPath,
-                                                      ProjectMetadata project,
+                                                      String contextPath,
                                                       String endpointPath,
                                                       String method,
                                                       JsonNode pathItem,
                                                       JsonNode operation) {
         if (!hasOnlyKnownFields(operation, OPERATION_FIELDS)
                 || operation.has("callbacks")
-                || !serversCompatible(root, pathItem, operation, project)) {
+                || !serversCompatible(root, pathItem, operation, contextPath)) {
             return Outcome.unsupported();
         }
         Outcome<List<HttpApiOperation.Parameter>> parameters = parseParameters(root, endpointPath, pathItem, operation);
@@ -167,7 +184,7 @@ final class OpenApiHttpApiInventoryExtractor {
                 sourceLocation,
                 null,
                 method.toUpperCase(Locale.ROOT),
-                normalizeContextPath(project == null ? null : project.contextPath()),
+                normalizeContextPath(contextPath),
                 endpointPath,
                 consumes,
                 produces,
@@ -178,7 +195,10 @@ final class OpenApiHttpApiInventoryExtractor {
                 authentication.value().state(),
                 authentication.value().schemes(),
                 authentication.value().requiredHeaderNames(),
-                readOnly(method) ? "READ_ONLY" : "WRITE", businessGroups(operation));
+                HttpApiImportRisk.classify(method, endpointPath,
+                        operation.has("x-reachai-side-effect") ? operation.path("x-reachai-side-effect").asText(HttpApiImportRisk.REVIEW) : null,
+                        operation.path("operationId").asText(), operation.path("summary").asText(),
+                        operation.path("description").asText()), businessGroups(operation));
         return Outcome.supported(withRevision(provisional));
     }
 
@@ -259,7 +279,7 @@ final class OpenApiHttpApiInventoryExtractor {
         JsonNode parameter = resolved.value();
         String name = textual(parameter.get("name"));
         String location = parameterLocation(textual(parameter.get("in")));
-        if (!validIdentifier(name) || location == null || (!"PATH".equals(location) && !validParameterName(name))) {
+        if (!validIdentifier(name) || location == null) {
             return Outcome.unsupported();
         }
         if (!hasOnlyKnownFields(parameter, PARAMETER_FIELDS)
@@ -433,7 +453,7 @@ final class OpenApiHttpApiInventoryExtractor {
     private boolean serversCompatible(JsonNode root,
                                       JsonNode pathItem,
                                       JsonNode operation,
-                                      ProjectMetadata project) {
+                                      String contextPath) {
         JsonNode servers = operation.has("servers") ? operation.get("servers")
                 : (pathItem.has("servers") ? pathItem.get("servers") : root.get("servers"));
         if (servers == null || servers.isMissingNode() || servers.isNull()) {
@@ -442,7 +462,7 @@ final class OpenApiHttpApiInventoryExtractor {
         if (!serverSyntaxSupported(servers)) {
             return false;
         }
-        String expectedContextPath = normalizeContextPath(project == null ? null : project.contextPath());
+        String expectedContextPath = normalizeContextPath(contextPath);
         for (JsonNode server : servers) {
             String serverPath = staticServerPath(textual(server.get("url")));
             if (serverPath == null || (!serverPath.isEmpty() && !serverPath.equals(expectedContextPath))) {
@@ -784,14 +804,6 @@ final class OpenApiHttpApiInventoryExtractor {
                 && textual(info.get("version")) != null;
     }
 
-    private boolean isHttpMethodAllowed(String method, ScanOptions options) {
-        if (options == null || options.getHttpMethodWhitelist() == null || options.getHttpMethodWhitelist().isEmpty()) {
-            return true;
-        }
-        return options.getHttpMethodWhitelist().stream()
-                .anyMatch(value -> method.equalsIgnoreCase(value == null ? "" : value.trim()));
-    }
-
     private String parameterLocation(String value) {
         if (value == null) {
             return null;
@@ -840,10 +852,6 @@ final class OpenApiHttpApiInventoryExtractor {
                 && !value.contains(":") && !value.contains("\r") && !value.contains("\n");
     }
 
-    private boolean validParameterName(String value) {
-        return validIdentifier(value);
-    }
-
     private boolean validHeaderName(String value) {
         return validIdentifier(value) && value.toLowerCase(Locale.ROOT)
                 .matches("[!#$%&'*+.^_|~0-9a-z-]+");
@@ -851,10 +859,6 @@ final class OpenApiHttpApiInventoryExtractor {
 
     private boolean validMediaType(String value) {
         return value != null && !value.isBlank() && value.length() <= 256 && !value.contains("\r") && !value.contains("\n");
-    }
-
-    private boolean readOnly(String method) {
-        return Set.of("get", "head", "options", "trace").contains(method.toLowerCase(Locale.ROOT));
     }
 
     private boolean sensitiveName(String value) {
@@ -984,9 +988,9 @@ final class OpenApiHttpApiInventoryExtractor {
         }
     }
 
-    record Result(List<HttpApiOperation> operations, boolean complete) {
-        Result {
-            operations = operations == null ? List.of() : List.copyOf(operations);
+    public record Result(List<HttpApiOperation> operations, boolean complete) {
+        public Result {
+            operations = List.copyOf(operations);
         }
 
         static Result partial() {

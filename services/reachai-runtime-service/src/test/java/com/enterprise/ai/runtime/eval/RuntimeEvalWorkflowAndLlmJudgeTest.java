@@ -40,13 +40,17 @@ class RuntimeEvalWorkflowAndLlmJudgeTest {
                 mock(RuntimeAgentExecutionContextResolver.class), snapshotMapper, new ObjectMapper());
         service.setWorkflowEvalTargetQuery(wfQuery);
 
+        String graph = """
+                {"schemaVersion":2,"entryNodeId":"answer","exitNodeIds":["answer"],"edges":[],
+                 "nodes":[{"id":"answer","type":"ANSWER","config":{"template":"%s"}}]}
+                """;
         RuntimeWorkflowExecutionView wf = RuntimeWorkflowExecutionView.builder()
-                .id("wf_eval_1")
+                .id("wf_eval_1").revision("r-10")
                 .projectId(7L)
                 .projectCode("orders")
                 .name("Order Summary Workflow")
                 .defaultModelInstanceId("mdl_default")
-                .graphSpecJson("{\"schemaVersion\":\"2.0\",\"nodes\":[{\"id\":\"end\",\"type\":\"OUTPUT\"}],\"edges\":[]}")
+                .graphSpecJson(graph.formatted("draft"))
                 .build();
         when(wfQuery.findWorkflow("wf_eval_1")).thenReturn(java.util.Optional.of(wf));
 
@@ -54,8 +58,9 @@ class RuntimeEvalWorkflowAndLlmJudgeTest {
                 .id(55L)
                 .workflowId("wf_eval_1")
                 .version("v1.0.0")
+                .snapshotJson("{\"id\":\"wf_eval_1\",\"projectId\":7,\"projectCode\":\"orders\",\"name\":\"Published\",\"defaultModelInstanceId\":\"mdl_frozen\"}")
                 .status("ACTIVE")
-                .graphSpecSnapshotJson("{\"schemaVersion\":\"2.0\",\"nodes\":[{\"id\":\"start\",\"type\":\"START\"}],\"edges\":[]}")
+                .graphSpecSnapshotJson(graph.formatted("published"))
                 .build();
         when(wfQuery.findVersion(55L)).thenReturn(java.util.Optional.of(v1));
 
@@ -75,13 +80,25 @@ class RuntimeEvalWorkflowAndLlmJudgeTest {
         assertEquals("wf_eval_1", restored.workflowId());
         assertEquals("orders", restored.projectCode());
         assertEquals("v1.0.0", restored.versionLabel());
-        assertTrue(restored.graphSpecJson().contains("\"start\""));
+        assertEquals("mdl_frozen", restored.defaultModelInstanceId());
+        assertEquals("mdl_frozen", capturedPublished.defaultModelInstanceId());
+        when(wfQuery.findVersion(55L)).thenReturn(java.util.Optional.of(v1.toBuilder().graphSpecSnapshotJson(null).build()));
+        assertThrows(IllegalArgumentException.class, () -> service.captureWorkflow("wf_eval_1", 55L, "default", "alice"));
+        assertTrue(restored.graphSpecJson().contains("\"published\""));
+        assertEquals(capturedPublished.graphSpecJson(), restored.graphSpecJson());
 
         // Capture draft explicitly via versionId = 0L
         var capturedDraft = service.captureWorkflow("wf_eval_1", 0L, "default", "alice");
+        when(wfQuery.pinDraft("wf_eval_1", "r-10")).thenReturn(graph.formatted("pinned"));
+        var reviewed = service.captureWorkflow("wf_eval_1", 0L, "default", "alice", "r-10");
+        assertTrue(reviewed.graphSpecJson().contains("pinned"));
+        assertTrue(reviewed.snapshot().getSnapshotJson().contains("r-10"));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.captureWorkflow("wf_eval_1", 0L, "default", "alice", "r-09"));
         assertEquals("DRAFT", capturedDraft.sourceStatus());
         assertEquals(0L, capturedDraft.versionId());
-        assertTrue(capturedDraft.graphSpecJson().contains("\"OUTPUT\""));
+        assertTrue(capturedDraft.graphSpecJson().contains("\"draft\""));
+        assertEquals("mdl_default", capturedDraft.defaultModelInstanceId());
 
         // Tamper detection
         capturedPublished.snapshot().setSnapshotJson(capturedPublished.snapshot().getSnapshotJson() + " ");
@@ -147,16 +164,17 @@ class RuntimeEvalWorkflowAndLlmJudgeTest {
 
         // Malformed response fails closed
         ModelChatData badData = new ModelChatData();
-        badData.setContent("not valid json");
         when(modelClient.chat(any())).thenReturn(new ModelChatResult(200, "ok", badData));
-        var failedJudgement = judge.evaluate(
-                Map.of("success", true, "answer", "Order #1001"),
-                Map.of(),
-                created.config(),
-                120,
-                Map.of("message", "status?"));
-        assertFalse(failedJudgement.passed());
-        assertEquals(0.0, failedJudgement.score(), 1e-6);
+        for (String invalid : List.of("not valid json", "{\"score\":0.95}",
+                "{\"score\":-0.1,\"passed\":true}", "{\"score\":9,\"passed\":true}",
+                "{\"score\":90,\"passed\":true}", "{\"score\":101,\"passed\":true}",
+                "{\"score\":\"1\",\"passed\":true}", "{\"score\":1,\"passed\":\"true\"}")) {
+            badData.setContent(invalid);
+            var failedJudgement = judge.evaluate(Map.of("success", true, "answer", "Order #1001"),
+                    Map.of(), created.config(), 120, Map.of("message", "status?"));
+            assertFalse(failedJudgement.passed(), invalid);
+            assertEquals(0.0, failedJudgement.score(), 1e-6);
+        }
     }
 
     @Test
@@ -258,7 +276,10 @@ class RuntimeEvalWorkflowAndLlmJudgeTest {
         worker.process(new RuntimeEvalTaskWorker.ClaimedTask(task, "tok-1"));
 
         ArgumentCaptor<RuntimeEvalExecutionContext> evalCtxCaptor = ArgumentCaptor.forClass(RuntimeEvalExecutionContext.class);
-        verify(graphExecutor).execute(eq(wfTarget.graphSpecJson()), any(), any(), any(), any(), evalCtxCaptor.capture());
+        var workflowInput = ArgumentCaptor.forClass(Map.class);
+        verify(graphExecutor).execute(eq(wfTarget.graphSpecJson()), workflowInput.capture(), any(), any(), any(), evalCtxCaptor.capture());
+        assertEquals("mdl_wf", workflowInput.getValue().get("workflowDefaultModelInstanceId"));
+        assertFalse(workflowInput.getValue().containsKey("defaultModelInstanceId"));
         assertTrue(evalCtxCaptor.getValue().isEvaluation());
         assertTrue(evalCtxCaptor.getValue().requiresReadOnlyCapability());
 

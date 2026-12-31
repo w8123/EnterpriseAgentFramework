@@ -8,7 +8,7 @@ namespace ReachAI;
 final class CapabilityCatalog
 {
     private const OPTION_KEYS = ['title', 'description', 'sideEffect', 'businessIdentityRequired', 'requiredRoles',
-        'parameters', 'returns', 'businessIndexResolver'];
+        'parameters', 'returns'];
     private const SIDE_EFFECTS = ['READ', 'WRITE', 'IDEMPOTENT_WRITE', 'IRREVERSIBLE'];
 
     /** @var array<string, Capability> lowercase name => capability */
@@ -59,7 +59,6 @@ final class CapabilityCatalog
         if ($roles && !$identityRequired) {
             throw new \InvalidArgumentException('required roles need businessIdentityRequired');
         }
-        $resolver = (bool) ($options['businessIndexResolver'] ?? false);
         $reflection = self::reflect($handler);
         foreach ($reflection->getParameters() as $parameter) {
             if ($parameter->isVariadic() || $parameter->isPassedByReference()) {
@@ -67,12 +66,8 @@ final class CapabilityCatalog
             }
         }
 
-        if ($resolver) {
-            [$parameters, $plan, $resultSchema, $responseType] = $this->resolverContract($name, $reflection, $options, $identityRequired);
-        } else {
-            [$parameters, $plan] = $this->parameterContract($name, $reflection, $options['parameters'] ?? null);
-            [$resultSchema, $responseType] = $this->resultContract($name, $reflection, $options);
-        }
+        [$parameters, $plan] = $this->parameterContract($name, $reflection, $options['parameters'] ?? null);
+        [$resultSchema, $responseType] = $this->resultContract($name, $reflection, $options);
 
         $registered = [];
         foreach ($parameters as $wire => $schema) {
@@ -93,9 +88,6 @@ final class CapabilityCatalog
         if ($resultSchema !== null) {
             $metadata['resultSchema'] = Schema::jsonSchema($resultSchema);
         }
-        if ($resolver) {
-            $metadata['tags'] = ['business-index-resolver'];
-        }
         $registration = [
             'name' => $name,
             'title' => (string) ($options['title'] ?? ''),
@@ -112,7 +104,7 @@ final class CapabilityCatalog
             'metadata' => $metadata,
         ];
         $capability = new Capability($name, $handler, $registration, $parameters, $plan,
-            $resolver ? null : $resultSchema, array_values($roles), $identityRequired, $resolver);
+            $resultSchema, array_values($roles), $identityRequired);
         $this->items[strtolower($name)] = $capability;
         $this->configured = true;
         return $capability;
@@ -239,25 +231,6 @@ final class CapabilityCatalog
         }
         // Undeclared structured results are passed through unchanged; declare "returns" for a typed contract.
         return [null, $type instanceof \ReflectionNamedType ? $type->getName() : 'mixed'];
-    }
-
-    /**
-     * @param array<string, mixed> $options
-     * @return array{0: array<string, array<string, mixed>>, 1: array<int, array{wire: ?string, default: mixed}>, 2: null, 3: string}
-     */
-    private function resolverContract(string $name, \ReflectionFunctionAbstract $reflection, array $options, bool $identityRequired): array
-    {
-        $native = $reflection->getParameters();
-        $type = count($native) === 1 ? $native[0]->getType() : null;
-        if (!$identityRequired || count($native) !== 1 || isset($options['parameters']) || isset($options['returns'])
-            || ($type !== null && (!$type instanceof \ReflectionNamedType || $type->getName() !== BusinessIndexRequest::class))) {
-            throw new \InvalidArgumentException($name . ': business index resolver requires businessIdentityRequired, one BusinessIndexRequest argument and no custom parameters/returns');
-        }
-        $string = ['type' => 'string', 'required' => true];
-        $request = Schema::normalize(['type' => 'object', 'required' => true, 'properties' => [
-            'resourceType' => $string, 'resourceId' => $string, 'expectedSourceVersion' => $string,
-        ]], $name . '.request');
-        return [['request' => $request], [['wire' => 'request', 'default' => null]], null, BusinessIndexResolution::class];
     }
 
     /** @return array<string, mixed> */

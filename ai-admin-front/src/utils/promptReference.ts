@@ -9,6 +9,7 @@ export type PromptSnippetInvalidReason =
   | 'DYNAMIC_TEMPLATE_UNSUPPORTED'
 
 export interface ParsedPromptReference {
+  templateId?: number
   promptKey: string
   mode: PromptReferenceMode
   version: number | null
@@ -26,7 +27,7 @@ export interface PromptSnippetEvaluation {
 }
 
 export const PROMPT_REFERENCE_KEY_REGEX = /^[a-z][a-z0-9_.-]{1,95}$/
-export const PROMPT_REFERENCE_EXPR_REGEX = /^prompt:([a-z][a-z0-9_.-]{1,95})(?:@(v([1-9]\d*)|production))?$/
+export const PROMPT_REFERENCE_EXPR_REGEX = /^prompt:([a-z][a-z0-9_.-]{1,95})(?:#([1-9]\d*))?(?:@(v([1-9]\d*)|production))?$/
 
 
 export function isValidPromptReferenceKey(promptKey: string | null | undefined): boolean {
@@ -37,18 +38,23 @@ export function isValidPromptReferenceKey(promptKey: string | null | undefined):
 export function buildPromptReferenceToken(
   promptKey: string,
   target: { mode: 'version'; version: number } | { mode: 'production' },
+  templateId?: number,
 ): string {
   const key = promptKey.trim()
   if (!PROMPT_REFERENCE_KEY_REGEX.test(key)) {
     throw new Error('提示词标识（promptKey）必须是合法英文标识')
   }
+  if (templateId !== undefined && (!Number.isSafeInteger(templateId) || templateId <= 0)) {
+    throw new Error('提示词模板 ID 必须为正整数')
+  }
+  const identity = templateId === undefined ? key : key + '#' + templateId
   if (target.mode === 'production') {
-    return `{{prompt:${key}@production}}`
+    return `{{prompt:${identity}@production}}`
   }
   if (!Number.isInteger(target.version) || target.version <= 0 || target.version > 2147483647) {
     throw new Error('固定版本号必须为正整数')
   }
-  return `{{prompt:${key}@v${target.version}}}`
+  return `{{prompt:${identity}@v${target.version}}}`
 }
 
 export function parsePromptReferenceExpr(expr: string | null | undefined): ParsedPromptReference | null {
@@ -57,12 +63,14 @@ export function parsePromptReferenceExpr(expr: string | null | undefined): Parse
   const match = PROMPT_REFERENCE_EXPR_REGEX.exec(trimmed)
   if (!match) return null
   const promptKey = match[1]
-  const qualifier = match[2]
-  const versionDigits = match[3]
+  const qualifier = match[3]
+  const versionDigits = match[4]
+  if (match[2] && (!qualifier || !Number.isSafeInteger(Number(match[2])))) return null
+  const identity = match[2] ? { promptKey, templateId: Number(match[2]) } : { promptKey }
   if (versionDigits) {
     if (Number(versionDigits) > 2147483647) return null
     return {
-      promptKey,
+      ...identity,
       mode: 'version',
       version: Number(versionDigits),
       label: null,
@@ -71,7 +79,7 @@ export function parsePromptReferenceExpr(expr: string | null | undefined): Parse
     }
   }
   return {
-    promptKey,
+    ...identity,
     mode: 'production',
     version: null,
     label: 'production',
@@ -189,9 +197,4 @@ export function insertSnippetAtSelection(
     text: base.slice(0, start) + snippet + base.slice(end),
     caret: start + snippet.length,
   }
-}
-
-export function unwrapPromptApiRows<T>(response: unknown): T[] {
-  const rows = ((response as { data?: T[] } | null | undefined)?.data ?? response) as unknown
-  return Array.isArray(rows) ? (rows as T[]) : []
 }

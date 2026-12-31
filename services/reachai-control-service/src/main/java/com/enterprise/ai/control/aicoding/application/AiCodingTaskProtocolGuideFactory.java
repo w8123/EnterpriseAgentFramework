@@ -23,16 +23,13 @@ final class AiCodingTaskProtocolGuideFactory {
     static TaskProtocolGuide create(
             ObjectMapper objectMapper,
             AiCodingSensitiveJsonSanitizer sanitizer,
-            String executorProvider,
             TaskContract contract) {
         ObjectNode started = protocolEventExample(
                 objectMapper,
-                executorProvider,
                 "STARTED",
                 "已获取 ReachAI context，开始执行任务");
         ObjectNode progress = protocolEventExample(
                 objectMapper,
-                executorProvider,
                 "PROGRESS",
                 "已完成当前阶段，继续执行下一阶段");
 
@@ -43,7 +40,6 @@ final class AiCodingTaskProtocolGuideFactory {
         question.put("title", "需要确认的问题");
         question.put("body", "请提供完成当前任务所需的业务信息");
         question.putArray("options");
-        question.put("askedBy", executorProvider);
 
         ObjectNode artifact = objectMapper.createObjectNode();
         artifact.put("schema", AiCodingTaskValues.ARTIFACT_SCHEMA);
@@ -53,13 +49,10 @@ final class AiCodingTaskProtocolGuideFactory {
                 .put("key", contract.resultContractKey())
                 .put("version", contract.resultContractVersion());
         artifact.set("content", sanitizer.sanitize(contract.example()));
-        artifact.putObject("reportedBy")
-                .put("provider", executorProvider)
-                .put("sessionRef", "optional-client-session-reference");
 
         return new TaskProtocolGuide(
                 "application/json; charset=utf-8",
-                List.of("STARTED", "PROGRESS", "RESUMED", "FAILED"),
+                List.of("STARTED", "PROGRESS", "RESUMED", "DISCONNECTED", "FAILED"),
                 List.of(
                         new TaskEventStateRule(
                                 "STARTED",
@@ -76,6 +69,11 @@ final class AiCodingTaskProtocolGuideFactory {
                                 List.of("WAITING_USER"),
                                 "TRANSITION_TO_RUNNING",
                                 "All task questions must be answered and read by the client"),
+                        new TaskEventStateRule(
+                                "DISCONNECTED",
+                                List.of("RUNNING", "WAITING_USER"),
+                                "PRESERVE_CURRENT_STATUS",
+                                "Release the lease without closing the task"),
                         new TaskEventStateRule(
                                 "FAILED",
                                 List.of(
@@ -98,8 +96,7 @@ final class AiCodingTaskProtocolGuideFactory {
                         AiCodingTaskValues.QUESTION_OPTION_MAX_CHARACTERS,
                         AiCodingTaskValues.QUESTION_OPTION_MAX_COUNT,
                         AiCodingTaskValues.TEXT_MAX_UTF8_BYTES,
-                        AiCodingTaskValues.ARTIFACT_KEY_MAX_CHARACTERS,
-                        AiCodingTaskValues.CLIENT_SESSION_REF_MAX_CHARACTERS),
+                        AiCodingTaskValues.ARTIFACT_KEY_MAX_CHARACTERS),
                 new ArtifactIdempotencyPolicy(
                         "TASK_AND_ARTIFACT_KEY",
                         true,
@@ -116,7 +113,6 @@ final class AiCodingTaskProtocolGuideFactory {
 
     private static ObjectNode protocolEventExample(
             ObjectMapper objectMapper,
-            String executorProvider,
             String eventType,
             String message) {
         ObjectNode event = objectMapper.createObjectNode();
@@ -125,7 +121,6 @@ final class AiCodingTaskProtocolGuideFactory {
         event.put("eventType", eventType);
         event.put("message", message);
         event.putObject("payload").put("stepKey", "replace-with-current-step");
-        event.put("reportedBy", executorProvider);
         return event;
     }
 

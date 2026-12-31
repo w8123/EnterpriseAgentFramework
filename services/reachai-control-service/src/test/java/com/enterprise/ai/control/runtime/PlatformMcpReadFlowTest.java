@@ -16,12 +16,7 @@ import com.enterprise.ai.control.mcp.api.protocol.McpEndpointController;
 import com.enterprise.ai.control.mcp.api.protocol.McpProtocolRequestGuard;
 import com.enterprise.ai.control.mcp.api.protocol.McpRequestBodyLimitFilter;
 import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService;
-import com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolService;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowAuthoringPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformProjectCatalogPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformCapabilityReadPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformCapabilityInvocationPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgePort;
+import com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolFixture;
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService;
 import com.enterprise.ai.control.mcp.infrastructure.McpHubProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,36 +50,19 @@ class PlatformMcpReadFlowTest {
         var trials = mock(com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowTrialPort.class);
         var json = new ObjectMapper();
         var audit = mock(PlatformAuthAuditService.class);
-        var platform = new McpPlatformProtocolService(connections,
-                mock(com.enterprise.ai.control.mcp.application.port.McpPlatformReadPort.class), mock(McpPlatformProjectCatalogPort.class),
-                mock(McpPlatformCapabilityReadPort.class), mock(McpPlatformCapabilityInvocationPort.class), mock(McpPlatformKnowledgePort.class),
-                mock(McpPlatformWorkflowAuthoringPort.class), trials,
-                mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAgentAuthoringPort.class),
-                mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentReleaseService.class),
-                mock(com.enterprise.ai.control.identity.PlatformAiApprovalService.class), json, audit, org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowReleaseService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeSettingsApprovalService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageAssistantSyncService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowRollbackService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeImportService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSkillGovernanceService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillMarketPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformBusinessSystemReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.governance.ControlToolAclPlatformOperations.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformToolAclService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessSystemChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeChunkService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformUploadToolsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCapturePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPublicationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAutomationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAutomationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunOpsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessIndexService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformA2aReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentLifecycleService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpConnectionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIdentityMappingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeBaseService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCapabilityReviewService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformMemoryPort.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.identity.PlatformAiCallRecords.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformEmbedService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformApiMarketService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCatalogResourceService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformProjectPagesService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowCredentialService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformDebugSessionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpApiAcceptService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSystemStatusService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAiCodingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformMemoryErasureService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentWorkflowService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageWorkflowDeliveryService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunCandidateService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService.class));
+        var platform = new McpPlatformProtocolFixture()
+                .connections(connections)
+                .workflowTrials(trials)
+                .objectMapper(json)
+                .audit(audit)
+                .build();
         var business = mock(McpProtocolApplicationService.class);
         var properties = new McpHubProperties(); properties.setEnabled(true);
         var guard = new McpProtocolRequestGuard(properties);
         var endpoint = new McpEndpointController(guard, business, properties, json,
-                new McpAuditPayloadSanitizer(json, properties), mock(McpEmployeeProtocolService.class), platform);
+                new McpAuditPayloadSanitizer(json, properties), mock(McpEmployeeProtocolService.class), platform,
+                new com.enterprise.ai.control.mcp.api.protocol.McpApprovalApp("", ""),
+                mock(com.enterprise.ai.control.identity.PlatformAiManagedCardService.class));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(endpoint)
                 .addFilters(new McpRequestBodyLimitFilter(properties, guard, business)).build();
         var user = new PlatformUserEntity(); user.setId(7L);
@@ -113,46 +91,28 @@ class PlatformMcpReadFlowTest {
     @Test
     void workflowReadUsesTheSameProjectAuthorizationAsTheConsole() throws Exception {
         RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
-        var controller = new ControlRuntimePublicController(runtimeClient);
+        var controller = new RuntimeControllerFixture(runtimeClient).build();
         var auth = new PlatformAuthorizationService(null, null, null, null);
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(new PlatformRequestAuthorization(auth),
                 mock(CapabilityProjectOnboardingClient.class)));
-        var adapter = new RuntimeMcpPlatformReadAdapter(controller, new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformReadAdapter(controller, new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         var connections = mock(PlatformAiConnectionService.class);
         var audit = mock(PlatformAuthAuditService.class);
-        var protocol = new McpPlatformProtocolService(connections, adapter,
-                mock(McpPlatformProjectCatalogPort.class), mock(McpPlatformCapabilityReadPort.class),
-                mock(McpPlatformCapabilityInvocationPort.class), mock(McpPlatformKnowledgePort.class),
-                mock(McpPlatformWorkflowAuthoringPort.class), mock(com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowTrialPort.class),
-                mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAgentAuthoringPort.class),
-                mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentReleaseService.class),
-                mock(com.enterprise.ai.control.identity.PlatformAiApprovalService.class),
-                new com.fasterxml.jackson.databind.ObjectMapper(), audit, org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowReleaseService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeSettingsApprovalService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageAssistantSyncService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowRollbackService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeImportService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSkillGovernanceService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillMarketPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformBusinessSystemReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.governance.ControlToolAclPlatformOperations.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformToolAclService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessSystemChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeChunkService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformUploadToolsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCapturePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPublicationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAutomationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAutomationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunOpsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessIndexService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformA2aReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentLifecycleService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpConnectionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIdentityMappingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeBaseService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCapabilityReviewService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformMemoryPort.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.identity.PlatformAiCallRecords.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformEmbedService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformApiMarketService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCatalogResourceService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformProjectPagesService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowCredentialService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformDebugSessionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpApiAcceptService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSystemStatusService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAiCodingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformMemoryErasureService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentWorkflowService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageWorkflowDeliveryService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunCandidateService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService.class));
+        var protocol = new McpPlatformProtocolFixture()
+                .connections(connections)
+                .reads(adapter)
+                .objectMapper(new ObjectMapper())
+                .audit(audit)
+                .build();
         var businessProtocol = mock(McpProtocolApplicationService.class);
         var properties = new McpHubProperties();
         properties.setEnabled(true);
         var guard = new McpProtocolRequestGuard(properties);
         var json = new ObjectMapper();
         var endpoint = new McpEndpointController(guard, businessProtocol, properties, json,
-                new McpAuditPayloadSanitizer(json, properties), mock(McpEmployeeProtocolService.class), protocol);
+                new McpAuditPayloadSanitizer(json, properties), mock(McpEmployeeProtocolService.class), protocol,
+                new com.enterprise.ai.control.mcp.api.protocol.McpApprovalApp("", ""),
+                mock(com.enterprise.ai.control.identity.PlatformAiManagedCardService.class));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(endpoint)
                 .addFilters(new McpRequestBodyLimitFilter(properties, guard, businessProtocol)).build();
         String token = "rpi_" + "a".repeat(64);
@@ -193,42 +153,26 @@ class PlatformMcpReadFlowTest {
     void agentCreationUsesRealConsoleProjectAuthorizationAndAuditsBeforeDispatch() throws Exception {
         var runtimeClient = mock(RuntimeProxyClient.class);
         var projects = mock(CapabilityProjectOnboardingClient.class);
-        var controller = new ControlRuntimePublicController(runtimeClient);
+        var controller = new RuntimeControllerFixture(runtimeClient).build();
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
-        var actorScope = new RuntimeMcpActorScope();
+        var actorScope = new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope());
         var connections = mock(PlatformAiConnectionService.class);
         var audit = mock(PlatformAuthAuditService.class);
-        var platform = new McpPlatformProtocolService(connections, new RuntimeMcpPlatformReadAdapter(controller, actorScope),
-                mock(McpPlatformProjectCatalogPort.class), mock(McpPlatformCapabilityReadPort.class),
-                mock(McpPlatformCapabilityInvocationPort.class), mock(McpPlatformKnowledgePort.class),
-                mock(McpPlatformWorkflowAuthoringPort.class), mock(com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowTrialPort.class),
-                new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), actorScope),
-                mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentReleaseService.class),
-                mock(com.enterprise.ai.control.identity.PlatformAiApprovalService.class), new ObjectMapper(), audit, org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowReleaseService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeSettingsApprovalService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageAssistantSyncService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowRollbackService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeImportService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSkillGovernanceService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillMarketPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformBusinessSystemReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.governance.ControlToolAclPlatformOperations.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformToolAclService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessSystemChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeChunkService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformUploadToolsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCapturePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPublicationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAutomationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAutomationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunOpsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessIndexService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformA2aReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentLifecycleService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpConnectionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIdentityMappingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeBaseService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCapabilityReviewService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformMemoryPort.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.identity.PlatformAiCallRecords.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformEmbedService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformApiMarketService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCatalogResourceService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformProjectPagesService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowCredentialService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformDebugSessionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpApiAcceptService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSystemStatusService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAiCodingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformMemoryErasureService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentWorkflowService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageWorkflowDeliveryService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunCandidateService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService.class));
+        var platform = new McpPlatformProtocolFixture()
+                .connections(connections)
+                .reads(new RuntimeMcpPlatformReadAdapter(controller, actorScope))
+                .agentAuthoring(new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), actorScope))
+                .objectMapper(new ObjectMapper())
+                .audit(audit)
+                .build();
         var business = mock(McpProtocolApplicationService.class);
         var properties = new McpHubProperties(); properties.setEnabled(true);
         var guard = new McpProtocolRequestGuard(properties); var json = new ObjectMapper();
         var endpoint = new McpEndpointController(guard, business, properties, json,
-                new McpAuditPayloadSanitizer(json, properties), mock(McpEmployeeProtocolService.class), platform);
+                new McpAuditPayloadSanitizer(json, properties), mock(McpEmployeeProtocolService.class), platform,
+                new com.enterprise.ai.control.mcp.api.protocol.McpApprovalApp("", ""),
+                mock(com.enterprise.ai.control.identity.PlatformAiManagedCardService.class));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(endpoint)
                 .addFilters(new McpRequestBodyLimitFilter(properties, guard, business)).build();
         String token = "rpi_" + "a".repeat(64);
@@ -236,8 +180,8 @@ class PlatformMcpReadFlowTest {
         var session = new PlatformAuthenticatedSession(PlatformPrincipal.fromUser(user), "pai_19", LocalDateTime.now().plusDays(1),
                 List.of("OPERATOR"), List.of("agent:write"), List.of(new PlatformPermissionGrant("agent:write", "PROJECT", "orders")));
         when(connections.authenticate(token)).thenReturn(Optional.of(new ConnectionIdentity(19L, "CODEX", session)));
-        when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));
-        when(projects.getProjectById(13L)).thenReturn(Map.of("id", 13L, "projectCode", "billing"));
+        when(projects.getProjectById(12L)).thenReturn(Map.of("projectId", 12L, "projectCode", "orders"));
+        when(projects.getProjectById(13L)).thenReturn(Map.of("projectId", 13L, "projectCode", "billing"));
         when(runtimeClient.createAgent(any())).thenAnswer(invocation -> ResponseEntity.ok(invocation.getArgument(0)));
         mvc.perform(request(token, """
                 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}

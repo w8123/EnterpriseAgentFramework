@@ -75,14 +75,16 @@ describe('page sharing', () => {
       tokenProvider: () => 'token', getPageObservation: read,
       fetchImpl: async (url, init) => {
         bodies.push(JSON.parse(String(init?.body)))
-        if (String(url).endsWith('/sessions')) return Response.json({ sessionId: 'new' })
+        if (String(url).endsWith('/sessions')) return Response.json({ code: 200, data: { sessionId: 'new' } })
         if (String(url).includes('/old/')) return new Response(null, { status: 401 })
-        return preferStream ? new Response('event: turn.completed\ndata: {}\n\n',
-          { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ answer: 'done' })
+        return preferStream ? new Response('event: message.completed\ndata: {"answer":"done"}\n\n',
+          { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ code: 200, data: { answer: 'done' } })
       },
     })
     await approve()
-    for await (const event of transport.startTurn({ message: '看选中行' })) expect(event).toBeDefined()
+    const events = []
+    for await (const event of transport.startTurn({ message: '看选中行' })) events.push(event.type)
+    expect(events[events.length - 1]).toBe('turn.completed')
     expect(read).toHaveBeenCalledTimes(1)
     expect(bodies[0]).toMatchObject({ pageObservation: { includeDetails: true } })
     expect(bodies).toHaveLength(3)
@@ -99,10 +101,12 @@ describe('page sharing', () => {
       tokenProvider: () => 'token', getPageObservation: read,
       fetchImpl: async (_url, init) => {
         bodies.push(JSON.parse(String(init?.body)))
-        return bodies.length === 1 ? new Response(null, { status: 405 }) : Response.json({ answer: 'done' })
+        return bodies.length === 1 ? new Response(null, { status: 405 }) : Response.json({ code: 200, data: { answer: 'done' } })
       },
     })
-    for await (const event of transport.startTurn({ message: '看选中行' })) expect(event).toBeDefined()
+    const events = []
+    for await (const event of transport.startTurn({ message: '看选中行' })) events.push(event.type)
+    expect(events[events.length - 1]).toBe('turn.completed')
     expect(read).toHaveBeenCalledTimes(1)
     expect(bodies[1]).toEqual(bodies[0])
     expect(bodies[1]).toMatchObject({ pageObservation: { selectedRows: ['物资: 桥架'] } })

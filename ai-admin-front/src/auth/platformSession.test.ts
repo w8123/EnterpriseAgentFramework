@@ -1,3 +1,4 @@
+import { canLoadModelCatalog, sessionAllows } from '@/auth/modelCatalogAccess'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   acknowledgePlatformExplorationNotice,
@@ -82,6 +83,19 @@ describe('platform session bootstrap', () => {
       signal: expect.any(AbortSignal),
     }))
     expect(isPlatformAuthenticated.value).toBe(false)
+  })
+
+  it('does not accept an extra data envelope as the authenticated session', async () => {
+    fetchMock.mockResolvedValue(response(200, { data: sessionView }))
+    await expect(bootstrapPlatformSession()).resolves.toBe('UNAVAILABLE')
+    expect(platformSessionUser.value).toBeNull()
+  })
+
+  it('requires an explicit session grant to load a catalog', () => {
+    expect(canLoadModelCatalog()).toBe(false)
+    markPlatformSessionAuthenticated({ ...sessionView, principal: { ...profile, permissions: ['model:read'] } })
+    expect(canLoadModelCatalog()).toBe(true)
+    expect(sessionAllows('credential:read')).toBe(false)
   })
 
   it('authenticates a fresh tab after Control accepts the shared cookie', async () => {

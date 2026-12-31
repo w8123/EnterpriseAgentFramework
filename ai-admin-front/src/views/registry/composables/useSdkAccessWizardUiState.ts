@@ -22,10 +22,9 @@ export function useSdkAccessWizardUiState() {
   const embedTokenPath = ref('/reachai/embed/token')
   const defaultManualChecks: SdkAccessWizardManualChecks = {
     starter: false,
-    capabilities: false,
     identity: false,
     gateway: false,
-    sync: false,
+    connection: false,
     frontend: false,
   }
   const manualChecks = reactive({ ...defaultManualChecks })

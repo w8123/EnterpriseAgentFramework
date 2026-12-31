@@ -48,14 +48,14 @@ class McpPlatformSkillGovernanceServiceTest {
 
     @Test void approvedTransitionRunsOnceAndAnUnconfirmedStateIsUnknown() {
         freeze(Operation.REVOKE, "PUBLISHED");
-        doReturn(ResponseEntity.ok(Map.of("id", 8, "status", "REVOKED"))).when(governance).change(actor.session(), 3L, 8L, Operation.REVOKE, null, null, null);
+        doReturn(ResponseEntity.ok(Map.of("id", 8, "status", "REVOKED"))).when(governance).change(actor.session(), 3L, 8L, Operation.REVOKE, null, null);
         assertEquals(200, service.execute(actor, "approval").getStatusCode().value());
         verify(approvals).finish(actor, "approval", "SUCCEEDED", null);
 
-        doReturn(ResponseEntity.ok(Map.of("id", 8, "status", "PUBLISHED"))).when(governance).change(actor.session(), 3L, 8L, Operation.REVOKE, null, null, null);
+        doReturn(ResponseEntity.ok(Map.of("id", 8, "status", "PUBLISHED"))).when(governance).change(actor.session(), 3L, 8L, Operation.REVOKE, null, null);
         assertEquals(202, service.execute(actor, "approval").getStatusCode().value());
         verify(approvals).finish(actor, "approval", "UNKNOWN", "PLATFORM_APPROVAL_EXECUTION_UNKNOWN");
-        verify(governance, times(2)).change(any(), anyLong(), anyLong(), any(), any(), any(), any());
+        verify(governance, times(2)).change(any(), anyLong(), anyLong(), any(), any(), any());
     }
 
     private Map<String, Object> freeze(Operation operation, String status) {

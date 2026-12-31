@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.pageworkbench.application;
 
+import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageActionReferenceView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PublishedWorkflowView;
 import feign.FeignException;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,22 @@ public class PageWorkbenchPublishedApplicationService {
             throw new ResponseStatusException(
                     BAD_GATEWAY,
                     "Runtime published business-page workflows are unavailable: " + ex.status(),
+                    ex);
+        }
+    }
+
+    public List<PageActionReferenceView> listActionReferences(String projectCode, String pageKey, String actionKey) {
+        if (!StringUtils.hasText(projectCode) || !StringUtils.hasText(pageKey) || !StringUtils.hasText(actionKey)) {
+            throw new IllegalArgumentException("projectCode, pageKey and actionKey are required");
+        }
+        try {
+            List<PageActionReferenceView> body = runtimeClient.pageWorkbenchActionReferences(
+                    projectCode.trim(), pageKey.trim(), actionKey.trim()).getBody();
+            return body == null ? List.of() : body;
+        } catch (FeignException ex) {
+            throw new ResponseStatusException(
+                    BAD_GATEWAY,
+                    "Runtime page-action workflow references are unavailable: " + ex.status(),
                     ex);
         }
     }

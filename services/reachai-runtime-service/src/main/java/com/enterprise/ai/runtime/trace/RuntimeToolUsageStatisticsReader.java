@@ -6,7 +6,8 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
-import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -14,6 +15,9 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class RuntimeToolUsageStatisticsReader implements RuntimeToolUsageStatisticsQuery {
+    private static final Set<String> WORKFLOW_ORIGINS = Set.of(
+            "AUTOMATION_WORKFLOW_NODE", "PROJECT_WORKFLOW_API_NODE", "WORKFLOW_EXTERNAL_API_NODE", "PERSONAL_APP_NODE");
+
     private final RuntimeToolUsageStatisticsMapper mapper;
 
     @Override
@@ -23,25 +27,26 @@ public class RuntimeToolUsageStatisticsReader implements RuntimeToolUsageStatist
         Long ceiling = mapper.maximumUsageId(from);
         if (ceiling == null) return new Summary(0, 0, 0, Map.of(), Map.of());
         // Exact Java keys preserve case, accents and surrounding whitespace independently of DB collation.
-        Map<String, Boolean> traces = new HashMap<>();
+        Set<String> traces = new HashSet<>();
+        Set<String> labeledTraces = new HashSet<>();
         Map<String, Long> intents = new LinkedHashMap<>();
         Map<String, Long> agents = new LinkedHashMap<>();
         int logCount = 0;
-        long retrievalCount = 0;
         LocalDateTime afterTime = null;
         Long afterId = null;
         while (true) {
-            var page = mapper.findUsagePage(from, ceiling, afterTime, afterId, RuntimeToolUsageSql.whitespaceCharacters());
+            var page = mapper.findUsagePage(from, ceiling, afterTime, afterId);
             logCount = Math.addExact(logCount, page.size());
             for (var row : page) {
                 if (StringUtils.hasText(row.traceId())) {
-                    Boolean previous = traces.putIfAbsent(row.traceId(), row.retrieval());
-                    if (row.retrieval() && !Boolean.TRUE.equals(previous)) {
-                        traces.put(row.traceId(), true);
-                        retrievalCount++;
+                    traces.add(row.traceId());
+                    if (StringUtils.hasText(row.intentType()) && !WORKFLOW_ORIGINS.contains(row.intentType())) {
+                        labeledTraces.add(row.traceId());
                     }
                 }
-                count(intents, row.intentType());
+                if (row.intentType() != null && !WORKFLOW_ORIGINS.contains(row.intentType())) {
+                    count(intents, row.intentType());
+                }
                 count(agents, row.agentName());
             }
             if (page.size() < RuntimeToolUsageSql.PAGE_SIZE) break;
@@ -49,7 +54,7 @@ public class RuntimeToolUsageStatisticsReader implements RuntimeToolUsageStatist
             afterTime = last.createdAt();
             afterId = last.id();
         }
-        return new Summary(logCount, traces.size(), retrievalCount, intents, agents);
+        return new Summary(logCount, traces.size(), labeledTraces.size(), intents, agents);
     }
 
     private void count(Map<String, Long> values, String value) {

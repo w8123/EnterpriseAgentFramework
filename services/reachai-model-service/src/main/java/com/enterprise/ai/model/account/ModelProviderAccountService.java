@@ -10,6 +10,7 @@ import com.enterprise.ai.model.instance.ModelInstanceRuntime;
 import com.enterprise.ai.model.instance.ModelInstanceRuntimeCache;
 import com.enterprise.ai.model.instance.ModelInstanceService;
 import com.enterprise.ai.model.instance.ModelInstanceStatus;
+import com.enterprise.ai.model.instance.ModelProtocol;
 import com.enterprise.ai.model.instance.ModelType;
 import com.enterprise.ai.model.runtime.ModelApiUrl;
 import com.enterprise.ai.model.runtime.OpenAiCompatibleRuntimeClient;
@@ -206,11 +207,9 @@ public class ModelProviderAccountService {
             else instanceConnection.putIfAbsent(pathKey, defaultPath(modelType));
             Map<String, Object> options = template == null ? Map.of() : readMap(template.getDefaultOptionsJson());
             try {
-                ModelInstanceResponse response = mediaJson ? instanceService.createForAccount(account,
-                        uniqueName(item.name(),modelName,account.getName()),modelType,modelName,instanceConnection,options,
-                        com.enterprise.ai.model.instance.ModelProtocol.MEDIA_JSON) : instanceService.createForAccount(
-                        account, uniqueName(item.name(), modelName, account.getName()),
-                        modelType, modelName, instanceConnection, options);
+                ModelInstanceResponse response = instanceService.createForAccount(account,
+                        uniqueName(item.name(), modelName, account.getName()), modelType, modelName, instanceConnection, options,
+                        mediaJson ? ModelProtocol.MEDIA_JSON : ModelProtocol.OPENAI_COMPATIBLE);
                 created.add(response);
                 connected.add(new ProviderModelsResponse.ConnectedModel(
                         modelName, modelType.name(), response.getId(), response.getName()));
@@ -237,31 +236,15 @@ public class ModelProviderAccountService {
             return new ProviderModelsResponse(true, models.isEmpty() ? "供应商返回了空的模型列表" : "ok",
                     provider, models.size(), models, recommended, connected);
         } catch (Exception e) {
-            String message = e instanceof BizException be ? be.getMessage() : e.getMessage();
-            return new ProviderModelsResponse(false,
-                    friendlyMessage(e, ConnectionConfigSupport.sanitizeError(message)),
-                    provider, 0, List.of(), recommended, connected);
+            int status = e instanceof BizException be ? be.getCode() : 0;
+            String message = switch (status) {
+                case 401, 403 -> "API Key 无效或没有权限（HTTP " + status + "），请检查供应商凭据与模型权限。";
+                case 404 -> "该服务地址没有提供模型列表接口（HTTP 404），请检查 Base URL。";
+                default -> "模型发现失败，请检查模型服务配置后重试。";
+            };
+            return new ProviderModelsResponse(false, message, provider, 0, List.of(), recommended, connected);
         }
     }
-
-    static String friendlyMessage(Exception e, String detail) {
-        int status = e instanceof BizException be ? be.getCode() : 0;
-        // 模型服务已经给出中文原因时不再套一层，只在 404 时换成本场景的提示并保留供应商原文
-        boolean explained = detail != null && detail.startsWith("模型供应商");
-        return switch (status) {
-            case 401, 403 -> explained ? detail : "API Key 无效或没有权限（HTTP " + status + "）。供应商原文：" + detail;
-            case 404 -> "该服务地址没有提供模型列表接口（HTTP 404），请检查 Base URL。"
-                    + (explained ? providerOriginal(detail) : "供应商原文：" + detail);
-            default -> detail;
-        };
-    }
-
-    private static String providerOriginal(String detail) {
-        int index = detail.indexOf(PROVIDER_ORIGINAL);
-        return index < 0 ? "" : detail.substring(index + 1);
-    }
-
-    private static final String PROVIDER_ORIGINAL = " 供应商原文：";
 
     private ProviderModelsResponse failure(String provider, String message) {
         return new ProviderModelsResponse(false, ConnectionConfigSupport.sanitizeError(message),

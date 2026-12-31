@@ -54,14 +54,14 @@ class RuntimeKnowledgeQaAttachTest {
                         {"nodes":[{"type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"draft"}}]}
                         """).build();
         when(workflows.list(null, null, null, null, null)).thenReturn(List.of(workflow));
-        var pinned = RuntimeWorkflowVersionView.builder().id(1L).workflowId("wf").version("v1").status("ARCHIVED")
+        var pinned = RuntimeWorkflowVersionView.builder().id(1L).workflowId("wf").version("v1").status("RETIRED")
                 .graphSpecSnapshotJson("""
-                    {"nodes":[{"id":"fetch","type":"KNOWLEDGE_RETRIEVAL","config":{"knowledgeConfig":{"knowledgeBaseCodes":"policy",
-                    "topK":4,"minScore":0.34},"topK":8,"searchMode":"keyword","query":"private","metadataFilters":["secret"]}}]}
+                    {"nodes":[{"id":"fetch","type":"KNOWLEDGE_RETRIEVAL","config":{"knowledgeBaseCodes":["policy"],
+                    "similarityThreshold":0.34,"topK":8,"searchMode":"keyword","query":"private","metadataFilters":["secret"]}}]}
                     """).build();
         var latest = RuntimeWorkflowVersionView.builder().id(2L).workflowId("wf").version("v2").status("ACTIVE")
                 .graphSpecSnapshotJson("""
-                    {"nodes":[{"type":"KNOWLEDGE_WRITE","config":{"knowledgeWriteConfig":{"knowledgeBaseCode":"inbox"}}}]}
+                    {"nodes":[{"type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"inbox"}}]}
                     """).build();
         when(workflows.listReferencedGraphs()).thenReturn(List.of(latest, pinned));
         var pin = new WorkflowAgentReferenceView("agent", "A", "key", 42L, "orders", true, 3L, 4, "tool", 1L, "v1", 2L, "v2", true);
@@ -82,6 +82,21 @@ class RuntimeKnowledgeQaAttachTest {
     }
 
     @Test
+    void independentInspectionResolvesTheModelWithoutPersistingADraftOrPublishing() {
+        when(agentService.findById("agent-1")).thenReturn(Optional.of(new RuntimeAgentView(
+                "agent-1", null, null, "policy", "Policy", null, "PRIVATE", null, true,
+                null, null, null, "DRAFT", null, 0, null, null, null, null, null, null, null)));
+        when(workflows.findByKeySlug(anyString())).thenReturn(Optional.empty());
+        var view = service.attach("agent-1",
+                new AttachKnowledgeRequest("policy", "Policy", "model-1", "tester", false, 17L, false, null, true));
+        assertNull(view.workflowId());
+        assertFalse(view.workflowCreated());
+        assertEquals("model-1", view.modelInstanceId());
+        verify(workflows).findByKeySlug(anyString());
+        org.mockito.Mockito.verifyNoMoreInteractions(workflows, attachmentPort);
+    }
+
+    @Test
     void preparingForTheDraftLeavesTheAgentConfigAlone() {
         when(agentService.findById("agent-1")).thenReturn(Optional.of(new RuntimeAgentView(
                 "agent-1", 7L, "yudao-erp", "erp-assistant", "ERP 助手", null, "PROJECT", null, true,
@@ -92,7 +107,7 @@ class RuntimeKnowledgeQaAttachTest {
                         .projectId(7L).status("ACTIVE").build()));
 
         AttachView view = service.attach("agent-1",
-                new AttachKnowledgeRequest("erp_policy", "ERP 制度", "model-1", "tester", false));
+                new AttachKnowledgeRequest("erp_policy", "ERP 制度", "model-1", "tester", false, null, false, null, false));
 
         assertEquals("wf-kb", view.workflowId());
         assertEquals("kb-qa-yudao-erp-erp_policy", view.workflowKeySlug());
@@ -104,7 +119,7 @@ class RuntimeKnowledgeQaAttachTest {
                    {"nodes":[{"type":"KNOWLEDGE_RETRIEVAL","config":{"knowledgeBaseCodes":["erp_policy"],"expectedBaseId":19}}]}
                    """).build()));
         assertThrows(IllegalArgumentException.class, () -> service.attach("agent-1",
-                new AttachKnowledgeRequest("erp_policy", "ERP 制度", "model-1", "tester", false, 20L)));
+                new AttachKnowledgeRequest("erp_policy", "ERP 制度", "model-1", "tester", false, 20L, false, null, false)));
         verify(attachmentPort, never()).attachInKnownProject(anyLong(), anyString(), any());
     }
 }

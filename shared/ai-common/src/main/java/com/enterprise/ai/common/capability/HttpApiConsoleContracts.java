@@ -19,19 +19,21 @@ public final class HttpApiConsoleContracts {
                                    String candidateContractHash, String acceptedContractHash,
                                    String sourceSetRevision, JsonNode acceptedContract,
                                    boolean firstCallSupported, String unsupportedReason,
-                                   boolean consoleCallSupported, String consoleUnsupportedReason) {
-        public ExecutionContext(int contractVersion, Long apiId, String qualifiedName,
-                                Long projectId, String projectCode, String environment,
-                                String httpMethod, String routeTemplate, boolean sourceConfirmed,
-                                String sourceStatus, String sourceReason, String candidateContractHash,
-                                String acceptedContractHash, String sourceSetRevision, JsonNode acceptedContract,
-                                boolean firstCallSupported, String unsupportedReason) {
-            this(contractVersion, apiId, qualifiedName, projectId, projectCode, environment, httpMethod,
-                    routeTemplate, sourceConfirmed, sourceStatus, sourceReason, candidateContractHash,
-                    acceptedContractHash, sourceSetRevision, acceptedContract, firstCallSupported, unsupportedReason,
-                    firstCallSupported, unsupportedReason);
-        }
-    }
+                                   boolean consoleCallSupported, String consoleUnsupportedReason) { }
+
+    /** Owner-backed MCP publication contract lookup result (Control <- Capability). */
+    public record McpContractView(int contractVersion, Long apiId, String qualifiedName,
+                                  Long projectId, String projectCode, String environment,
+                                  String httpMethod, String routeTemplate,
+                                  boolean sourceConfirmed, String sourceStatus, String sourceReason,
+                                  String candidateContractHash, String acceptedContractHash,
+                                  String sourceSetRevision, JsonNode acceptedContract,
+                                  boolean mcpCallSupported, String mcpUnsupportedReason,
+                                  boolean starterMvcActive, String semanticDomainName,
+                                  String semanticSummary, Map<String, String> parameterDescriptions) { }
+
+    /** Owner-backed MCP runtime execution context by qualifiedName (Runtime <- Capability). */
+    public record McpExecutionContext(ExecutionContext owner, boolean starterMvcActive) { }
 
     public record ConnectionSaveRequest(String origin, String authMode, String credentialRef,
                                         Long expectedRevision) {
@@ -60,33 +62,6 @@ public final class HttpApiConsoleContracts {
                                  Long overrideRevision, ProjectDefaultConnectionView projectDefault) {
         public static final String SOURCE_OVERRIDE = "OVERRIDE";
         public static final String SOURCE_PROJECT_DEFAULT = "PROJECT_DEFAULT";
-
-        /** Per-API-only shape kept for existing integrations: the saved row is treated as an active override. */
-        public ConnectionView(String qualifiedName, Long projectId, String projectCode, String environment,
-                              String origin, String authMode, String credentialRef, String credentialName,
-                              String credentialRevision, Long revision, String status, String blockingReason,
-                              String previewUrl, MarketVerificationView verification, boolean configurationAllowed) {
-            this(qualifiedName, projectId, projectCode, environment, origin, authMode, credentialRef,
-                    credentialName, credentialRevision, revision, status, blockingReason, previewUrl, verification,
-                    configurationAllowed, revision == null ? null : SOURCE_OVERRIDE, false, revision != null,
-                    revision, null);
-        }
-        /** Source-compatible constructor for existing integrations; Runtime returns explicit owner facts. */
-        public ConnectionView(String qualifiedName, Long projectId, String projectCode, String environment,
-                              String origin, String authMode, String credentialRef, String credentialName,
-                              String credentialRevision, Long revision, String status, String blockingReason,
-                              String previewUrl, MarketVerificationView verification) {
-            this(qualifiedName, projectId, projectCode, environment, origin, authMode, credentialRef,
-                    credentialName, credentialRevision, revision, status, blockingReason, previewUrl, verification,
-                    "CONFIGURED".equals(status) || "UNCONFIGURED".equals(status));
-        }
-        public ConnectionView(String qualifiedName, Long projectId, String projectCode, String environment,
-                              String origin, String authMode, String credentialRef, String credentialName,
-                              String credentialRevision, Long revision, String status, String blockingReason,
-                              String previewUrl) {
-            this(qualifiedName, projectId, projectCode, environment, origin, authMode, credentialRef,
-                    credentialName, credentialRevision, revision, status, blockingReason, previewUrl, null);
-        }
     }
 
     /** Project + environment default connection inherited by every API without an active override. */
@@ -147,17 +122,7 @@ public final class HttpApiConsoleContracts {
                                     String expectedSourceSetRevision, Long connectionRevision,
                                     Map<String, Object> pathParams, Map<String, Object> queryParams,
                                     long deadlineEpochMs, Object body, boolean confirmedSideEffect,
-                                    String expectedCredentialRevision) {
-        public InvocationCommand(int contractVersion, String invocationId, String platformActorId,
-                                 Long apiId, String qualifiedName, Long projectId, String projectCode,
-                                 String environment, String expectedContractHash, String expectedSourceSetRevision,
-                                 Long connectionRevision, Map<String, Object> pathParams, Map<String, Object> queryParams,
-                                 long deadlineEpochMs) {
-            this(contractVersion, invocationId, platformActorId, apiId, qualifiedName, projectId, projectCode,
-                    environment, expectedContractHash, expectedSourceSetRevision, connectionRevision,
-                    pathParams, queryParams, deadlineEpochMs, null, false, null);
-        }
-    }
+                                    String expectedCredentialRevision) { }
 
     public record InvocationOutcome(int contractVersion, String invocationId, String targetType,
                                     String qualifiedName, Long projectId, String projectCode,

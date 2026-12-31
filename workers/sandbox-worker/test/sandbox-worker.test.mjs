@@ -6,6 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { sha256Hex, signSandboxRequest } from '../src/auth.mjs';
 import { sanitizePortableRelativePath } from '../src/path-safety.mjs';
+import { makeFileEntry, treeDigest } from './skill-package-fixture.mjs';
+import { SkillPackageCache } from '../src/package-cache.mjs';
+import { SandboxProcessRunner } from '../src/process-runner.mjs';
+import { prepareWorkspace } from '../src/workspace.mjs';
 import { createSandboxServer } from '../src/server.mjs';
 
 const SECRET = 'test-sandbox-shared-secret-32-bytes-key!!';
@@ -84,15 +88,6 @@ test('isolated Python and Node consume stdin and release job directories', async
   });
 });
 
-function makeFileEntry(relativePath, utf8Content) {
-  const buf = Buffer.from(utf8Content, 'utf8');
-  return {
-    path: relativePath,
-    contentBase64: buf.toString('base64'),
-    sha256: sha256Hex(buf),
-  };
-}
-
 test('path-safety rejects traversal, backslashes, absolute paths, and Windows device names', () => {
   assert.equal(sanitizePortableRelativePath('scripts/analyze.py'), 'scripts/analyze.py');
   for (const invalid of [
@@ -150,22 +145,84 @@ test('fails closed with 503 when sharedSecret is blank and rejects invalid/repla
   });
 });
 
+test('Skill cache requires verified file and tree digests and isolates selected roots of one archive', async () => {
+  const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'reachai-package-cache-'));
+  try {
+    const cache = new SkillPackageCache({ cacheRoot });
+    const packageSha256 = sha256Hex('multi-root');
+    const files = [makeFileEntry('scripts/main.js', 'console.log(1)'), makeFileEntry('SKILL.md', '中文')];
+    const contentTreeSha256 = treeDigest(files);
+    const target = { packageSha256, contentTreeSha256 };
+    await assert.rejects(cache.ensureCached({ packageSha256, files }), { code: 'SANDBOX_PACKAGE_DIGEST_INVALID' });
+    await assert.rejects(cache.ensureCached(target), { code: 'SANDBOX_PACKAGE_CACHE_MISS', status: 428 });
+    const missing = { path: files[0].path, contentBase64: files[0].contentBase64 };
+    for (const entry of [missing, { ...missing, sha256: null }]) {
+      await assert.rejects(cache.ensureCached({ ...target, files: [entry] }), { code: 'SANDBOX_PACKAGE_DIGEST_INVALID' });
+    }
+    await assert.rejects(cache.ensureCached({ ...target, files: [{ ...missing, sha256: '0'.repeat(64) }] }),
+      { code: 'SANDBOX_FILE_DIGEST_MISMATCH' });
+    const otherFiles = [makeFileEntry('SKILL.md', 'other root')];
+    const otherTarget = { packageSha256, contentTreeSha256: treeDigest(otherFiles) };
+    await assert.rejects(cache.ensureCached({ ...target, files: otherFiles }), { code: 'SANDBOX_PACKAGE_TREE_MISMATCH' });
+    const [first, second, repeat] = await Promise.all([
+      cache.ensureCached({ ...target, files }),
+      cache.ensureCached({ ...otherTarget, files: otherFiles }),
+      cache.ensureCached({ ...target, files: [...files].reverse() }),
+    ]);
+    assert.notEqual(first, second);
+    assert.equal(first, repeat);
+    assert.equal(await cache.ensureCached(target), first);
+    assert.equal(await cache.ensureCached(otherTarget), second);
+    assert.equal(await fs.readFile(path.join(first, 'SKILL.md'), 'utf8'), '中文');
+    assert.equal(await fs.readFile(path.join(second, 'SKILL.md'), 'utf8'), 'other root');
+    await assert.rejects(cache.ensureCached({ ...target, files: [missing] }), { code: 'SANDBOX_PACKAGE_DIGEST_INVALID' });
+    await assert.rejects(cache.ensureCached({ ...target, contentTreeSha256: 'f'.repeat(64) }),
+      { code: 'SANDBOX_PACKAGE_CACHE_MISS', status: 428 });
+  } finally {
+    await fs.rm(cacheRoot, { recursive: true, force: true });
+  }
+});
+
+test('Skill runner rejects runtime aliases and untyped arguments before fetching a package', async () => {
+  const runner = Object.assign(Object.create(SandboxProcessRunner.prototype), {
+    packageCache: { ensureCached() { assert.fail('invalid request reached package cache'); } },
+    allowedRuntimes: new Set(['node']), nodeExecutable: process.execPath, pythonExecutable: 'disabled',
+  });
+  const scriptPath = 'scripts/job.mjs';
+  assert.equal(runner.resolveRuntime(scriptPath), 'node');
+  assert.equal(runner.resolveRuntime(scriptPath, 'node'), 'node');
+  for (const runtime of ['auto', 'js', '', false, null]) {
+    await assert.rejects(runner.executeSkillScript({ scriptPath, runtime }), { code: 'SANDBOX_RUNTIME_UNSUPPORTED' });
+  }
+  await assert.rejects(runner.executeSkillScript({ scriptPath, runtime: 'python' }), { code: 'SANDBOX_RUNTIME_MISMATCH' });
+  for (const value of [0, false, null, {}, ['text']]) {
+    await assert.rejects(runner.executeSkillScript({ scriptPath, args: [value] }), { code: 'SANDBOX_ARGS_INVALID' });
+    await assert.rejects(runner.executeSkillScript({ scriptPath, env: { CUSTOM: value } }), { code: 'SANDBOX_ENV_INVALID' });
+  }
+  await assert.rejects(runner.executeSkillScript({ scriptPath, env: { NODE_OPTIONS: 'x' } }), { code: 'SANDBOX_ENV_FORBIDDEN' });
+  assert.equal((await runner.executeWorkflowPython({ code: 'pass' })).code, 'RUNTIME_GRAPH_CODE_PYTHON_UNAVAILABLE');
+});
+
+test('workspace preparation requires an explicit object and validates file contents with the caller error type', async () => {
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'reachai-workspace-check-'));
+  const fail = (code, message) => Object.assign(new Error(message), { code });
+  try {
+    await assert.rejects(prepareWorkspace(work, null, fail), { code: 'SANDBOX_WORKSPACE_INVALID' });
+    const input = makeWorkspaceFile('input.csv', Buffer.from('ok'));
+    const forged = { ...input, sha256: 'f'.repeat(64) };
+    await assert.rejects(prepareWorkspace(work, { inputs: [forged], work: [] }, fail), { code: 'SANDBOX_WORKSPACE_INVALID' });
+    const prepared = await prepareWorkspace(work, { inputs: [input], work: [] }, fail);
+    assert.equal(await fs.readFile(path.join(prepared.env.REACHAI_INPUTS_DIR, input.name), 'utf8'), 'ok');
+    assert.deepEqual(await prepared.collect(), { outputs: [], work: [] });
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
 test('executes Node.js Skill script with package cache miss recovery and isolated workspace cleanup', async () => {
   await withServer({}, async ({ baseUrl, tempBase }) => {
     const packageSha256 = sha256Hex(Buffer.from('pkg-node-v1'));
-    const contentTreeSha256 = sha256Hex(Buffer.from('tree-node-v1'));
 
-    // 1. First attempt without files returns 428 SANDBOX_PACKAGE_CACHE_MISS
-    const miss = await signedPost(baseUrl, '/v1/skills/execute', {
-      packageSha256,
-      contentTreeSha256,
-      scriptPath: 'scripts/calc.mjs',
-      args: ['order-1001'],
-    });
-    assert.equal(miss.status, 428);
-    assert.equal(miss.json.code, 'SANDBOX_PACKAGE_CACHE_MISS');
-
-    // 2. Upload files and execute Node script that reads reference file & writes local scratch file
     const files = [
       makeFileEntry('SKILL.md', '---\nname: order-calc\ndescription: demo\n---\n'),
       makeFileEntry('references/rate.json', JSON.stringify({ taxRate: 0.13, label: '增值税' })),
@@ -181,6 +238,18 @@ test('executes Node.js Skill script with package cache miss recovery and isolate
       ),
     ];
 
+    const contentTreeSha256 = treeDigest(files);
+    // 1. First attempt without files returns 428 SANDBOX_PACKAGE_CACHE_MISS
+    const miss = await signedPost(baseUrl, '/v1/skills/execute', {
+      packageSha256,
+      contentTreeSha256,
+      scriptPath: 'scripts/calc.mjs',
+      args: ['order-1001'],
+    });
+    assert.equal(miss.status, 428);
+    assert.equal(miss.json.code, 'SANDBOX_PACKAGE_CACHE_MISS');
+
+    // 2. Upload files and execute Node script that reads reference file & writes local scratch file
     const firstExec = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256,
       contentTreeSha256,
@@ -221,14 +290,12 @@ test('executes Node.js Skill script with package cache miss recovery and isolate
   });
 });
 
-test('executes Python Skill script, blocks forbidden env overrides, enforces timeout, and supports /v1/code/python', async () => {
+test('executes Python Skill script, blocks forbidden env overrides, enforces timeout, and supports /v1/code/python', async (context) => {
   await withServer({}, async ({ baseUrl, runner }) => {
     const health = runner.health();
-    if (!health.runtimes.python) {
-      return;
-    }
+    if (!health.runtimes.python) return context.skip('Python is unavailable');
 
-    // 1. Workflow /v1/code/python compatibility
+    // 1. Workflow /v1/code/python
     const wfOk = await signedPost(baseUrl, '/v1/code/python', {
       code: 'import math\ndef main(x, y):\n  print("计算完成")\n  return {"hyp": round(math.hypot(x, y), 2)}',
       inputs: { x: 3, y: 4 },
@@ -283,6 +350,7 @@ test('executes Python Skill script, blocks forbidden env overrides, enforces tim
 
     const pyRes = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256: pkgSha,
+      contentTreeSha256: treeDigest(files),
       scriptPath: 'scripts/hello.py',
       args: ['订单核对'],
       env: { CUSTOM_TAG: 'OK' },
@@ -295,6 +363,7 @@ test('executes Python Skill script, blocks forbidden env overrides, enforces tim
     // Forbidden env injection (LD_PRELOAD / PYTHONPATH / NODE_OPTIONS) must be rejected
     const envBlocked = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256: pkgSha,
+      contentTreeSha256: treeDigest(files),
       scriptPath: 'scripts/hello.py',
       env: { LD_PRELOAD: '/tmp/evil.so' },
     });
@@ -304,6 +373,7 @@ test('executes Python Skill script, blocks forbidden env overrides, enforces tim
     // Timeout enforcement kills hung script
     const timeoutRes = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256: pkgSha,
+      contentTreeSha256: treeDigest(files),
       scriptPath: 'scripts/sleep.py',
       timeoutMs: 250,
     });
@@ -326,16 +396,18 @@ test('Python Skill imports a sibling module and preserves script arguments, stdi
       'print(sys.executable)',
       'print(value, sys.argv[1], input())',
     ].join('\n');
+    const files = [
+      makeFileEntry('SKILL.md', 'demo'),
+      makeFileEntry('scripts/main.py', script),
+      makeFileEntry('scripts/helper.py', 'value = 42'),
+    ];
     const response = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256: sha256Hex(Buffer.from('python-multifile')),
       scriptPath: 'scripts/main.py',
       args: ['订单 1'],
       stdin: '完成\n',
-      files: [
-        makeFileEntry('SKILL.md', 'demo'),
-        makeFileEntry('scripts/main.py', script),
-        makeFileEntry('scripts/helper.py', 'value = 42'),
-      ],
+      files,
+      contentTreeSha256: treeDigest(files),
     });
     assert.equal(response.json.ok, true, response.json.stderr);
     assert.deepEqual(response.json.stdout.trim().split(/\r?\n/), [runner.pythonExecutable, '42 订单 1 完成']);
@@ -346,14 +418,16 @@ test('executes POSIX shell Skill script when shell runtime is available and resp
   await withServer({}, async ({ baseUrl, runner }) => {
     if (runner.health().runtimes.shell) {
       const pkgSha = sha256Hex(Buffer.from('pkg-sh-v1'));
+      const files = [
+        makeFileEntry('SKILL.md', '---\nname: sh-demo\ndescription: demo\n---\n'),
+        makeFileEntry('scripts/check.sh', '#!/usr/bin/env sh\necho "hi-$1"\n'),
+      ];
       const shRes = await signedPost(baseUrl, '/v1/skills/execute', {
         packageSha256: pkgSha,
         scriptPath: 'scripts/check.sh',
         args: ['reachai'],
-        files: [
-          makeFileEntry('SKILL.md', '---\nname: sh-demo\ndescription: demo\n---\n'),
-          makeFileEntry('scripts/check.sh', '#!/usr/bin/env sh\necho "hi-$1"\n'),
-        ],
+        files,
+        contentTreeSha256: treeDigest(files),
       });
       assert.equal(shRes.status, 200);
       assert.equal(shRes.json.ok, true);
@@ -364,10 +438,12 @@ test('executes POSIX shell Skill script when shell runtime is available and resp
 
   await withServer({ allowedRuntimes: ['python', 'node'] }, async ({ baseUrl }) => {
     const pkgSha = sha256Hex(Buffer.from('pkg-sh-disabled'));
+    const files = [makeFileEntry('scripts/check.sh', 'echo blocked\n')];
     const denied = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256: pkgSha,
       scriptPath: 'scripts/check.sh',
-      files: [makeFileEntry('scripts/check.sh', 'echo blocked\n')],
+      files,
+      contentTreeSha256: treeDigest(files),
     });
     assert.equal(denied.status, 403);
     assert.equal(denied.json.code, 'SANDBOX_RUNTIME_DISABLED');
@@ -402,7 +478,8 @@ test('sales-growth example reads the selected file and delivers an independently
     ));
     const input = await fs.readFile(new URL('../sales-growth-input.csv', root));
     const result = await signedPost(baseUrl, '/v1/skills/execute', {
-      packageSha256: sha256Hex(Buffer.from(JSON.stringify(files))), files, scriptPath: 'scripts/report.py',
+      packageSha256: sha256Hex(Buffer.from(JSON.stringify(files))), files, contentTreeSha256: treeDigest(files),
+      scriptPath: 'scripts/report.py',
       workspace: { inputs: [makeWorkspaceFile('销售明细.csv', input)], work: [] },
     });
     assert.equal(result.json.ok, true, JSON.stringify(result.json));
@@ -433,10 +510,9 @@ async function listRecursiveFiles(rootDir) {
   return discovered;
 }
 
-test('executes multi-step Node.js Skill workspace flow with work snapshot handoff, outputs, legacy omission, and untouched cache', async () => {
+test('executes multi-step Node.js Skill workspace flow with work snapshot handoff, outputs, omitted workspace, and untouched cache', async () => {
   await withServer({}, async ({ baseUrl, tempBase }) => {
     const packageSha256 = sha256Hex(Buffer.from('pkg-node-workspace-v1'));
-    const contentTreeSha256 = sha256Hex(Buffer.from('tree-node-workspace-v1'));
     const originalTemplate = JSON.stringify({ currency: 'CNY', title: '月度结算' });
     const pngSignatureBytes = Buffer.from([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -498,7 +574,7 @@ test('executes multi-step Node.js Skill workspace flow with work snapshot handof
         ].join('\n'),
       ),
       makeFileEntry(
-        'scripts/legacy.mjs',
+        'scripts/without-workspace.mjs',
         [
           "import fs from 'node:fs';",
           "const template = JSON.parse(fs.readFileSync('references/template.json', 'utf8'));",
@@ -507,6 +583,7 @@ test('executes multi-step Node.js Skill workspace flow with work snapshot handof
       ),
     ];
 
+    const contentTreeSha256 = treeDigest(files);
     const firstExec = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256,
       contentTreeSha256,
@@ -568,7 +645,7 @@ test('executes multi-step Node.js Skill workspace flow with work snapshot handof
     const statelessExec = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256,
       contentTreeSha256,
-      scriptPath: 'scripts/legacy.mjs',
+      scriptPath: 'scripts/without-workspace.mjs',
       args: ['clean'],
       workspace: { inputs: [], work: [] },
     });
@@ -576,17 +653,17 @@ test('executes multi-step Node.js Skill workspace flow with work snapshot handof
     assert.equal(statelessExec.json.ok, true);
     assert.deepEqual(statelessExec.json.workspace, { outputs: [], work: [] });
 
-    const legacyExec = await signedPost(baseUrl, '/v1/skills/execute', {
+    const withoutWorkspace = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256,
       contentTreeSha256,
-      scriptPath: 'scripts/legacy.mjs',
-      args: ['legacy-call'],
+      scriptPath: 'scripts/without-workspace.mjs',
+      args: ['without-workspace'],
     });
-    assert.equal(legacyExec.status, 200);
-    assert.equal(legacyExec.json.ok, true);
-    assert.equal(legacyExec.json.workspace, undefined);
-    assert.deepEqual(JSON.parse(legacyExec.json.stdout.trim()), {
-      tag: 'legacy-call',
+    assert.equal(withoutWorkspace.status, 200);
+    assert.equal(withoutWorkspace.json.ok, true);
+    assert.equal(withoutWorkspace.json.workspace, undefined);
+    assert.deepEqual(JSON.parse(withoutWorkspace.json.stdout.trim()), {
+      tag: 'without-workspace',
       title: '月度结算',
     });
 
@@ -618,7 +695,6 @@ test('executes multi-step Node.js Skill workspace flow with work snapshot handof
 test('omits response workspace on script failure and rejects bad digests, duplicate names, and unsupported formats', async () => {
   await withServer({}, async ({ baseUrl, tempBase }) => {
     const packageSha256 = sha256Hex(Buffer.from('pkg-node-workspace-errors-v1'));
-    const contentTreeSha256 = sha256Hex(Buffer.from('tree-node-workspace-errors-v1'));
 
     const files = [
       makeFileEntry('SKILL.md', '---\nname: workspace-validation\ndescription: validation test\n---\n'),
@@ -651,6 +727,7 @@ test('omits response workspace on script failure and rejects bad digests, duplic
       ),
     ];
 
+    const contentTreeSha256 = treeDigest(files);
     const seedExec = await signedPost(baseUrl, '/v1/skills/execute', {
       packageSha256,
       contentTreeSha256,

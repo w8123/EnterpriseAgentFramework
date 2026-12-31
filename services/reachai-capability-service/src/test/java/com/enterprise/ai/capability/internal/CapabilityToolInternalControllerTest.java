@@ -22,65 +22,10 @@ import static org.mockito.ArgumentMatchers.any;
 class CapabilityToolInternalControllerTest {
 
     @Test
-    void exposesInternalToolExecuteRoute() throws Exception {
-        Method execute = CapabilityToolInternalController.class.getMethod("executeTool", String.class, Map.class);
-        PostMapping mapping = execute.getAnnotation(PostMapping.class);
-        assertArrayEquals(new String[] {"/internal/capability/tools/{qualifiedName}/execute"}, mapping.value());
-    }
-
-    @Test
     void exposesCanonicalInvocationRoute() throws Exception {
         Method invoke = CapabilityToolInternalController.class.getMethod("invoke", Map.class);
         PostMapping mapping = invoke.getAnnotation(PostMapping.class);
         assertArrayEquals(new String[] {"/internal/capability/invocations"}, mapping.value());
-    }
-
-    @Test
-    void delegatesToolExecutionToService() {
-        CapabilityToolLookupService lookupService = mock(CapabilityToolLookupService.class);
-        CapabilityToolExecutionService executionService = mock(CapabilityToolExecutionService.class);
-        CapabilityInvocationApplicationService invocationService =
-                mock(CapabilityInvocationApplicationService.class);
-        CapabilityToolInternalController controller = new CapabilityToolInternalController(
-                lookupService, executionService, invocationService);
-        Map<String, Object> request = Map.of("input", Map.of("orderNo", "A001"));
-        Map<String, Object> expected = Map.of("success", true, "data", Map.of("orderStatus", "PAID"));
-        when(executionService.execute("orders:queryOrder", request)).thenReturn(expected);
-
-        ResponseEntity<Map<String, Object>> response = controller.executeTool("orders:queryOrder", request);
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals(expected, response.getBody());
-        verify(executionService).execute("orders:queryOrder", request);
-    }
-
-    @Test
-    void typedInvocationUsesVersionedServiceBoundary() {
-        CapabilityToolLookupService lookupService = mock(CapabilityToolLookupService.class);
-        CapabilityToolExecutionService executionService = mock(CapabilityToolExecutionService.class);
-        CapabilityInvocationApplicationService invocationService =
-                mock(CapabilityInvocationApplicationService.class);
-        CapabilityToolInternalController controller = new CapabilityToolInternalController(
-                lookupService, executionService, invocationService);
-        CapabilityInvocationResponse typed = new CapabilityInvocationResponse(
-                1, "inv-1", "orders:queryOrder", "queryOrder", "查询订单",
-                CapabilityInvocationStatus.SUCCEEDED, true, Map.of("status", "PAID"),
-                null, null, CapabilityInvocationFailureCategory.NONE, false, 3L, 1,
-                null, Map.of("statusCode", 200));
-        when(invocationService.invoke(any(CapabilityInvocationRequest.class))).thenReturn(typed);
-        Map<String, Object> request = Map.of(
-                "contractVersion", 1,
-                "invocationId", "inv-1",
-                "qualifiedName", "orders:queryOrder",
-                "input", Map.of("orderNo", "A001"),
-                "context", Map.of());
-
-        ResponseEntity<Map<String, Object>> response = controller.executeTool("orders:queryOrder", request);
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals("SUCCEEDED", response.getBody().get("status"));
-        assertEquals("inv-1", response.getBody().get("invocationId"));
-        verify(invocationService).invoke(any(CapabilityInvocationRequest.class));
     }
 
     @Test
@@ -89,29 +34,29 @@ class CapabilityToolInternalControllerTest {
                 mock(CapabilityInvocationApplicationService.class);
         CapabilityToolInternalController controller = new CapabilityToolInternalController(
                 mock(CapabilityToolLookupService.class),
-                mock(CapabilityToolExecutionService.class),
                 invocationService);
         CapabilityInvocationResponse typed = new CapabilityInvocationResponse(
-                1, "inv-2", "system.echo", "echo", "Echo",
+                1, "inv-2", "orders:queryOrder", "orders_queryOrder", "查询订单",
                 CapabilityInvocationStatus.SUCCEEDED, true, Map.of("value", "ok"),
                 null, null, CapabilityInvocationFailureCategory.NONE, false,
-                1L, 1, null, Map.of("transport", "BUILTIN"));
+                1L, 1, null, Map.of("statusCode", 200));
         when(invocationService.invoke(any(CapabilityInvocationRequest.class))).thenReturn(typed);
 
         ResponseEntity<?> accepted = controller.invoke(Map.of(
                 "contractVersion", 1,
                 "invocationId", "inv-2",
-                "qualifiedName", "system.echo",
+                "qualifiedName", "orders:queryOrder",
                 "input", Map.of("value", "ok"),
                 "context", Map.of()));
         ResponseEntity<?> rejected = controller.invoke(Map.of(
                 "contractVersion", 2,
                 "invocationId", "inv-2",
-                "qualifiedName", "system.echo"));
+                "qualifiedName", "orders:queryOrder"));
 
         assertEquals(HttpStatus.OK, accepted.getStatusCode());
         assertEquals(typed, accepted.getBody());
         assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, controller.invoke(Map.of("input", Map.of())).getStatusCode());
         verify(invocationService).invoke(any(CapabilityInvocationRequest.class));
     }
 }

@@ -4,7 +4,8 @@ import type { HttpApiConnection, HttpApiDetail, HttpApiInvocationOutcome, HttpAp
   HttpApiInvocationUnconfirmed, HttpApiJsonValue, HttpApiPage } from '@/types/httpApi'
 
 export function listHttpApis(params: { projectId: number; environment?: string; keyword?: string;
-  method?: string; sourceStatus?: string; groupId?: number; ungrouped?: boolean; current: number; size: number }) {
+  method?: string; sourceStatus?: string; current: number; size: number }) {
+  if ('groupId' in params || 'ungrouped' in params) throw new Error('不支持该业务分类筛选')
   return controlRequest.get<HttpApiPage>('/api/apis', { params, errorFeedback: 'local' })
 }
 
@@ -18,6 +19,32 @@ export function getHttpApiReferences(id: number) {
 
 export function acceptHttpApi(id: number, expectedSourceSetRevision: string) {
   return controlRequest.post<HttpApiDetail>(`/api/apis/${id}/accept`, { expectedSourceSetRevision })
+}
+
+export interface HttpApiBatchAcceptResult {
+  projectId: number
+  projectCode: string
+  readOnlyOnly: boolean
+  scannedCount: number
+  acceptedCount: number
+  alreadyAcceptedCount: number
+  skippedNonReadOnlyCount: number
+  skippedUnconfirmedCount: number
+  acceptedApiIds: number[]
+  acceptedQualifiedNames: string[]
+}
+
+/** 按项目批量接纳来源已确认的 HTTP API（默认仅接纳只读接口）。 */
+export function batchAcceptHttpApis(body: {
+  projectId: number
+  environment?: string
+  method?: string
+  keyword?: string
+  apiIds?: number[]
+  readOnlyOnly?: boolean
+  limit?: number
+}) {
+  return controlRequest.post<HttpApiBatchAcceptResult>('/api/apis/batch-accept', body, { timeout: 120000 })
 }
 
 export function getHttpApiConnection(id: number) {
@@ -73,7 +100,13 @@ export function removeManualHttpApi(projectId: number, apiId: number) {
 
 export interface HttpApiImportCandidate {
   key: string
-  request: import('@/views/api/manualHttpApi').ManualHttpApiPayload & { summary?: string | null; description?: string | null; businessGroups?: string[] }
+  request: Omit<import('@/views/api/manualHttpApi').ManualHttpApiPayload, 'origin'> & {
+    origin?: string | null
+    summary?: string | null
+    description?: string | null
+    businessGroups?: string[]
+    openApiMedia?: { consumes: string[]; produces: string[] } | null
+  }
   host: string | null
   deprecated: boolean
   warnings: string[]
@@ -93,7 +126,7 @@ export interface HttpApiImportPreview {
 }
 
 /** 解析整份接口文档（OpenAPI / Swagger / Postman / HAR），不保存。url 由后端下载，Authorization 只用这一次。 */
-export function previewHttpApiDocument(projectId: number, body: { content?: string; fileName?: string; url?: string;
+export function previewHttpApiDocument(projectId: number, body: { content?: string; url?: string;
   authorization?: string; stripPrefix?: string }) {
   return controlRequest.post<HttpApiImportPreview>(`/api/scan-projects/${projectId}/manual-http-apis/import/preview`, body,
     { errorFeedback: 'local', timeout: 60000 })

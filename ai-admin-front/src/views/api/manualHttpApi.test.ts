@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { agentScanPrompt, buildManualPayload, convertSwagger2, emptyManualDraft, normalizeApiPath, parseCurl,
-  prepareOpenApiDocument, schemaFromJsonText, syncPathParameters, tokenizeShell } from './manualHttpApi'
+import { agentScanPrompt, buildManualPayload, emptyManualDraft, normalizeApiPath, parseCurl,
+  schemaFromJsonText, syncPathParameters, tokenizeShell } from './manualHttpApi'
 
 describe('manualHttpApi', () => {
   it('parses a browser "copy as cURL" GET and drops the token value', () => {
@@ -53,38 +53,15 @@ describe('manualHttpApi', () => {
       properties: { type: { type: 'string' }, name: { type: 'string' } } })
   })
 
-  it('converts Swagger 2.0 JSON into OpenAPI 3 for upload', () => {
-    const swagger = { swagger: '2.0', info: { title: 'demo', version: '1' }, basePath: '/api', produces: ['application/json'],
-      securityDefinitions: { key: { type: 'apiKey', name: 'X-Token', in: 'header' } },
-      definitions: { User: { type: 'object', properties: { id: { type: 'integer' } } } },
-      paths: {
-        '/users/{id}': { get: { parameters: [{ name: 'id', in: 'path', type: 'integer', required: true }],
-          responses: { 200: { description: 'ok', schema: { $ref: '#/definitions/User' } } } } },
-        '/users': { post: { parameters: [{ name: 'body', in: 'body', required: true, schema: { $ref: '#/definitions/User' } }],
-          responses: { 200: { description: 'ok' } } } },
-        '/upload': { post: { consumes: ['multipart/form-data'], parameters: [{ name: 'f', in: 'formData', type: 'file' }], responses: {} } },
-      } }
-    const { openapi, skipped } = convertSwagger2(swagger)
-    expect(skipped).toBe(1)
-    expect(openapi.openapi).toBe('3.0.3')
-    const paths = openapi.paths as Record<string, any>
-    expect(Object.keys(paths)).toEqual(['/api/users/{id}', '/api/users'])
-    expect(paths['/api/users/{id}'].get.parameters[0]).toEqual({ name: 'id', in: 'path', required: true, schema: { type: 'integer' } })
-    expect(paths['/api/users/{id}'].get.responses[200].content['application/json'].schema.$ref).toBe('#/components/schemas/User')
-    expect(paths['/api/users'].post.requestBody.content['application/json'].schema.$ref).toBe('#/components/schemas/User')
-    expect((openapi.components as any).securitySchemes.key).toEqual({ type: 'apiKey', name: 'X-Token', in: 'header' })
-    const prepared = prepareOpenApiDocument('api-docs.json', JSON.stringify(swagger))
-    expect(prepared.specFile).toBe('api-docs.openapi3.json')
-    expect(prepared.note).toContain('Swagger 2.0')
-    expect(() => prepareOpenApiDocument('a.yaml', 'swagger: "2.0"\ninfo: {}')).toThrow('JSON')
-    expect(prepareOpenApiDocument('a.yaml', 'openapi: 3.0.1\ninfo: {}').specContent).toContain('openapi')
-    expect(() => prepareOpenApiDocument('a.json', '{"hello":1}')).toThrow('OpenAPI')
-  })
-
   it('writes an agent prompt that names the MCP tool and the project', () => {
     const prompt = agentScanPrompt({ id: 7, name: '芋道 ERP', projectCode: 'yudao-erp' })
     expect(prompt).toContain('reachai_http_apis_upload')
+    expect(prompt).toContain('reachai_catalog')
+    expect(prompt).toContain('executor')
+    expect(prompt).not.toContain('MCP 工具 reachai_http_apis_upload')
     expect(prompt).toContain('项目编号 7')
     expect(prompt).toContain('yudao-erp')
+    expect(prompt).toContain('可选来源标签')
+    expect(prompt).toContain('reachai_project_business_resources_get')
   })
 })

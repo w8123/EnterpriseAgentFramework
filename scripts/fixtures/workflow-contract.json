@@ -1,0 +1,130 @@
+{
+  "code": "policy",
+  "name": "policy",
+  "description": null,
+  "executionEngine": "GRAPH_SPEC",
+  "sourceRevision": 3,
+  "graphSpec": {
+    "schemaVersion": 2,
+    "entryNodeId": "kb",
+    "exitNodeIds": [
+      "lookup",
+      "stop"
+    ],
+    "nodes": [
+      {
+        "id": "kb",
+        "type": "KNOWLEDGE_RETRIEVAL",
+        "name": "kb",
+        "config": {
+          "knowledgeBaseCodes": [
+            "faq"
+          ],
+          "query": "params.query",
+          "evidencePolicy": "REQUIRED"
+        }
+      },
+      {
+        "id": "llm",
+        "type": "LLM",
+        "name": "llm",
+        "config": {
+          "messages": [
+            {
+              "role": "system",
+              "content": "one"
+            },
+            {
+              "role": "user",
+              "content": "question"
+            }
+          ],
+          "modelParams": {
+            "temperature": 0.2,
+            "topP": 0.8,
+            "maxTokens": 128
+          }
+        }
+      },
+      {
+        "id": "review",
+        "type": "HUMAN_APPROVAL",
+        "name": "review",
+        "config": {
+          "title": "Review",
+          "prompt": "Accept?",
+          "timeoutSeconds": 125,
+          "onTimeout": "route_timeout"
+        }
+      },
+      {
+        "id": "lookup",
+        "type": "TOOL",
+        "name": "lookup",
+        "config": {
+          "inputMapping": {
+            "id": 42,
+            "active": false,
+            "info": {
+              "flag": true
+            },
+            "values": [
+              1,
+              2
+            ]
+          }
+        },
+        "ref": {
+          "kind": "TOOL",
+          "qualifiedName": "demo:lookup",
+          "name": "demo:lookup"
+        }
+      },
+      {
+        "id": "stop",
+        "type": "ANSWER",
+        "name": "stop",
+        "config": {
+          "template": "stop"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "kb",
+        "to": "llm",
+        "condition": "route:evidence",
+        "sourceHandle": "evidence"
+      },
+      {
+        "from": "kb",
+        "to": "stop",
+        "condition": "route:no_evidence",
+        "sourceHandle": "no_evidence"
+      },
+      {
+        "from": "llm",
+        "to": "review",
+        "condition": "always"
+      },
+      {
+        "from": "review",
+        "to": "lookup",
+        "condition": "route:approved",
+        "sourceHandle": "approved"
+      },
+      {
+        "from": "review",
+        "to": "stop",
+        "condition": "route:rejected",
+        "sourceHandle": "rejected"
+      },
+      {
+        "from": "review",
+        "to": "stop",
+        "condition": "route:timeout",
+        "sourceHandle": "timeout"
+      }
+    ]
+  }
+}

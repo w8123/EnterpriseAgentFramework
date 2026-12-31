@@ -7,6 +7,8 @@ import com.enterprise.ai.control.identity.PlatformPermissionGrant;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.identity.PlatformPrincipal;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformExtendedModelSkillPort;
+import com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort;
+import com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -43,9 +45,13 @@ class McpPlatformExtendedModelSkillServiceTest {
     private static final String UUID_6 = "00000000-0000-0000-0000-000000000006";
 
     private final McpPlatformExtendedModelSkillPort port = mock(McpPlatformExtendedModelSkillPort.class);
+    private final McpPlatformModelCatalogPort catalog = mock(McpPlatformModelCatalogPort.class);
+    private final McpPlatformModelWritePort models = mock(McpPlatformModelWritePort.class);
     private final PlatformAiApprovalService approvals = mock(PlatformAiApprovalService.class);
     private final McpPlatformExtendedModelSkillService service =
-            new McpPlatformExtendedModelSkillService(port, approvals, new ObjectMapper());
+            new McpPlatformExtendedModelSkillService(port,
+                    new McpPlatformModelChangeService(catalog, models, approvals, new ObjectMapper()),
+                    models, approvals, new ObjectMapper());
 
     private final ConnectionIdentity projectActor = identity(
             List.of(PlatformPermissions.KNOWLEDGE_READ,
@@ -263,7 +269,7 @@ class McpPlatformExtendedModelSkillServiceTest {
     void modelPriceUpdateEnforcesProjectManageFreezesCurrentPriceAndRejectsDrift() {
         // Project actor cannot update price on a global model instance
         doReturn(ResponseEntity.ok(Map.of("data", modelInstance("m-global", null, "ACTIVE", null))))
-                .when(port).getModelInstance(projectActor.session(), "m-global");
+                .when(catalog).get(projectActor.session(), "m-global");
         assertEquals(403, McpPlatformExtendedModelSkillTools.dispatch(
                 service, projectActor, "reachai_model_price_request_update",
                 Map.of("modelId", "m-global", "inputPricePerMillion", 2.5, "currency", "CNY", "invocationId", UUID_4))
@@ -271,9 +277,9 @@ class McpPlatformExtendedModelSkillServiceTest {
 
         // Project actor can update price on orders model instance; negative price rejected with 400
         doReturn(ResponseEntity.ok(Map.of("data", modelInstance("m-orders", "orders", "ACTIVE", null))))
-                .when(port).getModelInstance(projectActor.session(), "m-orders");
+                .when(catalog).get(projectActor.session(), "m-orders");
         doReturn(ResponseEntity.ok(priceView("m-orders", "1.0000", "4.0000", "CNY", "2026-12-01T10:00:00")))
-                .when(port).getModelPrice("m-orders");
+                .when(models).price("m-orders");
         assertEquals(400, service.requestModelPriceUpdate(projectActor, "m-orders",
                 Map.of("inputPricePerMillion", -1), UUID_4).getStatusCode().value());
 
@@ -292,17 +298,17 @@ class McpPlatformExtendedModelSkillServiceTest {
 
         // Concurrent price change -> 409 conflict
         doReturn(ResponseEntity.ok(priceView("m-orders", "3.0000", "4.0000", "CNY", "2026-12-01T10:05:00")))
-                .when(port).getModelPrice("m-orders");
+                .when(models).price("m-orders");
         assertEquals(409, McpPlatformExtendedModelSkillTools.dispatch(
                 service, projectActor, "reachai_model_price_execute_approved_update",
                 Map.of("approvalId", "apr-price")).getStatusCode().value());
-        verify(port, never()).updateModelPrice(any(), any());
+        verify(models, never()).updateModelPrice(any(), any());
 
         // Restore original price -> executes once and finishes SUCCEEDED
         doReturn(ResponseEntity.ok(priceView("m-orders", "1.0000", "4.0000", "CNY", "2026-12-01T10:00:00")))
-                .when(port).getModelPrice("m-orders");
+                .when(models).price("m-orders");
         doReturn(ResponseEntity.ok(priceView("m-orders", "2.5000", "8.0000", "USD", "2026-12-01T10:10:00")))
-                .when(port).updateModelPrice(eq("m-orders"), any());
+                .when(models).updateModelPrice(eq("m-orders"), any());
         assertEquals(200, McpPlatformExtendedModelSkillTools.dispatch(
                 service, projectActor, "reachai_model_price_execute_approved_update",
                 Map.of("approvalId", "apr-price")).getStatusCode().value());
@@ -313,22 +319,22 @@ class McpPlatformExtendedModelSkillServiceTest {
     void connectionModelTestAndApprovedCreateValidateSourceScopeAndAccountRestrictions() {
         // Provider-account-backed or archived instances cannot spawn standalone connection models
         doReturn(ResponseEntity.ok(Map.of("data", modelInstance("m-acc", "orders", "ACTIVE", "acc-1"))))
-                .when(port).getModelInstance(projectActor.session(), "m-acc");
+                .when(catalog).get(projectActor.session(), "m-acc");
         assertEquals(400, service.requestModelConnectionCreate(
                 projectActor, "m-acc", "嵌入模型", "EMBEDDING", "text-embedding-3-small", UUID_5)
                 .getStatusCode().value());
 
         doReturn(ResponseEntity.ok(Map.of("data", modelInstance("m-arch", "orders", "ARCHIVED", null))))
-                .when(port).getModelInstance(projectActor.session(), "m-arch");
+                .when(catalog).get(projectActor.session(), "m-arch");
         assertEquals(400, McpPlatformExtendedModelSkillTools.dispatch(
                 service, projectActor, "reachai_model_test_connection_model",
                 Map.of("modelId", "m-arch", "modelType", "LLM", "modelName", "qwen-plus")).getStatusCode().value());
 
         // Trial probe on active standalone orders instance succeeds directly and masks any leaked secret
         doReturn(ResponseEntity.ok(Map.of("data", modelInstance("m-orders", "orders", "ACTIVE", null))))
-                .when(port).getModelInstance(projectActor.session(), "m-orders");
+                .when(catalog).get(projectActor.session(), "m-orders");
         doReturn(ResponseEntity.ok(Map.of("success", true, "latencyMs", 120, "apiKey", "sk-should-mask")))
-                .when(port).testConnectionModel("m-orders", Map.of("modelType", "LLM", "modelName", "qwen-max"));
+                .when(models).testConnectionModel("m-orders", Map.of("modelType", "LLM", "modelName", "qwen-max"));
         ResponseEntity<?> probeOk = McpPlatformExtendedModelSkillTools.dispatch(
                 service, projectActor, "reachai_model_test_connection_model",
                 Map.of("modelId", "m-orders", "modelType", "LLM", "modelName", "qwen-max"));
@@ -337,7 +343,7 @@ class McpPlatformExtendedModelSkillServiceTest {
 
         // 503 upstream probe returns 202 UNKNOWN
         doReturn(ResponseEntity.status(503).build())
-                .when(port).testConnectionModel("m-orders", Map.of("modelType", "LLM", "modelName", "qwen-turbo"));
+                .when(models).testConnectionModel("m-orders", Map.of("modelType", "LLM", "modelName", "qwen-turbo"));
         assertEquals(202, service.testConnectionModel(projectActor, "m-orders", "LLM", "qwen-turbo")
                 .getStatusCode().value());
 
@@ -357,18 +363,18 @@ class McpPlatformExtendedModelSkillServiceTest {
 
         // Source archived during review -> 409/400 pre-dispatch failure
         doReturn(ResponseEntity.ok(Map.of("data", modelInstance("m-orders", "orders", "ARCHIVED", null))))
-                .when(port).getModelInstance(projectActor.session(), "m-orders");
+                .when(catalog).get(projectActor.session(), "m-orders");
         assertEquals(400, McpPlatformExtendedModelSkillTools.dispatch(
                 service, projectActor, "reachai_model_connection_execute_approved_create",
                 Map.of("approvalId", "apr-conn")).getStatusCode().value());
-        verify(port, never()).createConnectionModel(any(), any());
+        verify(models, never()).createConnectionModel(any(), any());
 
         // Restore source -> executes once and masks returned connection
         doReturn(ResponseEntity.ok(Map.of("data", modelInstance("m-orders", "orders", "ACTIVE", null))))
-                .when(port).getModelInstance(projectActor.session(), "m-orders");
+                .when(catalog).get(projectActor.session(), "m-orders");
         doReturn(ResponseEntity.ok(Map.of("id", "m-orders-emb", "name", "订单向量模型",
                 "connection", Map.of("baseUrl", "https://dashscope.example/v1", "apiKey", "sk-secret-copy"))))
-                .when(port).createConnectionModel("m-orders",
+                .when(models).createConnectionModel("m-orders",
                         Map.of("name", "订单向量模型", "modelType", "EMBEDDING", "modelName", "text-embedding-v3"));
         ResponseEntity<?> created = McpPlatformExtendedModelSkillTools.dispatch(
                 service, projectActor, "reachai_model_connection_execute_approved_create",
@@ -381,7 +387,7 @@ class McpPlatformExtendedModelSkillServiceTest {
     @Test
     void modelFromTemplateFreezesOnlySaltedSecretFingerprintAndVerifiesSecretOnExecute() {
         doReturn(ResponseEntity.ok(templateView("tpl-openai", true)))
-                .when(port).getModelTemplate("tpl-openai");
+                .when(models).template("tpl-openai");
 
         // Project actor cannot create a global model from template (projectCode omitted)
         assertEquals(403, McpPlatformExtendedModelSkillTools.dispatch(
@@ -434,10 +440,10 @@ class McpPlatformExtendedModelSkillServiceTest {
                 service, projectActor, "reachai_model_template_execute_approved_create",
                 Map.of("approvalId", "apr-tpl"))
                 .getStatusCode().value());
-        verify(port, never()).createModelFromTemplate(any(), any());
+        verify(models, never()).createModelFromTemplate(any(), any());
 
         // Owner 4xx rejection finishes FAILED with PLATFORM_APPROVAL_MODEL_REJECTED
-        doReturn(ResponseEntity.badRequest().build()).when(port).createModelFromTemplate(eq("tpl-openai"), any());
+        doReturn(ResponseEntity.badRequest().build()).when(models).createModelFromTemplate(eq("tpl-openai"), any());
         assertEquals(400, McpPlatformExtendedModelSkillTools.dispatch(
                 service, projectActor, "reachai_model_template_execute_approved_create",
                 Map.of("approvalId", "apr-tpl", "secrets", Map.of("apiKey", rawSecret)))
@@ -450,7 +456,7 @@ class McpPlatformExtendedModelSkillServiceTest {
                 "name", "订单 GPT-4o",
                 "projectCode", "orders",
                 "connection", Map.of("baseUrl", "https://api.openai.com/v1", "apiKey", rawSecret))))
-                .when(port).createModelFromTemplate(eq("tpl-openai"), any());
+                .when(models).createModelFromTemplate(eq("tpl-openai"), any());
 
         ResponseEntity<?> done = McpPlatformExtendedModelSkillTools.dispatch(
                 service, projectActor, "reachai_model_template_execute_approved_create",
@@ -460,7 +466,7 @@ class McpPlatformExtendedModelSkillServiceTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> sentBody = ArgumentCaptor.forClass(Map.class);
-        verify(port, org.mockito.Mockito.times(2)).createModelFromTemplate(eq("tpl-openai"), sentBody.capture());
+        verify(models, org.mockito.Mockito.times(2)).createModelFromTemplate(eq("tpl-openai"), sentBody.capture());
         assertEquals(Map.of("baseUrl", "https://api.openai.com/v1", "apiKey", rawSecret),
                 sentBody.getValue().get("connection"));
         verify(approvals).finish(projectActor, "apr-tpl", "SUCCEEDED", null);

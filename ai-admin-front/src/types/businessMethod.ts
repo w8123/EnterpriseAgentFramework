@@ -25,8 +25,6 @@ export interface BusinessMethodInfo {
   sideEffect: string
   parameters: AssetParameter[]
   metadata: Record<string, unknown> | null
-  /** Persistent business classifications returned with the owner catalog row. */
-  classifications?: Array<{ id: number; displayName: string }> | null
   httpMethod?: string | null
   baseUrl?: string | null
   contextPath?: string | null
@@ -41,7 +39,6 @@ export interface BusinessMethodListQuery {
   keyword?: string
   projectId?: number
   enabled?: boolean
-  groupId?: number
 }
 
 export interface BusinessMethodPageResult {
@@ -50,6 +47,22 @@ export interface BusinessMethodPageResult {
   size: number
   current: number
   pages: number
+}
+
+/** Pagination is over accepted assets. Dropping rows would invalidate the owner's total. */
+export function isBusinessMethodCatalogPage(
+  page: BusinessMethodPageResult,
+  query: BusinessMethodListQuery & { current: number; size: number },
+) {
+  if (!Array.isArray(page?.records) || !Number.isSafeInteger(page.total) || page.total < 0
+    || !Number.isSafeInteger(page.current) || page.current < 1 || page.current !== query.current
+    || !Number.isSafeInteger(page.size) || page.size < 1 || page.size !== query.size
+    || page.pages !== Math.ceil(page.total / page.size) || page.current > Math.max(1, page.pages)) return false
+  const remaining = page.total - (page.current - 1) * page.size
+  return page.records.length === Math.min(page.size, remaining)
+    && page.records.every(method => isBusinessMethodInfo(method) && method.status === 'ACCEPTED'
+      && (query.projectId === undefined || method.projectId === query.projectId)
+      && (query.enabled === undefined || method.enabled === query.enabled))
 }
 
 export function isBusinessMethodInfo(value: unknown): value is BusinessMethodInfo {
@@ -69,7 +82,4 @@ export function isBusinessMethodInfo(value: unknown): value is BusinessMethodInf
     && typeof method.invocationHash === 'string' && Boolean(method.invocationHash.trim())
     && typeof method.bindingHash === 'string' && Boolean(method.bindingHash.trim())
     && Array.isArray(method.parameters)
-    && (method.classifications == null || Array.isArray(method.classifications)
-      && method.classifications.every(group => Number.isSafeInteger(group?.id) && group.id > 0
-        && typeof group.displayName === 'string' && Boolean(group.displayName.trim())))
 }

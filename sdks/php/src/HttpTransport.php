@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace ReachAI;
 
 /**
- * Extended HTTP client supporting signed GET and POST project requests
- * (used by ReachWorkflowClient while keeping Transport backward-compatible).
+ * Workflow requests require both signed GET and POST without redirects.
  */
 interface HttpTransport extends Transport
 {

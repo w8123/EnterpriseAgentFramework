@@ -99,6 +99,6 @@ class RuntimeExecutionEventBridgeSinkTest {
                 new ObjectMapper(),
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
     }
 }

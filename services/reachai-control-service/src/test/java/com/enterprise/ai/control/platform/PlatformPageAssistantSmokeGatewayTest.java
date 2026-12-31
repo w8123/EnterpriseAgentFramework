@@ -54,6 +54,9 @@ class PlatformPageAssistantSmokeGatewayTest {
             when(mapper.selectOne(any())).thenReturn(session);
             var gateway = new PlatformPageAssistantSmokeGateway(tokens, new PlatformEmbedSessionService(mapper, new ObjectMapper()),
                     new InternalServiceAuthSigner(secret), new ObjectMapper(), "http://127.0.0.1:" + server.getAddress().getPort());
+            assertEquals(400, assertThrows(ResponseStatusException.class, () ->
+                    gateway.execute("wf-1", "erp", token, Map.of("runtimeContext", Map.of("sessionId", "embed-1"))))
+                    .getStatusCode().value());
             var body = Map.<String, Object>of("message", "test", "runtimeContext", Map.of("embedSessionId", "embed-1"));
             assertEquals(200, gateway.execute("wf-1", "erp", token, body).getStatusCode().value());
             assertTrue(observed.get().contains("embed-1"));

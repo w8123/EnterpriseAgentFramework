@@ -23,11 +23,7 @@ public class RuntimeAgentToolReferenceService {
                                             RuntimeAgentSkillBindingMapper skillBindingMapper) {
         this.mapper = mapper;
         this.configService = configService;
-        this.skillBindingMapper = skillBindingMapper;
-    }
-
-    RuntimeAgentToolReferenceService(RuntimeAgentMapper mapper, RuntimeAgentConfigService configService) {
-        this(mapper, configService, null);
+        this.skillBindingMapper = java.util.Objects.requireNonNull(skillBindingMapper);
     }
 
     public List<AgentToolReference> listAgentToolReferences() {
@@ -47,7 +43,7 @@ public class RuntimeAgentToolReferenceService {
     }
 
     public List<SkillAgentBindingReference> listActiveSkillBindings(Long skillId) {
-        if (skillId == null || skillId <= 0L || skillBindingMapper == null) {
+        if (skillId == null || skillId <= 0L) {
             return List.of();
         }
         List<RuntimeAgentSkillBindingEntity> bindings = skillBindingMapper.selectList(

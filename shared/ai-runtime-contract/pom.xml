@@ -13,13 +13,5 @@
 
     <artifactId>ai-runtime-contract</artifactId>
     <name>AI Runtime Contract</name>
-    <description>Framework-neutral business index reference contracts for ReachAI platform services.</description>
-
-    <dependencies>
-        <dependency>
-            <groupId>org.projectlombok</groupId>
-            <artifactId>lombok</artifactId>
-            <optional>true</optional>
-        </dependency>
-    </dependencies>
+    <description>Shared document workspace contracts and SDK protocol test vectors for ReachAI.</description>
 </project>

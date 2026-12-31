@@ -46,8 +46,10 @@ try {
   assert.equal(health?.profile, 'office');
   const path = '/v1/skills/execute';
   const scriptPath = 'scripts/generate_office.py';
-  const files = [makeFileEntry(scriptPath, pythonScript)];
-  const body = JSON.stringify({ packageSha256: sha256Hex(JSON.stringify(files)), scriptPath, files,
+  const file = makeFileEntry(scriptPath, pythonScript);
+  const files = [file];
+  const contentTreeSha256 = sha256Hex(Buffer.from([file.path, file.sha256, String(file.size)].join('\0') + '\n', 'utf8'));
+  const body = JSON.stringify({ packageSha256: sha256Hex(JSON.stringify(files)), contentTreeSha256, scriptPath, files,
     timeoutMs: 30000, workspace: { inputs: [], work: [] } });
   const headers = signSandboxRequest({ secret, method: 'POST', path, timestamp: Date.now(), nonce: crypto.randomUUID(), body });
   const response = await fetch(base + path, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },

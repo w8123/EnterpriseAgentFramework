@@ -30,6 +30,7 @@ public class CapabilityReviewEvidenceStore {
     public void refreshSnapshotReviewStatus(CapabilitySnapshotEntity snapshot) {
         List<CapabilityDiffItemEntity> items = diffItemMapper.selectList(
                 Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
+                        .select(CapabilityDiffItemEntity::getReviewStatus)
                         .eq(CapabilityDiffItemEntity::getSnapshotId, snapshot.getId())
                         .eq(CapabilityDiffItemEntity::getProjectId, snapshot.getProjectId())
                         .eq(CapabilityDiffItemEntity::getProjectCode, snapshot.getProjectCode()));

@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElIcon } from 'element-plus'
 import { FolderOpened, UploadFilled } from '@element-plus/icons-vue'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
-import { controlRequest } from '@/api/request'
+import { controlRequest, isCanceledRequestError } from '@/api/request'
 import { formatSandboxImageRef } from '../sandboxModel'
 
 interface ImportStatus {
@@ -46,11 +46,6 @@ function formatBytes(bytes: number): string {
     index += 1
   }
   return `${Number.isInteger(value) ? value : value.toFixed(1)} ${units[index]}`
-}
-
-function isCanceled(err: unknown): boolean {
-  const e = err as { code?: string; name?: string } | null
-  return e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError' || e?.name === 'AbortError'
 }
 
 function extractError(err: unknown, fallback: string): string {
@@ -139,7 +134,7 @@ async function submitImport() {
     emit('imported', image)
   } catch (err) {
     if (unmounted) return
-    errorMessage.value = isCanceled(err) ? '已停止等待，请在仓库确认导入状态' : extractError(err, '镜像导入失败，请稍后重试')
+    errorMessage.value = isCanceledRequestError(err) ? '已停止等待，请在仓库确认导入状态' : extractError(err, '镜像导入失败，请稍后重试')
   } finally {
     if (uploadController === controller) uploadController = null
     if (!unmounted) uploading.value = false
@@ -165,7 +160,7 @@ onMounted(async () => {
       maxBytes: typeof data?.maxBytes === 'number' && data.maxBytes > 0 ? data.maxBytes : DEFAULT_MAX_BYTES,
     }
   } catch (err) {
-    if (unmounted || isCanceled(err)) return
+    if (unmounted || isCanceledRequestError(err)) return
     status.value = {
       enabled: false,
       reason: extractError(err, '无法获取离线镜像导入状态'),

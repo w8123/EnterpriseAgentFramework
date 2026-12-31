@@ -70,7 +70,10 @@ public class SandboxImageImportController {
             streamTar(request, workDir.resolve("image.tar"));
             List<String> cmd = List.of(skopeoPath, "copy", "--dest-tls-verify=true", "--digestfile", "digest",
                     "docker-archive:image.tar", "docker://" + repository + ":import-" + UUID.randomUUID());
-            if (runSkopeo(cmd, workDir) != 0) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "镜像导入失败，请确认镜像包格式及仓库状态");
+            if (runSkopeo(cmd, workDir) != 0) {
+                String detail = classifySkopeoFailure(readSkopeoStderr(workDir.resolve("skopeo.err")));
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, detail);
+            }
             return ApiResult.ok(new ImportResult(repository + "@" + readDigest(workDir.resolve("digest"))));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -87,8 +90,11 @@ public class SandboxImageImportController {
     }
 
     int runSkopeo(List<String> command, Path workDir) throws IOException, InterruptedException {
+        Path errFile = workDir.resolve("skopeo.err");
         Process process = new ProcessBuilder(command).directory(workDir.toFile())
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.to(errFile.toFile()))
+                .start();
         try {
             process.getOutputStream().close();
             if (!process.waitFor(10, TimeUnit.MINUTES)) {
@@ -97,6 +103,49 @@ public class SandboxImageImportController {
             }
             return process.exitValue();
         } finally { if (process.isAlive()) process.destroyForcibly(); }
+    }
+
+    static String readSkopeoStderr(Path errFile) {
+        if (errFile == null || !Files.isRegularFile(errFile)) {
+            return "";
+        }
+        try (InputStream in = Files.newInputStream(errFile)) {
+            String raw = new String(in.readNBytes(4096), java.nio.charset.StandardCharsets.UTF_8).trim();
+            if (raw.isEmpty()) return "";
+            String sanitized = raw
+                    .replaceAll("(?i)(https?://)[^/\\s]+@", "$1***@")
+                    .replaceAll("(?i)(--(?:dest-|src-)?(?:creds|registry-token))[=\\s]+\\S+", "$1=***");
+            org.slf4j.LoggerFactory.getLogger(SandboxImageImportController.class)
+                    .warn("Skopeo 离线镜像导入失败: {}", sanitized.replace('\n', ' ').replace('\r', ' '));
+            return sanitized;
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
+    static String classifySkopeoFailure(String stderr) {
+        if (stderr == null || stderr.isBlank()) {
+            return "镜像导入失败，请确认镜像包格式及仓库状态";
+        }
+        String lower = stderr.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("x509:") || lower.contains("certificate")) {
+            return "镜像导入失败：目标镜像仓库 TLS 证书校验未通过，请检查 Control 容器信任证书配置";
+        }
+        if (lower.contains("unauthorized") || lower.contains("authentication required")
+                || lower.contains("access denied") || lower.contains("401") || lower.contains("403")) {
+            return "镜像导入失败：目标镜像仓库鉴权被拒绝，请检查 Skopeo 仓库凭据权限";
+        }
+        if (lower.contains("manifest.json") || lower.contains("not a tar") || lower.contains("unexpected eof")
+                || lower.contains("multiple images") || lower.contains("more than one image")) {
+            return "镜像导入失败：归档包不是有效的单镜像 docker save .tar 文件";
+        }
+        if (lower.contains("no space left")) {
+            return "镜像导入失败：临时目录或目标镜像仓库磁盘空间不足";
+        }
+        if (lower.contains("connection refused") || lower.contains("no such host") || lower.contains("i/o timeout")) {
+            return "镜像导入失败：无法连接目标镜像仓库，请核对仓库地址与网络策略";
+        }
+        return "镜像导入失败，请确认镜像包格式及仓库状态";
     }
 
     private String requireAdminActor(HttpServletRequest request) {
@@ -163,7 +212,7 @@ public class SandboxImageImportController {
 
     private static void deleteQuietly(Path dir) {
         if (dir == null) return;
-        for (Path file : List.of(dir.resolve("image.tar"), dir.resolve("digest"), dir)) {
+        for (Path file : List.of(dir.resolve("image.tar"), dir.resolve("digest"), dir.resolve("skopeo.err"), dir)) {
             try {
                 Files.deleteIfExists(file);
             } catch (IOException ignored) {

@@ -4,6 +4,7 @@ import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.agent.graph.GraphSpecLoopConfig;
 import com.enterprise.ai.agent.graph.GraphSpecParallelPlan;
+import com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -14,7 +15,7 @@ import java.util.Set;
 /** Determines whether a timed-out container could have dispatched a side effect. */
 final class RuntimeNodeTimeoutSafety {
     private static final Set<String> READ_ONLY_TYPES = Set.of(
-            "USER_INPUT", "IF_ELSE", "VARIABLE_ASSIGN", "TEMPLATE", "ANSWER", "CODE", "LLM",
+            "USER_INPUT", "IF_ELSE", "VARIABLE_ASSIGN", "TEMPLATE", "ANSWER", "LLM",
             "INTENT_CLASSIFIER", "VARIABLE_AGGREGATOR", "LIST_OPERATOR", "DOCUMENT_EXTRACT", "FILE_INPUT",
             "PARAMETER_EXTRACT", "KNOWLEDGE_RETRIEVAL");
 
@@ -23,6 +24,7 @@ final class RuntimeNodeTimeoutSafety {
 
     static boolean containerMayWrite(GraphSpec.Node node, GraphSpec graph) {
         String type = AgentGraphNodeType.normalize(node.getType());
+        if ("CODE".equals(type)) return submitsManagedJob(node);
         if (!"LOOP".equals(type) && !"PARALLEL".equals(type)) return false;
         if (graph == null || graph.getNodes() == null) return true;
         Map<String, GraphSpec.Node> nodes = new HashMap<>();
@@ -32,9 +34,15 @@ final class RuntimeNodeTimeoutSafety {
         return mayWrite(node, graph, nodes, new HashSet<>());
     }
 
+    private static boolean submitsManagedJob(GraphSpec.Node node) {
+        return WorkflowSandboxNodeContract.CODE_EXECUTION_MANAGED.equals(
+                WorkflowSandboxNodeContract.normalizeCodeExecutionMode(node.configOrEmpty().get("executionMode")));
+    }
+
     private static boolean mayWrite(GraphSpec.Node node, GraphSpec graph,
                                     Map<String, GraphSpec.Node> nodes, Set<String> visiting) {
         String type = AgentGraphNodeType.normalize(node.getType());
+        if ("CODE".equals(type)) return submitsManagedJob(node);
         if (READ_ONLY_TYPES.contains(type)) return false;
         if (!"LOOP".equals(type) && !"PARALLEL".equals(type)) return true;
         if (node.getId() == null || !visiting.add(node.getId())) return true;

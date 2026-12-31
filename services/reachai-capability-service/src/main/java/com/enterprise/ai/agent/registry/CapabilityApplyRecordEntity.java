@@ -26,7 +26,7 @@ public class CapabilityApplyRecordEntity {
 
     private String qualifiedName;
 
-    /** APPLY / IGNORE / SOFT_DELETE。 */
+    /** 接纳、忽略、自动接纳、目录移除或回滚等实际评审动作。 */
     private String action;
 
     /** SUCCESS / FAILED。 */

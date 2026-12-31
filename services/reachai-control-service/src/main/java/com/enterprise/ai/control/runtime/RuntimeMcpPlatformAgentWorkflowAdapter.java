@@ -31,7 +31,6 @@ final class RuntimeMcpPlatformAgentWorkflowAdapter implements McpPlatformAgentWo
         body.put("knowledgeBaseCode", knowledgeBaseCode);
         body.put("knowledgeBaseName", knowledgeBaseName);
         body.put("modelInstanceId", modelInstanceId);
-        body.put("publishedBy", actor.user().getUsername());
         return scope.run(actor, request -> runtime.attachKnowledgeQaWorkflow(agentId, body));
     }
 }

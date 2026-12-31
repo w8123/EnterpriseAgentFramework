@@ -31,7 +31,7 @@ class RuntimeWorkflowReferenceIndexPersistenceTest {
     RuntimeWorkflowReferenceIndex index;
     TransactionTemplate tx;
     JdbcTemplate jdbc;
-    final String graph = "{\"nodes\":[{\"id\":\"读取订单\",\"type\":\"TOOL\",\"config\":{\"toolName\":\"orders_read\"}}]}";
+    final String graph = "{\"nodes\":[{\"id\":\"读取订单\",\"type\":\"TOOL\",\"ref\":{\"kind\":\"TOOL\",\"qualifiedName\":\"orders_read\"}}]}";
 
     @BeforeEach void database() throws Exception {
         javax.sql.DataSource source;

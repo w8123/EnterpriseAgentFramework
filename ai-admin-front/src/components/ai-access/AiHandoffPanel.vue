@@ -34,7 +34,7 @@
       <div class="ai-handoff__head">
         <span class="ai-handoff__step" aria-hidden="true">1</span>
         <div>
-          <h3>{{ connectionHeading }}</h3>
+          <h3>先连接你的 AI 工具</h3>
           <p>{{ connectionDescription }}</p>
         </div>
       </div>
@@ -150,7 +150,6 @@
         </div>
         <p v-if="copyError" class="ai-handoff__error" role="alert">{{ copyError }}</p>
       </div>
-      <slot name="fallback" />
     </section>
     </template>
 
@@ -173,6 +172,7 @@ import PlatformAiAccessDialog from './PlatformAiAccessDialog.vue'
 import {
   findAiPromptScenario,
   missingAiPromptVariables,
+  renderAiExamples,
   renderAiPrompt,
   type AiPromptContext,
 } from './aiPromptScenarios'
@@ -186,7 +186,7 @@ const props = withDefaults(defineProps<{
 
 const ownerId = computed(() => platformSessionUser.value?.userId ?? null)
 const scenario = computed(() => findAiPromptScenario(props.scenario))
-const examples = computed(() => scenario.value?.examples ?? [])
+const examples = computed(() => (scenario.value ? renderAiExamples(scenario.value, props.context) : []))
 const requiresProjectCode = computed(() => Boolean(scenario.value?.requiresProjectCode))
 const taskStepNumber = computed(() => (requiresProjectCode.value ? 3 : 2))
 const taskStepAriaLabel = computed(() => {
@@ -211,16 +211,9 @@ function openAccessDialog() {
 
 const activeConnections = computed(() => connections.value.filter(item => item.status === 'ACTIVE'))
 
-const connectionHeading = computed(() => (
-  connectionReady.value && activeConnections.value.length > 0 ? '已连接 AI 工具' : '先连接你的 AI 工具'
-))
-
 const connectionDescription = computed(() => {
   if (connectionReady.value && !connectionsLoading.value && !connectionsError.value) {
-    if (activeConnections.value.length > 0) {
-      return `已接入 ${activeConnections.value.length} 个可用凭据，可直接在后续步骤交给 AI。`
-    }
-    return '还没连接 AI 工具。点右侧按钮在当前窗口完成接入，接入一次所有功能共用。'
+    return '还没连接 AI 工具。点「连接 AI 工具」在当前窗口完成接入，接入一次所有功能共用。'
   }
   return '接入一次，所有功能共用。已接入可直接开始。'
 })
@@ -231,7 +224,7 @@ const hasActiveConnection = computed(() => (
 
 const connectButtonLabel = computed(() => {
   if (connectionReady.value && !connectionsLoading.value && !connectionsError.value) {
-    return activeConnections.value.length > 0 ? '管理 / 新增接入' : '连接 AI 工具'
+    return '连接 AI 工具'
   }
   return 'AI 工具接入'
 })
@@ -327,14 +320,15 @@ watch(() => [props.active, Boolean(scenario.value)] as const, ([active, hasScena
   }
 }, { immediate: true })
 
-watch(() => [props.active, props.scenario, props.context, taskPrompt.value], () => {
+// Polling the task or batch can recreate an equivalent context. Keep edits until the actual handoff changes.
+watch([() => props.active, () => props.scenario, ownerId, taskPrompt], () => {
   revision += 1
   previewOpen.value = false
   editablePrompt.value = taskPrompt.value
   copied.value = false
   copying.value = false
   copyError.value = ''
-}, { deep: true, immediate: true })
+}, { immediate: true })
 
 async function copy() {
   if (!canCopy.value || !props.active || copying.value) return

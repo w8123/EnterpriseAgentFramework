@@ -8,11 +8,12 @@ import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.identity.BusinessUserSyncService;
 import com.enterprise.ai.control.knowledge.CapabilityProjectRequestVerificationGateway;
 import com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService;
+import com.enterprise.ai.control.pageworkbench.domain.PageWorkbenchValues.PageActionResultStatus;
 import com.enterprise.ai.control.runtime.EmbedPageObservation;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
+import com.enterprise.ai.control.runtime.A2uiNegotiation;
 import com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway;
-import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -154,15 +155,27 @@ public class PlatformEmbedPublicController {
                     request);
             timing.stop();
             timing.start("agent");
-            ensureRuntimeAgentAvailable(request.projectCode(), request.agentId());
+            String tenantId = attestedTenantId(principal);
+            HostedAgentEntry.Permit permit = null;
+            if (!projectAgentAvailable(request.projectCode(), request.agentId())) {
+                if (hosted == null || request.businessSessionExpiresAt() == null || request.businessSessionId() == null) {
+                    throw new PlatformEmbedTokenException("agent not found: " + request.agentId());
+                }
+                permit = hosted.permit(request.projectCode(), "EMBED", request.origin(), tenantId,
+                        principal.externalUserId(), request.businessSessionId(), request.agentId());
+            }
             timing.stop();
             timing.start("issue");
-            String tenantId = attestedTenantId(principal);
-            syncBusinessUser(tenantId, request.projectCode(), principal);
+            if (permit == null) syncBusinessUser(tenantId, request.projectCode(), principal);
             PlatformEmbedTokenIssueResult token = tokenService.issue(PlatformEmbedTokenIssueCommand.builder()
                     .tenantId(tenantId)
-                    .appId(request.projectCode())
+                    .appId(permit == null ? request.projectCode() : permit.grant().appId())
+                    .hostUserId(permit == null ? null : permit.user())
+                    .hostChannel(permit == null ? null : "EMBED")
                     .projectCode(request.projectCode())
+                    // Only the verified broker request can attest the SDK source. Never use browser session fields.
+                    .sdkInstanceBinding(permit == null ? PlatformEmbedE2eEvidenceService.sdkInstanceBinding(
+                            request.projectCode(), request.sdkLanguage(), request.sdkInstanceId()) : null)
                     .agentId(request.agentId())
                     .pageKey(request.pageKey())
                     .pageInstanceId(request.pageInstanceId())
@@ -173,10 +186,10 @@ public class PlatformEmbedPublicController {
                     .ttlSeconds(asInteger(verified.get("tokenTtlSeconds")))
                     .principal(new PlatformEmbedTokenIssueCommand.BusinessPrincipal(
                             principal.externalUserId(),
-                            firstText(principal.globalUserId(), principal.externalUserId()),
+                            permit == null ? firstText(principal.globalUserId(), principal.externalUserId()) : principal.externalUserId(),
                             principal.userName(),
-                            principal.roles() == null ? List.of() : principal.roles(),
-                            principal.attributes() == null ? Map.of() : principal.attributes()))
+                            permit != null || principal.roles() == null ? List.of() : principal.roles(),
+                            permit != null || principal.attributes() == null ? Map.of() : principal.attributes()))
                     .build());
             timing.stop();
             timing.start("session_hint");
@@ -244,10 +257,6 @@ public class PlatformEmbedPublicController {
         }
     }
 
-    /**
-     * The business system just attested this user, so keep the ReachAI user directory current
-     * (created when first seen, roles refreshed). Best effort: embed chat must not fail on it.
-     */
     private String attestedTenantId(BusinessPrincipal principal) {
         Object tenant = principal.attributes() == null ? null : principal.attributes().get("tenantId");
         if (tenant == null) {
@@ -260,12 +269,9 @@ public class PlatformEmbedPublicController {
     }
 
     private void syncBusinessUser(String tenantId, String projectCode, BusinessPrincipal principal) {
-        if (businessUserSyncService == null) {
-            return;
-        }
         try {
             businessUserSyncService.sync(new BusinessUserSyncService.AttestedBusinessUser(
-                    tenantId, projectCode, principal.externalUserId(), principal.globalUserId(),
+                    tenantId, projectCode, principal.externalUserId(),
                     principal.userName(), principal.roles()));
         } catch (RuntimeException syncFailure) {
             if (syncFailure instanceof BusinessUserSyncService.BusinessUserDisabledException) {
@@ -276,20 +282,70 @@ public class PlatformEmbedPublicController {
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ChatModelChoice(String id, String name) {}
+
+    /** Never proxy a raw internal model catalog to a business page. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ChatOptions(boolean personalMemoryEnabled, String modelSelectionMode,
+                              String defaultModelInstanceId, List<ChatModelChoice> models) {}
+
+    @GetMapping("/chat/options")
+    public ResponseEntity<ApiResult<ChatOptions>> chatOptions(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        try {
+            var claims = verifyChatBearer(authorization);
+            ResponseEntity<Map<String,Object>> result;
+            if (claims.getHostUserId() != null) {
+                var grant = hosted.requireClaims(claims);
+                if (grant.systems().isEmpty()) {
+                    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                            .body(ApiResult.ok(new ChatOptions(false, "FIXED", null, List.of())));
+                }
+                result = trustedExecutionGateway.chatOptions(Map.of("agentId", grant.agentId(),
+                        "agentConfigVersionId", grant.versionId(), "entryType", "HOSTED_APP"),
+                        "HOSTED_APP", "default", "platform-user:" + claims.getHostUserId(), null);
+            } else {
+                String user = claims.getExternalUserId();
+                String tenant = claims.getTenantId();
+                if (!StringUtils.hasText(user) || !StringUtils.hasText(claims.getProjectCode())
+                        || !StringUtils.hasText(claims.getAgentId())) throw new PlatformEmbedTokenException("助手身份无效");
+                var owner = com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal
+                        .business(tenant, user, claims.getProjectCode());
+                result = trustedExecutionGateway.chatOptions(Map.of("agentId", claims.getAgentId(),
+                        "projectCode", claims.getProjectCode(), "entryType", "EMBED",
+                        "roles", claims.getRoles() == null ? List.of() : claims.getRoles()),
+                        "EMBED_SESSION", tenant, user.trim(), owner);
+            }
+            if (!result.getStatusCode().is2xxSuccessful() || result.getBody() == null) {
+                int status = result.getStatusCode().isError() ? result.getStatusCode().value() : 503;
+                return ResponseEntity.status(status).body(ApiResult.fail(status, "无法获取助手选项"));
+            }
+            var options = objectMapper.convertValue(result.getBody(), ChatOptions.class);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(options));
+        } catch (PlatformEmbedTokenException ex) {
+            return ResponseEntity.status(401).body(ApiResult.fail(401, "助手身份已失效"));
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return ResponseEntity.status(503).body(ApiResult.fail(503, "无法获取助手选项"));
+        }
+    }
+
     @PostMapping("/chat/sessions")
     public ResponseEntity<ApiResult<EmbedChatSessionResponse>> createSession(
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody EmbedChatSessionCreateRequest request) {
         try {
-            PlatformEmbedTokenClaims claims = verifyBearer(authorization);
+            PlatformEmbedTokenClaims claims = verifyChatBearer(authorization);
             PlatformEmbedSessionEntity session = sessionService.create(
                     claims,
                     request == null ? null : request.pageKey(),
                     request == null ? null : request.pageInstanceId(),
                     request == null ? null : request.route(),
-                    request == null ? List.of() : request.bridgeActions(),
+                    request == null || claims.getHostUserId() != null ? List.of() : request.bridgeActions(),
                     request == null ? null : request.sdkVersion());
-            requireTurnLeaseService().startTracking(session);
+            if (claims.getHostUserId() == null) {
+                requireTurnLeaseService().startTracking(session, claims.getSdkInstanceBinding());
+            }
             Map<String, Object> principal = Map.of(
                     "tenantId", claims.getTenantId(),
                     "appId", claims.getAppId(),
@@ -316,8 +372,7 @@ public class PlatformEmbedPublicController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(ApiResult.fail(401, ex.getMessage()));
         } catch (EmbedRuntimeFailure ex) {
-            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                    .body(ApiResult.fail(503, safeRuntimeFailureMessage(ex.code)));
+            return runtimeFailure(sessionId, ex.code);
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest().body(ApiResult.fail(400, ex.getMessage()));
         } catch (IllegalStateException ex) {
@@ -331,9 +386,10 @@ public class PlatformEmbedPublicController {
             @PathVariable String sessionId,
             @RequestHeader(value = "Authorization", required = false) String authorization) {
         try {
-            PlatformEmbedTokenClaims claims = verifyBearer(authorization);
+            PlatformEmbedTokenClaims claims = verifyChatBearer(authorization);
             PlatformEmbedSessionEntity session = sessionService.requireActiveSession(sessionId, claims);
-            String user = firstText(session.getExternalUserId(), session.getGlobalUserId());
+            if (claims.getHostUserId() != null) return ResponseEntity.noContent().build();
+            String user = session.getExternalUserId();
             if (!StringUtils.hasText(user) || trustedExecutionGateway == null) {
                 return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
             }
@@ -342,7 +398,7 @@ public class PlatformEmbedPublicController {
             if (contextClearService == null) throw new IllegalStateException("context clear protection is unavailable");
             long marker = contextClearService.begin(sessionId, claims);
             ResponseEntity<Void> response = trustedExecutionGateway.clearTrusted(session.getSessionId(), "EMBED_SESSION",
-                    firstText(session.getTenantId(), "default"), user.trim(), owner);
+                    session.getTenantId(), user.trim(), owner);
             if (response.getStatusCode().is2xxSuccessful()) {
                 chatEventService.completeClear(session, marker);
                 requireTurnLeaseService().startTracking(session);
@@ -365,12 +421,18 @@ public class PlatformEmbedPublicController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestParam(required = false) Long beforeId,
             @RequestParam(required = false) Long expectedEpoch,
-            @RequestParam(defaultValue = "50") int limit) {
+            @RequestParam(defaultValue = "50") int limit,
+            @RequestParam(required = false) String a2uiVersion) {
         try {
-            PlatformEmbedTokenClaims claims = verifyBearer(authorization);
+            PlatformEmbedTokenClaims claims = verifyChatBearer(authorization);
             PlatformEmbedSessionEntity session = sessionService.requireActiveSession(sessionId, claims);
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                    .body(ApiResult.ok(chatEventService.history(session, beforeId, limit, expectedEpoch)));
+            if (claims.getHostUserId() != null) return ResponseEntity.ok(ApiResult.ok(
+                    new PlatformEmbedChatEventService.HistoryPage(List.of(), null, "1")));
+            var page = chatEventService.history(session, beforeId, limit, expectedEpoch);
+            if (beforeId == null && A2uiNegotiation.VERSION.equals(a2uiVersion)) {
+                page = withPendingInput(page, session, claims);
+            }
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(page));
         } catch (PlatformEmbedTokenException ex) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         } catch (IllegalArgumentException ex) {
@@ -380,6 +442,44 @@ public class PlatformEmbedPublicController {
         }
     }
 
+    private PlatformEmbedChatEventService.HistoryPage withPendingInput(
+            PlatformEmbedChatEventService.HistoryPage page, PlatformEmbedSessionEntity session,
+            PlatformEmbedTokenClaims claims) {
+        long epoch = Long.parseLong(page.epoch());
+        var leases = requireTurnLeaseService();
+        var pending = leases.pendingAgentInput(session, epoch);
+        if (pending == null) return page;
+        var result = PlatformEmbedAgentInputLookup.lookup(trustedExecutionGateway, session, claims, pending);
+        if (result.expired()) {
+            leases.completeExpiredInput(session, epoch, pending);
+            return page;
+        }
+        // The signed lookup is outside the local transaction. Recheck page ownership, epoch and attempt.
+        if (!pending.equals(leases.pendingAgentInput(session, epoch))) return page;
+        Map<String, Object> request = mapValue(result.payload().get("uiRequest"));
+        if (!pending.interactionId().equals(request.get("interactionId"))
+                || !"AGENT_INPUT".equals(request.get("type")) || !"a2ui".equals(request.get("component"))
+                || !Boolean.TRUE.equals(mapValue(request.get("behavior")).get("blocking"))) return page;
+        Object messages = mapValue(mapValue(request.get("extension")).get("a2ui")).get("messages");
+        if (!(messages instanceof List<?> list) || list.isEmpty()) return page;
+        Map<String, Object> visible = new LinkedHashMap<>();
+        for (String key : List.of("schemaVersion", "interactionId", "type", "component", "title", "message", "expiresAt")) {
+            if (request.get(key) instanceof String value) visible.put(key, value);
+        }
+        if (request.get("ttlSeconds") instanceof Number ttl) visible.put("ttlSeconds", ttl);
+        visible.put("behavior", Map.of("blocking", true));
+        var extension = new LinkedHashMap<String,Object>();
+        extension.put("a2ui", Map.of("messages", list));
+        // Restore the public hints of this exact pending form. Never copy the private binding,
+        // continuation or any other extension into history.
+        var hints = mapValue(mapValue(request.get("extension")).get("typedInput"));
+        if ("1.0".equals(hints.get("version")) && hints.get("fields") instanceof List<?> fields
+                && !fields.isEmpty() && fields.size() <= 6)
+            extension.put("typedInput", Map.of("version","1.0","fields",fields));
+        visible.put("extension", extension);
+        return new PlatformEmbedChatEventService.HistoryPage(page.messages(), page.nextBeforeId(), page.epoch(), visible);
+    }
+
     @PostMapping(value = "/chat/sessions/{sessionId}/messages/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<StreamingResponseBody> streamMessage(
             @PathVariable String sessionId,
@@ -387,18 +487,36 @@ public class PlatformEmbedPublicController {
             @RequestBody EmbedChatMessageRequest request) {
         try {
             long controlStarted = System.nanoTime();
-            PlatformEmbedTokenClaims claims = verifyBearer(authorization);
+            PlatformEmbedTokenClaims claims = verifyChatBearer(authorization);
             long sessionLookupStart = System.nanoTime();
             PlatformEmbedSessionEntity session = sessionService.requireActiveSession(sessionId, claims);
             long sessionLookupMs = Math.max(0L, (System.nanoTime() - sessionLookupStart) / 1_000_000L);
             String message = request == null ? null : request.message();
             requireText(message, "message");
+            String model = request.selectedModel();
+            if (claims.getHostUserId() != null) {
+                requireHostedText(request);
+                return streamResponse(output -> {
+                    try {
+                        var response = hostedResponse(session, claims, message, model);
+                        com.enterprise.ai.control.runtime.SseStreamRelay.writeFrame(output, "message.completed",
+                                objectMapper.writeValueAsString(response));
+                    } catch (EmbedRuntimeFailure ex) {
+                        com.enterprise.ai.control.runtime.SseStreamRelay.writeFrame(output, "error", objectMapper.writeValueAsString(
+                                Map.of("code", ex.code, "message", safeRuntimeFailureMessage(ex.code))));
+                    } catch (RuntimeException denied) {
+                        com.enterprise.ai.control.runtime.SseStreamRelay.writeFrame(output, "error",
+                                objectMapper.writeValueAsString(Map.of("code", "HOSTED_APP_DENIED",
+                                        "message", "查询未完成，请核对宿主登录与助手授权")));
+                    }
+                });
+            }
             validateOfficeSelection(request);
             long userAuditStart = System.nanoTime();
             PlatformEmbedTurnLeaseService.TurnAdmission admission = requireTurnLeaseService().admitMessage(session, message);
             long userMessageAuditMs = Math.max(0L, (System.nanoTime() - userAuditStart) / 1_000_000L);
             Map<String, Object> runtimeBody = runtimeContext(session, claims);
-            attachTurnOptions(request, runtimeBody, admission);
+            attachTurnOptions(request, runtimeBody, admission, model);
             attachPageObservation(request, session, runtimeBody);
             runtimeBody.put("message", message);
             runtimeBody.put("intentHint", "EMBED_CHAT");
@@ -430,20 +548,26 @@ public class PlatformEmbedPublicController {
         try {
             PlatformEmbedTokenClaims claims = verifyBearer(authorization);
             PlatformEmbedSessionEntity session = sessionService.requireActiveSession(sessionId, claims);
+            Map<String, Object> runtimeBody = interactionBody(session, claims, interactionId, request);
             PlatformEmbedTurnLeaseService.TurnAdmission admission = requireTurnLeaseService().resumeInteraction(session, interactionId);
-            Map<String, Object> runtimeBody = runtimeContext(session, claims);
-            runtimeBody.put("interactionId", requiredRequestText(interactionId, "interactionId"));
-            runtimeBody.put("uiSubmit", Map.of(
-                    "action", firstText(request == null ? null : request.action(), "confirm"),
-                    "values", request == null || request.values() == null ? Map.of() : request.values()));
-            if (request != null && StringUtils.hasText(request.idempotencyKey())) {
-                runtimeBody.put("idempotencyKey", request.idempotencyKey().trim());
+            if (admission.receiptOnly()) {
+                var response = agentReceipt(session, runtimeBody, admission);
+                return streamResponse(output -> {
+                    if (response.uiRequest() != null) com.enterprise.ai.control.runtime.SseStreamRelay.writeFrame(
+                            output, "ui.requested", objectMapper.writeValueAsString(response.uiRequest()));
+                    com.enterprise.ai.control.runtime.SseStreamRelay.writeFrame(output, "message.completed", objectMapper.writeValueAsString(response));
+                });
             }
-            runtimeBody.put("intentHint", "EMBED_INTERACTION_RESUME");
-            runtimeBody.put("entryType", "EMBED");
             StreamingResponseBody stream = outputStream ->
                     embedStreamRelay.streamMessage(session, runtimeBody, outputStream, admission, turnLeaseService);
             return streamResponse(stream);
+        } catch (AgentInputRejected ex) {
+            return streamResponse(output -> com.enterprise.ai.control.runtime.SseStreamRelay.writeFrame(
+                    output, "error", objectMapper.writeValueAsString(Map.of("code", ex.code, "message", safeRuntimeFailureMessage(ex.code)))));
+        } catch (EmbedInteractionConflict ex) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).build();
+        } catch (EmbedRuntimeFailure ex) {
+            return ResponseEntity.status(runtimeFailureStatus(ex.code)).build();
         } catch (PlatformEmbedTokenException ex) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         } catch (IllegalArgumentException ex) {
@@ -462,31 +586,75 @@ public class PlatformEmbedPublicController {
         try {
             PlatformEmbedTokenClaims claims = verifyBearer(authorization);
             PlatformEmbedSessionEntity session = sessionService.requireActiveSession(sessionId, claims);
+            Map<String, Object> runtimeBody = interactionBody(session, claims, interactionId, request);
             PlatformEmbedTurnLeaseService.TurnAdmission admission = requireTurnLeaseService().resumeInteraction(session, interactionId);
-            Map<String, Object> runtimeBody = runtimeContext(session, claims);
-            runtimeBody.put("interactionId", requiredRequestText(interactionId, "interactionId"));
-            runtimeBody.put("uiSubmit", Map.of(
-                    "action", firstText(request == null ? null : request.action(), "confirm"),
-                    "values", request == null || request.values() == null ? Map.of() : request.values()));
-            if (request != null && StringUtils.hasText(request.idempotencyKey())) {
-                runtimeBody.put("idempotencyKey", request.idempotencyKey().trim());
-            }
-            runtimeBody.put("intentHint", "EMBED_INTERACTION_RESUME");
-            return ResponseEntity.ok(ApiResult.ok(executeWithLease(session, runtimeBody, admission)));
+            return ResponseEntity.ok(ApiResult.ok(admission.receiptOnly()
+                    ? agentReceipt(session, runtimeBody, admission) : executeWithLease(session, runtimeBody, admission)));
         } catch (PlatformEmbedTokenException ex) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(ApiResult.fail(401, ex.getMessage()));
         } catch (EmbedInteractionConflict ex) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiResult.fail(409, "确认请求无效或已结束，请刷新对话查看结果"));
+        } catch (AgentInputRejected ex) {
+            int status = "AGENT_INPUT_EXPIRED".equals(ex.code) ? 410 : terminalReadFailure(ex.code) ? 422 : 400;
+            ApiResult<EmbedChatMessageResponse> response = ApiResult.fail(status, safeRuntimeFailureMessage(ex.code));
+            response.setData(new EmbedChatMessageResponse(sessionId, null, null, List.of(), Map.of("code", ex.code), null));
+            return ResponseEntity.status(status).body(response);
         } catch (EmbedRuntimeFailure ex) {
-            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                    .body(ApiResult.fail(503, safeRuntimeFailureMessage(ex.code)));
+            return runtimeFailure(sessionId, ex.code);
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest().body(ApiResult.fail(400, ex.getMessage()));
         } catch (IllegalStateException ex) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiResult.fail(403, ex.getMessage()));
         }
+    }
+
+    private static boolean terminalReadFailure(String code) {
+        return "AGENT_INPUT_QUERY_FAILED".equals(code) || "AGENT_INPUT_RESUME_FAILED".equals(code);
+    }
+
+    private EmbedChatMessageResponse agentReceipt(PlatformEmbedSessionEntity session, Map<String, Object> body,
+                                                  PlatformEmbedTurnLeaseService.TurnAdmission admission) {
+        if (trustedExecutionGateway == null || body.get("a2uiVersion") != A2uiNegotiation.V1) throw new EmbedInteractionConflict();
+        String user = session.getExternalUserId();
+        var found = trustedExecutionGateway.activeEmbedInput(body, session.getTenantId(), user,
+                com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal.business(
+                        session.getTenantId(), user, session.getProjectCode()));
+        var result = found == null ? Map.<String,Object>of() : mapValue(found.payload().get("receipt"));
+        if (result.isEmpty() || !requireTurnLeaseService().verifyReceipt(session, text(body.get("interactionId")), admission))
+            throw new EmbedInteractionConflict();
+        var meta = mapValue(result.get("metadata"));
+        if (!Boolean.TRUE.equals(result.get("success"))) {
+            String code = text(meta.get("code"));
+            if (terminalReadFailure(code)) throw new AgentInputRejected(code);
+            throw new EmbedRuntimeFailure(code);
+        }
+        return new EmbedChatMessageResponse(session.getSessionId(), text(result.get("answer")), text(result.get("intentType")),
+                stringList(result.get("toolCalls")), meta, result.get("uiRequest"));
+    }
+
+    private Map<String, Object> interactionBody(PlatformEmbedSessionEntity session, PlatformEmbedTokenClaims claims,
+                                                 String interactionId, EmbedInteractionSubmitRequest request) {
+        Map<String, Object> body = runtimeContext(session, claims);
+        String id = requiredRequestText(interactionId, "interactionId");
+        // A missing decision must leave the interaction waiting, before either endpoint claims the turn.
+        String action = requiredRequestText(request == null ? null : request.action(), "action");
+        Object version = request.a2uiVersion();
+        if (A2uiNegotiation.isInputId(id) && (!A2uiNegotiation.VERSION.equals(version)
+                || !("submit".equals(action) || "cancel".equals(action)))) {
+            throw new IllegalArgumentException("invalid A2UI submission");
+        }
+        if (trustedExecutionGateway != null) A2uiNegotiation.declare(body, version);
+        body.put("interactionId", id);
+        body.put("uiSubmit", Map.of("action", action,
+                "values", request.values() == null ? Map.of() : request.values()));
+        if (StringUtils.hasText(request.idempotencyKey())) {
+            body.put("idempotencyKey", request.idempotencyKey().trim());
+        }
+        body.put("intentHint", "EMBED_INTERACTION_RESUME");
+        body.put("entryType", "EMBED");
+        return body;
     }
 
     /** Waiting card of a Workflow 人工确认 with named approvers: who decides, and whether they have. */
@@ -500,7 +668,7 @@ public class PlatformEmbedPublicController {
             PlatformEmbedSessionEntity session = sessionService.requireActiveSession(sessionId, claims);
             ResponseEntity<Map<String, Object>> status = runtimeProxyClient.workflowApprovalRunnerStatus(
                     requiredRequestText(interactionId, "interactionId"), session.getSessionId(), null,
-                    firstText(session.getAppId(), claims.getAppId(), session.getProjectCode()));
+                    session.getAppId());
             return ResponseEntity.ok(ApiResult.ok(status.getBody()));
         } catch (PlatformEmbedTokenException ex) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResult.fail(401, ex.getMessage()));
@@ -521,14 +689,23 @@ public class PlatformEmbedPublicController {
         try {
             PlatformEmbedTokenClaims claims = verifyBearer(authorization);
             PlatformEmbedSessionEntity session = sessionService.requireActiveSession(sessionId, claims);
+            if (!StringUtils.hasText(session.getPageInstanceId())) return ResponseEntity.ok(ApiResult.ok(List.of()));
             List<PageActionDispatchRequest> requests = pageActionEventMapper.selectList(
                             new LambdaQueryWrapper<PlatformPageActionEventEntity>()
                                     .eq(PlatformPageActionEventEntity::getSessionId, sessionId)
                                     .eq(PlatformPageActionEventEntity::getStatus, "REQUESTED")
+                                    .eq(PlatformPageActionEventEntity::getTenantId, session.getTenantId())
+                                    .eq(PlatformPageActionEventEntity::getAppId, session.getAppId())
+                                    .eq(PlatformPageActionEventEntity::getAgentId, session.getAgentId())
+                                    .eq(PlatformPageActionEventEntity::getTargetPageInstanceId, session.getPageInstanceId())
+                                    .and(target -> target.eq(PlatformPageActionEventEntity::getTargetPageKey, session.getPageKey())
+                                            .or(nav -> nav.eq(PlatformPageActionEventEntity::getCommandType, "NAVIGATE")
+                                                    .eq(PlatformPageActionEventEntity::getActionKey,
+                                                    PlatformPageBridgeCommandService.NAVIGATE_ACTION)))
                                     .orderByAsc(PlatformPageActionEventEntity::getId)
                                     .last("limit " + safeLimit(limit, 10)))
                     .stream()
-                    .filter(event -> isOwnedPageAction(session, event))
+                    .filter(event -> isOwnedPageAction(session, event) && targetsCurrentPage(session, event))
                     .map(event -> toPageActionDispatch(session, event))
                     .toList();
             return ResponseEntity.ok(ApiResult.ok(requests));
@@ -564,9 +741,12 @@ public class PlatformEmbedPublicController {
                     && !event.getActionKey().equals(request.actionKey().trim())) {
                 throw new IllegalArgumentException("page action result actionKey does not match request");
             }
-            String status = normalizePageActionStatus(request == null ? null : request.status());
+            if (request == null || !PageActionResultStatus.isKnown(request.status())) {
+                throw new IllegalArgumentException("unsupported page action status");
+            }
+            String status = request.status();
             String currentStatus = normalizeEventStatus(event.getStatus());
-            if (status.equals(currentStatus) && isTerminalPageActionStatus(currentStatus)) {
+            if (status.equals(currentStatus)) {
                 return ResponseEntity.ok(ApiResult.ok(new PageActionResultResponse(
                         event.getRequestId(), event.getActionKey(), currentStatus, event.getErrorMessage())));
             }
@@ -578,10 +758,8 @@ public class PlatformEmbedPublicController {
                                 "page action request is no longer active: " + normalizedRequestId
                                         + " (status=" + currentStatus + ")"));
             }
-            String resultJson = toJson(request == null
-                    ? Map.of("requestId", normalizedRequestId, "status", status)
-                    : request);
-            String errorMessage = text(request == null ? null : request.error());
+            String resultJson = toJson(request);
+            String errorMessage = text(request.error());
             int updated = pageActionEventMapper.update(
                     null,
                     new UpdateWrapper<PlatformPageActionEventEntity>()
@@ -595,7 +773,7 @@ public class PlatformEmbedPublicController {
                 PlatformPageActionEventEntity latest = findPageActionEvent(session, normalizedRequestId);
                 if (latest != null && status.equals(normalizeEventStatus(latest.getStatus()))) {
                     return ResponseEntity.ok(ApiResult.ok(new PageActionResultResponse(
-                            latest.getRequestId(), latest.getActionKey(), latest.getStatus(), latest.getErrorMessage())));
+                            latest.getRequestId(), latest.getActionKey(), status, latest.getErrorMessage())));
                 }
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                         .body(ApiResult.fail(409,
@@ -746,8 +924,7 @@ public class PlatformEmbedPublicController {
             // Navigation is a platform-owned command, not a business catalog action.
             // Re-evaluate the catalog before an already queued action can be claimed:
             // an administrator may have restricted it after it was dispatched.
-            boolean navigation = "NAVIGATE".equals(event.getCommandType())
-                    && PlatformPageBridgeCommandService.NAVIGATE_ACTION.equals(event.getActionKey());
+            boolean navigation = isNavigation(event);
             if (navigation) {
                 // Check freshness after acquiring the event lock. Otherwise a claim may
                 // wait behind another transaction until after the navigation expires.
@@ -762,8 +939,7 @@ public class PlatformEmbedPublicController {
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                         .body(ApiResult.fail(409, "document navigation expired"));
             }
-            if (!sameText(event.getTargetPageInstanceId(), session.getPageInstanceId())
-                    || (!navigation && !sameText(event.getTargetPageKey(), session.getPageKey()))) {
+            if (!targetsCurrentPage(session, event)) {
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                         .body(ApiResult.fail(409, "page action no longer belongs to the active page instance"));
             }
@@ -853,8 +1029,7 @@ public class PlatformEmbedPublicController {
      * page instance; ordinary session calls remain strictly page-bound.
      */
     @org.springframework.transaction.annotation.Transactional
-    @PostMapping({"/chat/sessions/{sessionId}/page-bridge/rebind",
-            "/chat/sessions/{sessionId}/page-bridge/rebind-v2"})
+    @PostMapping("/chat/sessions/{sessionId}/page-bridge/rebind-v2")
     public ResponseEntity<ApiResult<PageBridgeRebindResponse>> rebindPageBridge(
             @PathVariable String sessionId,
             @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -950,14 +1125,19 @@ public class PlatformEmbedPublicController {
     private EmbedChatMessageResponse executeEmbedMessage(String sessionId,
                                                          String authorization,
                                                          EmbedChatMessageRequest request) {
-        PlatformEmbedTokenClaims claims = verifyBearer(authorization);
+        PlatformEmbedTokenClaims claims = verifyChatBearer(authorization);
         PlatformEmbedSessionEntity session = sessionService.requireActiveSession(sessionId, claims);
         String message = request == null ? null : request.message();
         requireText(message, "message");
+        String model = request.selectedModel();
+        if (claims.getHostUserId() != null) {
+            requireHostedText(request);
+            return hostedResponse(session, claims, message, model);
+        }
         validateOfficeSelection(request);
         PlatformEmbedTurnLeaseService.TurnAdmission admission = requireTurnLeaseService().admitMessage(session, message);
         Map<String, Object> runtimeBody = runtimeContext(session, claims);
-        attachTurnOptions(request, runtimeBody, admission);
+        attachTurnOptions(request, runtimeBody, admission, model);
         attachPageObservation(request, session, runtimeBody);
         runtimeBody.put("message", message);
         runtimeBody.put("intentHint", "EMBED_CHAT");
@@ -983,9 +1163,9 @@ public class PlatformEmbedPublicController {
         runtimeBody.put("sessionId", session.getSessionId());
         runtimeBody.put("userId", claims.getExternalUserId());
         runtimeBody.put("projectCode", session.getProjectCode());
-        putIfText(runtimeBody, "appId", firstText(session.getAppId(), claims.getAppId(), session.getProjectCode()));
-        putIfText(runtimeBody, "tenantId", firstText(session.getTenantId(), claims.getTenantId()));
-        putIfText(runtimeBody, "externalUserId", firstText(session.getExternalUserId(), claims.getExternalUserId()));
+        putIfText(runtimeBody, "appId", session.getAppId());
+        putIfText(runtimeBody, "tenantId", session.getTenantId());
+        putIfText(runtimeBody, "externalUserId", session.getExternalUserId());
         putIfText(runtimeBody, "globalUserId", session.getGlobalUserId());
         putIfText(runtimeBody, "userName", claims.getUserName());
         Map<String, Object> attributes = claims.getAttributes() == null ? Map.of() : claims.getAttributes();
@@ -996,10 +1176,10 @@ public class PlatformEmbedPublicController {
         runtimeBody.put("route", session.getRoute());
         runtimeBody.put("roles", claims.getRoles() == null ? List.of() : claims.getRoles());
         Map<String, Object> metadata = new LinkedHashMap<>();
-        putIfText(metadata, "tenantId", firstText(session.getTenantId(), claims.getTenantId()));
-        putIfText(metadata, "appId", firstText(session.getAppId(), claims.getAppId(), session.getProjectCode()));
+        putIfText(metadata, "tenantId", session.getTenantId());
+        putIfText(metadata, "appId", session.getAppId());
         putIfText(metadata, "projectCode", session.getProjectCode());
-        putIfText(metadata, "externalUserId", firstText(session.getExternalUserId(), claims.getExternalUserId()));
+        putIfText(metadata, "externalUserId", session.getExternalUserId());
         putIfText(metadata, "globalUserId", session.getGlobalUserId());
         putIfText(metadata, "userName", claims.getUserName());
         putIfText(metadata, "deptId", text(attributes.get("deptId")));
@@ -1016,16 +1196,26 @@ public class PlatformEmbedPublicController {
                                                             Map<String, Object> runtimeBody,
                                                             PlatformEmbedTurnLeaseService.TurnAdmission admission) {
         // Identity comes only from verified Embed token/session claims — never from chat body.
-        String trustedUserId = firstText(session.getExternalUserId(), session.getGlobalUserId());
-        ResponseEntity<Map<String, Object>> runtimeResponse;
-        if (StringUtils.hasText(trustedUserId) && trustedExecutionGateway != null) {
-            runtimeResponse = trustedExecutionGateway.executeTrusted(
-                    runtimeBody, "EMBED_SESSION", firstText(session.getTenantId(), "default"), trustedUserId.trim(),
-                    com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal.business(
-                            session.getTenantId(), trustedUserId, session.getProjectCode()));
-        } else {
-            // Fail closed: without verified user, use public execute (userTrusted=false).
-            runtimeResponse = runtimeProxyClient.executeAgent(runtimeBody);
+        String trustedUserId = session.getExternalUserId();
+        if (!StringUtils.hasText(trustedUserId) || !StringUtils.hasText(session.getTenantId())
+                || !StringUtils.hasText(session.getProjectCode())) {
+            throw new PlatformEmbedTokenException("embed session identity is incomplete");
+        }
+        ResponseEntity<Map<String, Object>> runtimeResponse = trustedExecutionGateway.executeTrusted(
+                runtimeBody, "EMBED_SESSION", session.getTenantId(), trustedUserId.trim(),
+                com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal.business(
+                        session.getTenantId(), trustedUserId, session.getProjectCode()));
+        if (A2uiNegotiation.isInputId(runtimeBody.get("interactionId"))
+                && runtimeResponse.getBody() != null) {
+            var result = runtimeResponse.getBody();
+            String code = firstText(text(result.get("code")), text(mapValue(result.get("metadata")).get("code")));
+            if ("AGENT_INPUT_INVALID".equals(code) || "AGENT_INPUT_EXPIRED".equals(code) || terminalReadFailure(code)) {
+                requireTurnLeaseService().agentInputRejected(session, admission, code);
+                throw new AgentInputRejected(code);
+            }
+        }
+        if (runtimeResponse.getBody() != null && "AGENT_MODEL_UNAVAILABLE".equals(runtimeResponse.getBody().get("code"))) {
+            throw new EmbedRuntimeFailure("AGENT_MODEL_UNAVAILABLE");
         }
         if (runtimeResponse.getStatusCode().value() == 403) {
             throw new IllegalStateException("interaction does not belong to the current session/user");
@@ -1081,7 +1271,38 @@ public class PlatformEmbedPublicController {
         return turnLeaseService;
     }
 
+    // A logical failure can arrive after a tool has run. Do not replay the turn or echo
+    // diagnostic text, planner details or arbitrary downstream codes to the embed client.
+    private static ResponseEntity<ApiResult<EmbedChatMessageResponse>> runtimeFailure(String sessionId, String code) {
+        int status = runtimeFailureStatus(code);
+        ApiResult<EmbedChatMessageResponse> response = ApiResult.fail(status, safeRuntimeFailureMessage(code));
+        if (status != 503 || "INTERACTIVE_PLANNER_TRANSPORT".equals(code)) {
+            response.setData(new EmbedChatMessageResponse(sessionId, null, null, List.of(), Map.of("code", code), null));
+        }
+        return ResponseEntity.status(status).body(response);
+    }
+
+    private static int runtimeFailureStatus(String code) {
+        return switch (code == null ? "" : code) {
+            case "INTERACTIVE_PLANNER_BUDGET", "AGENT_MODEL_UNAVAILABLE" -> 422;
+            case "INTERACTIVE_PLANNER_TIMEOUT" -> 504;
+            case "INTERACTIVE_PLANNER_RESPONSE", "SUPERVISOR_PUBLIC_FINAL_TOOL_CALL",
+                    "AGENT_INPUT_RESULT_UNAVAILABLE", "INTERACTIVE_PRESENTATION_INCOMPLETE" -> 502;
+            default -> 503;
+        };
+    }
+
     static String safeRuntimeFailureMessage(String code) {
+        if ("AGENT_MODEL_UNAVAILABLE".equals(code)) return "所选模型不可用，请重新选择或联系管理员。";
+        if ("INTERACTIVE_PLANNER_BUDGET".equals(code)) return "本轮规划达到用量上限，请先核对已执行的操作，再缩小请求范围。";
+        if ("INTERACTIVE_PLANNER_TIMEOUT".equals(code)) return "规划等待超时，请先核对业务记录，避免重复提交。";
+        if ("INTERACTIVE_PLANNER_TRANSPORT".equals(code)) return "暂时无法连接规划服务，请先核对业务记录，避免重复提交。";
+        if ("INTERACTIVE_PLANNER_RESPONSE".equals(code)) return "未取得有效的规划结果，请先核对业务记录，避免重复提交。";
+        if ("SUPERVISOR_PUBLIC_FINAL_TOOL_CALL".equals(code)) return "生成答复时已阻止额外调用，请先核对已执行的操作。";
+        if ("AGENT_INPUT_RESULT_UNAVAILABLE".equals(code) || "INTERACTIVE_PRESENTATION_INCOMPLETE".equals(code)) return "未能呈现查询结果，请先核对业务记录。";
+        if (terminalReadFailure(code)) return "已收到填写内容，但查询未完成，请重新发起查询。";
+        if ("AGENT_INPUT_INVALID".equals(code)) return "请检查所填内容后重新提交。";
+        if ("AGENT_INPUT_EXPIRED".equals(code)) return "本次填写已过期，请重新发起请求。";
         if ("SUPERVISOR_PAGE_ACTION_NOT_EXECUTED".equals(code)) {
             return "本轮没有执行页面操作，请确认所需信息后重试。";
         }
@@ -1108,19 +1329,23 @@ public class PlatformEmbedPublicController {
     private static final class EmbedInteractionConflict extends RuntimeException {
     }
 
+    private static final class AgentInputRejected extends RuntimeException {
+        private final String code;
+        private AgentInputRejected(String code) { this.code = code; }
+    }
+
     private boolean isWaitingInteraction(Map<String, Object> body) {
         Map<String, Object> metadata = mapValue(body.get("metadata"));
         String code = text(metadata.get("code"));
-        if (!"SUPERVISOR_CONFIRMATION_REQUIRED".equals(code)
-                && !"RUNTIME_GRAPH_INTERACTION_WAITING".equals(code)) return false;
         Map<String, Object> request = mapValue(body.get("uiRequest"));
-        return StringUtils.hasText(text(request.get("interactionId")));
+        return PlatformEmbedTurnLeaseService.isWaiting(code, request)
+                && StringUtils.hasText(text(request.get("interactionId")));
     }
 
     private PageActionDispatchRequest toPageActionDispatch(PlatformEmbedSessionEntity session,
                                                            PlatformPageActionEventEntity event) {
         Map<String, Object> target = new LinkedHashMap<>();
-        putIfText(target, "pageInstanceId", firstText(event.getTargetPageInstanceId(), session.getPageInstanceId()));
+        putIfText(target, "pageInstanceId", event.getTargetPageInstanceId());
         Map<String, Object> metadata = new LinkedHashMap<>();
         putIfText(metadata, "tenantId", session.getTenantId());
         putIfText(metadata, "appId", session.getAppId());
@@ -1149,13 +1374,41 @@ public class PlatformEmbedPublicController {
                 ? parentRequestId.substring("bridge-t1-".length(), "bridge-t1-".length() + 32) : null;
     }
 
+    private PlatformEmbedTokenClaims verifyChatBearer(String authorization) {
+        if (authorization == null || !authorization.startsWith("Bearer ")
+                || !authorization.substring(7).trim().startsWith("hosted.")) return verifyBearer(authorization);
+        var claims = tokenService.verifyHosted(authorization.substring(7).trim());
+        hosted.requireClaims(claims);
+        return claims;
+    }
+
+    private static void requireHostedText(EmbedChatMessageRequest request) {
+        if (request.officeFileIds() != null && !request.officeFileIds().isEmpty()
+                || request.managedExecutorRequested() != null && request.managedExecutorRequested().asBoolean()
+                || request.workspace() != null && !request.workspace().isNull()) {
+            throw new IllegalArgumentException("此助手仅接受只读文本查询");
+        }
+    }
+
+    private EmbedChatMessageResponse hostedResponse(PlatformEmbedSessionEntity session, PlatformEmbedTokenClaims claims,
+                                                     String message, String model) {
+        try {
+            String answer = hosted.run(session, claims, message, model);
+            return new EmbedChatMessageResponse(session.getSessionId(), answer, "HOSTED_APP", List.of(), Map.of(), null);
+        } catch (HostedAgentEntry.ModelUnavailable ex) {
+            throw new EmbedRuntimeFailure("AGENT_MODEL_UNAVAILABLE");
+        }
+    }
+
     private PlatformEmbedTokenClaims verifyBearer(String authorization) {
         if (!StringUtils.hasText(authorization) || !authorization.startsWith("Bearer ")) {
             throw new PlatformEmbedTokenException("Authorization Bearer embed token is required");
         }
         PlatformEmbedTokenClaims claims = tokenService.verify(authorization.substring("Bearer ".length()).trim());
-        if (businessUserSyncService != null && (!"default".equals(claims.getTenantId())
-                || businessUserSyncService.activeBusinessUserId("default",claims.getProjectCode(),claims.getExternalUserId()).isEmpty())) {
+        if (!"default".equals(claims.getTenantId()) || !StringUtils.hasText(claims.getProjectCode())
+                || !StringUtils.hasText(claims.getExternalUserId())
+                || businessUserSyncService.activeBusinessUserId(claims.getTenantId(), claims.getProjectCode(),
+                        claims.getExternalUserId()).isEmpty()) {
             throw new PlatformEmbedTokenException("business identity unavailable");
         }
         return claims;
@@ -1194,9 +1447,10 @@ public class PlatformEmbedPublicController {
         return response.getBody();
     }
 
-    private void ensureRuntimeAgentAvailable(String projectCode, String agentId) {
-        // Older Runtime versions ignore the view parameter and return the full list, which
-        // remains compatible with the same project and enabled checks below.
+    @org.springframework.beans.factory.annotation.Autowired
+    private HostedAgentEntry hosted;
+
+    private boolean projectAgentAvailable(String projectCode, String agentId) {
         ResponseEntity<Object> response;
         try {
             response = runtimeProxyClient.listEmbedAgentIdentities(projectCode, "embed-identity");
@@ -1206,9 +1460,7 @@ public class PlatformEmbedPublicController {
         if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "agent service is unavailable");
         }
-        if (PlatformEmbedAgentLookup.find(response.getBody(), projectCode, agentId).isEmpty()) {
-            throw new PlatformEmbedTokenException("agent not found: " + agentId);
-        }
+        return PlatformEmbedAgentLookup.find(response.getBody(), projectCode, agentId).isPresent();
     }
 
     private int safeLimit(int requested, int fallback) {
@@ -1265,9 +1517,7 @@ public class PlatformEmbedPublicController {
                 || !Boolean.TRUE.equals(parseJsonObject(event.getArgsJson()).get("documentNavigation"))) {
             return false;
         }
-        LocalDateTime requestedAt = event.getRequestedAt();
-        LocalDateTime now = LocalDateTime.now();
-        return requestedAt == null || requestedAt.isAfter(now) || requestedAt.isBefore(now.minusSeconds(120));
+        return PlatformPageBridgeCommandService.documentNavigationExpired(event.getRequestedAt());
     }
 
     private String toJson(Object value) {
@@ -1301,23 +1551,6 @@ public class PlatformEmbedPublicController {
         return value.trim();
     }
 
-    private String normalizePageActionStatus(String status) {
-        String normalized = StringUtils.hasText(status) ? status.trim().toUpperCase(Locale.ROOT) : "SUCCESS";
-        return switch (normalized) {
-            case "SUCCESS", "NO_DATA", "PRECONDITION_FAILED", "USER_CANCELLED",
-                    "FAILED", "ACTION_NOT_FOUND", "FORBIDDEN", "TIMEOUT" -> normalized;
-            // `CANCELLED` was the initial public bridge spelling. Persist the
-            // canonical v2 status so new consumers do not need a legacy branch.
-            case "CANCELLED" -> "USER_CANCELLED";
-            // The first public Angular Page Bridge template used WARN / ERROR.
-            // Persist their normalized v2 meaning so Runtime can distinguish a
-            // normal business stop from an unavailable bridge.
-            case "WARN" -> "PRECONDITION_FAILED";
-            case "ERROR" -> "FAILED";
-            default -> throw new IllegalArgumentException("unsupported page action status: " + status);
-        };
-    }
-
     private PlatformPageActionEventEntity findPageActionEvent(PlatformEmbedSessionEntity session, String requestId) {
         PlatformPageActionEventEntity event = pageActionEventMapper.selectOne(
                 new LambdaQueryWrapper<PlatformPageActionEventEntity>()
@@ -1336,6 +1569,16 @@ public class PlatformEmbedPublicController {
         return isOwnedPageAction(session, event) && requestId.equals(event.getRequestId()) ? event : null;
     }
 
+    private boolean isNavigation(PlatformPageActionEventEntity event) {
+        return "NAVIGATE".equals(event.getCommandType())
+                && PlatformPageBridgeCommandService.NAVIGATE_ACTION.equals(event.getActionKey());
+    }
+
+    private boolean targetsCurrentPage(PlatformEmbedSessionEntity session, PlatformPageActionEventEntity event) {
+        return sameText(event.getTargetPageInstanceId(), session.getPageInstanceId())
+                && (isNavigation(event) || sameText(event.getTargetPageKey(), session.getPageKey()));
+    }
+
     private boolean isOwnedPageAction(PlatformEmbedSessionEntity session, PlatformPageActionEventEntity event) {
         return session != null && event != null
                 && Objects.equals(session.getSessionId(), event.getSessionId())
@@ -1352,14 +1595,6 @@ public class PlatformEmbedPublicController {
 
     private boolean canCompleteWithoutExecution(String status) {
         return "USER_CANCELLED".equals(status) || "ACTION_NOT_FOUND".equals(status);
-    }
-
-    private boolean isTerminalPageActionStatus(String status) {
-        return switch (status) {
-            case "SUCCESS", "NO_DATA", "PRECONDITION_FAILED", "USER_CANCELLED",
-                    "FAILED", "ACTION_NOT_FOUND", "FORBIDDEN", "TIMEOUT" -> true;
-            default -> false;
-        };
     }
 
     private void requireTargetBindingMatchesToken(PageBridgeRebindRequest request,
@@ -1409,16 +1644,6 @@ public class PlatformEmbedPublicController {
         return StringUtils.hasText(primary) ? primary : fallback;
     }
 
-    private String firstText(String primary, String secondary, String fallback) {
-        if (StringUtils.hasText(primary)) {
-            return primary;
-        }
-        if (StringUtils.hasText(secondary)) {
-            return secondary;
-        }
-        return fallback;
-    }
-
     private ResponseEntity<StreamingResponseBody> streamResponse(StreamingResponseBody stream) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noCache())
@@ -1436,7 +1661,16 @@ public class PlatformEmbedPublicController {
             String origin,
             BusinessPrincipal principal,
             String businessSessionId,
-            Long businessSessionExpiresAt) {
+            Long businessSessionExpiresAt,
+            String sdkInstanceId,
+            String sdkLanguage) {
+        public EmbedTokenExchangeRequest(String projectCode, String agentId, String pageKey,
+                                         String pageInstanceId, String route, String origin,
+                                         BusinessPrincipal principal, String businessSessionId, Long businessSessionExpiresAt) {
+            this(projectCode, agentId, pageKey, pageInstanceId, route, origin, principal,
+                    businessSessionId, businessSessionExpiresAt, null, null);
+        }
+
         public EmbedTokenExchangeRequest(String projectCode, String agentId, String pageKey,
                                          String pageInstanceId, String route, String origin,
                                          BusinessPrincipal principal) {
@@ -1458,16 +1692,58 @@ public class PlatformEmbedPublicController {
     public record BusinessPrincipal(
             String externalUserId,
             String globalUserId,
-            @JsonAlias("displayName") String userName,
+            String userName,
             List<String> roles,
             Map<String, Object> attributes) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record EmbedChatMessageRequest(@JsonAlias({"content", "text"}) String message, List<String> officeFileIds,
+    public record EmbedChatMessageRequest(String message, List<String> officeFileIds,
                                           com.fasterxml.jackson.databind.JsonNode managedExecutorRequested,
                                           com.fasterxml.jackson.databind.JsonNode pageObservation,
-                                          com.fasterxml.jackson.databind.JsonNode workspace) {
+                                          com.fasterxml.jackson.databind.JsonNode workspace,
+                                          Object a2uiVersion, Object a2uiCapabilities,
+                                          com.fasterxml.jackson.databind.JsonNode skipMemory,
+                                          com.fasterxml.jackson.databind.JsonNode modelInstanceId) {
+        String selectedModel() {
+            if (modelInstanceId == null || modelInstanceId.isNull()) return null;
+            if (!modelInstanceId.isTextual() || modelInstanceId.textValue().isBlank()
+                    || modelInstanceId.textValue().length() > 64
+                    || !modelInstanceId.textValue().equals(modelInstanceId.textValue().strip())
+                    || modelInstanceId.textValue().chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("模型标识无效");
+            }
+            return modelInstanceId.textValue();
+        }
+        public EmbedChatMessageRequest(String message, List<String> officeFileIds,
+                                       com.fasterxml.jackson.databind.JsonNode managedExecutorRequested,
+                                       com.fasterxml.jackson.databind.JsonNode pageObservation,
+                                       com.fasterxml.jackson.databind.JsonNode workspace,
+                                       Object a2uiVersion, Object a2uiCapabilities,
+                                       com.fasterxml.jackson.databind.JsonNode skipMemory) {
+            this(message, officeFileIds, managedExecutorRequested, pageObservation, workspace, a2uiVersion,
+                    a2uiCapabilities, skipMemory, null);
+        }
+        public EmbedChatMessageRequest(String message, List<String> officeFileIds,
+                                       com.fasterxml.jackson.databind.JsonNode managedExecutorRequested,
+                                       com.fasterxml.jackson.databind.JsonNode pageObservation,
+                                       com.fasterxml.jackson.databind.JsonNode workspace,
+                                       Object a2uiVersion, Object a2uiCapabilities) {
+            this(message, officeFileIds, managedExecutorRequested, pageObservation, workspace, a2uiVersion,
+                    a2uiCapabilities, null);
+        }
+        public EmbedChatMessageRequest(String message, List<String> officeFileIds,
+                                       com.fasterxml.jackson.databind.JsonNode managedExecutorRequested,
+                                       com.fasterxml.jackson.databind.JsonNode pageObservation,
+                                       com.fasterxml.jackson.databind.JsonNode workspace, Object a2uiVersion) {
+            this(message, officeFileIds, managedExecutorRequested, pageObservation, workspace, a2uiVersion, null);
+        }
+        public EmbedChatMessageRequest(String message, List<String> officeFileIds,
+                                       com.fasterxml.jackson.databind.JsonNode managedExecutorRequested,
+                                       com.fasterxml.jackson.databind.JsonNode pageObservation,
+                                       com.fasterxml.jackson.databind.JsonNode workspace) {
+            this(message, officeFileIds, managedExecutorRequested, pageObservation, workspace, null);
+        }
         public EmbedChatMessageRequest(String message, List<String> officeFileIds,
                                        com.fasterxml.jackson.databind.JsonNode managedExecutorRequested,
                                        com.fasterxml.jackson.databind.JsonNode pageObservation) {
@@ -1502,7 +1778,7 @@ public class PlatformEmbedPublicController {
                                 && session.getProjectCode().equals(page.projectCode())
                                 && session.getPageKey().equals(page.pageKey())
                                 && routeMatches(page.routePattern(), session.getRoute()))
-                        .ifPresent(page -> observation.describePage(page.name(), page.moduleName(), page.description()));
+                        .ifPresent(page -> observation.describeBoundPage(page.pageKey(), page.name(), page.moduleName(), page.description()));
             } catch (RuntimeException unavailable) {
                 log.debug("Embed page description unavailable");
             }
@@ -1525,13 +1801,18 @@ public class PlatformEmbedPublicController {
         }
     }
 
-    private static void attachTurnOptions(EmbedChatMessageRequest request, Map<String, Object> body,
-                                              PlatformEmbedTurnLeaseService.TurnAdmission admission) {
+    private void attachTurnOptions(EmbedChatMessageRequest request, Map<String, Object> body,
+                                   PlatformEmbedTurnLeaseService.TurnAdmission admission, String model) {
+        if (model != null) body.put("modelInstanceId", model);
+        if (trustedExecutionGateway != null) A2uiNegotiation.declare(body, request.a2uiVersion(), request.a2uiCapabilities());
         // Untrusted editor observation. Never merge it with session credentials or the routing context.
         if (request.workspace() != null && request.workspace().isObject()) {
             body.put("workspace", request.workspace());
         }
         var requested = request.managedExecutorRequested();
+        if (request.skipMemory() != null && request.skipMemory().booleanValue()) {
+            body.put("skipMemory", true);
+        }
         if (requested != null && requested.isBoolean() && requested.booleanValue()) {
             body.put("managedExecutorRequested", true);
         }
@@ -1544,7 +1825,10 @@ public class PlatformEmbedPublicController {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record EmbedInteractionSubmitRequest(String action,
                                                 Map<String, Object> values,
-                                                String idempotencyKey) {
+                                                String idempotencyKey, Object a2uiVersion) {
+        public EmbedInteractionSubmitRequest(String action, Map<String, Object> values, String idempotencyKey) {
+            this(action, values, idempotencyKey, null);
+        }
         public EmbedInteractionSubmitRequest(String action, Map<String, Object> values) {
             this(action, values, null);
         }
@@ -1614,6 +1898,9 @@ public class PlatformEmbedPublicController {
             String message,
             String error,
             Boolean userConfirmed) {
+        public PageActionResultRequest {
+            if (status != null) status = status.trim().toUpperCase(Locale.ROOT);
+        }
     }
 
     public record PageActionClaimRequest(String requestId,

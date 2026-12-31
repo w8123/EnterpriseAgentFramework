@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.client.runtime;
 
+import com.enterprise.ai.common.workflow.TraceWorkflowCandidateDrafts;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthRequestAttributes;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
@@ -22,9 +23,12 @@ public class RuntimeProxyInternalAuthFeignConfig {
     }
 
     static void signIfUnsigned(RequestTemplate template, InternalServiceAuthSigner signer) {
-        if (template == null || signer == null || !signer.secretConfigured()) {
+        if (template == null) return;
+        if (TraceWorkflowCandidateDrafts.PATH.equals(template.path())) {
+            signTraceCandidate(template, signer);
             return;
         }
+        if (signer == null || !signer.secretConfigured()) return;
         boolean alreadySigned = template.headers() != null
                 && template.headers().keySet().stream()
                 .anyMatch(InternalServiceAuthHeaders.SIGNATURE::equalsIgnoreCase);
@@ -43,6 +47,23 @@ public class RuntimeProxyInternalAuthFeignConfig {
                     template.removeHeader(name);
                     template.header(name, value);
                 });
+    }
+
+    // This one task-owned command may run without a personal session. Never infer its identity from the request.
+    private static void signTraceCandidate(RequestTemplate template, InternalServiceAuthSigner signer) {
+        if (!"POST".equals(template.method()) || !template.queries().isEmpty()
+                || template.headers().keySet().stream().anyMatch(name ->
+                        name.regionMatches(true, 0, "X-ReachAI-Internal-", 0, "X-ReachAI-Internal-".length()))) {
+            throw new IllegalArgumentException("Invalid workflow candidate draft request");
+        }
+        byte[] body = template.body();
+        if (body == null || body.length == 0 || signer == null || !signer.secretConfigured()) {
+            throw new IllegalStateException("Workflow candidate drafts require a signed request body");
+        }
+        signer.sign("POST", TraceWorkflowCandidateDrafts.PATH,
+                        InternalServiceAuthHeaders.IDENTITY_SOURCE_TRACE_WORKFLOW_CANDIDATE,
+                        "default", InternalServiceAuthHeaders.CALLER_CONTROL, body)
+                .forEach(template::header);
     }
 
     private static String normalizePath(String rawPath) {

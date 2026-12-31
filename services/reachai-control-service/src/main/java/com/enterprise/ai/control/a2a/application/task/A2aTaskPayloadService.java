@@ -5,6 +5,7 @@ import com.enterprise.ai.control.a2a.application.port.A2aTaskManagementReader.Ta
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.ArtifactRecord;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.MessageRecord;
+import com.enterprise.ai.control.a2a.domain.A2aContentRetention;
 import com.enterprise.ai.control.a2a.domain.A2aDirection;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -37,7 +38,7 @@ public class A2aTaskPayloadService {
                 .filter(value -> value.taskRefId() != null && value.taskRefId() == task.taskRefId())
                 .orElseThrow(() -> new A2aDomainException(
                         "A2A_MESSAGE_NOT_FOUND", "Message was not found for this Task"));
-        requireAvailable(message.payloadCiphertext(), message.payloadObjectRef(),
+        requireAvailable(message.payloadCiphertext(),
                 message.contentDeletedAt(), message.retentionExpiresAt());
         byte[] plaintext = cipher.decrypt(new A2aContentCipher.EncryptedContent(
                         message.encryptionKeyId(), message.encryptionNonce(), message.payloadCiphertext()),
@@ -59,7 +60,7 @@ public class A2aTaskPayloadService {
                 .stream().filter(value -> value.artifactId().equals(identifier(artifactId)))
                 .findFirst().orElseThrow(() -> new A2aDomainException(
                         "A2A_ARTIFACT_NOT_FOUND", "Artifact was not found for this Task"));
-        requireAvailable(artifact.payloadCiphertext(), artifact.payloadObjectRef(),
+        requireAvailable(artifact.payloadCiphertext(),
                 artifact.contentDeletedAt(), artifact.retentionExpiresAt());
         byte[] plaintext = cipher.decrypt(new A2aContentCipher.EncryptedContent(
                         artifact.encryptionKeyId(), artifact.encryptionNonce(), artifact.payloadCiphertext()),
@@ -74,16 +75,12 @@ public class A2aTaskPayloadService {
     }
 
     private void requireAvailable(
-            String ciphertext, String objectRef, LocalDateTime deletedAt, LocalDateTime expiresAt) {
-        if (deletedAt != null || (expiresAt != null && expiresAt.isBefore(LocalDateTime.now(clock)))) {
+            String ciphertext, LocalDateTime deletedAt, LocalDateTime expiresAt) {
+        if (A2aContentRetention.expired(deletedAt, expiresAt, LocalDateTime.now(clock))) {
             throw new A2aDomainException("A2A_PAYLOAD_EXPIRED",
                     "Payload is no longer available under the retention policy");
         }
-        if (ciphertext == null) {
-            if (objectRef != null) {
-                throw new A2aDomainException("A2A_OBJECT_PAYLOAD_UNAVAILABLE",
-                        "External object payload retrieval is not configured");
-            }
+        if (ciphertext == null || ciphertext.isBlank()) {
             throw new A2aDomainException("A2A_PAYLOAD_UNAVAILABLE", "Payload is unavailable");
         }
     }

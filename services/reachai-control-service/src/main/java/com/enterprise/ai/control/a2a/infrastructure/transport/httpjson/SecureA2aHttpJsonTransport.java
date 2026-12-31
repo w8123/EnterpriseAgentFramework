@@ -32,13 +32,11 @@ import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.cert.Certificate;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.Locale;
 
 @Component
@@ -160,7 +158,8 @@ public class SecureA2aHttpJsonTransport implements A2aRemoteProtocolTransport {
                             "remote A2A response must use a JSON content type");
                 }
                 byte[] body = boundedBody(response.getEntity(), maxResponseBytes);
-                return new Response(body, contentType, status, tlsIdentity(context.getSSLSession()),
+                requirePeerCertificate(context.getSSLSession());
+                return new Response(body, status,
                         Math.max(0L, Duration.between(started, clock.instant()).toMillis()));
             });
         } catch (A2aDomainException known) {
@@ -320,7 +319,7 @@ public class SecureA2aHttpJsonTransport implements A2aRemoteProtocolTransport {
         }
     }
 
-    private String tlsIdentity(SSLSession session) {
+    private void requirePeerCertificate(SSLSession session) {
         if (session == null) {
             throw new A2aDomainException("A2A_REMOTE_TLS_EVIDENCE_MISSING",
                     "verified TLS session evidence is missing");
@@ -328,11 +327,10 @@ public class SecureA2aHttpJsonTransport implements A2aRemoteProtocolTransport {
         try {
             Certificate[] certificates = session.getPeerCertificates();
             if (certificates.length == 0) throw new IllegalStateException("certificate missing");
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(certificates[0].getEncoded()));
+            if (certificates[0].getEncoded().length == 0) throw new IllegalStateException("certificate missing");
         } catch (Exception failure) {
             throw new A2aDomainException("A2A_REMOTE_TLS_EVIDENCE_INVALID",
-                    "remote TLS identity could not be fingerprinted");
+                    "remote TLS identity evidence is invalid");
         }
     }
 

@@ -27,7 +27,7 @@ themeApi.setBrand('nebula-violet')
 themeApi.setBrand('coral-rose')
 themeApi.setBrand('solar-gold')
 themeApi.setBrand('deep-ocean')
-themeApi.toggleTheme()
+themeApi.setThemeMode('system')
 
 themeApi.brandOptions.forEach((option) => {
   acceptsBrand(option.value)

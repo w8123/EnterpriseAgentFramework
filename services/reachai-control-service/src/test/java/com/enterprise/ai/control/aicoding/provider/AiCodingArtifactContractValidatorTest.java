@@ -20,7 +20,8 @@ class AiCodingArtifactContractValidatorTest {
             "workflow-engineering-report-v1",
             "code-implementation-report-v1",
             "browser-acceptance-report-v1",
-            "pre-release-report-v1");
+            "pre-release-report-v1",
+            "trace-workflow-candidate-report-v1");
 
     private ObjectMapper objectMapper;
     private AiCodingContractResourceLoader loader;

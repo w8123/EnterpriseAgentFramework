@@ -24,7 +24,7 @@ class McpPublishedReferenceReaderTest {
     @Test void readsAllReachableRevisionsInOneBatchAcrossProjects() {
         when(publications.selectList(any())).thenReturn(List.of(publication(1L, 12L), publication(2L, 21L)));
         frozen(List.of(revision(11L, 1L), revision(12L, 1L), revision(21L, 2L)));
-        var evidence = reader.inspect();
+        var evidence = reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1"));
         assertTrue(evidence.complete());
         assertEquals(3, evidence.bindings().size());
         assertEquals("other:read", evidence.bindings().get(0).sourceRef());
@@ -36,10 +36,10 @@ class McpPublishedReferenceReaderTest {
     @Test void missingCurrentRevisionAndMalformedSnapshotsArePartial() {
         when(publications.selectList(any())).thenReturn(List.of(publication(1L, 12L)));
         frozen(List.of(revision(11L, 1L)));
-        assertFalse(reader.inspect().complete());
+        assertFalse(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
         var malformed = revision(12L, 1L); malformed.setToolsSnapshotJson("null");
         frozen(List.of(malformed));
-        assertFalse(reader.inspect().complete());
+        assertFalse(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
     }
 
     @Test void cachedBindingsRetainHistoricalPinsButAlwaysRefreshStateNameAndFingerprint() {
@@ -47,19 +47,19 @@ class McpPublishedReferenceReaderTest {
         var old = revision(11L, 1L); var current = revision(12L, 1L);
         old.setToolsSnapshotJson("[{\"sourceKind\":\"WORKFLOW\",\"sourceRef\":\"w1\",\"workflowVersionId\":9}]");
         when(publications.selectList(any())).thenReturn(List.of(publication)); frozen(List.of(old, current));
-        assertTrue(reader.inspect().complete());
+        assertTrue(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
         publication.setName("更新发布名");
-        var second = reader.inspect();
+        var second = reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1"));
         assertEquals(2, second.bindings().size());
         assertTrue(second.bindings().stream().anyMatch(value -> Long.valueOf(9).equals(value.workflowVersionId())));
         assertTrue(second.bindings().stream().allMatch(value -> "更新发布名".equals(value.publicationName())));
         verify(revisions, times(1)).referenceBodies(any());
         verify(revisions, times(2)).referenceMetadata(any(), anyInt());
         current.setToolsSnapshotJson("null");
-        assertFalse(reader.inspect().complete(), "A repaired row must not reuse the old successful parse");
+        assertFalse(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete(), "A repaired row must not reuse the old successful parse");
         verify(revisions, times(2)).referenceBodies(any());
         when(publications.selectList(any())).thenReturn(List.of());
-        assertEquals(List.of(), reader.inspect().bindings());
+        assertEquals(List.of(), reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).bindings());
     }
 
     @Test void missingBodyAndMetadataBodyRaceArePartialAndNeverCacheSuccess() {
@@ -67,10 +67,10 @@ class McpPublishedReferenceReaderTest {
         when(publications.selectList(any())).thenReturn(List.of(publication(1L, 12L)));
         when(revisions.referenceMetadata(any(), anyInt())).thenReturn(List.of(metadata(row)));
         when(revisions.referenceBodies(any())).thenReturn(List.of());
-        assertFalse(reader.inspect().complete());
+        assertFalse(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
         row.setToolsSnapshotJson("[]");
         when(revisions.referenceBodies(any())).thenReturn(List.of(row));
-        assertFalse(reader.inspect().complete());
+        assertFalse(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
         verify(revisions, times(2)).referenceBodies(any());
     }
 
@@ -78,9 +78,9 @@ class McpPublishedReferenceReaderTest {
         var rows = java.util.stream.LongStream.rangeClosed(1, 513).mapToObj(id -> revision(id, 1L)).toList();
         rows.forEach(row -> row.setToolsSnapshotJson("[{\"sourceKind\":\"CAPABILITY\",\"sourceRef\":\"other:read-" + row.getId() + "\"}]"));
         when(publications.selectList(any())).thenReturn(List.of(publication(1L, 513L))); frozen(rows);
-        assertTrue(reader.inspect().complete());
+        assertTrue(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
         when(publications.selectList(any())).thenReturn(List.of(publication(1L, 1L))); frozen(List.of(rows.get(0)));
-        assertTrue(reader.inspect().complete());
+        assertTrue(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
         verify(revisions, times(6)).referenceBodies(any());
         verify(revisions, atLeastOnce()).referenceBodies(argThat(ids -> ids.size() == 128));
         verify(revisions, never()).referenceBodies(argThat(ids -> ids.size() > 128));
@@ -118,12 +118,12 @@ class McpPublishedReferenceReaderTest {
     @Test void nullDigestAndMismatchCannotBorrowCachedSuccessfulContent() {
         var good = revision(12L, 1L);
         when(publications.selectList(any())).thenReturn(List.of(publication(1L, 12L))); frozen(List.of(good));
-        assertTrue(reader.inspect().complete());
+        assertTrue(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
         var metadata = metadata(good); metadata.setSnapshotFingerprint(null);
         when(revisions.referenceMetadata(any(), anyInt())).thenReturn(List.of(metadata));
-        assertFalse(reader.inspect().complete());
+        assertFalse(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
         metadata.setSnapshotFingerprint("0".repeat(64));
-        assertFalse(reader.inspect().complete());
+        assertFalse(reader.inspect(java.util.Set.of("other:read"), java.util.Map.of(9L, "w1")).complete());
         verify(revisions, times(3)).referenceBodies(any());
     }
 
@@ -134,6 +134,25 @@ class McpPublishedReferenceReaderTest {
         var evidence = reader.inspect(java.util.Set.of("orders:read", "123"), java.util.Map.of());
         assertFalse(evidence.complete()); assertEquals(1, evidence.bindings().size());
         assertEquals("orders:read", evidence.bindings().get(0).sourceRef());
+    }
+
+    @Test void httpApiSnapshotsStayCompleteAndMatchRequestedAliases() {
+        var row = revision(12L, 1L);
+        String httpRef = "http-api:orders:default:" + "b".repeat(64);
+        row.setToolsSnapshotJson("[{\"sourceKind\":\"HTTP_API\",\"sourceRef\":\"" + httpRef + "\"},"
+                + "{\"sourceKind\":\"CAPABILITY\",\"sourceRef\":\"orders:read\"}]");
+        when(publications.selectList(any())).thenReturn(List.of(publication(1L, 12L)));
+        frozen(List.of(row));
+
+        var all = reader.inspect(java.util.Set.of(httpRef, "orders:read"), java.util.Map.of());
+        assertTrue(all.complete());
+        assertEquals(2, all.bindings().size());
+
+        var filtered = reader.inspect(java.util.Set.of(httpRef), java.util.Map.of());
+        assertTrue(filtered.complete());
+        assertEquals(1, filtered.bindings().size());
+        assertEquals("HTTP_API", filtered.bindings().get(0).sourceKind());
+        assertEquals(httpRef, filtered.bindings().get(0).sourceRef());
     }
 
     private void frozen(List<McpPublicationRevisionEntity> rows) {

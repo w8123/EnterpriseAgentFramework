@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.a2a.infrastructure.transport.httpjson;
 
+import com.enterprise.ai.control.a2a.application.protocol.A2aProtocolModels;
 import com.enterprise.ai.control.a2a.application.port.A2aOutboundProtocolCodec;
 import com.enterprise.ai.control.a2a.application.protocol.A2aProtocolModels.Artifact;
 import com.enterprise.ai.control.a2a.application.protocol.A2aProtocolModels.CancelTaskRequest;
@@ -20,11 +21,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -61,9 +59,9 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
             String contentClassification,
             List<String> acceptedOutputModes,
             int historyLength) {
-        requireId(messageId, "messageId");
-        optionalId(remoteContextId, "contextId");
-        optionalId(remoteTaskId, "taskId");
+        messageId = requireRequestId(messageId, "messageId");
+        if (remoteContextId != null) remoteContextId = requireRequestId(remoteContextId, "contextId");
+        if (remoteTaskId != null) remoteTaskId = requireRequestId(remoteTaskId, "taskId");
         if (text == null || text.isBlank() || text.length() > 262_144) {
             throw invalid("outbound text must contain between 1 and 262144 characters");
         }
@@ -74,7 +72,7 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
         String classification = requireClassification(contentClassification);
         List<String> outputModes = mediaTypes(acceptedOutputModes);
         Map<String, JsonNode> metadata = new LinkedHashMap<>();
-        metadata.put("reachai.a2a.contentClassification",
+        metadata.put(A2aProtocolModels.CLASSIFICATION,
                 mapper.getNodeFactory().textNode(classification));
         if (skillId != null) {
             metadata.put("reachai.a2a.protocolSkillId", mapper.getNodeFactory().textNode(skillId));
@@ -117,13 +115,11 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
         String remoteTaskId;
         String remoteContextId;
         A2aTaskState state;
-        LocalDateTime timestamp;
         if (response.task() != null) {
             DecodedTask decodedTask = decodeTask(response.task());
             remoteTaskId = decodedTask.remoteTaskId();
             remoteContextId = decodedTask.remoteContextId();
             state = decodedTask.state();
-            timestamp = decodedTask.timestamp();
             messages.addAll(decodedTask.messages());
             artifacts.addAll(decodedTask.artifacts());
         } else {
@@ -138,14 +134,12 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
             remoteTaskId = trim(direct.taskId());
             remoteContextId = trim(direct.contextId());
             state = A2aTaskState.TASK_STATE_COMPLETED;
-            timestamp = null;
         }
         messages = deduplicate(messages);
         String summary = "Remote response: state=" + state.name()
                 + ", messages=" + messages.size() + ", artifacts=" + artifacts.size();
         return new DecodedResponse(
-                new String(writeCanonical(sort(root)), StandardCharsets.UTF_8),
-                remoteTaskId, remoteContextId, state, timestamp, summary, messages, artifacts);
+                remoteTaskId, remoteContextId, state, summary, messages, artifacts);
     }
 
     @Override
@@ -153,7 +147,7 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
         String taskId = requireRequestId(remoteTaskId, "taskId");
         CancelTaskRequest request = new CancelTaskRequest(trim(tenant), taskId, Map.of());
         byte[] body = writeCanonical(mapper.valueToTree(request));
-        return new EncodedOperation(body, sha256(body));
+        return new EncodedOperation(body);
     }
 
     @Override
@@ -167,8 +161,7 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
                 + ", messages=" + task.messages().size()
                 + ", artifacts=" + task.artifacts().size();
         return new DecodedResponse(
-                new String(writeCanonical(sort(root)), StandardCharsets.UTF_8),
-                task.remoteTaskId(), task.remoteContextId(), task.state(), task.timestamp(),
+                task.remoteTaskId(), task.remoteContextId(), task.state(),
                 summary, task.messages(), task.artifacts());
     }
 
@@ -184,7 +177,7 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
             throw invalidResponse("task.status.state is invalid");
         }
         if (!state.persistable()) throw invalidResponse("task state is not persistable");
-        LocalDateTime timestamp = timestamp(task.status().timestamp());
+        validateTimestamp(task.status().timestamp());
         List<DecodedMessage> messages = new ArrayList<>();
         List<DecodedArtifact> artifacts = new ArrayList<>();
         addMessage(messages, task.status().message());
@@ -196,7 +189,7 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
             if (task.artifacts().size() > 64) throw invalidResponse("task artifacts are too large");
             for (Artifact artifact : task.artifacts()) artifacts.add(decodeArtifact(artifact));
         }
-        return new DecodedTask(remoteTaskId, remoteContextId, state, timestamp,
+        return new DecodedTask(remoteTaskId, remoteContextId, state,
                 deduplicate(messages), List.copyOf(artifacts));
     }
 
@@ -404,10 +397,10 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
         return normalized;
     }
 
-    private LocalDateTime timestamp(String value) {
-        if (value == null || value.isBlank()) return null;
+    private void validateTimestamp(String value) {
+        if (value == null || value.isBlank()) return;
         try {
-            return OffsetDateTime.parse(value).withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime();
+            OffsetDateTime.parse(value);
         } catch (Exception failure) {
             throw invalidResponse("task status timestamp is invalid");
         }
@@ -460,7 +453,6 @@ public class JacksonA2aOutboundProtocolCodec implements A2aOutboundProtocolCodec
             String remoteTaskId,
             String remoteContextId,
             A2aTaskState state,
-            LocalDateTime timestamp,
             List<DecodedMessage> messages,
             List<DecodedArtifact> artifacts) {
     }

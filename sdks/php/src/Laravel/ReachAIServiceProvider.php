@@ -10,7 +10,7 @@ use ReachAI\Framework\Factory;
 use ReachAI\ReachAI;
 
 /**
- * Laravel 8–12 provider (auto-discovered through composer extra.laravel.providers).
+ * Laravel 8–13 provider (auto-discovered through composer extra.laravel.providers).
  * Registers the /reachai/* routes and `php artisan reachai <action>`.
  */
 class ReachAIServiceProvider extends ServiceProvider

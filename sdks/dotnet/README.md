@@ -1,6 +1,6 @@
 # C# 业务系统接入
 
-`ReachAI.AspNetCore` 支持 .NET 10 / ASP.NET Core 10。项目提供 NuGet 制品，使用平台接入向导提供的版本、下载地址与 SHA-256。离线安装时，将制品放入本地 NuGet 源，再在业务项目中添加 `ReachAI.AspNetCore`；不要将凭据写入项目文件或提交到仓库。
+`ReachAI.AspNetCore` 2.0.1 支持 .NET 10 / ASP.NET Core 10。项目提供 NuGet 制品，使用平台接入向导提供的版本、下载地址与 SHA-256。离线安装时，将制品放入本地 NuGet 源，再在业务项目中添加 `ReachAI.AspNetCore`；不要将凭据写入项目文件或提交到仓库。
 
 ```csharp
 builder.Services.AddReachAI(builder.Configuration.GetSection("ReachAI"))
@@ -24,7 +24,30 @@ app.MapReachAI();
 
 首版支持显式 DTO、标量、数组、列表、简单枚举，以及非递归嵌套对象；不支持动态对象、字典、递归对象、接口/抽象类型或自定义 JSON 转换器。业务方法名称必须唯一。运行期 JSON 使用 SDK 的 camelCase 属性名和数字枚举；`JsonPropertyName` 可固定字段名，属性级转换器不支持。null 与缺失分别处理，签名失败、参数不匹配与业务异常均不会回退到无身份执行。
 
-业务索引写入使用 `ReachAiBusinessIndexClient` 的 `UpsertAsync`、`BatchUpsertAsync`、`DeleteRecordAsync`，请求使用精确正文签名。回源能力使用 `[ReachBusinessIndexResolver]` 与要求业务身份的 `[ReachCapability]`，唯一业务参数声明为 `ReachBusinessIndexResolverRequest request`，返回 `ReachBusinessIndexResolution`。宿主必须先根据当前用户在实际业务数据中检查租户、对象和行权限，再用 `ReachBusinessIndexAccessScope.AuthorizeRow` 及 `CreateAuthorized` 创建结果；SDK 会核对签名身份与请求对象范围。`expectedSourceVersion` 仅为提示，返回的 `sourceVersion` 必须来自实际业务数据。系统不会把客户端声明当作授权。
+## 业务数据索引
+
+使用 ASP.NET Core 接入时，注入 `ReachAiBusinessIndexClient` 并等待项目注册成功。后台服务已有项目凭据时也可以直接创建客户端，无须注册、心跳或凭据文件。
+
+```csharp
+var indexClient = ReachAiBusinessIndexClient.WithCredentials(new ReachAiOptions {
+    RegistryUrl = registryUrl, ProjectCode = projectCode, AppKey = appKey, AppSecret = appSecret
+});
+```
+
+从服务端受保护配置取得凭据，禁止混用一次性注册令牌。独立客户端只在内存中保存创建时的凭据，轮换后请重新创建。两种入口均可按以下方式绑定索引。
+
+```csharp
+var index = indexClient.Index("orders");
+await index.UpsertAsync(new { bizId = "O-1", revision = 1, fields = new { name = "采购订单" } });
+var rows = await index.SearchVisibleAsync<Order>(
+    new { query = "采购", topK = 5 },
+    (ids, ct) => repo.LoadVisibleByIdAsync(currentUser, ids, ct));
+await index.DeleteAsync("O-1", 2);
+```
+
+回调返回 `Task<IReadOnlyDictionary<string, Order>>`，只包含已授权行。批量写入用 `BatchUpsertAsync(records)`，查看状态用 `StatusAsync(ids)`。候选查询、初始化、事件与结构声明见[统一约定](../README.md#业务数据索引)。
+
+在需要员工身份的只读业务方法内调用 `SearchVisibleAsync`，通过回调从业务库读取当前员工可见的记录。将该方法授权给目标 Agent 或用作 Workflow 节点。
 
 `SampleOrders` 是可运行的身份与订单夹具，不连接真实数据库。设置上述配置及 `REACHAI_DEMO_PASSWORD` 后运行 `dotnet run --project sdks/dotnet/SampleOrders`。`POST /demo/login` 接受 `{"user":"alice","password":"..."}` 或 `bob`，两者映射不同租户和角色；`POST /demo/logout` 通知撤销。样例只用于受控验证，不应直接上线。
 

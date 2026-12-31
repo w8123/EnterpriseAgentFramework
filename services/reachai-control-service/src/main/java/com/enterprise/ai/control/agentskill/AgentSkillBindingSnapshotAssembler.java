@@ -39,10 +39,6 @@ public class AgentSkillBindingSnapshotAssembler {
     private final PlatformAuthorizationService authorizationService;
     private final ObjectMapper objectMapper;
 
-    public Map<String, Object> assemble(HttpServletRequest request, Map<String, Object> draft) {
-        return assemble(request, draft, null);
-    }
-
     public Map<String, Object> assemble(HttpServletRequest request,
                                         Map<String, Object> draft,
                                         String agentProjectCode) {
@@ -53,9 +49,28 @@ public class AgentSkillBindingSnapshotAssembler {
         PlatformAuthenticatedSession session = requireSession(request);
         accessPolicy.requireAgentBindScope(session, BIND_PERMISSION, agentProjectCode);
 
-        return assembleSelections(source, agentProjectCode, descriptor -> {
+        return assembleSelections(source, descriptor -> {
             accessPolicy.requireAccess(session, BIND_PERMISSION, descriptor.skill());
             accessPolicy.requireAgentProject(descriptor.skill(), agentProjectCode);
+        }, session);
+    }
+
+    public void requireIndependentScriptApproval(PlatformAuthenticatedSession session, Long skillId) {
+        accessPolicy.requireAccess(session, SCRIPT_APPROVE_PERMISSION, catalogService.detail(skillId).skill());
+    }
+
+    public Map<String, Object> assembleForApplication(HttpServletRequest request, Map<String, Object> draft,
+                                                       String projectCode, String appKind, String appId) {
+        if (draft == null || !draft.containsKey("skills") || !accessPolicy.registeredApp(appKind, appId, projectCode)) {
+            return assemble(request, draft, projectCode);
+        }
+        PlatformAuthenticatedSession session = requireSession(request);
+        accessPolicy.requireAppScope(session, appKind, appId);
+        return assembleSelections(draft, descriptor -> {
+            accessPolicy.requireAccess(session, BIND_PERMISSION, descriptor.skill());
+            if (!accessPolicy.canBindToApp(descriptor.skill(), appKind, appId)) {
+                throw AgentSkillException.forbidden("This application is not authorized to use the Skill");
+            }
         }, session);
     }
 
@@ -71,7 +86,7 @@ public class AgentSkillBindingSnapshotAssembler {
         if (!source.containsKey("skills")) {
             return source;
         }
-        return assembleSelections(source, agentProjectCode,
+        return assembleSelections(source,
                 descriptor -> accessPolicy.requireProjectCredentialBind(
                         descriptor.skill(), agentProjectCode),
                 null);
@@ -79,7 +94,6 @@ public class AgentSkillBindingSnapshotAssembler {
 
     private Map<String, Object> assembleSelections(
             Map<String, Object> source,
-            String agentProjectCode,
             Consumer<BindingDescriptor> accessCheck,
             PlatformAuthenticatedSession session) {
 
@@ -125,6 +139,9 @@ public class AgentSkillBindingSnapshotAssembler {
             }
             if (version.hasScripts() && "SANDBOX_REVIEWED".equals(scriptPolicy)) {
                 authorizationService.requireGlobalPermission(session, SCRIPT_APPROVE_PERMISSION);
+                if (accessPolicy.independent(descriptor.skill())) {
+                    accessPolicy.requireAccess(session, SCRIPT_APPROVE_PERMISSION, descriptor.skill());
+                }
             }
 
             Map<String, Object> snapshot = new LinkedHashMap<>();
