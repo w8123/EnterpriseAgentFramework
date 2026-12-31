@@ -25,7 +25,8 @@ import static org.mockito.Mockito.mock;
 class RuntimeKernelFacadePerformanceTest {
 
     private static final int WARMUP_ROUNDS = 20;
-    private static final int SAMPLE_COUNT = 100;
+    // Keep 15 samples above P95 so a few delayed wake-ups have less influence on the comparison.
+    private static final int SAMPLE_COUNT = 300;
     private static final long MODEL_LATENCY_NANOS = 20_000_000L;
     private static final long CLOCK_TOLERANCE_NANOS = 250_000L;
     private static final String GRAPH = """
