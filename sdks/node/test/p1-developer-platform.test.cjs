@@ -22,7 +22,8 @@ test('ReachGraph and ReachAgent emit P1 contract fields', () => {
       maxConcurrency: 4,
       joinNodeId: 'join',
     })
-    .variableAssign('worker', { 'var.scoreSum': 'var.item' }, [
+    .variableAssign('worker', undefined, [
+      { target: 'var.scoreSum', operator: 'set', value: 'var.item' },
       { target: 'var.tags', operator: 'append', value: 'i{{ var.idx }}={{ var.item }}' },
     ])
     .subWorkflow('child', 'wf_child', {}, { versionId: 2, allowPause: true })
@@ -66,6 +67,57 @@ test('ReachGraph and ReachAgent emit P1 contract fields', () => {
   assert.equal(json.middleware.beforeModelCapability, 'orders.guard.before');
 });
 
+test('VARIABLE_ASSIGN separates snapshot, ordered, and invalid inputs', async () => {
+  const runner = new LocalGraphRunner();
+  const increment = { target: 'var.n', operator: 'increment', value: 2 };
+  const graph = ReachGraph.workflow('node-assignment')
+    .variableAssign('seed', { 'var.n': 10 })
+    .variableAssign('step', undefined, [increment])
+    .answer('done', '{{ var.n }}|{{ var.previous }}')
+    .edge('seed', 'step').edge('step', 'done').exits('done').toJSON();
+  const step = graph.nodes[1];
+  assert.deepEqual(step.config, { operations: [increment] });
+  assert.equal((await runner.run(graph)).answer, '12|');
+
+  step.config = { assignments: { 'var.n': 2, 'var.previous': 'var.n' }, operations: [] };
+  assert.equal((await runner.run(graph)).answer, '2|10');
+
+  step.config = { assignments: {}, operations: [
+    increment,
+    { target: 'conversation.profile.count', operator: 'set', value: 'var.n' },
+    { target: 'var.previous', operator: 'set', value: 'conversation.profile.count' },
+    { target: 'var.tags', operator: 'append', value: 'old' },
+    { target: 'var.tags', operator: 'clear' },
+    { target: 'var.tags', operator: 'append', value: 'new' },
+  ] };
+  const ordered = await runner.run(graph);
+  assert.equal(ordered.answer, '12|12');
+  assert.deepEqual(ordered.nodeOutputs.step.tags, ['new']);
+
+  assert.throws(() => ReachGraph.workflow('bad').variableAssign('bad', { n: 2 }, [increment]), /assignments.*operations/);
+  assert.throws(() => ReachGraph.workflow('bad').variableAssign('bad', { n: 2 })
+    .config('operations', [increment]).toJSON(), /assignments.*operations/);
+  for (const invalid of [
+    { assignments: { 'var.n': 2 }, operations: [increment] },
+    { assignments: { other: 2 }, operations: [increment] },
+    { assignments: [], operations: [increment] },
+    { operations: [increment, {}] },
+    ...['overwrite', 'add', 'subtract'].map(operator => ({ operations: [{ ...increment, operator }] })),
+    { operations: [{ target: 'n', operator: 'typo' }] },
+    { assignments: { n: 1, 'var.n': 2 } }, {},
+  ]) {
+    step.config = invalid;
+    const failure = await runner.run(graph);
+    assert.equal(failure.success, false);
+    assert.equal(failure.code, 'LOCAL_GRAPH_INVALID');
+    assert.deepEqual(failure.visitedNodeIds, []);
+  }
+  step.config = { operations: [increment, { target: 'var.n', operator: 'divide', value: 0 }] };
+  const failed = await runner.run(graph);
+  assert.equal(failed.success, false);
+  assert.match(failed.errorMessage, /Division by zero/);
+});
+
 test('LocalGraphRunner executes cyclic edges, dynamic map with reducers, breakpoints, and time-travel fork', async () => {
   const runner = new LocalGraphRunner();
 
@@ -91,7 +143,8 @@ test('LocalGraphRunner executes cyclic edges, dynamic map with reducers, breakpo
     .stateReducer('tags', 'append')
     .stateReducer('scoreSum', 'sum')
     .dynamicParallel('fan', 'params.scores', { itemAlias: 'item', indexAlias: 'idx', joinNodeId: 'join' })
-    .variableAssign('worker', { 'var.scoreSum': 'var.item' }, [
+    .variableAssign('worker', undefined, [
+      { target: 'var.scoreSum', operator: 'set', value: 'var.item' },
       { target: 'var.tags', operator: 'append', value: 'i{{ var.idx }}={{ var.item }}' },
     ])
     .answer('join', 'SUM={{ var.scoreSum }};TAGS={{ var.tags }}')
@@ -142,19 +195,19 @@ test('ReachAiClient checkpoints, prompts, fallback aliases, ReachEvalRunner, and
       },
     });
 
-    if (path.endsWith('/checkpoints')) return jsonRes({ items: [{ id: 'cp_1', stepIndex: 1, nodeId: 'n1' }] });
-    if (path.endsWith('/checkpoints/cp_1')) return jsonRes({ id: 'cp_1', stepIndex: 1, context: { var: { x: 1 } } });
+    if (path.endsWith('/checkpoints')) return jsonRes({ items: [{ checkpointId: 'cp_1', stepIndex: 1, nodeId: 'n1' }] });
+    if (path.endsWith('/checkpoints/cp_1')) return jsonRes({ checkpointId: 'cp_1', stepIndex: 1, variables: { x: 1 } });
     if (path.endsWith('/state')) {
       return jsonRes({
-        checkpoint: { id: 'cp_2' },
+        checkpoint: { checkpointId: 'cp_2' },
         forkedExecution: { executionId: 'exec_fork', status: 'COMPLETED', success: true, answer: 'ok' },
       });
     }
     if (path.endsWith('/recover')) {
       return jsonRes({ executionId: 'exec_1', status: 'COMPLETED', success: true, answer: 'recovered' });
     }
-    if (path.endsWith('/feedback') && method === 'POST') return jsonRes({ id: 'fb_1', key: body.key, score: body.score });
-    if (path.endsWith('/feedback') && method === 'GET') return jsonRes({ items: [{ id: 'fb_1', key: 'ci_eval' }] });
+    if (path.endsWith('/feedback') && method === 'POST') return jsonRes({ feedbackId: 'fb_1', key: body.key, score: body.score });
+    if (path.endsWith('/feedback') && method === 'GET') return jsonRes({ items: [{ feedbackId: 'fb_1', key: 'ci_eval' }] });
     if (path.endsWith('/spans')) return jsonRes({ accepted: (body.spans || []).length });
     if (path.endsWith('/prompts/get')) {
       return jsonRes({
@@ -187,12 +240,13 @@ test('ReachAiClient checkpoints, prompts, fallback aliases, ReachEvalRunner, and
       }
       return jsonRes({
         promptKey: 'order_reply',
-        versionNo: 2,
-        label: 'production',
+        version: 2,
+        resolvedLabel: 'production',
         modelAlias: 'primary_llm',
         systemPrompt: 'Sys',
         userPrompt: 'Hi Alice',
-        digest: 'dig_legacy',
+        messages: [{ role: 'system', content: 'Sys' }, { role: 'user', content: 'Hi Alice' }],
+        contentDigest: 'dig_2',
       });
     }
     if (path.endsWith('/model/chat')) return jsonRes({ content: 'ok', model: 'backup' });
@@ -215,31 +269,33 @@ test('ReachAiClient checkpoints, prompts, fallback aliases, ReachEvalRunner, and
 
   const cps = await client.workflows.listCheckpoints('exec_1');
   assert.equal(cps.length, 1);
-  assert.equal((await client.workflows.getCheckpoint('exec_1', 'cp_1')).id, 'cp_1');
+  assert.equal(cps[0].checkpointId, 'cp_1');
+  assert.equal((await client.workflows.getCheckpoint('exec_1', 'cp_1')).checkpointId, 'cp_1');
 
   const patched = await client.workflows.updateState('exec_1', {
     checkpointId: 'cp_1',
     values: { x: 9 },
     forkAndRun: true,
   });
+  assert.equal(patched.checkpoint.checkpointId, 'cp_2');
   assert.equal(patched.forkedExecution.executionId, 'exec_fork');
   assert.equal((await client.workflows.recover('exec_1', { checkpointId: 'cp_1' })).answer, 'recovered');
 
   const tpl = await client.getPrompt('order_reply', { label: 'production' });
   assert.equal(tpl.version, 2);
-  assert.equal(tpl.versionNo, 2);
+  assert.equal('versionNo' in tpl, false);
   assert.equal(tpl.resolvedLabel, 'production');
-  assert.equal(tpl.label, 'production');
+  assert.equal('label' in tpl, false);
   assert.equal(tpl.systemTemplate, 'Sys');
-  assert.equal(tpl.systemPrompt, 'Sys');
+  assert.equal('systemPrompt' in tpl, false);
   assert.equal(tpl.userTemplate, 'Hi {{name}}');
-  assert.equal(tpl.userPrompt, 'Hi {{name}}');
+  assert.equal('userPrompt' in tpl, false);
   assert.equal(tpl.contentDigest, 'dig_1');
-  assert.equal(tpl.digest, 'dig_1');
+  assert.equal('digest' in tpl, false);
 
   const rendered = await client.renderPrompt('order_reply', { name: 'Alice' }, { label: 'production' });
   assert.equal(rendered.version, 2);
-  assert.equal(rendered.contentDigest, 'dig_legacy');
+  assert.equal(rendered.contentDigest, 'dig_2');
   const msgs = rendered.toChatMessages();
   assert.equal(msgs.length, 2);
   assert.equal(msgs[1].content, 'Hi Alice');
@@ -250,7 +306,7 @@ test('ReachAiClient checkpoints, prompts, fallback aliases, ReachEvalRunner, and
   assert.equal(multiMsgs[2].role, 'assistant');
   assert.equal(multiMsgs[3].content, 'Hi Multi');
   assert.equal(multiRendered.resolvedLabel, 'canary');
-  assert.equal(multiRendered.label, 'canary');
+  assert.equal('label' in multiRendered, false);
 
   await client.chat('primary_llm', msgs, { fallbackAliases: ['backup_llm'] });
   await client.embed('emb_1', ['hi'], ['emb_2']);
@@ -269,7 +325,9 @@ test('ReachAiClient checkpoints, prompts, fallback aliases, ReachEvalRunner, and
     { workflows: client.workflows },
   );
   report.assertPassRateAtLeast(1.0);
-  assert.equal((await client.workflows.listFeedback('exec_1')).length, 1);
+  const feedback = await client.workflows.listFeedback('exec_1');
+  assert.equal(feedback.length, 1);
+  assert.equal(feedback[0].feedbackId, 'fb_1');
 
   const tracer = new ReachTracer();
   const val = await tracer.trace('outer_op', () => tracer.trace('inner_op', async () => 42), { tenant: 't1' });

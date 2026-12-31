@@ -38,9 +38,9 @@ class RegistryOperationsCompatibilityControllerTest {
 
     @Test
     void deniesClientSuppliedKnowledgePinsAndKnowledgeWriteNodes() {
-        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L, "hash");
+        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L);
         String forged = "{\"graphs\":[{\"graphSpec\":{\"nodes\":[{\"type\":\"KNOWLEDGE_RETRIEVAL\","
-                + "\"config\":{\"knowledgeConfig\":{\"sdkKnowledgeBindings\":[]}}}]}}]}";
+                + "\"config\":{\"knowledgeBaseCodes\":[\"policy\"],\"sdkKnowledgeBindings\":[]}}]}}]}";
         String write = "{\"graphs\":[{\"graphSpec\":{\"nodes\":[{\"type\":\"KNOWLEDGE_WRITE\"}]}}]}";
         assertEquals(400, assertThrows(ResponseStatusException.class, () -> bindings()
                 .resolve(project, forged.getBytes(StandardCharsets.UTF_8))).getStatusCode().value());
@@ -50,16 +50,16 @@ class RegistryOperationsCompatibilityControllerTest {
 
     @Test
     void requiresResourceGrantsForClassifierAndExtractorModelFallbacks() throws Exception {
-        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L, "hash");
+        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L);
         var json = new ObjectMapper();
         var resources = mock(ProjectWorkflowResourceResolver.class);
         when(resources.modelBinding(project, "chat")).thenReturn(com.enterprise.ai.common.resources.SdkResourceBinding.model("chat", "llm-1"));
         var binder = new SdkWorkflowResourceBindings(json, resources);
         var body = json.readTree("""
                 {"graphs":[{"modelInstanceId":"chat","graphSpec":{"nodes":[
-                  {"type":"INTENT_CLASSIFIER","config":{"classifierConfig":{"strategy":"HYBRID"}}},
-                  {"type":"PARAMETER_EXTRACT","config":{"parameterConfig":{"mode":"LLM"}}},
-                  {"type":"PARAMETER_EXTRACT","config":{"mode":"expression"}}]}}]}
+                  {"type":"INTENT_CLASSIFIER","config":{"strategy":"HYBRID"}},
+                  {"type":"PARAMETER_EXTRACT","config":{"extractMode":"llm"}},
+                  {"type":"PARAMETER_EXTRACT","config":{"extractMode":"expression"}}]}}]}
                 """);
         var bound = json.readTree(binder.resolve(project, json.writeValueAsBytes(body))).at("/graphs/0/graphSpec/nodes");
         assertEquals("llm-1", bound.at("/0/config/modelInstanceId").asText());
@@ -166,8 +166,8 @@ class RegistryOperationsCompatibilityControllerTest {
         Map<String, String> internalHeaders = Map.of("X-Internal", "signed");
 
         when(verifier.verify(any())).thenReturn(
-                new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L, "hash"));
-        when(signer.sign(eq("POST"), eq("/api/registry/projects/orders/agent-graphs/sync"),
+                new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L));
+        when(signer.sign(eq("POST"), eq("/internal/runtime/registry/projects/orders/agent-graphs/sync"),
                 eq(InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL), eq("orders"),
                 eq("credential:3"), eq(body))).thenReturn(internalHeaders);
         when(runtimeProxyClient.syncAgentGraphs("orders", internalHeaders, body)).thenReturn(delegated);
@@ -200,7 +200,7 @@ class RegistryOperationsCompatibilityControllerTest {
 
     @Test
     void sdkGraphResourcesAreResolvedOnlyAfterSignatureVerificationAndBeforeInternalSigning() throws Exception {
-        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L, "hash");
+        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L);
         var verifier = mock(CapabilityProjectRequestVerificationGateway.class);
         var resources = mock(ProjectWorkflowResourceResolver.class);
         var runtime = mock(RuntimeProxyClient.class);
@@ -211,7 +211,7 @@ class RegistryOperationsCompatibilityControllerTest {
         String path = "/api/registry/projects/orders/agent-graphs/sync";
         byte[] source = """
                 {"graphs":[{"graphSpec":{"nodes":[{"type":"LLM","config":{"modelInstanceId":"chat"}},
-                {"type":"KNOWLEDGE_RETRIEVAL","config":{"knowledgeConfig":{"knowledgeBaseCodes":["policy"]}}}]}}]}
+                {"type":"KNOWLEDGE_RETRIEVAL","config":{"knowledgeBaseCodes":["policy"]}}]}}]}
                 """.getBytes(StandardCharsets.UTF_8);
         when(verifier.verify(any())).thenReturn(project);
         when(resources.modelBinding(project, "chat")).thenReturn(com.enterprise.ai.common.resources.SdkResourceBinding.model("chat", "llm-1"));
@@ -221,33 +221,33 @@ class RegistryOperationsCompatibilityControllerTest {
         controller.syncAgentGraphs(new MockHttpServletRequest("POST", path), "orders", "key", "123", "nonce",
                 InternalServiceHmac.bodySha256Hex(source), "signature", source);
         var bytes = ArgumentCaptor.forClass(byte[].class);
-        verify(signer).sign(eq("POST"), eq(path), eq(InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL),
+        verify(signer).sign(eq("POST"), eq("/internal/runtime/registry/projects/orders/agent-graphs/sync"), eq(InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL),
                 eq("orders"), eq("credential:3"), bytes.capture());
         var graph = json.readTree(bytes.getValue()).at("/graphs/0/graphSpec");
         assertEquals("llm-1", graph.at("/nodes/0/config/modelInstanceId").asText());
-        assertEquals("policy-v2", graph.at("/nodes/1/config/knowledgeConfig/knowledgeBaseCodes/0").asText());
-        assertEquals(42, graph.at("/nodes/1/config/knowledgeConfig/sdkKnowledgeBindings/0/baseId").asInt());
+        assertEquals("policy-v2", graph.at("/nodes/1/config/knowledgeBaseCodes/0").asText());
+        assertEquals(42, graph.at("/nodes/1/config/sdkKnowledgeBindings/0/baseId").asInt());
         assertEquals("chat", graph.at("/nodes/0/config/sdkResourceAccess/bindings/0/alias").asText());
         assertEquals("42", graph.at("/nodes/1/config/sdkResourceAccess/bindings/0/target").asText());
         assertEquals(7L, graph.at("/nodes/1/config/sdkResourceAccess/projectId").asLong());
     }
 
     @Test
-    void explicitNullTopLevelModelDoesNotClobberNestedClassifierModelAlias() throws Exception {
-        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L, "hash");
+    void retiredNestedNodeFieldsCannotProvideModelsOrKnowledge() {
+        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L);
         var resources = mock(ProjectWorkflowResourceResolver.class);
         var json = new ObjectMapper();
         var bindings = new SdkWorkflowResourceBindings(json, resources);
-        when(resources.modelBinding(project, "classifier-alias"))
-                .thenReturn(com.enterprise.ai.common.resources.SdkResourceBinding.model("classifier-alias", "llm-cls-1"));
-        byte[] source = """
-                {"graphs":[{"graphSpec":{"nodes":[{"id":"cls","type":"INTENT_CLASSIFIER",
-                "config":{"modelInstanceId":null,"strategy":null,"classifierConfig":{"modelInstanceId":"classifier-alias","strategy":"LLM"}}}]}}]}
-                """.getBytes(StandardCharsets.UTF_8);
-        byte[] resolved = bindings.resolve(project, source);
-        var node = json.readTree(resolved).at("/graphs/0/graphSpec/nodes/0/config");
-        assertEquals("llm-cls-1", node.path("modelInstanceId").asText());
-        assertEquals("classifier-alias", node.at("/sdkResourceAccess/bindings/0/alias").asText());
+        Map.of("INTENT_CLASSIFIER", "classifierConfig", "PARAMETER_EXTRACT", "parameterConfig",
+                "KNOWLEDGE_RETRIEVAL", "knowledgeConfig", "LLM", "llmConfig").forEach((type, field) -> {
+            byte[] source = """
+                    {"graphs":[{"graphSpec":{"nodes":[{"type":"%s","config":{"%s":{
+                      "modelInstanceId":"chat","knowledgeBaseCodes":["policy"]}}}]}}]}
+                    """.formatted(type, field).getBytes(StandardCharsets.UTF_8);
+            assertEquals(400, assertThrows(ResponseStatusException.class,
+                    () -> bindings.resolve(project, source)).getStatusCode().value());
+        });
+        verifyNoInteractions(resources);
     }
 
 }

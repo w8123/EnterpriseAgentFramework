@@ -4,14 +4,12 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.VerificationView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ArtifactApplyResult;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ArtifactEnvelope;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ArtifactReporter;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ReadinessItem;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskDescriptor;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ActorType;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ArtifactNextAction;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ArtifactProcessingStatus;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ExecutionStatus;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ExecutorProvider;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskArtifactEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskArtifactMapper;
@@ -109,15 +107,13 @@ class AiCodingTaskDeliveryService {
         }
 
         AiCodingTaskEntity task = stateChanges.requireTask(taskId);
-        ArtifactReporter reporter = normalizeArtifactReporter(task, envelope.reportedBy());
         JsonNode sanitizedContent = sanitizer.sanitize(envelope.content());
         ArtifactEnvelope safeEnvelope = new ArtifactEnvelope(
                 envelope.schema(),
                 clientEventId,
                 artifactKey,
                 envelope.contract(),
-                sanitizedContent,
-                reporter);
+                sanitizedContent);
 
         requireContract(task, safeEnvelope);
         AiCodingTaskArtifactEntity duplicate = findArtifact(taskId, artifactKey);
@@ -155,7 +151,7 @@ class AiCodingTaskDeliveryService {
         artifact.setContentHash(contentHash);
         artifact.setContentJson(contentJson);
         artifact.setProcessingStatus(ArtifactProcessingStatus.RECEIVED.name());
-        artifact.setReportedBy(reporter.provider());
+        artifact.setReportedBy(task.getExecutorProvider());
         artifact.setCreatedAt(now);
         try {
             artifactMapper.insert(artifact);
@@ -267,7 +263,8 @@ class AiCodingTaskDeliveryService {
     AcceptanceOutcome verifyAcceptanceReadiness(String taskId) {
         AiCodingTaskEntity task = stateChanges.requireTask(taskId);
         AiCodingTaskKindProvider provider = providerRegistry.require(task.getTaskKind());
-        if (provider.acceptanceReadinessKeys() == null || provider.acceptanceReadinessKeys().isEmpty()) {
+        List<String> required = provider.acceptanceReadinessKeys(readModels.descriptor(task));
+        if (required == null || required.isEmpty()) {
             throw new IllegalStateException("task kind does not define platform acceptance-readiness gates");
         }
         AcceptanceGate gate;
@@ -374,9 +371,10 @@ class AiCodingTaskDeliveryService {
             AiCodingTaskKindProvider provider,
             TaskDescriptor descriptor,
             JsonNode applicationResult) {
-        List<String> requiredKeys = provider.acceptanceReadinessKeys() == null
+        List<String> required = provider.acceptanceReadinessKeys(descriptor);
+        List<String> requiredKeys = required == null
                 ? List.of()
-                : provider.acceptanceReadinessKeys().stream()
+                : required.stream()
                 .filter(StringUtils::hasText)
                 .map(key -> key.trim().toUpperCase(Locale.ROOT))
                 .distinct()
@@ -510,28 +508,6 @@ class AiCodingTaskDeliveryService {
                             + "/"
                             + task.getResultContractVersion());
         }
-    }
-
-    private ArtifactReporter normalizeArtifactReporter(
-            AiCodingTaskEntity task,
-            ArtifactReporter reporter) {
-        if (reporter == null) {
-            return new ArtifactReporter(task.getExecutorProvider(), null);
-        }
-        String provider = AiCodingTaskValues.requiredEnum(
-                ExecutorProvider.class,
-                reporter.provider(),
-                "artifact.reportedBy.provider").name();
-        if (!task.getExecutorProvider().equals(provider)) {
-            throw new IllegalArgumentException(
-                    "artifact reporter provider must match task executorProvider");
-        }
-        return new ArtifactReporter(
-                provider,
-                sanitizer.sanitizeText(AiCodingTaskValues.optionalText(
-                        reporter.sessionRef(),
-                        "artifact.reportedBy.sessionRef",
-                        AiCodingTaskValues.CLIENT_SESSION_REF_MAX_CHARACTERS)));
     }
 
     record ArtifactOutcome(AiCodingTaskEntity task, AiCodingTaskArtifactEntity artifact, JsonNode applicationResult) { }

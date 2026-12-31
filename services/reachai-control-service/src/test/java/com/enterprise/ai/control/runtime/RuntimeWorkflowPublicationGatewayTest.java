@@ -28,7 +28,7 @@ class RuntimeWorkflowPublicationGatewayTest {
         AtomicReference<Object> seenActorAttr = new AtomicReference<>();
         when(projects.getProjectById(12L)).thenAnswer(inv -> {
             seenActorAttr.set(httpRequest.getAttribute(InternalServiceAuthRequestAttributes.PLATFORM_SESSION_ACTOR_ID));
-            return Map.of("id", 12L, "projectCode", "orders");
+            return Map.of("projectId", 12L, "projectCode", "orders");
         });
         when(runtime.getWorkflow("wf-1")).thenReturn(ResponseEntity.ok(Map.of("id", "wf-1", "projectId", 12, "projectCode", "orders")));
         var access = new RuntimeManagementAccess(new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects);

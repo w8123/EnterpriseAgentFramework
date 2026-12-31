@@ -75,8 +75,7 @@ public class RuntimeAgentWorkflowUsageReader implements RuntimeAgentWorkflowUsag
         Set<Long> expected = new LinkedHashSet<>();
         rows.stream().limit(LIMIT).map(RuntimeAgentWorkflowToolEntity::getAgentConfigVersionId).filter(Objects::nonNull).forEach(expected::add);
         if (expected.isEmpty()) return new Evidence(List.of(), warnings);
-        if (expected.size() > LIMIT) warnings.add("REFERENCE_SCAN_LIMIT");
-        List<Long> selectedIds = expected.stream().limit(LIMIT).toList();
+        List<Long> selectedIds = List.copyOf(expected);
         var selectedConfigs = configs.selectList(Wrappers.<RuntimeAgentConfigVersionEntity>lambdaQuery()
                 .select(RuntimeAgentConfigVersionEntity::getId, RuntimeAgentConfigVersionEntity::getAgentId)
                 .in(RuntimeAgentConfigVersionEntity::getId, selectedIds));

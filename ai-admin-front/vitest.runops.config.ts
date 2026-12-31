@@ -7,7 +7,7 @@ export default defineConfig({
   resolve: { alias: { '@': resolve(__dirname, 'src') } },
   test: {
     environment: 'happy-dom',
-    include: ['src/views/runops/**/*.test.ts', 'src/views/automation/**/*.test.ts'],
+    include: ['src/utils/traceLabels.test.ts', 'src/views/runops/**/*.test.ts', 'src/views/automation/**/*.test.ts'],
     css: false,
   },
 })

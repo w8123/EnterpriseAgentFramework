@@ -40,7 +40,7 @@ class RuntimeGraphSpecParallelAndLoopV2Test {
                 new WorkflowHttpClient(
                         objectMapper,
                         WorkflowHttpEgressPolicy.permissiveForTests(),
-                        mock(RuntimeWorkflowCredentialService.class)));
+                        mock(RuntimeWorkflowCredentialService.class)), null);
     }
 
     private static final String PARALLEL_GRAPH = """
@@ -129,7 +129,6 @@ class RuntimeGraphSpecParallelAndLoopV2Test {
     @Test
     void foreachSkipAndKeepErrorModes() {
         // "{{ var.item.name }}" renders, but an empty template config fails for the item without a template.
-        String body = "{\"template\":\"{{ var.item }}\"}";
         RuntimeGraphSpecExecutionResult skip = executor.execute(
                 foreachGraphWithFailingItem(",\"errorMode\":\"SKIP\""),
                 Map.of("var", Map.of("items", List.of("ok", "bad", "fine"))), WorkflowExecutionIdentity.untrustedDebug());
@@ -143,7 +142,6 @@ class RuntimeGraphSpecParallelAndLoopV2Test {
         List<?> output = (List<?>) keep.metadata().get("structuredOutput");
         assertEquals("ok", output.get(0));
         assertTrue(output.get(1) instanceof Map<?, ?> placeholder && Integer.valueOf(1).equals(placeholder.get("index")));
-        assertEquals(body.isEmpty(), false);
     }
 
     @Test
@@ -200,11 +198,11 @@ class RuntimeGraphSpecParallelAndLoopV2Test {
                 mock(RuntimeControlCatalogClient.class),
                 mock(RuntimeKnowledgeRetrievalClient.class),
                 new WorkflowHttpClient(objectMapper, WorkflowHttpEgressPolicy.permissiveForTests(),
-                        mock(RuntimeWorkflowCredentialService.class)));
+                        mock(RuntimeWorkflowCredentialService.class)), null);
         String graph = """
                 {"schemaVersion":2,"entryNodeId":"llm","exitNodeIds":["llm"],
                  "nodes":[{"id":"llm","type":"LLM","errorPolicy":{"timeoutMs":1000},
-                   "config":{"modelInstanceId":"m1","userPrompt":"hi"}}],
+                   "config":{"modelInstanceId":"m1","messages":[{"role":"user","content":"hi"}]}}],
                  "edges":[]}
                 """;
         long started = System.currentTimeMillis();
@@ -236,7 +234,7 @@ class RuntimeGraphSpecParallelAndLoopV2Test {
                    {"id":"loop","type":"LOOP","config":{
                      "collection":"var.items","outputAlias":"results","maxIterations":100%s,
                      "bodyEntry":"check","bodyExit":"out","bodyNodeIds":["check","boom","out"]}},
-                   {"id":"check","type":"IF_ELSE","config":{"groups":[{"id":"bad","logic":"AND",
+                   {"id":"check","type":"IF_ELSE","config":{"conditionGroups":[{"id":"bad","logic":"AND",
                      "conditions":[{"left":"var.item","operator":"equals","right":"bad"}]}],"defaultRoute":"else"}},
                    {"id":"boom","type":"TEMPLATE","config":{}},
                    {"id":"out","type":"TEMPLATE","config":{"template":"{{ var.item }}"}}],

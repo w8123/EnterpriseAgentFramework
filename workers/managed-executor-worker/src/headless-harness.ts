@@ -11,7 +11,6 @@ type ProcessResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
-  stderrBytes: number;
 };
 export interface HeadlessHarnessRunOptions {
   provider: Provider;
@@ -113,7 +112,6 @@ function runProcess(
     });
     const chunks: Buffer[] = [];
     let totalBytes = 0,
-      stderrBytes = 0,
       settled = false,
       killing = false;
     let stopReason: StopReason | null = null,
@@ -163,8 +161,7 @@ function runProcess(
           terminate('overflow');
           return;
         }
-        if (isErr) stderrBytes += buf.length;
-        else chunks.push(buf);
+        if (!isErr) chunks.push(buf);
       };
     child.stdout?.on('data', onData(false));
     child.stderr?.on('data', onData(true));
@@ -186,7 +183,7 @@ function runProcess(
       }
       settled = true;
       cleanup();
-      resolve({ code, signal, stdout: Buffer.concat(chunks).toString('utf8'), stderrBytes });
+      resolve({ code, signal, stdout: Buffer.concat(chunks).toString('utf8') });
     });
     if (o.provider === 'DEEPSEEK_HARNESS') {
       child.stdin?.on('error', () => {});

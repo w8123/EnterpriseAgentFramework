@@ -24,8 +24,9 @@
       </el-form-item>
     </el-form>
     <div class="attach-explain">
+      <p v-if="resourceId">自动接入需能管理独立智能体、知识库和所用模型，且可创建、发布工作流。</p>
       <p v-if="projectCode">仅显示项目 {{ projectCode }} 内的 Agent。</p>
-      <p v-if="selected"><strong>{{ selected.name }}</strong> · {{ selected.projectCode || '项目未核实' }}
+      <p v-if="selected"><strong>{{ selected.name }}</strong> · {{ selected.projectCode || (resourceId ? '独立应用' : '项目未核实') }}
         <template v-if="selected.displayConfigVersionNo"> · {{ selected.configStatus === 'DRAFT' ? '草稿' : '配置' }} v{{ selected.displayConfigVersionNo }}</template>
         <template v-if="selected.configStatus === 'DRAFT'">。如需同时调整草稿，请先到 Agent 配置页处理。</template>
       </p>
@@ -45,16 +46,17 @@ import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppDialog from '@/components/common/AppDialog.vue'
+import { independent, granted } from '@/auth/independentResources'
 import { listAgents } from '@/api/workflow'
 import { attachKnowledgeToAgent } from '@/api/knowledge'
 import type { Agent } from '@/types/workflow'
 import type { KnowledgeQaAttachResult } from '@/types/knowledge'
-import { platformSessionUser } from '@/auth/platformSession'
 
 const props = defineProps<{
   modelValue: boolean
   kbCode: string
   kbName: string
+  resourceId?: number
   projectCode?: string | null
 }>()
 
@@ -71,7 +73,7 @@ const agentId = ref('')
 const submitting = ref(false)
 const selected = computed(() => agents.value.find(item => item.id === agentId.value))
 
-watch(() => props.modelValue, (open) => {
+watch([() => props.modelValue, () => props.kbCode, () => props.resourceId, () => props.projectCode], ([open]) => {
   generation++
   agents.value = []
   error.value = ''
@@ -86,7 +88,9 @@ async function fetchAgents() {
     const { data } = await listAgents()
     if (id !== generation) return
     agents.value = (Array.isArray(data) ? data : []).filter((agent) =>
-      agent.enabled !== false && (!props.projectCode || agent.projectCode === props.projectCode))
+      agent.enabled !== false && (props.resourceId
+        ? granted(agent, 'MANAGE') && granted(agent, 'WRITE') && granted(agent, 'PUBLISH')
+        : !independent(agent) && (!props.projectCode || agent.projectCode === props.projectCode)))
     if (agents.value.length === 1) agentId.value = agents.value[0].id
   } catch {
     if (id === generation) error.value = '无法读取 Agent 列表，请重新打开或检查权限。'
@@ -96,13 +100,13 @@ async function fetchAgents() {
 }
 
 async function handleAttach() {
-  if (!agentId.value || submitting.value) return
+  if (!selected.value || submitting.value) return
   submitting.value = true
   try {
     const { data } = await attachKnowledgeToAgent(agentId.value, {
       knowledgeBaseCode: props.kbCode,
+      ...(props.resourceId ? { knowledgeBaseId: props.resourceId } : {}),
       knowledgeBaseName: props.kbName,
-      publishedBy: platformSessionUser.value?.displayName || platformSessionUser.value?.username || 'ReachAI 知识库',
     })
     ElMessage.success(data.alreadyAttached
       ? `${data.agentName} 已在使用本知识库`

@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.a2a.api.protocol;
 
+import com.enterprise.ai.control.a2a.domain.publication.A2aPublicationRevision;
 import com.enterprise.ai.control.a2a.application.identity.A2aInboundCallContext;
 import com.enterprise.ai.control.a2a.application.port.A2aTransportAuditRepository;
 import com.enterprise.ai.control.a2a.application.port.A2aTransportAuditRepository.TransportAuditRecord;
@@ -91,7 +92,7 @@ public class A2aTransportAuditFilter extends OncePerRequestFilter {
                 null,
                 null,
                 "HTTP+JSON",
-                properties.getProtocolVersion(),
+                A2aPublicationRevision.PROTOCOL_VERSION,
                 operation(request),
                 status >= 200 && status < 300,
                 status,

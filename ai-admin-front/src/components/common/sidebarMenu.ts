@@ -4,16 +4,19 @@ import {
   hasPlatformPermission,
   PLATFORM_PERMISSION_ADMIN,
   PLATFORM_PERMISSION_AGENT_READ,
+  PLATFORM_PERMISSION_AGENT_WRITE,
+  PLATFORM_PERMISSION_WORKFLOW_WRITE,
   PLATFORM_PERMISSION_AUTOMATION_READ,
   PLATFORM_PERMISSION_A2A_HUB_READ,
   PLATFORM_PERMISSION_BUSINESS_USER_READ,
   PLATFORM_PERMISSION_KNOWLEDGE_READ,
   PLATFORM_PERMISSION_MCP_HUB_READ,
+  PLATFORM_PERMISSION_MODEL_MANAGE,
   PLATFORM_PERMISSION_MODEL_READ,
+  AI_USAGE_PERMISSIONS,
   PLATFORM_PERMISSION_SKILL_READ,
   PLATFORM_PERMISSION_TOOL_ACL_READ,
   PLATFORM_PERMISSION_MEMORY_ERASURE_MANAGE,
-  PLATFORM_PERMISSION_RUNTIME_USER_MAPPING_MANAGE,
   PLATFORM_PERMISSION_READ,
   PLATFORM_PERMISSION_WORKFLOW_READ,
 } from '@/auth/platformAccess'
@@ -22,12 +25,11 @@ import {
   Coin,
   Collection,
   Connection,
+  Shop,
   Cpu,
   DataAnalysis,
   Document,
   Flag,
-  Grid,
-  Lock,
   MagicStick,
   PieChart,
   Share,
@@ -41,6 +43,7 @@ export interface SidebarLeaf {
   index: string
   label: string
   requiredPermissions?: string[]
+  anyPermissions?: string[]
 }
 
 export type SidebarEntry =
@@ -57,10 +60,19 @@ export type SidebarEntry =
   /** 面向用户任务的信息架构分组标题。 */
   | { kind: 'group'; label: string }
 
+export const API_MARKET_PERMISSIONS = [
+  PLATFORM_PERMISSION_READ, PLATFORM_PERMISSION_AGENT_READ, PLATFORM_PERMISSION_AGENT_WRITE,
+  PLATFORM_PERMISSION_WORKFLOW_READ, PLATFORM_PERMISSION_WORKFLOW_WRITE,
+]
+
+export const PROMPT_REGISTRY_PERMISSIONS = [
+  PLATFORM_PERMISSION_WORKFLOW_READ,
+  PLATFORM_PERMISSION_AGENT_READ,
+  PLATFORM_PERMISSION_READ,
+]
+
 /**
  * 全局主菜单结构。视觉由 AppSidebar 统一控制，这里只描述导航语义。
- * 按功能领域恢复「智能化改造 / AI 资产 / 运行与治理 / 平台资源」分组。
- * 每个入口继续按权限过滤；已退役的实验室不恢复，知识库保留收拢后的入口。
  */
 export const sidebarMenu: SidebarEntry[] = [
   { kind: 'group', label: '智能化改造' },
@@ -82,13 +94,6 @@ export const sidebarMenu: SidebarEntry[] = [
   { kind: 'group', label: 'AI 资产' },
   {
     kind: 'item',
-    index: '/business-capabilities',
-    label: '业务能力',
-    icon: Grid,
-    requiredPermissions: [PLATFORM_PERMISSION_READ],
-  },
-  {
-    kind: 'item',
     index: '/workflows',
     label: 'Workflow',
     icon: Share,
@@ -103,6 +108,13 @@ export const sidebarMenu: SidebarEntry[] = [
   },
   {
     kind: 'item',
+    index: '/api-market',
+    label: 'API 市场',
+    icon: Shop,
+    anyPermissions: API_MARKET_PERMISSIONS,
+  },
+  {
+    kind: 'item',
     index: '/skills',
     label: 'Skill',
     icon: Collection,
@@ -113,7 +125,7 @@ export const sidebarMenu: SidebarEntry[] = [
     index: '/prompts',
     label: '提示词库',
     icon: Document,
-    requiredPermissions: [PLATFORM_PERMISSION_WORKFLOW_READ],
+    anyPermissions: PROMPT_REGISTRY_PERMISSIONS,
   },
   {
     kind: 'item',
@@ -121,7 +133,6 @@ export const sidebarMenu: SidebarEntry[] = [
     label: '集成与开放',
     icon: Share,
     children: [
-      { index: '/api-market', label: 'API 市场', requiredPermissions: [PLATFORM_PERMISSION_READ] },
       { index: '/plugins', label: '插件中心', requiredPermissions: [PLATFORM_PERMISSION_READ] },
       { index: '/mcp-hub', label: 'MCP 开放', requiredPermissions: [PLATFORM_PERMISSION_MCP_HUB_READ] },
       { index: '/a2a-hub', label: 'A2A 互联中心', requiredPermissions: [PLATFORM_PERMISSION_A2A_HUB_READ] },
@@ -152,7 +163,7 @@ export const sidebarMenu: SidebarEntry[] = [
   {
     kind: 'item',
     index: '/evolution',
-    label: '流程进化',
+    label: '流程改进',
     icon: MagicStick,
     requiredPermissions: [PLATFORM_PERMISSION_AGENT_READ],
   },
@@ -161,7 +172,7 @@ export const sidebarMenu: SidebarEntry[] = [
     index: '/usage',
     label: 'AI 使用情况',
     icon: PieChart,
-    requiredPermissions: [PLATFORM_PERMISSION_MCP_HUB_READ],
+    anyPermissions: AI_USAGE_PERMISSIONS,
   },
   {
     kind: 'item',
@@ -205,19 +216,6 @@ export const sidebarMenu: SidebarEntry[] = [
         requiredPermissions: [PLATFORM_PERMISSION_TOOL_ACL_READ],
       },
       {
-        index: '/settings/runtime-user-mappings',
-        label: '运行时用户映射',
-        requiredPermissions: [PLATFORM_PERMISSION_RUNTIME_USER_MAPPING_MANAGE],
-      },
-    ],
-  },
-  {
-    kind: 'item',
-    index: '/compliance-group',
-    label: '合规',
-    icon: Lock,
-    children: [
-      {
         index: '/compliance/erasure',
         label: '跨域数据擦除',
         requiredPermissions: [PLATFORM_PERMISSION_MEMORY_ERASURE_MANAGE],
@@ -232,7 +230,8 @@ export const sidebarMenu: SidebarEntry[] = [
     icon: Coin,
     children: [
       { index: '/model/instances', label: '模型中心', requiredPermissions: [PLATFORM_PERMISSION_MODEL_READ] },
-      { index: '/model/accounts', label: '厂商账号', requiredPermissions: ['model:manage'] },
+      { index: '/model/accounts', label: '厂商账号', requiredPermissions: [PLATFORM_PERMISSION_MODEL_MANAGE] },
+      { index: '/model/operations', label: '用量与限额', requiredPermissions: [PLATFORM_PERMISSION_MODEL_MANAGE] },
       { index: '/model/playground', label: '模型调试台', requiredPermissions: [PLATFORM_PERMISSION_MODEL_READ] },
     ],
   },
@@ -244,6 +243,18 @@ export const sidebarMenu: SidebarEntry[] = [
     requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
   },
 ]
+
+function matchesChildPermissions(child: SidebarLeaf, grantedPermissions: readonly string[]): boolean {
+  if (!hasAllPlatformPermissions(grantedPermissions, child.requiredPermissions ?? [])) {
+    return false
+  }
+  if (child.anyPermissions && !child.anyPermissions.some((permission) => (
+    hasPlatformPermission(grantedPermissions, permission)
+  ))) {
+    return false
+  }
+  return true
+}
 
 /**
  * Removes unauthorized entries before rendering the navigation. This is a UX
@@ -265,9 +276,7 @@ export function filterSidebarMenu(
       return null
     }
     if (!entry.children) return entry
-    const children = entry.children.filter((child) => (
-      hasAllPlatformPermissions(grantedPermissions, child.requiredPermissions ?? [])
-    ))
+    const children = entry.children.filter((child) => matchesChildPermissions(child, grantedPermissions))
     return children.length > 0 ? { ...entry, children } : null
   })
 
@@ -292,38 +301,30 @@ export function filterSidebarMenu(
 
 /**
  * 由当前路由解析菜单选中项。
- * 优先使用路由的 meta.activeMenu；未配置的路由回落到路径前缀匹配
- * （与旧 MainLayout 的 activeMenu 逻辑一致，随页面迁移逐步补 meta 后可删减）。
  */
 export function resolveActiveMenu(path: string, metaActiveMenu?: unknown): string {
   if (typeof metaActiveMenu === 'string' && metaActiveMenu) return metaActiveMenu
   if (path.startsWith('/knowledge')) return '/knowledge'
-  // 业务索引按项目由 SDK 同步，从「项目管理 → 项目详情」进入。
   if (path.startsWith('/biz-index')) return '/registry/projects'
-  if (path.startsWith('/api-market')) return '/api-market'
   if (path.startsWith('/plugins')) return '/plugins'
-  if (path.startsWith('/skill-market')) return '/skills'
   if (path.startsWith('/skills')) return '/skills'
   if (path.startsWith('/workflows')) return '/workflows'
-  if (path.startsWith('/agents')) return '/agent'
-  if (path.startsWith('/agent')) return '/agent'
+  if (path === '/agent' || path.startsWith('/agent/')) return '/agent'
   if (path.startsWith('/model/accounts')) return '/model/accounts'
+  if (path.startsWith('/model/operations')) return '/model/operations'
   if (path.startsWith('/model/playground')) return '/model/playground'
   if (path.startsWith('/model/instances')) return '/model/instances'
-  if (path.startsWith('/model')) return '/model/instances'
   if (path.startsWith('/sandbox')) return '/sandbox'
-  if (path.startsWith('/business-capabilities') || path.startsWith('/business-methods') || path.startsWith('/apis')) return '/business-capabilities'
   if (path.startsWith('/settings/platform-users')) return '/settings/platform-users'
   if (path.startsWith('/me/memories')) return '/me/memories'
   if (path.startsWith('/me/documents')) return '/me/documents'
   if (path.startsWith('/compliance/erasure')) return '/compliance/erasure'
-  if (path.startsWith('/settings/runtime-user-mappings')) return '/settings/runtime-user-mappings'
   if (path.startsWith('/settings/business-users')) return '/settings/business-users'
   if (path.startsWith('/settings/auth-providers')) return '/settings/auth-providers'
   if (path.startsWith('/settings/tool-acl')) return '/settings/tool-acl'
   if (path.startsWith('/registry/projects')) return '/registry/projects'
   if (path.startsWith('/evolution')) return '/evolution'
-  if (path.startsWith('/automations') || path.startsWith('/runops/automations')) return '/automations'
+  if (path.startsWith('/automations')) return '/automations'
   if (path.startsWith('/runops') || path.startsWith('/run-center')) return '/run-center'
   if (path.startsWith('/mcp-hub')) return '/mcp-hub'
   if (path.startsWith('/a2a-hub')) return '/a2a-hub'
@@ -333,32 +334,10 @@ export function resolveActiveMenu(path: string, metaActiveMenu?: unknown): strin
 /** 进入子路由时需要自动展开的菜单分组。 */
 export function resolveOpenGroups(path: string): string[] {
   const active = resolveActiveMenu(path)
-  const open: string[] = []
-
-  if (active === '/api-market' || active === '/plugins' || active === '/mcp-hub' || active === '/a2a-hub') {
-    open.push('/integration-group')
+  for (const entry of sidebarMenu) {
+    if (entry.kind === 'item' && entry.children?.some(child => child.index === active)) {
+      return [entry.index]
+    }
   }
-
-  if (
-    active === '/settings/platform-users'
-    || active === '/settings/project-members'
-    || active === '/settings/access-roles'
-    || active === '/settings/access-audit'
-    || active === '/settings/business-users'
-    || active === '/settings/tool-acl'
-    || active === '/settings/runtime-user-mappings'
-    || active === '/settings/auth-providers'
-  ) {
-    open.push('/identity-group')
-  }
-
-  if (active === '/compliance/erasure') {
-    open.push('/compliance-group')
-  }
-
-  if (active === '/model/accounts' || active === '/model/instances' || active === '/model/playground') {
-    open.push('/model-group')
-  }
-
-  return open
+  return []
 }

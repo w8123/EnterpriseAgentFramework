@@ -39,11 +39,6 @@ public class RuntimeHttpEgressHostController {
     public RuntimeHttpEgressHostEntity add(@RequestBody Map<String, Object> body) {
         Integer port = port(body == null ? null : body.get("port"));
         String projectCode = text(body == null ? null : body.get("projectCode"));
-        if (port == null && (projectCode == null || projectCode.isBlank())) {
-            return service.add(text(body == null ? null : body.get("host")),
-                    text(body == null ? null : body.get("note")),
-                    text(body == null ? null : body.get("createdBy")));
-        }
         return service.add(text(body == null ? null : body.get("host")), port, projectCode,
                 text(body == null ? null : body.get("note")),
                 text(body == null ? null : body.get("createdBy")));

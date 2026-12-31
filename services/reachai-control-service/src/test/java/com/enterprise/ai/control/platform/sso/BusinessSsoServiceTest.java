@@ -48,7 +48,8 @@ class BusinessSsoServiceTest {
         BusinessSsoProvider yudao = new BusinessSsoProvider("yudao", "芋道 ERP", "yudao-erp",
                 "https://erp.example.com/sso", "https://erp.example.com/admin-api/system/oauth2/token",
                 "https://erp.example.com/admin-api/system/oauth2/user/get", "reachai-login",
-                cipher.encrypt("s3cret"), "user.read", "data.id", "data.nickname", Map.of("tenant-id", "1"), true);
+                cipher.encrypt("s3cret"), "user.read", "data.id", "data.nickname", Map.of("tenant-id", "1"), true,
+                BusinessSsoProvider.MODE_OAUTH, null, null, BusinessSsoProvider.EMPLOYEE_TOKEN_OFF);
         when(store.find("yudao")).thenReturn(Optional.of(yudao));
         when(store.list()).thenReturn(List.of(yudao));
         when(http.postForm(anyString(), anyMap(), anyMap()))
@@ -59,7 +60,7 @@ class BusinessSsoServiceTest {
 
     @Test
     void startSendsTheBrowserToTheBusinessLoginWithASingleUseState() {
-        String url = service.start("yudao", "https://reachai.example.com");
+        String url = service.startFlow("yudao", "https://reachai.example.com").location();
 
         assertThat(url).startsWith("https://erp.example.com/sso?response_type=code&client_id=reachai-login")
                 .contains("redirect_uri=https%3A%2F%2Freachai.example.com%2Fapi%2Fplatform%2Fauth%2Fsso%2Fcallback")
@@ -70,13 +71,14 @@ class BusinessSsoServiceTest {
     @Test
     void employeeLandsOnThePersonalPageWithRolesKept() {
         when(userSync.syncKeepingRoles(any())).thenReturn(new SyncedBusinessUser(11L, "default", "local:x", "张三",
-                "yudao-erp", "7", "张三", List.of("sales")));
-        String state = state(service.start("yudao", "https://reachai.example.com"));
+                "yudao-erp", "7", "张三", List.of("sales"), false));
+        var flow = service.startFlow("yudao", "https://reachai.example.com");
+        String state = state(flow.location());
 
-        BusinessSsoService.Outcome outcome = service.callback("code-1", state, null, new MockHttpServletRequest());
+        BusinessSsoService.Outcome outcome = service.callback("code-1", state, null, browser(flow));
 
         assertThat(outcome.location()).startsWith("/my/ai-tools#ticket=");
-        assertThat(outcome.cookies()).isEmpty();
+        assertThat(outcome.cookies()).singleElement().asString().contains(BusinessSsoService.STATE_COOKIE_NAME + "=", "Max-Age=0");
         ArgumentCaptor<AttestedBusinessUser> attested = ArgumentCaptor.forClass(AttestedBusinessUser.class);
         verify(userSync).syncKeepingRoles(attested.capture());
         assertThat(attested.getValue().appId()).isEqualTo("yudao-erp");
@@ -96,9 +98,10 @@ class BusinessSsoServiceTest {
     void boundPlatformAccountGetsAConsoleSession() {
         when(consoleLogins.signInBoundAccount(eq("yudao"), eq("7"), any(), anyMap())).thenReturn(Optional.of(
                 new PlatformExternalLoginService.ConsoleLogin(3L, List.of("reachai_platform_session=x"))));
-        String state = state(service.start("yudao", "https://reachai.example.com"));
+        var flow = service.startFlow("yudao", "https://reachai.example.com");
+        String state = state(flow.location());
 
-        BusinessSsoService.Outcome outcome = service.callback("code-1", state, null, new MockHttpServletRequest());
+        BusinessSsoService.Outcome outcome = service.callback("code-1", state, null, browser(flow));
 
         assertThat(outcome.location()).isEqualTo("/");
         assertThat(outcome.cookies()).contains("reachai_platform_session=x");
@@ -109,9 +112,10 @@ class BusinessSsoServiceTest {
     void disabledBoundAccountIsRefused() {
         when(consoleLogins.signInBoundAccount(eq("yudao"), eq("7"), any(), anyMap()))
                 .thenThrow(new PlatformExternalLoginService.BoundAccountDisabledException());
-        String state = state(service.start("yudao", "https://reachai.example.com"));
+        var flow = service.startFlow("yudao", "https://reachai.example.com");
+        String state = state(flow.location());
 
-        BusinessSsoService.Outcome outcome = service.callback("code-1", state, null, new MockHttpServletRequest());
+        BusinessSsoService.Outcome outcome = service.callback("code-1", state, null, browser(flow));
 
         assertThat(outcome.location()).startsWith("/login?sso_error=");
         verify(userSync, never()).syncKeepingRoles(any());
@@ -120,11 +124,12 @@ class BusinessSsoServiceTest {
     @Test
     void stateCanBeUsedOnlyOnce() {
         when(userSync.syncKeepingRoles(any())).thenReturn(new SyncedBusinessUser(11L, "default", "local:x", "张三",
-                "yudao-erp", "7", "张三", List.of()));
-        String state = state(service.start("yudao", "https://reachai.example.com"));
-        service.callback("code-1", state, null, new MockHttpServletRequest());
+                "yudao-erp", "7", "张三", List.of(), false));
+        var flow = service.startFlow("yudao", "https://reachai.example.com");
+        String state = state(flow.location());
+        service.callback("code-1", state, null, browser(flow));
 
-        BusinessSsoService.Outcome replay = service.callback("code-1", state, null, new MockHttpServletRequest());
+        BusinessSsoService.Outcome replay = service.callback("code-1", state, null, browser(flow));
 
         assertThat(replay.location()).startsWith("/login?sso_error=");
         verify(audit).record(isNull(), eq("BUSINESS_SSO_LOGIN_FAILED"), eq("AUTH_PROVIDER"), isNull(), anyMap());
@@ -133,9 +138,10 @@ class BusinessSsoServiceTest {
     @Test
     void businessSystemRefusalIsShownOnTheLoginPage() {
         when(http.getJson(anyString(), anyMap())).thenReturn(Map.of("code", 401, "msg", "账号未登录"));
-        String state = state(service.start("yudao", "https://reachai.example.com"));
+        var flow = service.startFlow("yudao", "https://reachai.example.com");
+        String state = state(flow.location());
 
-        BusinessSsoService.Outcome outcome = service.callback("code-1", state, null, new MockHttpServletRequest());
+        BusinessSsoService.Outcome outcome = service.callback("code-1", state, null, browser(flow));
 
         assertThat(java.net.URLDecoder.decode(outcome.location(), java.nio.charset.StandardCharsets.UTF_8))
                 .contains("账号未登录");
@@ -148,6 +154,14 @@ class BusinessSsoServiceTest {
         assertThat(sealed).startsWith(BusinessSsoSecretCipher.PREFIX).doesNotContain("s3cret");
         assertThat(cipher.decrypt(sealed)).isEqualTo("s3cret");
         assertThat(new BusinessSsoSecretCipher("", "other-secret").available()).isTrue();
+    }
+
+    private static MockHttpServletRequest browser(BusinessSsoService.StartOutcome flow) {
+        String cookieHeader = flow.cookies().get(0);
+        String cookieVal = cookieHeader.substring(cookieHeader.indexOf('=') + 1, cookieHeader.indexOf(';'));
+        var request = new MockHttpServletRequest();
+        request.setCookies(new jakarta.servlet.http.Cookie(BusinessSsoService.STATE_COOKIE_NAME, cookieVal));
+        return request;
     }
 
     private static String state(String url) {
@@ -174,7 +188,7 @@ class BusinessSsoServiceTest {
         when(http.postBody(anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Map.of("resultCode", 200, "data", "tok-own"));
         when(userSync.syncKeepingRoles(any())).thenReturn(new SyncedBusinessUser(22L, "default", "local:n", "admin",
-                "mall", "admin", "admin", List.of("ops")));
+                "mall", "admin", "admin", List.of("ops"), false));
 
         passwordProvider(null, null, null);
         assertThat(service.passwordLogin("mall", "admin", "pw", new MockHttpServletRequest()).error()).isNull();
@@ -215,7 +229,7 @@ class BusinessSsoServiceTest {
         when(userSync.syncKeepingRoles(any())).thenReturn(new SyncedBusinessUser(21L, "default", "local:m", "店长",
                 "mall", "3", "店长", List.of(), true));
         when(userSync.sync(any())).thenReturn(new SyncedBusinessUser(21L, "default", "local:m", "店长",
-                "mall", "3", "店长", List.of("employee")));
+                "mall", "3", "店长", List.of("employee"), false));
 
         BusinessSsoService.PasswordOutcome outcome = service.passwordLogin("mall", "admin", "p\"w", new MockHttpServletRequest());
 
@@ -312,7 +326,7 @@ class BusinessSsoServiceTest {
         passwordProvider(null, null, null);
         when(http.postBody(anyString(), anyString(), anyString(), anyMap())).thenReturn(Map.of("data", "tok-1"));
         when(userSync.syncKeepingRoles(any())).thenReturn(new SyncedBusinessUser(22L, "default", "local:n", "admin",
-                "mall", "admin", "admin", List.of("ops")));
+                "mall", "admin", "admin", List.of("ops"), false));
 
         assertThat(service.passwordLogin("mall", " admin ", "pw", new MockHttpServletRequest()).error()).isNull();
 
@@ -377,6 +391,9 @@ class BusinessSsoServiceTest {
         String st = state(started.location());
         assertThat(started.cookies()).isNotEmpty();
 
+        var unbound = service.startFlow("yudao", "https://reachai.example.com");
+        assertThat(service.callback("code-1", state(unbound.location()), null, new MockHttpServletRequest()).location())
+                .contains("sso_error=");
         MockHttpServletRequest wrongCookieReq = new MockHttpServletRequest();
         wrongCookieReq.setCookies(new jakarta.servlet.http.Cookie(BusinessSsoService.STATE_COOKIE_NAME, "wrong-nonce"));
         BusinessSsoService.Outcome rejected = service.callback("code-1", st, null, wrongCookieReq);
@@ -385,12 +402,9 @@ class BusinessSsoServiceTest {
 
         BusinessSsoService.StartOutcome started2 = service.startFlow("yudao", "https://reachai.example.com");
         String st2 = state(started2.location());
-        String cookieHeader = started2.cookies().get(0);
-        String cookieVal = cookieHeader.substring(cookieHeader.indexOf('=') + 1, cookieHeader.indexOf(';'));
         when(userSync.syncKeepingRoles(any())).thenReturn(new SyncedBusinessUser(11L, "default", "local:x", "张三",
-                "yudao-erp", "7", "张三", List.of("sales")));
-        MockHttpServletRequest validReq = new MockHttpServletRequest();
-        validReq.setCookies(new jakarta.servlet.http.Cookie(BusinessSsoService.STATE_COOKIE_NAME, cookieVal));
+                "yudao-erp", "7", "张三", List.of("sales"), false));
+        MockHttpServletRequest validReq = browser(started2);
         BusinessSsoService.Outcome accepted = service.callback("code-1", st2, null, validReq);
         assertThat(accepted.location()).startsWith("/my/ai-tools#ticket=");
     }

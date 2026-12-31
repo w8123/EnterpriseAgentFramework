@@ -170,6 +170,7 @@ write(crossServiceMapperImportRoot, 'services/reachai-control-service/src/main/j
 package com.enterprise.ai.control;
 
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDefinitionMapper;
+import com.enterprise.ai.personalmemory.KnowledgePersonalMemoryIndexMapper;
 
 class BadControlService {
     private RuntimeWorkflowDefinitionMapper mapper;
@@ -191,6 +192,8 @@ assert.notStrictEqual(crossServiceMapperImportResult.status, 0, crossServiceMapp
 assert.match(crossServiceMapperImportResult.stderr, /cross-service Mapper\/Entity import/)
 assert.match(crossServiceMapperImportResult.stderr, /reachai-control-service -> reachai-runtime-service/)
 
+assert.match(crossServiceMapperImportResult.stderr, /reachai-control-service -> reachai-knowledge-service/)
+
 const missingInitTableRowRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-table-owner-missing-init-row-'))
 writeEntity(missingInitTableRowRoot, 'reachai-control-service', 'com.enterprise.ai.control', 'ControlThingEntity', 'control_thing')
 writeInitV2Sql(missingInitTableRowRoot, `
@@ -198,6 +201,7 @@ CREATE TABLE IF NOT EXISTS \`control_thing\` (
   \`id\` BIGINT NOT NULL
 );
 
+CREATE TABLE unquoted_thing (id BIGINT);
 CREATE TABLE IF NOT EXISTS \`baseline_only_thing\` (
   \`id\` BIGINT NOT NULL
 );
@@ -218,6 +222,7 @@ const missingInitTableRowResult = spawnSync(process.execPath, [scriptPath], {
 assert.notStrictEqual(missingInitTableRowResult.status, 0, missingInitTableRowResult.stderr || missingInitTableRowResult.stdout)
 assert.match(missingInitTableRowResult.stderr, /missing ownership row/)
 assert.match(missingInitTableRowResult.stderr, /baseline_only_thing/)
+assert.match(missingInitTableRowResult.stderr, /unquoted_thing/)
 
 const initV2PreferredRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-table-owner-init-v2-'))
 writeInitSql(initV2PreferredRoot, `

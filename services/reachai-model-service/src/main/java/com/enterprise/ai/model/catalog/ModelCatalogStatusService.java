@@ -62,7 +62,6 @@ public class ModelCatalogStatusService {
         boolean stale = catalogVerifiedAt == null
                 || catalogVerifiedAt.isBefore(LocalDateTime.now().minusHours(Math.max(1, properties.getStaleAfterHours())));
         return ModelCatalogStatusResponse.builder()
-                .enabled(autoSyncEnabled)
                 .autoSyncEnabled(autoSyncEnabled)
                 .zoneId(properties.getZoneId())
                 .businessDate(businessDate)
@@ -83,7 +82,7 @@ public class ModelCatalogStatusService {
         if (!analyzerConfigured) return "未配置目录分析模型，官方快照不会直接发布为模型模板";
         if (completedToday == sourceCount) return "今日官方模型目录已同步";
         if (!autoSyncEnabled) return "自动同步已关闭，可在目录设置中手动同步";
-        if (completedToday == 0) return "等待今日首次同步，服务启动 10 分钟后会自动执行";
+        if (completedToday == 0) return "等待今日首次同步，后台将按配置自动执行";
         return "今日已完成 " + completedToday + "/" + sourceCount + " 个官方来源，后台将继续处理";
     }
 

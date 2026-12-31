@@ -53,6 +53,7 @@ class KubernetesManagedSandboxProvisionerTest {
                 .contains("mvn", "test")
                 .doesNotContain(request.workerBootstrapToken());
 
+        assertThat(job.at("/spec/activeDeadlineSeconds").asInt()).isEqualTo(1800 + 7200 + 300);
         JsonNode pod = job.at("/spec/template/spec");
         assertThat(pod.path("automountServiceAccountToken").asBoolean()).isFalse();
         assertThat(pod.path("serviceAccountName").asText()).isEqualTo("reachai-managed-worker");

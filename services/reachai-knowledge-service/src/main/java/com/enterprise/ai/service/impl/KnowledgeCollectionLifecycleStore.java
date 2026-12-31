@@ -75,27 +75,13 @@ public class KnowledgeCollectionLifecycleStore {
             throw new IllegalStateException("集合退场必须与知识库删除一起提交");
         }
         var record = collections.lock(base.getVectorCollectionName());
-        if (record == null) {
-            // Legacy mappings have no durable evidence that every old create request has finished.
-            record = new KnowledgeCollectionLifecycle();
-            record.setCollectionName(base.getVectorCollectionName());
-            record.setKnowledgeBaseId(base.getId());
-            record.setKnowledgeBaseCode(base.getCode());
-            record.setDimension(base.getDimension());
-            record.setState("RECLAIMING");
-            record.setCreateAcknowledged(false);
-            if (collections.insert(record) != 1) {
-                throw new IllegalStateException("无法登记历史集合退场");
-            }
-        } else {
-            if (!Objects.equals(record.getKnowledgeBaseId(), base.getId())
-                    || !Objects.equals(record.getKnowledgeBaseCode(), base.getCode())
-                    || !"READY".equals(record.getState())) {
-                throw new IllegalStateException("知识库与集合生命周期归属不一致");
-            }
-            if (collections.retire(base.getVectorCollectionName()) != 1) {
-                throw new IllegalStateException("无法保存集合退场意图");
-            }
+        if (record == null || !Objects.equals(record.getKnowledgeBaseId(), base.getId())
+                || !Objects.equals(record.getKnowledgeBaseCode(), base.getCode())
+                || !"READY".equals(record.getState())) {
+            throw new IllegalStateException("知识库与集合生命周期归属不一致");
+        }
+        if (collections.retire(base.getVectorCollectionName()) != 1) {
+            throw new IllegalStateException("无法保存集合退场意图");
         }
     }
 

@@ -12,11 +12,10 @@ public class PlatformEmbedSessionErasureLookup {
         this.sessions = sessions;
     }
 
-    /** Includes expired sessions; the default tenant also matches legacy rows without a tenant. */
+    /** Expired sessions still protect business identities within their tenant. */
     public boolean anySession(String tenant, String userId) {
         var query = Wrappers.<PlatformEmbedSessionEntity>lambdaQuery()
-                .and(q -> q.eq(PlatformEmbedSessionEntity::getTenantId, tenant)
-                        .or("default".equals(tenant), nested -> nested.isNull(PlatformEmbedSessionEntity::getTenantId)))
+                .eq(PlatformEmbedSessionEntity::getTenantId, tenant)
                 .and(q -> q.eq(PlatformEmbedSessionEntity::getExternalUserId, userId)
                         .or().eq(PlatformEmbedSessionEntity::getGlobalUserId, userId));
         return sessions.selectCount(query) > 0;

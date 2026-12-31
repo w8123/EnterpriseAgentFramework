@@ -29,9 +29,6 @@ public interface AiUsageReader {
 
     record CallRow(Long connectionId, String projectCode, String toolName, long calls, long failed,
                    LocalDateTime lastAt, boolean assistant) {
-        public CallRow(Long id, String project, String tool, long calls, long failed, LocalDateTime at) {
-            this(id, project, tool, calls, failed, at, false);
-        }
     }
 
     record ApprovalRow(Long connectionId, Long businessUserId, String appId, String externalUserId,
@@ -41,9 +38,6 @@ public interface AiUsageReader {
 
     record ConnectionRow(Long id, Long businessUserId, String appId, String externalUserId, String userName,
                          String toolKind, String tenantId) {
-        public ConnectionRow(Long id, Long person, String app, String account, String name, String kind) {
-            this(id, person, app, account, name, kind, "default");
-        }
     }
 
     record SkillRow(Long skillId, String standardName, String displayName, String version, String status,
@@ -53,10 +47,6 @@ public interface AiUsageReader {
     record AccountKey(String tenantId, String appId, String externalUserId) {
         public AccountKey {
             if (tenantId == null || tenantId.isBlank()) tenantId = "default";
-        }
-
-        public AccountKey(String app, String account) {
-            this("default", app, account);
         }
 
         // RuntimeRunLifecycleService.applyTrustedUser writes the external id to both fields.
@@ -78,9 +68,6 @@ public interface AiUsageReader {
 
     record AccountRow(String appId, String externalUserId, Long businessUserId, String name,
                       String tenantId, String globalUserId, LocalDateTime boundAt) {
-        public AccountRow(String app, String id, Long person, String name) {
-            this(app, id, person, name, "default", null, null);
-        }
 
         public AccountKey key() { return new AccountKey(tenantId, appId, externalUserId); }
 

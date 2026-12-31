@@ -5,7 +5,6 @@ import com.enterprise.ai.reach.sdk.capability.ReachBusinessRefusal;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflow;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflowCall;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult;
-import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -13,11 +12,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -110,9 +107,13 @@ public final class ReachWorkflowClient {
             return ReachWorkflowResult.refused(new ReachBusinessRefusal(raw.getPublicMessage()), runId, traceId);
         }
         if (raw.isWaiting()) {
-            String waitingId = firstText(raw.getInteractionId(), runId);
-            if (waitingId != null) {
-                return ReachWorkflowResult.pending(waitingId, runId, traceId);
+            if (firstText(runId, null) != null) {
+                if ("WORKFLOW_BREAKPOINT_PAUSED".equals(raw.getCode())) {
+                    return ReachWorkflowResult.breakpoint(runId, traceId);
+                }
+                if (firstText(raw.getInteractionId(), null) != null) {
+                    return ReachWorkflowResult.interaction(raw.getInteractionId(), runId, traceId);
+                }
             }
             return ReachWorkflowResult.failure("WORKFLOW_WAITING_ID_MISSING", runId, traceId, null);
         }
@@ -249,7 +250,7 @@ public final class ReachWorkflowClient {
     }
 
     /**
-     * Polls an async workflow execution until it leaves {@code RUNNING} (reaching {@code COMPLETED},
+     * Polls an async workflow execution while {@code RUNNING} or {@code CANCELLING} (reaching {@code COMPLETED},
      * {@code WAITING_INPUT}, {@code FAILED}, or {@code CANCELLED}) or until {@code timeoutMs} elapses.
      */
     public WorkflowExecutionResult awaitCompletion(String executionId, long pollIntervalMs, long timeoutMs) {
@@ -258,7 +259,8 @@ public final class ReachWorkflowClient {
         long deadline = System.currentTimeMillis() + (timeoutMs <= 0L ? 120_000L : timeoutMs);
         while (true) {
             WorkflowExecutionResult current = getExecution(id);
-            if (!"RUNNING".equalsIgnoreCase(current.getStatus())) {
+            if (!"RUNNING".equalsIgnoreCase(current.getStatus())
+                    && !"CANCELLING".equalsIgnoreCase(current.getStatus())) {
                 return current;
             }
             long remaining = deadline - System.currentTimeMillis();
@@ -364,20 +366,25 @@ public final class ReachWorkflowClient {
     }
 
     public JsonNode getTrace(String executionId) {
-        if (executionId == null || executionId.trim().isEmpty()) {
-            throw new IllegalArgumentException("executionId is required");
+        return invokeJson("GET", "/executions/" + requireExecutionId(executionId) + "/trace", null);
+    }
+
+    private static JsonNode requireItems(JsonNode data, String id) {
+        JsonNode items = data.get("items");
+        if (items == null || !items.isArray()) throw new IllegalStateException("Expected workflow items");
+        for (JsonNode item : items) {
+            if (!item.path(id).isTextual() || item.path(id).asText().trim().isEmpty()) {
+                throw new IllegalStateException("Missing " + id);
+            }
         }
-        return invokeJson("GET", "/executions/" + executionId.trim() + "/trace", null);
+        return items;
     }
 
     /** Lists step-level checkpoints recorded for a workflow execution (for Time-Travel & Recovery). */
     public List<CheckpointSummary> listCheckpoints(String executionId) {
         String id = requireExecutionId(executionId);
         JsonNode data = invokeJson("GET", "/executions/" + id + "/checkpoints", null);
-        JsonNode items = data.isArray() ? data : data.get("items");
-        if (items == null || !items.isArray()) {
-            return Collections.emptyList();
-        }
+        JsonNode items = requireItems(data, "checkpointId");
         List<CheckpointSummary> list = new ArrayList<CheckpointSummary>(items.size());
         for (int i = 0; i < items.size(); i++) {
             try {
@@ -445,10 +452,7 @@ public final class ReachWorkflowClient {
     public List<FeedbackRecord> listFeedback(String executionId) {
         String id = requireExecutionId(executionId);
         JsonNode data = invokeJson("GET", "/executions/" + id + "/feedback", null);
-        JsonNode items = data.isArray() ? data : data.get("items");
-        if (items == null || !items.isArray()) {
-            return Collections.emptyList();
-        }
+        JsonNode items = requireItems(data, "feedbackId");
         List<FeedbackRecord> out = new ArrayList<FeedbackRecord>(items.size());
         for (int i = 0; i < items.size(); i++) {
             try {
@@ -554,6 +558,8 @@ public final class ReachWorkflowClient {
                 listener.onProgress(textOrNull(node, "nodeId"), textOrNull(node, "nodeType"), progressMap);
             } else if ("node.completed".equals(eventName)) {
                 listener.onNodeCompleted(textOrNull(node, "nodeId"), textOrNull(node, "nodeType"));
+            } else if ("execution.snapshot".equals(eventName)) {
+                listener.onSnapshot(parseResult(node));
             } else if ("execution.completed".equals(eventName)) {
                 listener.onCompleted(parseResult(node));
             } else if ("execution.waiting".equals(eventName)) {
@@ -721,6 +727,8 @@ public final class ReachWorkflowClient {
         default void onProgress(String nodeId, String nodeType, Map<String, Object> progress) { }
         default void onNodeStarted(String nodeId, String nodeType) { }
         default void onNodeCompleted(String nodeId, String nodeType) { }
+        /** An idempotent reconnect found an active execution. Use its ID to query the original run. */
+        default void onSnapshot(WorkflowExecutionResult result) { }
         default void onCompleted(WorkflowExecutionResult result) { }
         default void onWaiting(WorkflowExecutionResult result) { }
         default void onCancelled(WorkflowExecutionResult result) { }
@@ -761,63 +769,11 @@ public final class ReachWorkflowClient {
 
     private static void defaultStream(String url, Map<String, String> headers, byte[] body, SseEventConsumer consumer)
             throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        try {
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(600000);
-            connection.setRequestMethod("POST");
-            connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(body.length);
-            connection.setRequestProperty("Content-Type", "application/json");
-            connection.setRequestProperty("Accept", "text/event-stream");
-            headers.forEach(connection::setRequestProperty);
-            try (OutputStream stream = connection.getOutputStream()) {
-                stream.write(body);
-            }
-            int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) {
-                String errorText = readBounded(connection.getErrorStream());
-                String detail = errorText == null || errorText.trim().isEmpty() ? "" : ": " + truncateError(errorText);
-                throw new IOException("ReachAI workflow stream returned HTTP " + status + detail);
-            }
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
-                String eventName = "message";
-                StringBuilder data = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.isEmpty()) {
-                        if (data.length() > 0) {
-                            consumer.onEvent(eventName, data.toString());
-                            data.setLength(0);
-                        }
-                        eventName = "message";
-                        continue;
-                    }
-                    if (line.startsWith(":")) {
-                        continue;
-                    }
-                    if (line.startsWith("event:")) {
-                        eventName = line.substring(6).trim();
-                    } else if (line.startsWith("data:")) {
-                        if (data.length() > 0) {
-                            data.append('\n');
-                        }
-                        String piece = line.substring(5);
-                        if (piece.startsWith(" ")) {
-                            piece = piece.substring(1);
-                        }
-                        data.append(piece);
-                    }
-                }
-                if (data.length() > 0) {
-                    consumer.onEvent(eventName, data.toString());
-                }
-            }
-        } finally {
-            connection.disconnect();
-        }
+        ReachSse.post(url, headers, body, 600000, consumer::onEvent, (status, errorStream) -> {
+            String errorText = readBounded(errorStream);
+            String detail = errorText == null || errorText.trim().isEmpty() ? "" : ": " + truncateError(errorText);
+            return new IOException("ReachAI workflow stream returned HTTP " + status + detail);
+        });
     }
 
     private static String readBounded(InputStream stream) throws IOException {
@@ -948,8 +904,7 @@ public final class ReachWorkflowClient {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class CheckpointSummary {
-        @JsonAlias({"checkpointId"})
-        private String id;
+        private String checkpointId;
         private String executionId;
         private String parentCheckpointId;
         private Integer stepIndex;
@@ -959,14 +914,12 @@ public final class ReachWorkflowClient {
         private String nextNodeId;
         private String status;
         private boolean sideEffectCommitted;
-        private String checkpointSource;
         private Map<String, Object> variables;
         private Map<String, Object> conversationVariables;
         private Object nodeOutput;
         private String createdAt;
 
-        public String getId() { return id; }
-        public String getCheckpointId() { return id; }
+        public String getCheckpointId() { return checkpointId; }
         public String getExecutionId() { return executionId; }
         public String getParentCheckpointId() { return parentCheckpointId; }
         public Integer getStepIndex() { return stepIndex; }
@@ -976,7 +929,6 @@ public final class ReachWorkflowClient {
         public String getNextNodeId() { return nextNodeId; }
         public String getStatus() { return status; }
         public boolean isSideEffectCommitted() { return sideEffectCommitted; }
-        public String getCheckpointSource() { return checkpointSource; }
         public Map<String, Object> getVariables() { return variables; }
         public Map<String, Object> getConversationVariables() { return conversationVariables; }
         public Object getNodeOutput() { return nodeOutput; }
@@ -985,8 +937,7 @@ public final class ReachWorkflowClient {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class CheckpointDetail {
-        @JsonAlias({"checkpointId"})
-        private String id;
+        private String checkpointId;
         private String executionId;
         private String parentCheckpointId;
         private String projectCode;
@@ -999,8 +950,6 @@ public final class ReachWorkflowClient {
         private String nextNodeId;
         private String status;
         private boolean sideEffectCommitted;
-        private String checkpointSource;
-        private Map<String, Object> context;
         private Map<String, Object> variables;
         private Map<String, Object> params;
         private Map<String, Object> conversationVariables;
@@ -1009,8 +958,7 @@ public final class ReachWorkflowClient {
         private Object lastOutput;
         private String createdAt;
 
-        public String getId() { return id; }
-        public String getCheckpointId() { return id; }
+        public String getCheckpointId() { return checkpointId; }
         public String getExecutionId() { return executionId; }
         public String getParentCheckpointId() { return parentCheckpointId; }
         public String getProjectCode() { return projectCode; }
@@ -1023,32 +971,12 @@ public final class ReachWorkflowClient {
         public String getNextNodeId() { return nextNodeId; }
         public String getStatus() { return status; }
         public boolean isSideEffectCommitted() { return sideEffectCommitted; }
-        public String getCheckpointSource() { return checkpointSource; }
         public Map<String, Object> getVariables() { return variables; }
         public Map<String, Object> getParams() { return params; }
         public Map<String, Object> getConversationVariables() { return conversationVariables; }
         public Map<String, Object> getNodeOutputs() { return nodeOutputs; }
         public Object getNodeOutput() { return nodeOutput; }
         public Object getLastOutput() { return lastOutput; }
-        public Map<String, Object> getContext() {
-            if (context != null) {
-                return context;
-            }
-            Map<String, Object> aggregated = new LinkedHashMap<String, Object>();
-            if (variables != null) {
-                aggregated.put("variables", variables);
-            }
-            if (params != null) {
-                aggregated.put("params", params);
-            }
-            if (conversationVariables != null) {
-                aggregated.put("conversationVariables", conversationVariables);
-            }
-            if (nodeOutputs != null) {
-                aggregated.put("nodeOutputs", nodeOutputs);
-            }
-            return aggregated.isEmpty() ? null : Collections.unmodifiableMap(aggregated);
-        }
         public String getCreatedAt() { return createdAt; }
     }
 
@@ -1175,8 +1103,7 @@ public final class ReachWorkflowClient {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class FeedbackRecord {
-        @JsonAlias({"feedbackId"})
-        private String id;
+        private String feedbackId;
         private String executionId;
         private String traceId;
         private String projectCode;
@@ -1190,8 +1117,7 @@ public final class ReachWorkflowClient {
         private Map<String, Object> correction;
         private String createdAt;
 
-        public String getId() { return id; }
-        public String getFeedbackId() { return id; }
+        public String getFeedbackId() { return feedbackId; }
         public String getExecutionId() { return executionId; }
         public String getTraceId() { return traceId; }
         public String getProjectCode() { return projectCode; }

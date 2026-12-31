@@ -15,7 +15,6 @@ export interface TraceNode {
   errorCode?: string
   elapsedMs?: number
   tokenCost?: number
-  retrievalCandidates: Record<string, unknown>[]
   createdAt?: string
 }
 

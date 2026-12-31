@@ -2,7 +2,11 @@
   <div class="node-specific-panel">
     <ConfigSection title="检索来源" description="选择知识库与检索内容">
       <el-form-item label="知识库">
-        <el-select v-model="config.knowledgeBaseCodes" multiple filterable placeholder="选择知识库" style="width: 100%">
+        <el-select v-if="independentWorkflow" :model-value="config.expectedBaseId" filterable
+          placeholder="选择获准使用的独立知识库" style="width: 100%" @change="selectResource">
+          <el-option v-for="kb in knowledgeOptions" :key="kb.id" :label="kb.name + ' · ' + kb.code + ' #' + kb.id" :value="kb.id" />
+        </el-select>
+        <el-select v-else v-model="config.knowledgeBaseCodes" multiple filterable placeholder="选择知识库" style="width: 100%">
           <el-option
             v-for="kb in knowledgeOptions"
             :key="kb.code"
@@ -161,7 +165,7 @@
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableSelect from './StudioVariableSelect.vue'
 import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
-import { computed, watch } from 'vue'
+import { computed } from 'vue'
 import type { CanvasNodeData, KnowledgeNodeConfig, StudioVariableOption } from '@/types/studio'
 import type { KnowledgeBase } from '@/types/knowledge'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
@@ -169,8 +173,19 @@ import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 const props = defineProps<{
   data: CanvasNodeData
   knowledgeOptions: KnowledgeBase[]
+  workflowId?: string
+  projectCode?: string | null
+  projectId?: number | null
   variableOptions?: Array<string | StudioVariableOption>
 }>()
+
+const independentWorkflow = computed(() => !!props.workflowId && !props.projectCode && !props.projectId)
+function selectResource(id: number) {
+  const kb = props.knowledgeOptions.find(item => item.id === id && item.scope === 'RESOURCE')
+  if (!kb || !Number.isSafeInteger(kb.id) || kb.id <= 0) return
+  config.value.expectedBaseId = kb.id
+  config.value.knowledgeBaseCodes = [kb.code]
+}
 
 const config = computed<KnowledgeNodeConfig>(() => {
   props.data.knowledgeConfig ||= {
@@ -178,16 +193,8 @@ const config = computed<KnowledgeNodeConfig>(() => {
     query: 'input',
     evidencePolicy: 'REQUIRED',
   }
-  const cfg = props.data.knowledgeConfig as KnowledgeNodeConfig & {
-    directReturnEnabled?: boolean
-    directReturnThreshold?: number
-  }
-  if (!['REQUIRED', 'OPTIONAL'].includes(cfg.evidencePolicy)) {
-    // Existing canvas snapshots had no policy and must retain their old linear behavior.
-    cfg.evidencePolicy = 'OPTIONAL'
-  }
-  delete cfg.directReturnEnabled
-  delete cfg.directReturnThreshold
+  const cfg = props.data.knowledgeConfig
+  cfg.evidencePolicy ??= 'REQUIRED'
   return cfg
 })
 
@@ -256,20 +263,6 @@ function setQueryRewriteEnabled(enabled: boolean) {
     config.value.maxRewriteQueries = 3
   }
 }
-
-watch(
-  () => props.data.knowledgeConfig,
-  (value) => {
-    if (!value) return
-    const cfg = value as KnowledgeNodeConfig & {
-      directReturnEnabled?: boolean
-      directReturnThreshold?: number
-    }
-    delete cfg.directReturnEnabled
-    delete cfg.directReturnThreshold
-  },
-  { deep: true },
-)
 </script>
 
 <style scoped lang="scss">

@@ -36,7 +36,7 @@ public final class DatabaseCommand {
     }
 
     private static String usage() {
-        return "用法：plan | export <file> | apply <plan-sha256> --backup-confirmed [--adopt-legacy]";
+        return "用法：plan | export <file> | apply <plan-sha256> --backup-confirmed";
     }
 
     static void run(String[] args) throws Exception {
@@ -75,9 +75,7 @@ public final class DatabaseCommand {
                 } else if ("export".equals(args[0]) && args.length == 2) {
                     Files.writeString(Path.of(args[1]), plan, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
                 } else if (apply) {
-                    boolean legacy = report.state() == SchemaManager.State.LEGACY;
-                    String[] expected = legacy ? new String[]{"apply",digest,"--backup-confirmed","--adopt-legacy"}
-                            : new String[]{"apply",digest,"--backup-confirmed"};
+                    String[] expected = {"apply", digest, "--backup-confirmed"};
                     if (!Arrays.equals(args, expected))
                         throw new PlanProblem("请重新核对目标、计划摘要和备份确认参数。" + usage());
                     out.println(manager.execute(c, report, digest).state());

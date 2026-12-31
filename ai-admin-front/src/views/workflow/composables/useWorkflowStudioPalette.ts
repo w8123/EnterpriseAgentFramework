@@ -22,7 +22,7 @@ import {
 import LlmModelIcon from '@/components/icons/LlmModelIcon.vue'
 import type { WorkflowGraphNodeTypeDescriptor as NodeTypeDescriptor } from '@/types/workflow'
 import type { CanvasNodeKind } from '@/types/studio'
-import { STUDIO_NODE_GROUPS, STUDIO_NODE_REGISTRY, enabledStudioNodeKinds, studioNodeCapabilityMap } from '@/utils/studioNodeRegistry'
+import { STUDIO_NODE_GROUPS, STUDIO_NODE_REGISTRY, enabledStudioNodeKinds } from '@/utils/studioNodeRegistry'
 
 export type WorkflowStudioPaletteItem = {
   kind: CanvasNodeKind
@@ -84,17 +84,23 @@ const groupIconMap: Record<string, Component> = {
   Document,
 }
 
-const kindColorMap: Record<'start'|'end'|'answer'|'approval'|'llm'|'classifier'|'tool'|'http'|'mcp'|'skill'|'knowledge'|'knowledgeWrite'|'fileInput'|'fileOutput'|'documentExtract'|'condition'|'variable'|'aggregate'|'loop'|'parallel'|'listOperator'|'subWorkflow', { border: string; bg: string }> = {
+const kindColorMap: Record<string, { border: string; bg: string }> = {
   start: { border: '#34d399', bg: 'rgba(52, 211, 153, 0.12)' },
+  userInput: { border: '#34d399', bg: 'rgba(52, 211, 153, 0.12)' },
   end: { border: '#34d399', bg: 'rgba(52, 211, 153, 0.12)' },
   answer: { border: '#34d399', bg: 'rgba(52, 211, 153, 0.12)' },
+  interaction: { border: '#34d399', bg: 'rgba(52, 211, 153, 0.12)' },
   approval: { border: '#34d399', bg: 'rgba(52, 211, 153, 0.12)' },
   llm: { border: '#7c6cff', bg: 'rgba(124, 108, 255, 0.12)' },
   classifier: { border: '#7c6cff', bg: 'rgba(124, 108, 255, 0.12)' },
+  parameter: { border: '#7c6cff', bg: 'rgba(124, 108, 255, 0.12)' },
   tool: { border: '#5b8def', bg: 'rgba(91, 141, 239, 0.12)' },
+  pageAction: { border: '#5b8def', bg: 'rgba(91, 141, 239, 0.12)' },
   http: { border: '#5b8def', bg: 'rgba(91, 141, 239, 0.12)' },
   mcp: { border: '#5b8def', bg: 'rgba(91, 141, 239, 0.12)' },
   skill: { border: '#10b981', bg: 'rgba(16, 185, 129, 0.12)' },
+  code: { border: '#0ea5e9', bg: 'rgba(14, 165, 233, 0.12)' },
+  template: { border: '#f59e0b', bg: 'rgba(245, 158, 11, 0.12)' },
   knowledge: { border: '#22c55e', bg: 'rgba(34, 197, 94, 0.12)' },
   knowledgeWrite: { border: '#22c55e', bg: 'rgba(34, 197, 94, 0.12)' },
   fileInput: { border: '#0d9488', bg: 'rgba(13, 148, 136, 0.12)' },
@@ -112,7 +118,6 @@ const kindColorMap: Record<'start'|'end'|'answer'|'approval'|'llm'|'classifier'|
 export function useWorkflowStudioPalette(deps: UseWorkflowStudioPaletteDeps) {
   const { nodeSearchKeyword, nodeTypes, graphNodeTypeCapabilitiesLoaded } = deps
 
-  const graphNodeCompositionByKind = computed(() => studioNodeCapabilityMap(nodeTypes.value))
   const enabledPaletteKinds = computed(() =>
     enabledStudioNodeKinds(nodeTypes.value, graphNodeTypeCapabilitiesLoaded.value),
   )
@@ -128,9 +133,7 @@ export function useWorkflowStudioPalette(deps: UseWorkflowStudioPaletteDeps) {
           && enabledPaletteKinds.value.has(item.kind),
         )
         .map((item) => {
-          const capability = graphNodeCompositionByKind.value[item.kind]
-          const baseMeta = item.meta || '通用'
-          const meta = capability?.maturity === 'BETA' ? `${baseMeta} · Beta` : baseMeta
+          const meta = item.meta || '通用'
           return {
             kind: item.kind,
             label: item.label,

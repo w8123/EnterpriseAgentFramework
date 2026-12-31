@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise platform + C# sample against an explicitly verified local-only database.
+"""Additional local MariaDB fixture for the platform and C# sample.
+
+This does not certify the supported MySQL 8 or DM8 environments.
 
 The sample's orders are in-memory fixture data. Credentials are generated in memory
 unless synthetic test passwords are provided via environment. The script stops only
@@ -42,14 +44,14 @@ def run_wsl(sql):
     return result.stdout.decode('utf-8').strip()
 
 
-def wait_http(session, url, process, accepted, timeout=180):
+def wait_http(session, url, process, expected, timeout=180):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError('service exited while waiting: ' + url)
         try:
-            response = session.get(url, timeout=2)
-            if response.status_code in accepted:
+            response = session.get(url, timeout=2, allow_redirects=False)
+            if response.status_code == expected and (expected != 200 or response.json().get('status') == 'UP'):
                 return
         except requests.RequestException:
             pass
@@ -133,9 +135,8 @@ def main():
     env = {key: os.environ[key] for key in os_keys if key in os.environ}
     env.update({
         'REACHAI_HOME': str(state / 'home'), 'REACHAI_CONFIG_FILE': str(config),
-        'AI_MYSQL_HOST': '127.0.0.1', 'AI_MYSQL_PORT': '13306', 'AI_MYSQL_DATABASE': database,
-        'AI_MYSQL_USER': db_user, 'AI_MYSQL_PASSWORD': db_password,
-        'AI_MYSQL_URL': 'jdbc:mysql://127.0.0.1:13306/' + database + '?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC',
+        'REACHAI_DB_USER': db_user, 'REACHAI_DB_PASSWORD': db_password,
+        'REACHAI_DB_URL': 'jdbc:mysql://127.0.0.1:13306/' + database + '?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC',
         'SERVER_ADDRESS': '127.0.0.1', 'REACHAI_BOOTSTRAP_ADMIN_PASSWORD': admin_password,
         'REACHAI_INTERNAL_SERVICE_SECRET': secrets.token_hex(32),
         'REACHAI_AUTOMATION_ENABLED': 'false', 'REACHAI_EVAL_WORKER_ENABLED': 'false',
@@ -176,7 +177,7 @@ def main():
             sample_env['ReachAI__AppKey'] = app_key
             sample_env['ReachAI__AppSecret'] = app_secret
         process = start_process('sample-' + mode, [str(args.dotnet), str(args.sample_dll)], sample_env)
-        wait_http(session, 'http://127.0.0.1:18789/demo/me', process, {401}, 90)
+        wait_http(session, 'http://127.0.0.1:18789/demo/me', process, 401, 90)
         return process
 
     try:
@@ -185,7 +186,7 @@ def main():
             proc = start_process(name, [str(args.java), '-Duser.home=' + str(state / 'java-home'),
                                         '-Xmx512m', '-jar', str(jar)], env)
             health = '/ai/actuator/health' if name == 'knowledge' else '/actuator/health'
-            wait_http(session, 'http://127.0.0.1:' + str(port) + health, proc, {200, 404} if name == 'knowledge' else {200}, 240)
+            wait_http(session, 'http://127.0.0.1:' + str(port) + health, proc, 200, 240)
             print('PASS local service ' + name, flush=True)
 
         # Tomcat's health endpoint can answer before ApplicationRunner inserts the
@@ -219,7 +220,7 @@ def main():
         expect(actual_hash == expected_hash == args.expected_package_sha256.lower(), 'NuGet HTTP artifact digest mismatch')
         print('PASS Control authenticated NuGet download and digest', flush=True)
 
-        issued = call(session, 'POST', base + '/api/platform/registry-enrollments', expected=(200, 201),
+        issued = call(session, 'POST', base + '/api/platform/registry-enrollments', expected=(201,),
                       body={'projectCode': project_code}).json()
         enrollment = issued.get('enrollmentToken')
         expect(isinstance(enrollment, str) and bool(enrollment), 'enrollment token unavailable')
@@ -254,18 +255,20 @@ def main():
             claims = {'projectCode': project_code, 'appKey': app_key, 'capabilityName': name,
                       'tenantId': tenant, 'externalUserId': user, 'roles': roles, 'iat': now,
                       'exp': now + 60, 'attributes': {}}
-            return session.post(endpoint + name + '/invoke', json={'orderId': order}, timeout=15,
-                                headers={'X-ReachAI-Invocation-Token': jwt(app_secret, claims)})
+            response = session.post(endpoint + name + '/invoke', json={'orderId': order}, timeout=15,
+                                    headers={'X-ReachAI-Invocation-Token': jwt(app_secret, claims)})
+            expect(response.status_code == expected, f'{name} returned HTTP {response.status_code}, expected {expected}')
+            return response
         result = execute('order.query', 'tenant-a', 'alice', ['sales'], 'A-100', 200)
-        expect(result.status_code == 200 and result.json().get('id') == 'A-100', 'C# authorized read failed')
+        expect(result.json().get('id') == 'A-100', 'C# authorized read failed')
         result = execute('order.query', 'tenant-b', 'bob', ['manager'], 'B-100', 200)
-        expect(result.status_code == 200 and result.json().get('id') == 'B-100', 'second tenant authorized read failed')
+        expect(result.json().get('id') == 'B-100', 'second tenant authorized read failed')
         result = execute('order.query', 'tenant-b', 'bob', ['manager'], 'A-100', 500)
-        expect(result.status_code == 500 and result.json().get('code') == 'CAPABILITY_EXECUTION_FAILED'
+        expect(result.json().get('code') == 'CAPABILITY_EXECUTION_FAILED'
                and 'A-100' not in result.text, 'cross-tenant failure leaked fixture order or had unexpected response')
-        expect(execute('order.complete', 'tenant-a', 'alice', ['sales'], 'A-100', 403).status_code == 403, 'unauthorized role was not rejected')
+        execute('order.complete', 'tenant-a', 'alice', ['sales'], 'A-100', 403)
         result = execute('order.complete', 'tenant-b', 'bob', ['manager'], 'B-100', 200)
-        expect(result.status_code == 200 and result.json().get('status') == 'COMPLETED', 'C# authorized fixture write failed')
+        expect(result.json().get('status') == 'COMPLETED', 'C# authorized fixture write failed')
         print('PASS SDK invocation authentication, fixture reads, cross-tenant no-data and fixture write', flush=True)
 
         demo = requests.Session()

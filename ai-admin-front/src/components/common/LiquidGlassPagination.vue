@@ -14,7 +14,6 @@ const props = withDefaults(defineProps<{
 const source = useLiquidGlassSource(() => props.source)
 const emit = defineEmits<{
   currentChange: [page: number]
-  sizeChange: [size: number]
   change: [page: number, pageSize: number]
 }>()
 const currentPage = defineModel<number>('currentPage', { default: 1 })
@@ -45,7 +44,6 @@ function changeSize(size: number) {
   if (size === pageSize.value) return
   pageSize.value = size
   currentPage.value = 1
-  emit('sizeChange', size)
   queueChange()
 }
 

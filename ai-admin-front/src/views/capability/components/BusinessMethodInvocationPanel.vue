@@ -211,9 +211,8 @@ import {
   requiresSideEffectConfirmation,
   resultInputDiagnostics,
   safeJson,
-  sideEffectLabel,
-  sideEffectTone,
 } from '../businessMethodInvocation'
+import { capabilitySideEffectLabel as sideEffectLabel, capabilitySideEffectTone as sideEffectTone } from '../capabilityGovernance'
 import { useBusinessMethodInvocation } from '../composables/useBusinessMethodInvocation'
 import BusinessMethodInvocationInputEditor from './BusinessMethodInvocationInputEditor.vue'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
@@ -223,16 +222,16 @@ type InvocationEditorExposed = { validate: () => InvocationDraftState }
 
 const props = withDefaults(defineProps<{
   methodName: string
-  projectCode?: string | null
+  projectId: number
+  projectCode: string
+  qualifiedName: string
   contextKey: string
   active?: boolean
 }>(), {
-  projectCode: null,
   active: false,
 })
 const emit = defineEmits<{ 'dirty-change': [value: boolean] }>()
 const router = useRouter()
-const dirty = ref(false)
 const confirmationVisible = ref(false)
 const confirmationCancel = ref<{ $el?: HTMLElement } | null>(null)
 const newAttemptNotice = ref('')
@@ -287,6 +286,9 @@ const {
   queryReference,
 } = useBusinessMethodInvocation({
   methodName: () => props.methodName,
+  projectId: () => props.projectId,
+  projectCode: () => props.projectCode,
+  qualifiedName: () => props.qualifiedName,
   contextKey: () => props.contextKey,
   referenceContextKey: () => props.projectCode ? `project:${props.projectCode}` : '',
   actorId: () => platformSessionUser.value?.userId,
@@ -316,7 +318,6 @@ const canStartInvocation = computed(() => canInvoke.value
 const timeoutLabel = computed(() => context.value?.timeoutMs && context.value.timeoutMs > 0 ? `${Math.ceil(context.value.timeoutMs / 1000)} 秒` : '30 秒')
 
 function setDirty(value: boolean) {
-  dirty.value = value
   emit('dirty-change', value)
 }
 

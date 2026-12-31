@@ -4,7 +4,6 @@ import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
 import com.enterprise.ai.runtime.execution.context.WorkflowOutputAliasWriter;
-import com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashMap;
@@ -25,7 +24,7 @@ final class RuntimeNodeOutputRecorder {
         String answer = result.answer();
         String nodeType = AgentGraphNodeType.normalize(node.getType());
         Object output = structuredOutput(result, answer);
-        rememberOutputPath(context, "nodeOutput." + node.getId(), output);
+        WorkflowOutputAliasWriter.writeFlatPath(context, "nodeOutput." + node.getId(), output);
         Map<String, Object> existingNodeOutputs = mapValue(context.get("nodeOutput"));
         Map<String, Object> nodeOutputs = existingNodeOutputs == null
                 ? new LinkedHashMap<>()
@@ -36,31 +35,17 @@ final class RuntimeNodeOutputRecorder {
             RuntimePageActionResults.rememberPageActionResult(context, result);
         }
         String outputAlias = nodeOutputAlias(node);
-        if (StringUtils.hasText(outputAlias)
-                && WorkflowVariableNamespaces.isValidAlias(outputAlias)
-                && !WorkflowVariableNamespaces.isReservedAlias(outputAlias)) {
-            WorkflowOutputAliasWriter.writeAlias(context, outputAlias, output);
-        }
+        WorkflowOutputAliasWriter.writeAlias(context, outputAlias, output);
         if ("INTENT_CLASSIFIER".equals(nodeType) || "IF_ELSE".equals(nodeType)) {
             return;
         }
         Object previousOutput = context.get("lastOutput");
-        rememberOutputPath(context, "previousOutput", previousOutput);
-        rememberOutputPath(context, "lastOutput", output);
+        WorkflowOutputAliasWriter.writeFlatPath(context, "previousOutput", previousOutput);
+        WorkflowOutputAliasWriter.writeFlatPath(context, "lastOutput", output);
     }
 
     private static String nodeOutputAlias(GraphSpec.Node node) {
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        return firstText(
-                text(config.get("outputAlias")),
-                text(mapValue(config.get("userInputConfig")) == null
-                        ? null : mapValue(config.get("userInputConfig")).get("outputAlias")),
-                text(mapValue(config.get("interactionConfig")) == null
-                        ? null : mapValue(config.get("interactionConfig")).get("outputAlias")),
-                text(mapValue(config.get("pageActionConfig")) == null
-                        ? null : mapValue(config.get("pageActionConfig")).get("outputAlias")),
-                text(mapValue(config.get("skillConfig")) == null
-                        ? null : mapValue(config.get("skillConfig")).get("outputAlias")));
+        return text(node.configOrEmpty().get("outputAlias"));
     }
 
     private static Object structuredOutput(RuntimeGraphSpecExecutionResult result, String answer) {
@@ -68,23 +53,6 @@ final class RuntimeNodeOutputRecorder {
             return result.metadata().get("structuredOutput");
         }
         return firstText(answer, "");
-    }
-
-    private static void rememberOutputPath(Map<String, Object> context, String path, Object output) {
-        context.keySet().removeIf(key -> key.startsWith(path + "."));
-        context.put(path, output);
-        flattenOutputPath(context, path, output);
-    }
-
-    private static void flattenOutputPath(Map<String, Object> context, String path, Object output) {
-        if (!(output instanceof Map<?, ?> map)) {
-            return;
-        }
-        map.forEach((key, value) -> {
-            String childPath = path + "." + key;
-            context.put(childPath, value);
-            flattenOutputPath(context, childPath, value);
-        });
     }
 
     @SuppressWarnings("unchecked")

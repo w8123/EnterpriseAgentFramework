@@ -15,6 +15,15 @@ describe('HTTP API trial input and current evidence', () => {
     })).toEqual({ pathParams: { orderId: 'O-1' }, queryParams: { expanded: false, page: 2 }, errors: {} })
   })
 
+  it('rejects invalid booleans and empty array elements without silently changing the values', () => {
+    const flags: HttpApiParameter = { ...parameters[1], name: 'flags', schema: { type: 'array', items: { type: 'boolean' } } }
+    const invalid = buildHttpApiTrialParameters([parameters[1], flags], { 'QUERY:expanded': 'yes', 'QUERY:flags': 'true,0' })
+    expect(Object.keys(invalid.errors)).toEqual(['QUERY:expanded', 'QUERY:flags'])
+    expect(invalid.queryParams).toEqual({})
+    expect(buildHttpApiTrialParameters([flags], { 'QUERY:flags': 'true,,false' }).errors['QUERY:flags']).toBeTruthy()
+    expect(buildHttpApiTrialParameters([flags], { 'QUERY:flags': 'true,false' }).queryParams.flags).toEqual([true, false])
+  })
+
   it('splits comma-separated values for array query parameters', () => {
     const arrays: HttpApiParameter[] = [
       { location: 'QUERY', name: 'createTime', required: false, schema: { type: 'array', items: { type: 'string' } }, contentTypes: [] },

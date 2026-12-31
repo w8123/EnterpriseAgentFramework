@@ -3,7 +3,6 @@ import type {
   A2aApiKeyIssue,
   A2aCredential,
   A2aOutboundSecretStored,
-  A2aHubOverview,
   A2aPageView,
   A2aPayloadView,
   A2aPrincipal,
@@ -11,6 +10,7 @@ import type {
   A2aPublication,
   A2aPublicationCreateRequest,
   A2aPublicationDetail,
+  A2aPublicationRevision,
   A2aRemoteAgent,
   A2aRemoteAgentDetail,
   A2aRemoteAgentDiscoverRequest,
@@ -23,8 +23,13 @@ import type {
 } from '@/types/a2aHub'
 const ROOT = '/api/a2a-hub'
 
-export function getA2aHubOverview() {
-  return controlRequest.get<A2aHubOverview>(`${ROOT}/overview`)
+export interface A2aHubStatus {
+  protocolEnabled: boolean
+  protocolVersion: string
+}
+
+export function getA2aHubStatus() {
+  return controlRequest.get<A2aHubStatus>(`${ROOT}/status`, { errorFeedback: 'local' })
 }
 
 export function listA2aPublications(params?: {
@@ -42,6 +47,13 @@ export function getA2aPublication(id: number) {
 
 export function createA2aPublication(body: A2aPublicationCreateRequest) {
   return controlRequest.post<A2aPublicationDetail>(`${ROOT}/publications`, body)
+}
+
+export function createA2aPublicationRevision(
+  publicationId: number,
+  body: A2aPublicationCreateRequest['revision'],
+) {
+  return controlRequest.post<A2aPublicationRevision>(`${ROOT}/publications/${publicationId}/revisions`, body)
 }
 
 export function preflightA2aPublication(publicationId: number, revisionId: number) {

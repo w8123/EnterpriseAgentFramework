@@ -11,6 +11,11 @@ export default defineConfig({
   },
   plugins: [
     vue({
+      features: {
+        // Windows and Linux must produce the same scoped CSS IDs in the offline SDK.
+        componentIdGenerator: (path, source, production, hash) =>
+          hash(path + (production ? source.replace(/\r\n/g, '\n') : '')),
+      },
       customElement: /ReachAiChatElement\.ce\.vue$/,
     }),
   ],
@@ -22,8 +27,6 @@ export default defineConfig({
   build: {
     outDir: 'dist-sdk/embed-chat',
     emptyOutDir: true,
-    // Prism 氛围图 / 头像必须作为独立资源分发，禁止 base64 打进 style.css
-    assetsInlineLimit: 0,
     lib: {
       entry: resolve(__dirname, 'src/sdk/index.ts'),
       name: 'ReachAI',

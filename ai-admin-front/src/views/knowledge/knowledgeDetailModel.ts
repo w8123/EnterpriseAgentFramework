@@ -4,12 +4,9 @@ export type KnowledgeDetailTab = 'files' | 'retrieval' | 'hits' | 'settings'
 
 export const KNOWLEDGE_DETAIL_TABS: KnowledgeDetailTab[] = ['files', 'retrieval', 'hits', 'settings']
 
-/** Old tab names and the retired 文件入库 / 检索测试 pages land on the matching new tab. */
 export function resolveKnowledgeDetailTab(value: unknown): KnowledgeDetailTab {
   const tab = String(value ?? '')
   if ((KNOWLEDGE_DETAIL_TABS as string[]).includes(tab)) return tab as KnowledgeDetailTab
-  if (tab === 'policy') return 'settings'
-  if (tab === 'overview') return 'hits'
   return 'files'
 }
 
@@ -30,6 +27,7 @@ export function scopeLabel(scope?: string | null, projectCode?: string | null): 
   if (normalized === 'PROJECT') {
     return projectCode?.trim() ? `项目 · ${projectCode.trim()}` : '指定项目'
   }
+  if (normalized === 'RESOURCE') return '独立授权'
   if (normalized === 'SHARED') return '全局共享'
   return '工作区共享'
 }
@@ -40,6 +38,7 @@ export function knowledgeScopeHint(scope?: string | null, projectCode?: string |
     const label = projectCode?.trim() || '当前项目'
     return `本库限定在项目「${label}」内使用，支持同项目的知识写入节点与检索调用。实际回答还受工作流参数和证据预算影响。`
   }
+  if (normalized === 'RESOURCE') return '仅允许获授权的人员、团队或应用使用。'
   if (normalized === 'SHARED') {
     return '本库为全局共享知识库。实际回答还受工作流参数和证据预算影响。'
   }
@@ -69,7 +68,8 @@ export function usageSummary(usage: KnowledgeUsage): string {
   const agents = agentNames(usage.workflows)
   const parts = [`${visible + hidden} 个 Workflow`]
   if (agents.length > 0) parts.push(`Agent：${agents.join('、')}`)
-  else if (visible > 0) parts.push('未接入 Agent')
+  else if (hidden === 0) parts.push('未接入 Agent')
+  if (hidden > 0) parts.push('部分引用不可见')
   return parts.join('，')
 }
 

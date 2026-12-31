@@ -5,6 +5,7 @@ import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.identity.PlatformRequestAuthorization;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -35,6 +37,7 @@ public class CapabilityReviewConsoleController {
     private final CapabilityReviewGateway capabilityReviewGateway;
     private final PlatformRequestAuthorization requestAuthorization;
     private final CapabilityChangeImpactService changeImpactService;
+    private final BusinessMethodRevocationPort revocation;
 
     @GetMapping("/projects/{projectCode}/capabilities/{name}/references")
     public ResponseEntity<Object> capabilityReferences(HttpServletRequest request, @PathVariable String projectCode,
@@ -60,26 +63,33 @@ public class CapabilityReviewConsoleController {
         return ResponseEntity.ok(changeImpactService.references(projectCode, qualifiedName, storageName, actor));
     }
 
+    public ResponseEntity<Object> listChanges(HttpServletRequest request, String projectCode, String state,
+                                              String keyword, int current, int size) {
+        return listChanges(request, projectCode, state, keyword, current, size, null, false);
+    }
+
     @GetMapping("/projects/{projectCode}/changes")
     public ResponseEntity<Object> listChanges(HttpServletRequest request, @PathVariable String projectCode,
                                               @RequestParam(defaultValue = "PENDING") String state,
                                               @RequestParam(defaultValue = "") String keyword,
                                               @RequestParam(defaultValue = "1") int current,
-                                              @RequestParam(defaultValue = "20") int size) {
+                                              @RequestParam(defaultValue = "20") int size,
+                                              @RequestParam(required = false) String qualifiedName,
+                                              @RequestParam(defaultValue = "false") boolean includePending) {
         PlatformAuthenticatedSession session = requestAuthorization.requireResourcePermission(
                 request, PlatformPermissions.PLATFORM_READ, "PROJECT", null, projectCode);
-        return changeImpactService.enrich(capabilityReviewGateway.listChanges(
-                projectCode, state, keyword, current, size, actorId(session)), projectCode, actorId(session));
-    }
-
-    @PostMapping("/projects/{projectCode}/capabilities/sync")
-    public ResponseEntity<Object> syncCapabilities(HttpServletRequest request,
-                                                   @PathVariable String projectCode,
-                                                   @RequestBody(required = false) Map<String, Object> body) {
-        PlatformAuthenticatedSession session = requestAuthorization.requireResourcePermission(
-                request, PlatformPermissions.PLATFORM_WRITE, "PROJECT", null, projectCode);
-        return capabilityReviewGateway.createPendingSnapshot(
-                projectCode, bodyOrEmpty(body), actorId(session));
+        String actor = actorId(session);
+        ResponseEntity<Object> page = capabilityReviewGateway.listChanges(
+                projectCode, state, keyword, current, size, actor, qualifiedName, includePending);
+        if (size == 0) {
+            if (!page.getStatusCode().is2xxSuccessful()) return page;
+            if (!(page.getBody() instanceof Map<?, ?> summary) || !Integer.valueOf(0).equals(summary.get("size"))
+                    || !(summary.get("records") instanceof List<?> records) || !records.isEmpty()) {
+                return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+            }
+            return page;
+        }
+        return changeImpactService.enrich(page, projectCode, actor);
     }
 
     @PostMapping("/projects/{projectCode}/capabilities/diff")
@@ -92,23 +102,6 @@ public class CapabilityReviewConsoleController {
                 projectCode, bodyOrEmpty(body), actorId(session));
     }
 
-    @GetMapping("/projects/{projectCode}/snapshots")
-    public ResponseEntity<Object> listCapabilitySnapshots(HttpServletRequest request,
-                                                          @PathVariable String projectCode) {
-        PlatformAuthenticatedSession session = requestAuthorization.requireResourcePermission(
-                request, PlatformPermissions.PLATFORM_READ, "PROJECT", null, projectCode);
-        return capabilityReviewGateway.listSnapshots(projectCode, actorId(session));
-    }
-
-    @GetMapping("/projects/{projectCode}/snapshots/{snapshotId}/diff-items")
-    public ResponseEntity<Object> listCapabilityDiffItems(HttpServletRequest request,
-                                                          @PathVariable String projectCode,
-                                                          @PathVariable Long snapshotId) {
-        PlatformAuthenticatedSession session = requestAuthorization.requireResourcePermission(
-                request, PlatformPermissions.PLATFORM_READ, "PROJECT", null, projectCode);
-        return capabilityReviewGateway.listDiffItems(projectCode, snapshotId, actorId(session));
-    }
-
     @PostMapping("/projects/{projectCode}/diff-items/{diffItemId}/review")
     public ResponseEntity<Object> reviewCapabilityDiffItem(HttpServletRequest request,
                                                            @PathVariable String projectCode,
@@ -116,8 +109,32 @@ public class CapabilityReviewConsoleController {
                                                            @RequestBody(required = false) Map<String, Object> body) {
         PlatformAuthenticatedSession session = requestAuthorization.requireResourcePermission(
                 request, PlatformPermissions.PLATFORM_WRITE, "PROJECT", null, projectCode);
-        return capabilityReviewGateway.reviewDiffItem(
+        var result = capabilityReviewGateway.reviewDiffItem(
                 projectCode, diffItemId, withAuthenticatedOperator(body, session), actorId(session));
+        // The owner checks the candidate and its snapshot under lock. The browser cannot supply removal keys.
+        if (result.getStatusCode().is2xxSuccessful() && result.getBody() instanceof Map<?, ?> receipt
+                && "DELETED".equals(receipt.get("changeType")) && "APPLIED".equals(receipt.get("reviewStatus"))) {
+            if (!projectCode.equals(receipt.get("projectCode"))
+                    || !String.valueOf(diffItemId).equals(String.valueOf(receipt.get("id")))
+                    || !(receipt.get("name") instanceof String name) || name.isBlank()
+                    || !(receipt.get("qualifiedName") instanceof String qualifiedName)
+                    || !qualifiedName.equals(projectCode + ":" + name)) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "业务方法移除回执与审核项目或差异不一致，请核对授权");
+            }
+            String alias = receipt.get("storageName") instanceof String storage && !storage.isBlank() ? storage : qualifiedName;
+            try {
+                try {
+                    revocation.revoke(session, projectCode, qualifiedName, alias);
+                } catch (TransientDataAccessException retryable) {
+                    // Retry the local idempotent transaction only. The owner decision is already final.
+                    revocation.revoke(session, projectCode, qualifiedName, alias);
+                }
+            } catch (RuntimeException failure) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "业务方法已移除，但关联授权和个人默认值清理失败，请联系管理员核对", failure);
+            }
+        }
+        return result;
     }
 
     @PostMapping("/projects/{projectCode}/diff-items/{diffItemId}/rollback")

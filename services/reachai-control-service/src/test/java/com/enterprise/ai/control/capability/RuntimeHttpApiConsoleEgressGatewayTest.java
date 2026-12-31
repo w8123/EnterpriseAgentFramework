@@ -43,7 +43,7 @@ class RuntimeHttpApiConsoleEgressGatewayTest {
         var runtime = mock(RuntimeProxyClient.class);
         var signer = mock(InternalServiceAuthSigner.class);
         when(signer.sign(any(), any(), any(), any(), any(), any())).thenReturn(Map.of("X-Signed", "1"));
-        var command = new HttpApiConsoleContracts.ConnectionCommand(1, 3L, "http-api:bzjs21:count", 36L,
+        var command = new HttpApiConsoleContracts.ConnectionCommand(1, 3L, "http-api:bzjs21:dev:" + "c".repeat(64), 36L,
                 "bzjs21", "dev", new HttpApiConsoleContracts.ConnectionSaveRequest("https://bzjs21.test", "NONE", null, null));
         var gateway = new RuntimeHttpApiConsoleGateway(runtime, signer, new ObjectMapper());
         gateway.saveProjectDefaultConnection(command, "1");
@@ -65,7 +65,7 @@ class RuntimeHttpApiConsoleEgressGatewayTest {
                 .body(json.writeValueAsString(Map.of("code", code, "message", "private-upstream-detail http://10.0.0.5/internal")),
                         StandardCharsets.UTF_8).build();
         when(runtime.saveHttpApiConnection(any(), any())).thenThrow(FeignException.errorStatus("save", response));
-        var command = new HttpApiConsoleContracts.ConnectionCommand(1, 3L, "http-api:bzjs21:count", 36L,
+        var command = new HttpApiConsoleContracts.ConnectionCommand(1, 3L, "http-api:bzjs21:dev:" + "c".repeat(64), 36L,
                 "bzjs21", "dev", new HttpApiConsoleContracts.ConnectionSaveRequest(
                 "http://metadata.google.internal", "NONE", null, 1L));
         return new RuntimeHttpApiConsoleGateway(runtime, signer, json).saveConnection(command, "1");

@@ -17,7 +17,6 @@ import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.internalauth.VerifiedInternalServiceAuth;
 import com.enterprise.ai.runtime.support.RuntimeQueryTestDatabase;
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService;
-import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionStore;
 import com.enterprise.ai.runtime.workflow.RuntimePublishedWorkflowSnapshot;
 import com.enterprise.ai.runtime.workflow.RuntimePublishedWorkflowSnapshotQuery;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowConversationMapper;
@@ -68,6 +67,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RuntimeWaveBHardeningTest {
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final com.enterprise.ai.runtime.workflow.WorkflowPersistenceFixture persistence =
+            new com.enterprise.ai.runtime.workflow.WorkflowPersistenceFixture();
+
 
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
@@ -76,13 +79,15 @@ class RuntimeWaveBHardeningTest {
                 objectMapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
     }
 
     private RuntimeWorkflowReleaseValidationService newValidator() {
         return new RuntimeWorkflowReleaseValidationService(
                 mock(RuntimeControlCatalogClient.class),
-                objectMapper);
+                objectMapper,
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class));
     }
 
     @Test
@@ -177,11 +182,11 @@ class RuntimeWaveBHardeningTest {
     }
 
     @Test
-    void presentOutputSupportsNestedConfigNonBlockingContextsImplicitFanOutAndRejectsClosedVariants() {
+    void presentOutputSupportsNonBlockingContextsImplicitFanOutAndRejectsClosedVariants() {
         RuntimeGraphSpecExecutor executor = newExecutor();
         RuntimeWorkflowReleaseValidationService validator = newValidator();
 
-        String nestedPresentFanOutGraph = """
+        String presentFanOutGraph = """
                 {
                   "schemaVersion": 2,
                   "entryNodeId": "display_card",
@@ -191,12 +196,10 @@ class RuntimeWaveBHardeningTest {
                       "id": "display_card",
                       "type": "INTERACTION",
                       "config": {
-                        "interactionConfig": {
-                          "mode": "PRESENT_OUTPUT",
-                          "component": "detail",
-                          "data": {"orderNo": "SO-100"},
-                          "outputAlias": "card_out"
-                        }
+                        "interactionType": "PRESENT_OUTPUT",
+                        "component": "detail",
+                        "data": {"orderNo": "SO-100"},
+                        "outputAlias": "card_out"
                       }
                     },
                     {
@@ -212,12 +215,12 @@ class RuntimeWaveBHardeningTest {
                     {
                       "id": "join_agg",
                       "type": "VARIABLE_AGGREGATOR",
-                      "config": {"mode": "array", "items": [{"source": "var.a_done"}, {"source": "var.b_done"}], "outputAlias": "joined"}
+                      "config": {"aggregateMode": "array", "items": [{"source": "var.a_done"}, {"source": "var.b_done"}], "outputAlias": "joined"}
                     },
                     {
                       "id": "final_ans",
                       "type": "ANSWER",
-                      "config": {"template": "{{ var.a_done }}-{{ var.b_done }}"}
+                      "config": {"template": "{{ joined[0] }}-{{ joined[1] }}"}
                     }
                   ],
                   "edges": [
@@ -231,7 +234,7 @@ class RuntimeWaveBHardeningTest {
                 """;
         RuntimeWorkflowDefinitionEntity wf = new RuntimeWorkflowDefinitionEntity();
         wf.setId("wf_present_fanout");
-        wf.setGraphSpecJson(nestedPresentFanOutGraph);
+        wf.setGraphSpecJson(presentFanOutGraph);
         assertTrue(validator.validate(wf).valid(), "PRESENT_OUTPUT implicit fan-out graph should pass validation");
 
         // Must execute cleanly across Automation,AUTOMATION_EMPLOYEE, MCP, External API, and Eval!
@@ -240,12 +243,12 @@ class RuntimeWaveBHardeningTest {
                 WorkflowExecutionIdentity.fromAutomationEmployee("t1", 1L, "erp", "emp-1", List.of()),
                 WorkflowExecutionIdentity.fromMcpRemoteClient("t1", 1L, "erp", "mcp-1"),
                 WorkflowExecutionIdentity.fromWorkflowExternalApi("t1", 1L, "erp", "ext-1"))) {
-            RuntimeGraphSpecExecutionResult res = executor.execute(nestedPresentFanOutGraph, Map.of(), id);
-            assertTrue(res.success(), "Nested PRESENT_OUTPUT must not block for " + id.source() + ": " + res.code());
+            RuntimeGraphSpecExecutionResult res = executor.execute(presentFanOutGraph, Map.of(), id);
+            assertTrue(res.success(), "PRESENT_OUTPUT must not block for " + id.source() + ": " + res.code());
             assertEquals("A-B", res.answer());
         }
         RuntimeGraphSpecExecutionResult evalRes = executor.execute(
-                nestedPresentFanOutGraph, Map.of(), RuntimeEvalExecutionContext.readOnly("exp_1", "case_1", "snap_1"));
+                presentFanOutGraph, Map.of(), RuntimeEvalExecutionContext.readOnly("exp_1", "case_1", "snap_1"));
         assertTrue(evalRes.success());
         assertEquals("A-B", evalRes.answer());
 
@@ -402,14 +405,17 @@ class RuntimeWaveBHardeningTest {
                 RuntimeProjectWorkflowExecutionService executionService = new RuntimeProjectWorkflowExecutionService(
                         wfMapper, verMapper, snapshotQuery, executor,
                         sessionService, resumeService, objectMapper,
-                        new RuntimeProjectWorkflowExecutionStore(null, objectMapper),
+                        persistence.executionStore(objectMapper),
                         webhookDispatcher,
                         new RuntimeWorkflowOtelTraceExporter(objectMapper, "", ""));
                 RuntimeWorkflowConversationService conversationService =
                         new RuntimeWorkflowConversationService(convMapper, objectMapper);
                 executionService.setConversationService(conversationService);
-                approvalService.setExternalDecisionResumePort(executionService);
-                expiryProcessor.setExternalDecisionResumePort(executionService);
+                @SuppressWarnings("unchecked")
+                ObjectProvider<WorkflowExternalDecisionResumePort> resumes = mock(ObjectProvider.class);
+                when(resumes.getIfAvailable()).thenReturn(executionService);
+                approvalService.setExternalDecisionResumePortProvider(resumes);
+                expiryProcessor.setExternalDecisionResumePortProvider(resumes);
 
                 // Case 1: Runner-confirmed HUMAN_APPROVAL + conversation.* across WAITING_INPUT -> signal("approved") -> COMPLETED
                 String graphRunner = """
@@ -465,7 +471,7 @@ class RuntimeWaveBHardeningTest {
 
                 var waiting1 = executionService.run(new RuntimeProjectWorkflowExecutionService.RunRequest(
                         10L, "erp", "runner-flow", null, null, "请处理订单 SO-1",
-                        Map.of("orderNo", "SO-1"), 30_000L, "caller-1", null, "BIZ-1", null, null, null, "conv_pause_1"));
+                        Map.of("orderNo", "SO-1"), 30_000L, "caller-1", null, "BIZ-1", null, null, null, "conv_pause_1", null, null));
                 assertEquals("WAITING_INPUT", waiting1.status());
                 assertEquals("conv_pause_1", waiting1.conversationId());
 
@@ -481,7 +487,6 @@ class RuntimeWaveBHardeningTest {
                 assertEquals(1, ((Number) completed1.conversationVariables().get("approvedCount")).intValue());
 
                 // Verify persisted multi-turn state in DB (and memoryFallback unused because mapper != null)
-                assertEquals(0, conversationService.fallbackSize());
                 var loadedConv = conversationService.load("erp", "wf-runner", "conv_pause_1");
                 assertEquals(1, loadedConv.turnCount());
                 assertEquals("approved_done", loadedConv.variables().get("stage"));
@@ -501,9 +506,9 @@ class RuntimeWaveBHardeningTest {
                               "config": {
                                 "title": "IM审批",
                                 "prompt": "请审批",
-                                "assigneeMode": "ASSIGNED",
-                                "approverUserIds": ["bob"],
-                                "timeoutAction": "route_timeout",
+                                "approverMode": "ASSIGNED",
+                                "approverUsers": ["bob"],
+                                "onTimeout": "route_timeout",
                                 "timeoutSeconds": 120,
                                 "notifyWebhookUrl": "%s",
                                 "notifyWebhookFormat": "feishu",
@@ -523,7 +528,7 @@ class RuntimeWaveBHardeningTest {
 
                 var waitingIm = executionService.run(new RuntimeProjectWorkflowExecutionService.RunRequest(
                         10L, "erp", "im-flow", null, null, "发起采购",
-                        Map.of(), 30_000L, "caller-2", null, "BIZ-IM", cbUrl, "cb_sec_1", "standard", null));
+                        Map.of(), 30_000L, "caller-2", null, "BIZ-IM", cbUrl, "cb_sec_1", "standard", null, null, null));
                 assertEquals("WAITING_INPUT", waitingIm.status());
 
                 String webhookBody = "{\"decision\":\"approve\",\"approverName\":\"王总监\",\"comment\":\"IM通过\"}";
@@ -535,7 +540,7 @@ class RuntimeWaveBHardeningTest {
                         webhookBody);
                 assertEquals("APPROVED", webhookDecided.get("status"));
 
-                var autoCompleted = executionService.awaitCompletion("erp", waitingIm.executionId(), 3_000L);
+                var autoCompleted = persistence.awaitCompletion(executionService, "erp", waitingIm.executionId(), 3_000L);
                 assertEquals("COMPLETED", autoCompleted.status());
                 assertEquals("IM_APPROVED_BY:王总监", autoCompleted.answer());
 
@@ -547,10 +552,10 @@ class RuntimeWaveBHardeningTest {
                 assertTrue(deliveredEvents.contains("workflow.completed"),
                         "Auto-resumed workflow must fire workflow.completed callback, got: " + deliveredEvents);
 
-                // Case 3: Expiry processor (timeoutAction: route_timeout) auto-resumes WAITING_INPUT along route:timeout to COMPLETED
+                // Case 3: Expiry processor (onTimeout: route_timeout) auto-resumes WAITING_INPUT along route:timeout to COMPLETED
                 var waitingTimeout = executionService.run(new RuntimeProjectWorkflowExecutionService.RunRequest(
                         10L, "erp", "im-flow", null, null, "发起超时单",
-                        Map.of(), 30_000L, "caller-3", null, "BIZ-TIMEOUT", null, null, null, null));
+                        Map.of(), 30_000L, "caller-3", null, "BIZ-TIMEOUT", null, null, null, null, null, null));
                 assertEquals("WAITING_INPUT", waitingTimeout.status());
                 db.jdbc().update("UPDATE runtime_interaction_session SET expires_at = DATEADD('MINUTE', -5, CURRENT_TIMESTAMP) WHERE id = ?",
                         waitingTimeout.interactionId());
@@ -593,7 +598,7 @@ class RuntimeWaveBHardeningTest {
                 mock(RuntimeWorkflowInteractionSessionService.class),
                 mock(RuntimeInteractionResumeService.class),
                 objectMapper,
-                new RuntimeProjectWorkflowExecutionStore(null, objectMapper),
+                persistence.executionStore(objectMapper),
                 dispatcher,
                 new RuntimeWorkflowOtelTraceExporter(objectMapper, "", ""));
 
@@ -606,28 +611,25 @@ class RuntimeWaveBHardeningTest {
                                 "http://127.0.0.1:9090/internal-hook", null, "standard", null)));
         assertEquals("WORKFLOW_WEBHOOK_URL_BLOCKED", blocked.code());
 
-        // 2. RuntimeWorkflowConversationService: 96-char keys preserved, >96-char keys hashed without collision, fallback bounded <= 1000
-        RuntimeWorkflowConversationService fallbackConv = new RuntimeWorkflowConversationService(objectMapper);
+        RuntimeWorkflowConversationService persisted = persistence.conversations(objectMapper);
         String prefix96 = "p".repeat(96);
         String longScopeA = prefix96 + "_tenant_alpha";
         String longScopeB = prefix96 + "_tenant_beta";
-        fallbackConv.recordTurn(longScopeA, "wf_1", "c1", Map.of("v", "alpha"), "hi", "a");
-        fallbackConv.recordTurn(longScopeB, "wf_1", "c1", Map.of("v", "beta"), "hi", "b");
-        assertEquals("alpha", fallbackConv.load(longScopeA, "wf_1", "c1").variables().get("v"));
-        assertEquals("beta", fallbackConv.load(longScopeB, "wf_1", "c1").variables().get("v"));
+        persisted.recordTurn(longScopeA, "wf_1", "c1", Map.of("v", "alpha"), "hi", "a");
+        persisted.recordTurn(longScopeB, "wf_1", "c1", Map.of("v", "beta"), "hi", "b");
+        assertEquals("alpha", persisted.load(longScopeA, "wf_1", "c1").variables().get("v"));
+        assertEquals("beta", persisted.load(longScopeB, "wf_1", "c1").variables().get("v"));
         assertNotEquals(
-                fallbackConv.load(longScopeA, "wf_1", "c1").variables().get("v"),
-                fallbackConv.load(longScopeB, "wf_1", "c1").variables().get("v"));
+                persisted.load(longScopeA, "wf_1", "c1").variables().get("v"),
+                persisted.load(longScopeB, "wf_1", "c1").variables().get("v"));
 
-        for (int i = 0; i < 1_050; i++) {
-            fallbackConv.recordTurn("scope", "wf", "conv_" + i, Map.of("i", i), "u", "a");
-        }
-        assertTrue(fallbackConv.fallbackSize() <= 1_000,
-                "In-memory fallback must stay bounded at <= 1000 entries, actual=" + fallbackConv.fallbackSize());
+        persisted.recordTurn(prefix96, "wf_1", "c1", Map.of("v", "boundary"), "hi", "c");
+        assertEquals("boundary", persisted.load(prefix96, "wf_1", "c1").variables().get("v"));
+        assertEquals("alpha", persisted.load(longScopeA, "wf_1", "c1").variables().get("v"));
     }
 
     @Test
-    void automationWebhookRejectsCrossAutomationIdentityAndDeduplicatesConcurrentDeliveryId() {
+    void automationWebhookRejectsCrossAutomationIdentityAndAcceptsAuthorizedDelivery() {
         RuntimeAutomationService mockService = mock(RuntimeAutomationService.class);
         RuntimeAutomationInternalController controller = new RuntimeAutomationInternalController(mockService);
 
@@ -687,7 +689,7 @@ class RuntimeWaveBHardeningTest {
         when(verMapper.selectById(versionId)).thenReturn(ver);
 
         RuntimePublishedWorkflowSnapshot snapshot = new RuntimePublishedWorkflowSnapshot(
-                wfId, versionId, graphJson, "STANDARD", projectId, projectCode, null, null);
+                wfId, versionId, graphJson, "STANDARD", projectId, projectCode, null, null, null);
         when(snapshotQuery.resolve(wfId, versionId)).thenReturn(snapshot);
     }
 

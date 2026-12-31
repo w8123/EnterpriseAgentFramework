@@ -9,13 +9,18 @@ import org.springframework.util.StringUtils;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -106,10 +111,31 @@ public class RegistrySecurityService {
         return requireCredential(credentialId);
     }
 
+    @Transactional
+    public RegistryCredentialEntity updateAgentAllowlist(Long id, List<String> agentIds) {
+        if (agentIds == null || agentIds.isEmpty()) throw new IllegalArgumentException("Explicit list required");
+        if (credentialMapper.update(null, Wrappers.<RegistryCredentialEntity>lambdaUpdate()
+                .eq(RegistryCredentialEntity::getId, id)
+                .set(RegistryCredentialEntity::getAllowedAgentIdsJson, writeJson(agentIds))
+                .set(RegistryCredentialEntity::getUpdatedAt, LocalDateTime.now())) != 1)
+            throw new IllegalArgumentException("Credential not found: " + id);
+        return requireCredential(id);
+    }
+
     private RegistryCredentialEntity requireCredential(Long credentialId) {
         RegistryCredentialEntity entity = credentialMapper.selectById(credentialId);
         if (entity == null) throw new IllegalArgumentException("Credential not found: " + credentialId);
         return entity;
+    }
+
+    public boolean embedPolicyDiffers(String projectCode, String appKey, List<String> origins,
+                                      List<String> agents, Integer ttl) {
+        if ((origins == null || origins.isEmpty()) && (agents == null || agents.isEmpty())
+                && (ttl == null || ttl <= 0)) return false;
+        var current = findActiveCredential(projectCode, appKey);
+        return current != null && ((origins != null && !origins.isEmpty() && !writeJson(origins).equals(current.getAllowedOriginsJson()))
+                || (agents != null && !agents.isEmpty() && !writeJson(agents).equals(current.getAllowedAgentIdsJson()))
+                || (ttl != null && ttl > 0 && !ttl.equals(current.getTokenTtlSeconds())));
     }
 
     public void updateEmbedPolicy(String projectCode,
@@ -150,6 +176,87 @@ public class RegistrySecurityService {
         }
     }
 
+    public static String extractHttpOrigin(String url) {
+        if (!StringUtils.hasText(url)) {
+            return null;
+        }
+        try {
+            URI uri = URI.create(url.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null
+                    || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                return null;
+            }
+            return scheme.toLowerCase(Locale.ROOT) + "://" + host.toLowerCase(Locale.ROOT)
+                    + (uri.getPort() > 0 ? ":" + uri.getPort() : "");
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Keeps active project credentials' embed origin allowlist aligned when the project's
+     * {@code businessPageUrl} is configured or updated, preserving any additional origins
+     * added by administrators without invalidating published business-method revisions.
+     */
+    @Transactional
+    public void syncBusinessPageOrigin(String projectCode, String previousOrigin, String nextOrigin) {
+        if (!StringUtils.hasText(projectCode) || (previousOrigin == null && nextOrigin == null)) {
+            return;
+        }
+        List<RegistryCredentialEntity> credentials = credentialMapper.selectList(
+                Wrappers.<RegistryCredentialEntity>lambdaQuery()
+                        .eq(RegistryCredentialEntity::getProjectCode, projectCode.trim())
+                        .eq(RegistryCredentialEntity::getStatus, "ACTIVE"));
+        if (credentials == null || credentials.isEmpty()) {
+            return;
+        }
+        for (RegistryCredentialEntity current : credentials) {
+            List<String> existing = readOriginsOrNull(current.getAllowedOriginsJson());
+            if (existing == null) {
+                continue;
+            }
+            Set<String> merged = new LinkedHashSet<>(existing);
+            if (previousOrigin != null && !Objects.equals(previousOrigin, nextOrigin)) {
+                merged.remove(previousOrigin);
+            }
+            if (nextOrigin != null) {
+                merged.add(nextOrigin);
+            }
+            String updatedJson = writeJson(List.copyOf(merged));
+            if (!Objects.equals(updatedJson, current.getAllowedOriginsJson())) {
+                credentialMapper.update(null, Wrappers.<RegistryCredentialEntity>lambdaUpdate()
+                        .eq(RegistryCredentialEntity::getId, current.getId())
+                        .eq(RegistryCredentialEntity::getRevision, current.getRevision())
+                        .set(RegistryCredentialEntity::getAllowedOriginsJson, updatedJson)
+                        .set(RegistryCredentialEntity::getUpdatedAt, LocalDateTime.now()));
+            }
+        }
+    }
+
+    private List<String> readOriginsOrNull(String json) {
+        if (!StringUtils.hasText(json)) {
+            return List.of();
+        }
+        try {
+            var tree = objectMapper.readTree(json);
+            if (tree == null || !tree.isArray()) {
+                return null;
+            }
+            var result = new java.util.ArrayList<String>();
+            for (var item : tree) {
+                if (!item.isTextual() || !StringUtils.hasText(item.textValue())) {
+                    return null;
+                }
+                result.add(item.textValue().trim());
+            }
+            return result;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
     /**
      * 管理端展示接入配置用：取该项目下一条 ACTIVE 凭证（多凭证时取最近更新的）。
      */
@@ -163,20 +270,6 @@ public class RegistrySecurityService {
                 .orderByDesc(RegistryCredentialEntity::getUpdatedAt)
                 .orderByDesc(RegistryCredentialEntity::getId)
                 .last("LIMIT 1")));
-    }
-
-    /**
-     * 项目修改 project_code 后，按 project_id 同步注册凭证表中的编码。
-     */
-    public void syncCredentialProjectCode(Long projectId, String newProjectCode) {
-        if (projectId == null || !StringUtils.hasText(newProjectCode)) {
-            return;
-        }
-        credentialMapper.update(null, Wrappers.<RegistryCredentialEntity>lambdaUpdate()
-                .eq(RegistryCredentialEntity::getProjectId, projectId)
-                .ne(RegistryCredentialEntity::getProjectCode, newProjectCode.trim())
-                .setSql("revision = revision + 1")
-                .set(RegistryCredentialEntity::getProjectCode, newProjectCode.trim()));
     }
 
     public RegistryCredentialEntity verifyRequired(String projectCode, RegistrySignatureHeaders headers) {

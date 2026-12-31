@@ -1,6 +1,6 @@
 # 选择 SDK 版本与升级
 
-ReachAI 的六种业务 SDK 分别发布。平台服务升级时，已接入的业务项目可以先保留现有 SDK。是否需要升级取决于项目运行环境、接入协议、所需功能和安全补丁。浏览器嵌入包沿用[嵌入助手](embed-chat.md)的版本与安装方式。
+Java、C#、Python、Node.js、Go 和 PHP 六种业务 SDK 以 **2.0.0** 为统一起点，接入协议仍为 v1。后续各语言按实际变更独立发布。浏览器嵌入包沿用[嵌入助手](embed-chat.md)的版本与安装方式。
 
 ## 安装前核对
 
@@ -13,11 +13,30 @@ ReachAI 的六种业务 SDK 分别发布。平台服务升级时，已接入的�
 
 [Java 接入示例](java-starter.md)和[其他语言的环境要求](other-sdks.md)介绍了具体安装方式。
 
-## 从 Java 开发快照迁移
+## 接入 2.x
 
-旧的 `1.0.0-SNAPSHOT` 曾对应多个构建。历史记录保留切换前最后一份快照的摘要。安装文件的摘要与记录不一致时，请找回项目当时实际使用的文件。
+Java、C#、Python 和 Node.js 的 2.0.1 包含 MIT 许可正文。Node.js 在构建时打包 `parse5`，不再通过宿主安装 HTML 解析依赖，升级后请刷新项目锁文件。Go 和 PHP 保持 2.0.0。旧版清单见 [1.x 归档](../../sdks/releases-1.x.json)。
 
-先在测试环境安装新版核心包和 Starter，统一替换业务模块里的版本号。使用内嵌运行器时同步更新。继续由业务项目管理 Spring Boot、Spring MVC、YAML 解析器和日志实现，另行核对这些依赖的安全补丁。Java 8 项目使用 Spring Boot 2.7，Spring Boot 3 项目和内嵌运行器需要 Java 17 或更高版本。
+首次接入请使用安装页为当前项目提供的制品和专用令牌。如果测试工程曾装过开发包，即使文件名也含 `2.0.0`，仍需核对摘要。摘要不一致时，用当前清单下载的包替换该项目的依赖，刷新锁文件并重新构建。
+
+- Java 的核心包、Starter 和可选 Workflow JVM 使用相同版本。Java 8 项目使用 Spring Boot 2.7，已有旧版系统先核对 [Starter 兼容测试范围](java-starter.md#开始前你需要)。Spring Boot 3 项目和内嵌运行器需要 Java 17 或更高版本。宿主管理 Spring Boot、Spring MVC、YAML 解析器和日志实现。
+- Go 的导入、依赖和本地替换路径都使用 `/v2`。
+
+### 业务数据索引
+
+由[只读业务方法](business-data-index.md#4-检验召回并按员工回源)查询候选，在业务系统按当前员工和租户权限读取记录，在 Agent 管理中授权该方法。验证授权、撤权和跨租户访问。新项目先声明索引，完成授权后初始化。
+
+### Java、Node.js 和 Python 的本地 Workflow
+
+工作流首次登记的 `sourceRevision` 默认为 1。修改声明时使用 `.revision(2)` 等正整数递增，只有工作流登记支持 `apply=false` 预览。Agent 登记直接写草稿，能力清单按服务端策略处理。工具与 MCP 节点统一使用 `inputMapping`。LLM 节点把有序的 `messages` 和 `modelParams` 作为运行配置，审批超时策略写入 `onTimeout`。
+
+使用当前构造器或代码生成器重新生成含开发版配置的图和检查点，验证执行、恢复与重放。手写图按[节点配置](../workflow.md#节点配置)核对以下字段。
+
+- 节点配置直接放在 `config` 中。循环使用 `collection` 和 `outputAlias`，审批使用 `approverMode`、`approverUsers`、`approverRoles` 和 `onTimeout`。
+- 工具目标使用 `node.ref.qualifiedName` 或 `node.ref.name`，保留固定版本和契约信息。通过 `inputMapping` 显式映射参数和上一步输出。MCP_CALL 单独使用 `toolName`。
+- 交互使用 `interactionType`，省略时收集输入。显式区分等待确认的 `CONFIRM_ACTION` 和仅展示的 `PRESENT_OUTPUT`。使用 `component` 和 `protectedAction`。
+- 页面动作使用 `routePattern` 和布尔值 `confirm`。保留页面目录和风险规则的强制确认，普通参数 `args` 与受控映射 `inputMapping` 分开保存。Python 构造器使用 `input_mapping`。
+- 本地运行器在执行、恢复和重放前检查整张图。配置无效时 Java 返回 `JVM_GRAPH_INVALID`，Node.js 和 Python 返回 `LOCAL_GRAPH_INVALID`。API 市场绑定由平台校验和执行，通用 HTTP 模拟回调不能接管市场操作。
 
 ## 验证与回退
 
@@ -31,4 +50,4 @@ ReachAI 的六种业务 SDK 分别发布。平台服务升级时，已接入的�
 
 沿用已有授权调用 `GET /api/ai-assist/artifacts/manifest`。每个业务制品的 `version` 是当前安装坐标，`releases` 从该坐标开始按版本降序列出记录。记录包含运行环境 `runtime`、依赖约束 `requirements`、宿主说明 `dependencies`、变更 `notes`、升级说明 `upgrade`、接入协议 `protocol` 和文件摘要 `sha256`。
 
-已有工具可以继续使用原下载字段。读取旧平台时可能没有版本记录，保留原有版本和摘要校验。历史记录不保证相应文件仍可在线下载。
+下载前核对清单的安装坐标与文件名，安装前核对文件摘要。

@@ -47,17 +47,17 @@ export function resolveOpenCodeInvocation(
     const pathValue = env.PATH || env.Path || '';
     for (const entry of pathValue.split(path.delimiter).filter(Boolean)) {
       candidates.push(path.join(entry, 'opencode.exe'));
-      candidates.push(path.join(entry, 'node_modules', 'opencode-ai', 'bin', 'opencode.js'));
+      candidates.push(path.join(entry, 'node_modules', 'opencode-ai', 'bin', 'opencode'));
     }
   }
   const found = candidates.find((candidate) => existsSync(candidate));
   if (found) {
-    return /\.(?:c|m)?js$/i.test(found)
+    return path.basename(found) === 'opencode'
       ? { command: process.execPath, args: [found, ...args] }
       : { command: found, args };
   }
   if (requested.includes('/') || requested.includes('\\')) {
-    throw new Error('Windows openCodeBinary must resolve to a .js entrypoint or native .exe');
+    throw new Error('Windows openCodeBinary must resolve to the package entrypoint, a .js file or a native .exe');
   }
   return { command: requested, args };
 }
@@ -360,7 +360,7 @@ class OpenCodeSessionValidator {
     if (this.id !== sessionId || (part.sessionID !== undefined && part.sessionID !== sessionId)) {
       this.invalid = true;
     } else if (event.type === 'text') {
-      if (typeof part.text !== 'string') this.invalid = true;
+      if (typeof part.text !== 'string' || (part.type !== undefined && part.type !== 'text')) this.invalid = true;
       else if (part.text.trim()) this.hasText = true;
     } else if (event.type === 'step_finish') {
       if (part.reason === 'stop') this.stopped = true;
@@ -392,7 +392,7 @@ function projectOpenCodeEvent(
   event: Record<string, unknown>,
   sanitizer: ManagedEventSanitizer,
 ): ProjectedEvent | null {
-  const eventType = typeof event.type === 'string' ? event.type.toLowerCase() : '';
+  const eventType = event.type;
   const part = isRecord(event.part) ? event.part : event;
 
   if (eventType === 'error' || eventType === 'session.error') {
@@ -408,7 +408,7 @@ function projectOpenCodeEvent(
     };
   }
 
-  if (eventType === 'tool_use' || eventType === 'tool' || part.type === 'tool') {
+  if (eventType === 'tool_use') {
     const toolName = typeof part.tool === 'string'
       ? part.tool
       : typeof event.tool === 'string' ? event.tool : 'tool';
@@ -443,10 +443,8 @@ function projectOpenCodeEvent(
     };
   }
 
-  if (eventType === 'text' || part.type === 'text') {
-    const textValue = typeof part.text === 'string'
-      ? part.text
-      : typeof event.text === 'string' ? event.text : '';
+  if (eventType === 'text' && typeof part.text === 'string') {
+    const textValue = part.text;
     if (!textValue.trim()) return null;
     return {
       type: 'FINAL_MESSAGE',

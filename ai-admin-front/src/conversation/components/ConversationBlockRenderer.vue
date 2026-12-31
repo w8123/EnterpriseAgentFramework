@@ -17,6 +17,7 @@
       v-else-if="block.type === 'interaction'"
       :request="block.request"
       :state="block.state"
+      :result="block.result"
       :error-message="block.errorMessage"
       :retryable="block.retryable"
       @submit="(action, values) => onInteractionSubmit(block, action, values)"
@@ -94,7 +95,14 @@ function onInteractionCancel(block: ConversationBlock) {
 }
 .reachai-block__markdown :deep(ul),
 .reachai-block__markdown :deep(ol) {
-  padding-left: 20px;
+  padding-left: 18px;
+}
+.reachai-block__markdown :deep(li) {
+  margin-bottom: 4px;
+  line-height: 1.64;
+}
+.reachai-block__markdown :deep(li:last-child) {
+  margin-bottom: 0;
 }
 .reachai-block__markdown :deep(h1),
 .reachai-block__markdown :deep(h2),

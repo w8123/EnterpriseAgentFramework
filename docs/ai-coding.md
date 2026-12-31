@@ -21,9 +21,9 @@ AI Coding 将接入和改造目标交给外部编码工具，并在平台中保�
 | 平台 MCP 任务连接 | 人在控制台为已有任务生成一次性领取码；AI 使用本人平台连接领取，任务权限绑定该连接。项目接入和 AI 发起的改造任务可按各自流程绑定创建者连接 |
 | 项目级 API | `X-ReachAI-AiCoding-Key`，读取 manifest、操作项目内 Agent / Workflow |
 
-平台会话、项目 Key 与任务凭据不互相替代。领取码不写入日志或 Artifact，只能使用一次；任务调用还会重新核验项目权限与连接归属。Key 不进入 URL query、生成代码、浏览器运行时代码或 Artifact；完整端点从 `/api/ai-coding/projects/{projectId}/manifest` 发现。
+平台会话、项目 Key 与任务所属的 MCP 连接各有权限范围。领取码不写入日志或 Artifact，只能使用一次；任务调用还会重新核验项目权限与连接归属。Key 不进入 URL query、生成代码、浏览器运行时代码或 Artifact；完整端点从 `/api/ai-coding/projects/{projectId}/manifest` 发现。
 
-旧版 PowerShell 交接包的签发和激活已彻底下线，旧入口固定返回 410；尚未激活的旧包需要在任务详情重新生成领取码。已经激活的旧任务凭据仍按原有效期和撤销规则生效，新领取码始终只能通过平台 MCP 使用。
+用平台 MCP 领取后，后续任务操作使用同一连接。领取结果不会返回可转交的任务令牌。
 
 ## 任务协议
 
@@ -37,17 +37,56 @@ AI Coding 将接入和改造目标交给外部编码工具，并在平台中保�
 
 事件、问题与 Artifact 绑定任务和发送身份，遵守幂等与顺序约束。重连或迟到回传不能覆盖终态，也不能把其他任务的证据移入本任务。未完成验收时任务保留明确缺口，不用新的会话授权或执行提示词绕过。
 
+### 基础接入任务与资源批次
+
+`reachai_project_onboarding_start` 创建或续接 `PROJECT_ONBOARDING`，只处理系统连接。默认验收 `CODE_READY`（SDK 配置与实例注册）和 `RUNTIME_READY`（有效在线心跳）。项目检查里的 `SDK_CALLBACK_READY` 单列同步回调证据。没有业务资源时也可完成基础接入。新报告保留项目识别、后端 SDK、网关、嵌入换票、最终检查五步，未选择嵌入时将 `EMBED_TOKEN` 标为 `SKIPPED`。历史六步报告中的 `BUSINESS_API` 仅保留作记录。
+
+需要嵌入助手时，创建任务传 `embedChat=true`。首次配置使用空工具列表，已有线上版本沿用，未发布草稿保留。续接时按原任务范围执行。选中嵌入和升级前已包含嵌入的任务还要通过 `E2E_READY`。用授权账号在业务系统助手中新建会话、发送消息并等待回复。平台核对任务启动后同一会话内按顺序记录的消息。Python、Node.js、Go 和 PHP 还要把[签名换票](contracts/public-routes.md)和同项目唯一在线 SDK 实例的语言与实例标识对应起来。若 Capability 旧版本没有返回在线实例数，仍需已有的唯一实例签名回调证据，建议配套升级。截图与 `browserVerification` 供人工复核，无法代替平台证据。
+
+用户要求[接入业务资源](developer/capabilities.md#接入业务资源)时，AI 可在同一对话继续，单独走 `business-resources` 指南与资源批次检查点。系统在线不会自动创建资源批次。批次发布不会结束基础接入任务，消息与待办分别显示两者的进度。
+
 浏览器验收报告已应用、但有多条符合条件的页面 Workflow Trace 时，可用新的 `artifactKey` 回传同一报告并指定 `traceId`；除 `traceId` 外的报告内容必须与已应用版本一致。平台仍独立核验该 Trace 的页面会话、任务时间及精确 Workflow 版本，不因 AI 报告而跳过验收。
+
+## 在对话或工作台做决定
+
+编码工具与工作台共用任务、检查点和[原审批申请](protocols.md#统一安全与执行协议)。待处理项的 `decision` 提供相对当前 ReachAI 工作台的 `reviewPath` 和回读操作 `resume`。路径仅用于定位，打开链接不会提交决定。对于普通选择，可按 `submit.requiredInput` 补充用户明确给出的答案。没有 `submit` 时不能根据工具名猜测写入操作。
+
+| 待处理项 | 如何继续 |
+| --- | --- |
+| 编程任务的普通问题 | `reachai_ai_coding_task_ask` 省略 `questionId` 时按任务与 `clientEventId` 生成。用原连接读 `reachai_ai_coding_task_questions`，只对仍为 `OPEN` 的问题提交明确回答。回答与任务验收相互独立 |
+| 业务资源接入范围 | 对话与业务资源管理均可提交。平台记录来源和实际选择，推荐值不能代替用户决定 |
+| 敏感接口、确认开放 | 由有权限的人核对本批内容。原连接短等并回读检查点，等待选择、审核或开放时不因缺少心跳判为断线 |
+| 页面动作 | 用 `reachai_page_action_effect_review_get` 读取指定页面和动作。无有效审核时可从返回路径直接定位，审核后回读同一动作的契约摘要、实施版本和有效审核。业务资源接入批次还可集中审核符合条件的只读查询 |
+| 平台 AI 申请 | 本人通过[已配对的对话卡片](developer/ai-tool-handoff.md#怎么处理-ai-提交的申请)或已登录工作台处理同一申请。模型转述、普通选择框和宿主消息都不能作为审批结果。原连接回读后按批准内容执行 |
+| 托管执行授权 | 发起人可用[对话卡片](protocols.md#对话审批卡片)核对本次命令，也可在原任务处理。批准后由原 Worker 继续执行，AI 工具只需回读进度 |
+
+等待超时表示尚未得到新结果。可先做不依赖决定的工作。会话中断后按[接入任务交接步骤](developer/ai-tool-handoff.md#接入任务怎么交接)读取最新状态，不要求用户复述已处理的决定。
 
 ## 页面改造
 
 页面扫描识别路由、组件与接口，不凭名称推断价值。分析结果区分 `confirmedFact`、`technicalInference`、`openQuestion`，给出代码引用、实施参考与验收标准。资源绑定必须关联真实项目和页面，发布与回放能回到同一业务对象。
 
-首次接入项目时，编码工具在完成 SDK 与全局 Page Bridge 宿主自检后，通过 `reachai_onboarding_checkpoint_report` 将候选业务模块（自动剔除登录鉴权、菜单字典、物理删除等底层系统接口）汇报到 `control_project_onboarding_checkpoint`。开发者既可在编码工具对话中回复，也可直接在项目接入工作台点选模块卡片或处理敏感写接口（编码工具通过 `reachai_onboarding_await_decision` 读取同步决定）；超过 5 分钟无心跳时工作台自动展示断线恢复提示词，新对话调用 `reachai_onboarding_checkpoint` 即可从断点继续。全部所选模块就绪后，必须由人在工作台核对提交类操作确认方式并点击「确认并开放使用」，才会同步页面动作策略（`submit_policy`）并启用员工使用。
+明确要接入业务资源时，按所需能力核对 SDK 与全局 Page Bridge 宿主配置，用 `reachai_onboarding_checkpoint_report` 汇报候选模块，排除登录鉴权、菜单字典和物理删除等底层接口。在 `SELECTING_MODULES` 阶段用 `reachai_write_draft` 调用 `reachai_onboarding_modules_select`，提供 `projectCode`、已选模块编码数组 `selectedModuleKeys` 和当前 `expectedRevision`。本次对话已明确范围且候选一致时可沿用。增量接入从 `OPENED` 选择新模块，保留既有发布。提交后回读 `selectionConfirmed`、`selectionSource` 和 `modules[].selected`。遇到冲突先核对另一端的选择。
+
+用 `reachai_onboarding_await_decision` 短等工作台决定。AI 只能上报待确认的敏感接口，不能将跳过或保留伪装成本人结论。全部所选模块就绪后，由人在工作台点击「核对并发布」，核对提交类操作确认方式，点击「下一步，确认范围」。只有点击「确认并发布」后，才会同步页面动作策略（`submit_policy`）并将所选模块的已接纳方法发布到员工 MCP。页面助手需单独授权。
+
+确认开放时，[业务资源管理](developer/capabilities.md#接入业务资源)将候选与正式模块对齐。检查点的 `formalModuleKey` 由平台写回，后续上报不能指定或替换此绑定。日常调整归属使用[平台 MCP](developer/ai-tool-handoff.md)，无需重新开放项目。
+
+确认开放会核对检查点修订、所选方法的来源契约和员工发布草稿。Control 在同一事务内保存页面归属、员工发布和检查点。Capability 创建模块和调整方法归属的操作独立生效。若出现冲突（HTTP 409）或结果未知，请先回读检查点和业务资源，核对已生效的变更后再确认。模块进入归档预占后，Control 会等待该项目已经开始提交的归属变更完成，再核查引用。后续提交时若仍使用归档前的状态，系统会拒绝请求。
+
+## 业务语义
+
+项目接入前和开放后，可用 `reachai_guide` 读取 [business-resources](../services/reachai-control-service/src/main/resources/ai-assist/guides/business-resources.md) 主题。用 `reachai_read` 选择 `reachai_project_business_resources_get` 核对正式模块与归属。授权的创建、改名和资源调整走 `reachai_write_draft`，写入立即生效，冲突或结果未知时先回读。所有项目只维护正式模块，不通过原分类接口另建分组。Agent 模块选择使用 `project-module:<moduleKey>`，跨模块引用不授权。归档由管理端确认。
+
+手动新增页面可用 `primaryModuleKey` 直接指定主归属。补充动作先回读页面，再传 `expectedPageId` 核对目标。SDK 页面上的动作须使用未被来源占用的键。接入检查点、改造报告和登记时间都不能证明动作已在浏览器成功执行。
+
+在 **项目详情 → 业务资源管理 → 业务语义** 中点击 **提取业务语义**，参照示例在已连接的编程工具中发起提取。编程工具用 `reachai_guide` 读取 `business-semantics` 主题，限定本次模块，核对页面和代码证据。上报后由项目维护人员[核对业务语义](developer/capabilities.md#核对业务语义)。
+
+使用平台 MCP 时，通过 `reachai_read` 选择 `reachai_project_semantics_get`，传项目编码，可按板块或能力标识分页查看地图、词典、分歧与已登记的卡片。核对代码与页面证据后，用 `reachai_write_draft` 选择 `reachai_project_semantics_upsert` 分批上报。复用项目词条用 `termKeys`，已登记页面按 `pageKey` 关联。操作会直接更新项目语义，保留已锁定的人工编辑和已裁决分歧。结果未知时先回读。能力发布、权限、执行参数契约和审批保持原有规则。详见[语义数据契约](contracts/internal-apis.md#项目业务语义)。
 
 ## AI 改造记录
 
-项目的智能化改造采用「**外部 AI 编程工具主场协作 + 平台改造账本留档与实时事实对账**」模式，入口为项目详情「AI 改造记录」（`/registry/projects/{projectCode}/retrofit-records`，兼容旧路径 `/capability-retrofit` 重定向），内置 Skill 为 `reachai-capability-retrofit`。不设网页前置派单或阻塞打勾工单，适用全部项目（SDK 代码声明项目、OpenAPI / HTTP API 导入项目及混合改造项目）。
+项目的智能化改造采用「**外部 AI 编程工具主场协作 + 平台改造账本留档与实时事实对账**」模式，入口为项目详情「AI 改造记录」（`/registry/projects/{projectCode}/retrofit-records`），内置 Skill 为 `reachai-capability-retrofit`。不设网页前置派单或阻塞打勾工单，适用全部项目（SDK 代码声明项目、OpenAPI / HTTP API 导入项目及混合改造项目）。
 
 | 层次 | 事实来源与治理规则 |
 | --- | --- |
@@ -73,6 +112,8 @@ AI Coding 将接入和改造目标交给外部编码工具，并在平台中保�
 
 ## Agent API
 
+项目能力随新版本固定。项目凭证可以准备草稿，包含真实写入选择时须转到控制台核对后发布。初次供给或复用助手时检查 `businessScopeStatus`。若为 `EMPTY`，助手已创建，但没有固定本项目的业务工具。缺少授权快照也按空范围处理。先在「内部应用工具」中[授权本系统助手](admin/accounts-and-roles.md#独立资源与应用受众)，按需审核页面动作，再到 Agent 能力管理按当前目录重新选择，保存并发布。重复供给不会刷新已发布范围。具体见[项目能力范围与加载](agent.md#项目能力范围与加载)。
+
 项目 manifest 提供 Agent 创建、上下文、身份更新、配置草稿、发布和绑定入口。身份更新不顺带修改运行配置；上下文返回同一快照的 `mutableBase` 与 `baseRevision`，配置保存、发布和 Skill attach/detach 必须携带该修订，已有 DRAFT 时还须带其版本 ID。冲突后重新阅读并审阅修改，不能自动刷新修订重放旧请求。写结果返回下一次操作所需的 `baseRevision`；超时或结果未确认时先回读状态。
 
 上述配置命令由 Control 验证项目 Key 后，以独立的 `PROJECT_CREDENTIAL` 签名通道转给 Runtime，校验真实项目归属和修订；原始 Key 不转发，`requestedBy` 不能指定发布审计身份。个人平台会话仍使用自己的签名入口。Agent 创建分步写入身份、配置和发布，后一步失败不代表前一步回滚。
@@ -86,6 +127,10 @@ AI Coding 将接入和改造目标交给外部编码工具，并在平台中保�
 ## Managed Executor
 
 Runtime 管理任务排队、租约、审批、取消、Artifact 和事件。Control 负责产品任务投影和用户权限。托管 Worker 支持 Codex app-server 和 OpenCode JSON 事件流。Docker 和 Kubernetes 使用固定的 Worker 镜像，OpenSandbox 可为单个任务加载独立的执行器版本，见[执行器版本与托管任务](operations.md#执行器版本与托管任务)。AI Coding 托管入口仍只支持 Codex。
+
+仅交互式 `CODEX` 在等待命令执行或文件变更审批时暂停执行计时。无论从哪个入口决定，均以原任务的审批截止时间为准。重新配对不续期。例如，10 分钟的执行时限已用 8 分钟，即使等待审批 20 分钟，仍有约 2 分钟可用。
+
+单次审批默认等待 30 分钟，创建托管执行时可用 `approvalTimeoutSeconds` 指定 30 至 1800 秒。同一任务累计最多等待 2 小时，单次期限受剩余等待时间限制。拒绝、过期、任务取消或租约失效时，待批操作不会获准执行。
 
 执行配置必须明确 Profile、网络、凭据 Broker、资源、时限与留存；无人值守环境不继承用户电脑或平台主密钥。部署与攻击测试按[运维](operations.md)完成。目标环境的验收条件见[当前边界](status.md)。
 

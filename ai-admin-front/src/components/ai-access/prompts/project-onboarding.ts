@@ -1,23 +1,15 @@
 import type { AiPromptScenario } from '../aiPromptScenarios'
-import { PLATFORM_PREAMBLE } from '../promptHelpers'
 
 const scenario: AiPromptScenario = {
   key: 'project-onboarding',
-  title: '从当前仓库接入 ReachAI',
-  category: 'onboarding',
-  audience: ['developer'],
-  connection: 'platform',
-  summary: '在业务仓库里发起接入，进度和验收记录在项目接入工作台。',
+  title: '用一句话把项目接入 ReachAI',
   requiresProjectCode: true,
-  order: 5,
-  variables: [],
-  template: `${PLATFORM_PREAMBLE}
-
-请先读取 reachai_guide（topic="project-onboarding"）提供的操作指引，再按指引完成本次任务。
-
-任务：从当前仓库接入 ReachAI
-我的需求：<请在这里补充真实需求>`,
-  tryAfter: '帮我接入 ReachAI',
+  examples: [
+    {
+      title: '接入当前项目',
+      description: '帮我把当前项目接入 ReachAI',
+    },
+  ],
 }
 
 export default scenario

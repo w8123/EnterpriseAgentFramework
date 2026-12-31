@@ -33,7 +33,7 @@ class RuntimeParallelMapMergeTest {
                 context.put(namespace, variables);
             }
             return new RuntimeGraphSpecExecutionResult(true, "OK", value, entry, "TEMPLATE", List.of(), Map.of());
-        }, new RuntimeConcurrentNodeRunner(List.of()));
+        }, new RuntimeConcurrentNodeRunner(List.of()), new RuntimeNodeValueResolver());
         Map<String, Object> context = new LinkedHashMap<>();
         Map<String, Object> initialVars = new LinkedHashMap<>();
         initialVars.put("nested", null);
@@ -41,7 +41,7 @@ class RuntimeParallelMapMergeTest {
         context.put("params", Map.of());
 
         var result = handler.executeParallel(graph.getNodes().get(0),
-                new RuntimeNodeExecutionContext(graph, context, null, null));
+                new RuntimeNodeExecutionContext(graph, context, null, null, 1));
         assertTrue(result.success(), result::answer);
         for (String namespace : List.of("var", "params", "nodeOutput")) {
             assertEquals(Map.of("nested", Map.of("left", "first", "right", "second", "conflict", "second")),

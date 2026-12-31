@@ -22,7 +22,7 @@ class HttpApiReferenceControllerTest {
                 "session", LocalDateTime.now().plusMinutes(5), List.of(), List.of(),
                 List.of(new PlatformPermissionGrant(PlatformPermissions.PLATFORM_READ, "PROJECT", "orders")));
         when(authorization.requirePermission(request, PlatformPermissions.PLATFORM_READ)).thenReturn(session);
-        String ref = "http-api:orders:dev:GET:/orders";
+        String ref = "http-api:orders:dev:" + "b".repeat(64);
         when(capability.getHttpApiIdentity(org.mockito.ArgumentMatchers.eq(9L), org.mockito.ArgumentMatchers.eq("42"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.ok()
                 .header(CatalogReadAuthorization.SCOPE, "PROJECT").header(CatalogReadAuthorization.PROJECT_ID, "7")
                 .header(CatalogReadAuthorization.PROJECT_CODE, "orders").body(Map.of(

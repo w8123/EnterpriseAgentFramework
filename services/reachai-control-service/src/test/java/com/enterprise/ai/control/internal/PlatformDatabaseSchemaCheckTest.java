@@ -27,7 +27,7 @@ import static org.mockito.Mockito.when;
 class PlatformDatabaseSchemaCheckTest {
 
     @Test
-    void defaultRequiredSchemaCovers20261212DeveloperPlatformTables() {
+    void defaultRequiredSchemaCoversDeveloperPlatformTables() {
         Map<String, PlatformDatabaseSchemaCheck.SchemaRequirement> byTable =
                 PlatformDatabaseSchemaCheck.REQUIRED_SCHEMA.stream()
                         .collect(Collectors.toMap(
@@ -35,34 +35,36 @@ class PlatformDatabaseSchemaCheckTest {
                                 req -> req));
 
         assertTrue(byTable.containsKey("runtime_workflow_checkpoint"));
-        assertEquals("sql/upgrade-20261212-p1-developer-platform.sql",
-                byTable.get("runtime_workflow_checkpoint").upgradeScript());
         assertTrue(byTable.get("runtime_workflow_checkpoint").requiredColumns()
                 .containsAll(List.of("checkpoint_id", "execution_id", "project_code", "state_json", "side_effect_committed")));
 
         assertTrue(byTable.containsKey("runtime_execution_feedback"));
-        assertEquals("sql/upgrade-20261212-p1-developer-platform.sql",
-                byTable.get("runtime_execution_feedback").upgradeScript());
         assertTrue(byTable.get("runtime_execution_feedback").requiredColumns()
                 .containsAll(List.of("feedback_id", "execution_id", "project_code", "feedback_key")));
 
         assertTrue(byTable.containsKey("control_prompt_template"));
-        assertEquals("sql/upgrade-20261212-p1-developer-platform.sql",
-                byTable.get("control_prompt_template").upgradeScript());
         assertTrue(byTable.get("control_prompt_template").requiredColumns()
                 .containsAll(List.of("project_code", "prompt_key", "latest_version", "labels_json")));
 
         assertTrue(byTable.containsKey("control_prompt_version"));
-        assertEquals("sql/upgrade-20261212-p1-developer-platform.sql",
-                byTable.get("control_prompt_version").upgradeScript());
         assertTrue(byTable.get("control_prompt_version").requiredColumns()
                 .containsAll(List.of("template_id", "project_code", "prompt_key", "version_number", "content_digest")));
 
         assertTrue(byTable.containsKey("control_project_entity_store"));
-        assertEquals("sql/upgrade-20261212-p2-developer-platform.sql",
-                byTable.get("control_project_entity_store").upgradeScript());
         assertTrue(byTable.get("control_project_entity_store").requiredColumns()
-                .containsAll(List.of("project_code", "namespace_path", "item_key", "value_json", "content_digest")));
+                .containsAll(List.of("project_id", "project_code", "namespace_path", "item_key", "value_json", "content_digest")));
+    }
+
+    @Test
+    void storeWithoutProjectIdIsNotReadyEvenWhenProjectCodeExists() throws Exception {
+        String table = "control_project_entity_store";
+        var store = PlatformDatabaseSchemaCheck.REQUIRED_SCHEMA.stream()
+                .filter(req -> table.equals(req.tableName())).findFirst().orElseThrow();
+        DataSource ds = mockSchemaDataSource(List.of(table), Map.of(table,
+                List.of("project_code", "namespace_path", "item_key", "value_json", "content_digest")));
+        var result = new PlatformDatabaseSchemaCheck(ds, List.of(store)).inspect();
+        assertFalse(result.ready());
+        assertEquals(List.of(table + ".project_id"), result.missingItems());
     }
 
     @Test
@@ -83,12 +85,11 @@ class PlatformDatabaseSchemaCheckTest {
         assertTrue(result.ready());
         assertEquals(PlatformDatabaseSchemaCheck.REQUIRED_SCHEMA.size(), result.checkedTables());
         assertTrue(result.missingItems().isEmpty());
-        assertTrue(result.recommendedScripts().isEmpty());
         assertNull(result.errorDetail());
     }
 
     @Test
-    void inspectDetectsMissing20261212DeveloperPlatformTablesAndRecommendsP1AndP2Scripts() throws Exception {
+    void inspectReportsMissingBaselineTablesWithoutRecommendingStandaloneScripts() throws Exception {
         Set<String> excluded = Set.of(
                 "runtime_workflow_checkpoint",
                 "runtime_execution_feedback",
@@ -119,9 +120,6 @@ class PlatformDatabaseSchemaCheckTest {
                 "control_prompt_template",
                 "control_prompt_version",
                 "control_project_entity_store"), result.missingItems());
-        assertEquals(List.of(
-                "sql/upgrade-20261212-p1-developer-platform.sql",
-                "sql/upgrade-20261212-p2-developer-platform.sql"), result.recommendedScripts());
     }
 
     private static DataSource mockSchemaDataSource(List<String> tables, Map<String, List<String>> columnsByTable)

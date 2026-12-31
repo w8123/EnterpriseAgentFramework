@@ -11,7 +11,9 @@ import static org.mockito.Mockito.mock;
 class RuntimeWorkflowLoopReleaseValidationTest {
 
     private final RuntimeWorkflowReleaseValidationService service =
-            new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), new ObjectMapper());
+            new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), new ObjectMapper(),
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class));
 
     @Test
     void acceptsBoundedForeachWithOwnedBody() {
@@ -35,9 +37,8 @@ class RuntimeWorkflowLoopReleaseValidationTest {
                   ]
                 }
                 """);
-        // LOOP is temporarily closed in registry during code gate — publish may fail with NOT_PUBLISHABLE.
-        // Structural rules must still be evaluated when open; assert no body-escape/cycle errors.
         RuntimeWorkflowReleaseValidationResult result = service.validate(workflow);
+        assertFalse(hasError(result, "GRAPH_NODE_NOT_PUBLISHABLE"));
         assertFalse(hasError(result, "GRAPH_LOOP_BODY_ESCAPE_EDGE"));
         assertFalse(hasError(result, "GRAPH_LOOP_BODY_CYCLE"));
         assertFalse(hasError(result, "GRAPH_CYCLE_UNSUPPORTED"));
@@ -65,8 +66,7 @@ class RuntimeWorkflowLoopReleaseValidationTest {
                   ]
                 }
                 """);
-        assertTrue(hasError(service.validate(jump), "GRAPH_LOOP_BODY_ENTRY_EDGE")
-                || hasError(service.validate(jump), "GRAPH_NODE_NOT_PUBLISHABLE"));
+        assertTrue(hasError(service.validate(jump), "GRAPH_LOOP_BODY_ENTRY_EDGE"));
 
         RuntimeWorkflowDefinitionEntity nested = workflow("""
                 {
@@ -89,8 +89,7 @@ class RuntimeWorkflowLoopReleaseValidationTest {
                   "edges":[{"from":"loop","to":"answer","condition":"always"}]
                 }
                 """);
-        assertTrue(hasError(service.validate(nested), "GRAPH_LOOP_NESTED")
-                || hasError(service.validate(nested), "GRAPH_NODE_NOT_PUBLISHABLE"));
+        assertTrue(hasError(service.validate(nested), "GRAPH_LOOP_NESTED"));
     }
 
     @Test

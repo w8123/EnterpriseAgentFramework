@@ -7,7 +7,7 @@ export default defineConfig({
   resolve: { alias: { '@': resolve(__dirname, 'src') } },
   test: {
     environment: 'happy-dom',
-    include: ['src/documents/**/*.test.ts', 'src/interaction/**/*.test.ts', 'src/sdk/document.test.ts'],
+    include: ['src/documents/**/*.test.ts', 'src/sdk/document.test.ts'],
     css: false,
   },
 })

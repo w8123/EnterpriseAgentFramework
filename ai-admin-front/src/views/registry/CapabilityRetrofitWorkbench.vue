@@ -310,6 +310,14 @@
                 去核对业务能力
               </LiquidGlassButton>
               <LiquidGlassButton
+                v-else-if="selectedRecord.nextAction.kind === 'REVIEW_PAGES' || selectedRecord.nextAction.kind === 'VERIFY_PAGES'"
+                size="small"
+                type="primary"
+                @click="goPageManagement()"
+              >
+                去页面管理核对
+              </LiquidGlassButton>
+              <LiquidGlassButton
                 v-else-if="selectedRecord.nextAction.kind === 'PUBLISH_TO_MCP'"
                 size="small"
                 @click="goWorkflowList"
@@ -330,6 +338,7 @@
               <LiquidGlassButton size="small" @click="goWorkflowList">去编排 Workflow</LiquidGlassButton>
             </div>
             <p v-if="!canPublish" class="muted small">当前账号没有管理 MCP 对外发布的权限，请联系管理员或管理人员发布。</p>
+            <p v-else-if="!recordReady" class="muted small">请先核对改造记录状态和读写风险，归档或存在风险降级的记录不能发布。</p>
             <div v-else class="publish-controls">
               <LiquidGlassSelect
                 v-model="publicationId"
@@ -337,6 +346,7 @@
                 aria-label="选择目标员工 MCP 服务"
                 dropdown-title="员工 MCP 服务"
                 :loading="publicationsLoading"
+                :disabled="publishing"
                 class="publish-select"
               >
                 <el-option
@@ -349,7 +359,7 @@
               <LiquidGlassButton
                 type="primary"
                 :loading="publishing"
-                :disabled="!publicationId"
+                :disabled="!publicationId || loading || !!loadError"
                 @click="publishAcceptedToMcp"
               >
                 加入并发布新版本
@@ -440,8 +450,8 @@
 
             <LiquidGlassEmptyState
               v-if="!selectedRecord.capabilities.length"
-              title="本条记录未声明具体业务能力"
-              description="当前为纯方案评估或非能力类基建改造记录。"
+              title="本条记录未声明后端业务能力"
+              :description="pageRelatedAssets.length ? '本次为前端页面与动作改造，请在下方核对页面实时状态。' : '当前为纯方案评估或非能力类基建改造记录。'"
             />
 
             <el-table
@@ -525,16 +535,73 @@
           </section>
 
           <section
-            v-if="selectedRecord.relatedAssets?.length || selectedRecord.tests?.length || selectedRecord.changedFiles?.length"
+            v-if="pageRelatedAssets.length"
+            class="detail-block"
+            aria-label="涉及前端页面与动作实时对账"
+          >
+            <div class="block-heading">
+              <div>
+                <h3>涉及前端页面与动作 · 平台实时对账（{{ pageRelatedAssets.length }}）</h3>
+                <p class="muted small">
+                  实时核对页面上报登记、页面动作效果审核及真实浏览器调试验证状态。
+                </p>
+              </div>
+              <LiquidGlassButton size="small" @click="goPageManagement()">
+                去页面管理
+              </LiquidGlassButton>
+            </div>
+
+            <el-table
+              :data="pageRelatedAssets"
+              row-key="key"
+              class="capabilities-table"
+            >
+              <el-table-column label="页面 / 动作标识" min-width="240">
+                <template #default="{ row }">
+                  <div class="cap-title-line">
+                    <strong>{{ row.title || row.actualTitle || row.key }}</strong>
+                    <el-tag size="small" effect="plain" type="info">{{ relatedAssetKindLabel(row.kind) }}</el-tag>
+                  </div>
+                  <div><code class="small">{{ row.key }}</code></div>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="改造说明" min-width="220">
+                <template #default="{ row }">
+                  <div v-if="row.note" class="small">{{ row.note }}</div>
+                  <span v-else class="muted small">—</span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="平台实时状态" min-width="170">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="pageAssetStateTagType(row.platformState, row.verificationState)">
+                    {{ pageAssetStateLabel(row.platformState, row.reviewStatus, row.verificationState) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="操作" width="108">
+                <template #default="{ row }">
+                  <LiquidGlassButton size="small" @click="goInspectPageAsset(row)">
+                    去核对
+                  </LiquidGlassButton>
+                </template>
+              </el-table-column>
+            </el-table>
+          </section>
+
+          <section
+            v-if="otherRelatedAssets.length || selectedRecord.tests?.length || selectedRecord.changedFiles?.length"
             class="detail-block"
             aria-label="代码变更与本地验证证据"
           >
             <h3>代码变更与验证证据</h3>
 
-            <div v-if="selectedRecord.relatedAssets?.length" class="inset-panel">
-              <h4>协同改造的关联资产（{{ selectedRecord.relatedAssets.length }}）</h4>
+            <div v-if="otherRelatedAssets.length" class="inset-panel">
+              <h4>协同改造的关联资产（{{ otherRelatedAssets.length }}）</h4>
               <ul class="evidence-list">
-                <li v-for="asset in selectedRecord.relatedAssets" :key="`${asset.kind}:${asset.key}`">
+                <li v-for="asset in otherRelatedAssets" :key="`${asset.kind}:${asset.key}`">
                   <el-tag size="small" effect="plain" type="info">{{ relatedAssetKindLabel(asset.kind) }}</el-tag>
                   <strong v-if="asset.title">{{ asset.title }}</strong>
                   <code class="small">{{ asset.key }}</code>
@@ -586,7 +653,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -601,6 +668,7 @@ import {
 } from '@/components/common/liquid-glass'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import {
+  getProjectRetrofitRecord,
   listProjectRetrofitRecords,
   patchProjectRetrofitRecord,
   triggerProjectRetrofitSdkSync,
@@ -608,6 +676,7 @@ import {
   type RetrofitCapabilityItem,
   type RetrofitProjectMeta,
   type RetrofitRecordSummaryCounts,
+  type RetrofitRelatedAsset,
 } from '@/api/projectRetrofitRecords'
 import { listAllTools } from '@/api/tool'
 import {
@@ -621,20 +690,20 @@ import {
   PLATFORM_PERMISSION_MCP_PUBLICATION_MANAGE,
   PLATFORM_PERMISSION_WRITE,
   hasPlatformPermission,
+  hasPlatformResourcePermission,
 } from '@/auth/platformAccess'
-import {
-  BUSINESS_METHOD_CATALOG_PATH,
-  HTTP_API_CATALOG_PATH,
-  projectCapabilityWorkspaceLocation,
-} from '@/views/capability/businessCapabilityRoutes'
+import { methodReviewQuery, projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 import type { McpPublication } from '@/types/mcp'
 import {
   capabilitySummaryText,
   deliveryStatusLabel,
   deliveryStatusTagType,
   formatRecordTime,
+  isPageRelatedAsset,
   matchCatalogToolForCapability,
   modeLabel,
+  pageAssetStateLabel,
+  pageAssetStateTagType,
   platformStateLabel,
   platformStateTagType,
   relatedAssetKindLabel,
@@ -684,7 +753,13 @@ const publishMessage = ref('')
 let loadEpoch = 0
 
 const permissions = computed(() => platformSessionUser.value?.permissions)
-const canWrite = computed(() => hasPlatformPermission(permissions.value, PLATFORM_PERMISSION_WRITE))
+const canWrite = computed(() => hasPlatformResourcePermission(
+  platformSessionUser.value?.permissionGrants,
+  PLATFORM_PERMISSION_WRITE,
+  'PROJECT',
+  null,
+  projectCode.value,
+))
 const canPublish = computed(() => hasPlatformPermission(permissions.value, PLATFORM_PERMISSION_MCP_PUBLICATION_MANAGE))
 
 const hasActiveFilters = computed(() =>
@@ -716,6 +791,20 @@ const selectedRecord = computed(() =>
 const acceptedCapabilities = computed(() =>
   (selectedRecord.value?.capabilities || []).filter(cap => cap.platformState === 'ACCEPTED'))
 
+function readyForPublication(record: ProjectRetrofitRecord) {
+  return record.archived === false && record.projectCode === projectCode.value
+    && record.projectId === projectMeta.value?.projectId && projectMeta.value?.projectCode === projectCode.value
+    && record.hasRiskDowngrade === false && record.stats.riskDowngradeCount === 0
+    && record.capabilities.every(cap => cap.riskDowngrade === false)
+}
+const recordReady = computed(() => selectedRecord.value && readyForPublication(selectedRecord.value))
+
+const pageRelatedAssets = computed(() =>
+  (selectedRecord.value?.relatedAssets || []).filter(item => isPageRelatedAsset(item.kind)))
+
+const otherRelatedAssets = computed(() =>
+  (selectedRecord.value?.relatedAssets || []).filter(item => !isPageRelatedAsset(item.kind)))
+
 const visibleChangedFiles = computed(() => {
   const files = selectedRecord.value?.changedFiles || []
   return showAllFiles.value ? files : files.slice(0, 8)
@@ -745,6 +834,15 @@ async function reload() {
     if (selectedRecordCode.value && records.value.some(item => item.recordCode === selectedRecordCode.value)) {
       syncSelectedUiState()
     } else if (requestedCode && records.value.some(item => item.recordCode === requestedCode)) {
+      selectRecord(requestedCode)
+    } else if (requestedCode && !selectedRecordCode.value) {
+      // A direct link must not silently select the first unrelated record on a truncated page.
+      const { data: detail } = await getProjectRetrofitRecord(currentProject, requestedCode)
+      if (requestId !== loadEpoch || currentProject !== projectCode.value) return
+      if (detail.recordCode !== requestedCode || detail.projectCode !== currentProject || detail.archived) {
+        throw new Error('指定的改造记录已归档或不可用')
+      }
+      records.value = [detail, ...records.value]
       selectRecord(requestedCode)
     } else if (records.value.length > 0) {
       selectRecord(records.value[0].recordCode)
@@ -893,15 +991,25 @@ async function handleSdkSync(recordCode?: string) {
   }
 }
 
+let publicationEpoch = 0
+watch([selectedRecord, () => platformSessionUser.value], () => {
+  publicationEpoch++
+  publicationId.value = null
+  publishMessage.value = ''
+}, { flush: 'sync' })
+onBeforeUnmount(() => { publicationEpoch++; loadEpoch++ })
+
 async function loadPublications() {
+  const project = projectCode.value
+  const user = platformSessionUser.value
   publicationsLoading.value = true
   try {
     const { data } = await listMcpPublications({ limit: 100 })
-    publications.value = (data.items || []).filter(item => item.state !== 'ARCHIVED')
-    const code = projectCode.value.toLowerCase()
-    publicationId.value = publications.value.find(item => item.name.toLowerCase().includes(code))?.id
-      ?? publications.value[0]?.id
-      ?? null
+    if (project === projectCode.value && user === platformSessionUser.value && canPublish.value) {
+      publications.value = data.items.filter(item => item.state !== 'ARCHIVED')
+    }
+  } catch {
+    if (project === projectCode.value) publishMessage.value = '服务列表读取失败，请刷新后重试。'
   } finally {
     publicationsLoading.value = false
   }
@@ -909,40 +1017,56 @@ async function loadPublications() {
 
 async function publishAcceptedToMcp() {
   const current = selectedRecord.value
-  const targetPubId = publicationId.value
-  const pid = projectMeta.value?.projectId
-  if (!current || !targetPubId || !pid) return
-  const originProject = projectCode.value
+  const target = publications.value.find(item => item.id === publicationId.value)
+  if (publishing.value || loading.value || loadError.value || !canPublish.value || !current
+    || !recordReady.value || !target || !acceptedCapabilities.value.length) return
+  const epoch = publicationEpoch
+  const { projectCode: code, projectId: pid, recordCode, revision } = current
+  const active = () => epoch === publicationEpoch && selectedRecord.value === current && current.revision === revision
+    && !loading.value && !loadError.value && canPublish.value && recordReady.value && publicationId.value === target.id
+  const accepted = acceptedCapabilities.value
+  const identities = (caps: RetrofitCapabilityItem[]) => JSON.stringify(caps.map(cap =>
+    [cap.kind, cap.qualifiedName, cap.catalogToolName, cap.actualSideEffect]))
+  const expected = identities(accepted)
   publishing.value = true
   publishMessage.value = ''
   try {
-    const [tools, { data: detail }] = await Promise.all([
-      listAllTools({ projectId: pid, enabled: true }),
-      getMcpPublication(targetPubId),
+    const [tools, { data: detail }, { data: latest }] = await Promise.all([
+      listAllTools({ projectId: pid, enabled: true }), getMcpPublication(target.id), getProjectRetrofitRecord(code, recordCode),
     ])
-    if (originProject !== projectCode.value) return
-    const existing = new Set(
-      detail.items.filter(item => item.sourceKind === 'CAPABILITY').map(item => item.sourceRef),
-    )
-    const missing: string[] = []
-    let added = 0
-    for (const cap of acceptedCapabilities.value) {
-      const matched = matchCatalogToolForCapability(cap, tools, originProject)
-      if (!matched) {
-        missing.push(cap.name)
-        continue
+    if (!active()) return
+    if (latest.recordCode !== recordCode || latest.revision !== revision || !readyForPublication(latest)
+      || identities(latest.capabilities.filter(cap => cap.platformState === 'ACCEPTED')) !== expected
+      || detail.publication.id !== target.id || detail.publication.state === 'ARCHIVED'
+      || detail.publication.currentRevisionId !== target.currentRevisionId) throw new Error('记录或目标服务已变化，请刷新后核对')
+    const additions = accepted.map(cap => {
+      const source = matchCatalogToolForCapability(cap, tools, code, pid)
+      if (!source) throw new Error('无法唯一核对当前来源：' + cap.name)
+      const existing = detail.items.filter(item => item.sourceKind === source.sourceKind && item.sourceRef === source.sourceRef)
+      if (existing.length > 1 || existing.some(item => item.publicationId !== target.id || !item.enabled)) {
+        throw new Error('已有条目重复或停用，请核对服务草稿')
       }
-      if (existing.has(matched.name)) continue
-      await addMcpPublicationItem(targetPubId, { sourceKind: 'CAPABILITY', sourceRef: matched.name })
-      existing.add(matched.name)
-      added += 1
+      return existing.length ? undefined : source
+    }).filter(item => item !== undefined)
+    if (new Set(additions.map(item => JSON.stringify(item))).size !== additions.length) throw new Error('存在重复来源，请核对记录')
+    for (const source of additions) {
+      if (!active()) return
+      const { data } = await addMcpPublicationItem(target.id, source)
+      if (data.publicationId !== target.id || data.sourceKind !== source.sourceKind || data.sourceRef !== source.sourceRef
+        || !data.enabled) throw new Error('草稿回执与所选来源不符')
     }
-    await publishMcpPublication(targetPubId)
-    publishMessage.value = `已将 ${added} 项新能力加入服务并发布新版本。${missing.length ? `未在工具目录匹配到：${missing.join('、')}，请前往 MCP 开放页核对。` : ''}`
+    if (!active()) return
+    const { data } = await publishMcpPublication(target.id)
+    if (!active()) return
+    if (data.publication.id !== target.id || data.publication.state !== 'PUBLISHED' || !data.publication.currentRevisionId
+      || data.publication.currentRevisionId === target.currentRevisionId) throw new Error('无法确认目标服务的新版本，请刷新后核对')
+    publishMessage.value = `已将 ${additions.length} 项新能力加入服务并发布新版本。`
     ElMessage.success('已发布到员工 MCP 服务')
+    publications.value = []
+    publicationId.value = null
     await reload()
   } catch (error) {
-    publishMessage.value = `发布未完成：${(error as Error).message || '请前往 MCP 开放页检查'}（已添加的条目会保留在草稿中）。`
+    if (active()) publishMessage.value = `发布未完成：${(error as Error).message || '请前往 MCP 开放页检查'}（已添加的条目会保留在草稿中）。`
   } finally {
     publishing.value = false
   }
@@ -969,6 +1093,8 @@ function nextActionTitle(kind?: string | null): string {
     case 'IMPORT_HTTP_API': return '等待导入 HTTP API'
     case 'FIX_CONTRACT_MISMATCH': return '读写级别契约不一致提醒'
     case 'REVIEW_CAPABILITIES': return '新能力已同步，等待人工核对接纳'
+    case 'REVIEW_PAGES': return '前端页面与动作待核对审核'
+    case 'VERIFY_PAGES': return '页面动作已审核，可进行真实页面调试验证'
     case 'PUBLISH_TO_MCP': return '能力已接纳，可开放给员工或编排流程'
     default: return '当前状态提示'
   }
@@ -980,37 +1106,30 @@ function goCapabilityChanges() {
   const hasHttpOnly = selectedRecord.value?.mode === 'OPENAPI_IMPORT'
   const base = projectCapabilityWorkspaceLocation(
     { id: pid, projectCode: projectCode.value },
-    'sources',
-    hasHttpOnly ? 'http-apis' : 'java-methods',
+    hasHttpOnly ? 'HTTP_API' : 'BUSINESS_METHOD',
   )
-  void router.push({
-    ...base,
-    query: { ...base.query, sourceSection: 'changes' },
-  })
+  void router.push(hasHttpOnly ? base : { ...base, query: { ...base.query, tool: 'changes', changes: 'open' } })
 }
 
 function goHttpApiSources() {
   const pid = projectMeta.value?.projectId
   if (!pid) return
-  void router.push(
-    projectCapabilityWorkspaceLocation({ id: pid, projectCode: projectCode.value }, 'sources', 'http-apis'),
-  )
+  const base = projectCapabilityWorkspaceLocation({ id: pid, projectCode: projectCode.value }, 'HTTP_API')
+  void router.push({ ...base, query: { ...base.query, tool: 'batch' } })
 }
 
 function goInspectCapability(cap: RetrofitCapabilityItem) {
   const pid = projectMeta.value?.projectId
   if (!pid) return
-  if (cap.kind === 'HTTP_API') {
-    void router.push({
-      path: HTTP_API_CATALOG_PATH,
-      query: { projectId: String(pid), projectCode: projectCode.value, apiKeyword: cap.name },
-    })
-    return
-  }
-  void router.push({
-    path: BUSINESS_METHOD_CATALOG_PATH,
-    query: { projectId: String(pid), projectCode: projectCode.value, methodKeyword: cap.name },
-  })
+  const method = cap.kind === 'BUSINESS_METHOD'
+  const base = projectCapabilityWorkspaceLocation({ id: pid, projectCode: projectCode.value },
+    method ? 'BUSINESS_METHOD' : 'HTTP_API')
+  const query = { ...base.query, keyword: cap.name }
+  if (method && cap.platformState === 'PENDING_REVIEW') {
+    void router.push({ ...base, query: { ...query, ...methodReviewQuery(projectCode.value, cap.qualifiedName) } })
+  } else if (method && cap.platformState === 'ACCEPTED' && cap.qualifiedName) {
+    void router.push({ ...base, query: { ...query, methodDetail: cap.qualifiedName } })
+  } else void router.push({ ...base, query })
 }
 
 function goWorkflowList() {
@@ -1018,7 +1137,29 @@ function goWorkflowList() {
   void router.push({ name: 'WorkflowList', query: { projectCode: projectCode.value } })
 }
 
-watch(projectCode, () => {
+function goPageManagement(query: Record<string, string | undefined> = {}) {
+  if (!projectCode.value) return
+  void router.push({
+    name: 'ProjectBusinessResources',
+    params: { projectCode: projectCode.value },
+    query: { tab: 'pages', ...query },
+  })
+}
+
+function goInspectPageAsset(asset: RetrofitRelatedAsset) {
+  if (asset.matchedPageKey) {
+    goPageManagement({
+      pageKey: asset.matchedPageKey,
+      pageId: asset.matchedPageId != null ? String(asset.matchedPageId) : undefined,
+      actionKey: asset.matchedActionKey || undefined,
+      panel: asset.matchedActionKey ? 'actions' : undefined,
+    })
+    return
+  }
+  goPageManagement({ keyword: asset.key })
+}
+
+watch([projectCode, () => route.query.record], () => {
   loadEpoch += 1
   projectMeta.value = null
   records.value = []

@@ -1,6 +1,5 @@
 package com.enterprise.ai.service.impl;
 
-import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
 import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.PipelineException;
@@ -23,6 +22,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.util.*;
 import java.util.concurrent.*;
+import static com.enterprise.ai.service.impl.KnowledgeIndexTestSupport.workflowText;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -76,7 +76,7 @@ class KnowledgeFileRetirementIT {
 
     @Test
     void competingConnectionsCannotReserveTheSameFileAcrossKnowledgeBases() throws Exception {
-        try(var source=KnowledgePublicationMysqlDatabase.withFileAssociations(5)) {
+        try(var source=new KnowledgePublicationMysqlDatabase(5)) {
             var jdbc=new JdbcTemplate(source);var tx=new TransactionTemplate(new DataSourceTransactionManager(source));
             var started=new CountDownLatch(1);var executor=Executors.newSingleThreadExecutor();
             var pending=new java.util.concurrent.atomic.AtomicReference<Future<?>>();
@@ -109,7 +109,7 @@ class KnowledgeFileRetirementIT {
         var connection=ConnectParam.newBuilder().withHost(System.getenv("MILVUS_HOST")).withPort(Integer.parseInt(System.getenv("MILVUS_PORT")))
                 .withAuthorization(System.getenv("MILVUS_USERNAME"),System.getenv("MILVUS_PASSWORD"));
         var client=new MilvusServiceClient(connection.build());var remote=new MilvusVectorService(client);
-        try(var source=KnowledgePublicationMysqlDatabase.withFileAssociations(5)) {
+        try(var source=new KnowledgePublicationMysqlDatabase(5)) {
             try {
                 remote.ensureCollection(collection,2);System.out.println("FILE_RETIREMENT_COLLECTION_CREATED "+collection);
                 test.run(new Fixture(source,collection,client,remote));
@@ -127,7 +127,7 @@ class KnowledgeFileRetirementIT {
         final String collection;final MilvusServiceClient client;final MilvusVectorService remote;
         final DocumentIndexExecutionStore store;final KnowledgeFileDeletionService deletion;final MetadataPersistStep metadata;final KnowledgeIndexWriteService writer;
         Fixture(KnowledgePublicationMysqlDatabase source,String collection,MilvusServiceClient client,MilvusVectorService remote)throws Exception {
-            this.collection=collection;this.client=client;this.remote=remote;jdbc=new JdbcTemplate(source);session=KnowledgeWriteLifecycleIT.session(source);
+            this.collection=collection;this.client=client;this.remote=remote;jdbc=new JdbcTemplate(source);session=KnowledgeIndexTestSupport.session(source);
             manager=new DataSourceTransactionManager(source);tx=new TransactionTemplate(manager);store=KnowledgeIndexTestSupport.executions(session,manager);
             deletion=new KnowledgeFileDeletionService(session.getMapper(KnowledgeBaseRepository.class),session.getMapper(FileInfoRepository.class),session.getMapper(ChunkRepository.class),
                     session.getMapper(DocumentImportJobRepository.class),session.getMapper(DocumentIndexExecutionRepository.class),store,mock(DocumentArtifactStore.class),
@@ -140,7 +140,9 @@ class KnowledgeFileRetirementIT {
             jdbc.update("INSERT INTO knowledge_base(id,name,code,vector_collection_name,dimension,embedding_model_instance_id) VALUES (7,'真实文件退场测试','kb',?,2,'fixture-model')",collection);
             assertEquals("真实文件退场测试",jdbc.queryForObject("SELECT name FROM knowledge_base",String.class));
         }
-        void importFile(String file,String content) {var request=new KnowledgeImportRequest();request.setKnowledgeBaseCode("kb");request.setFileId(file);request.setFileName("文件退场测试.txt");request.setChunks(List.of(content));writer.importChunks(request);}
+        void importFile(String file, String content) {
+            writer.upsertWorkflowText(workflowText("kb", file, "文件退场测试.txt", content));
+        }
         PipelineContext replacement(String job) {
             String lease=UUID.randomUUID().toString(),file="new-"+job;Long original=jdbc.queryForObject("SELECT id FROM knowledge_file_info WHERE file_id='file'",Long.class);
             String generation=jdbc.queryForObject("SELECT record_generation FROM knowledge_file_info WHERE file_id='file'",String.class);

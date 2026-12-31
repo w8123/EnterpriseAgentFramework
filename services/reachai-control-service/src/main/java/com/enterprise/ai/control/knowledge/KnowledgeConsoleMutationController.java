@@ -13,7 +13,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -27,15 +26,15 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
-import org.springframework.web.util.UriUtils;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import static com.enterprise.ai.control.knowledge.KnowledgeConsoleRequest.actorId;
+import static com.enterprise.ai.control.knowledge.KnowledgeConsoleRequest.encode;
+import static com.enterprise.ai.control.knowledge.KnowledgeConsoleRequest.sha256;
 
 /**
  * Signed, resource-scoped Control BFF and Platform MCP port for Knowledge base lifecycle,
@@ -45,6 +44,9 @@ import java.util.Set;
 @RequestMapping("/api/knowledge")
 public class KnowledgeConsoleMutationController
         implements McpPlatformKnowledgeBasePort, McpPlatformKnowledgeChunkPort {
+    private final com.enterprise.ai.control.identity.ResourceAccessService resources;
+    private final KnowledgeModelAccess modelAccess;
+
 
     private static final TypeReference<LinkedHashMap<String, Object>> MAP_TYPE = new TypeReference<>() { };
     private static final Set<String> RETRIEVAL_FIELDS = Set.of(
@@ -61,12 +63,16 @@ public class KnowledgeConsoleMutationController
 
     @Autowired
     public KnowledgeConsoleMutationController(
+            com.enterprise.ai.control.identity.ResourceAccessService resources,
+            KnowledgeModelAccess modelAccess,
             KnowledgeBizIndexGateway gateway,
             McpPlatformKnowledgeCatalogPort catalog,
             PlatformAuthAuditService auditService,
             ObjectMapper objectMapper,
             KnowledgeReferenceGuard references,
             @Value("${reachai.knowledge.console-ingress.tenant-id:default}") String consoleTenantId) {
+        this.resources = resources;
+        this.modelAccess = modelAccess;
         this.gateway = gateway;
         this.references = references;
         this.catalog = catalog;
@@ -83,21 +89,27 @@ public class KnowledgeConsoleMutationController
         Map<String, Object> parsed = readObject(body);
         String code = parsed == null ? "unknown" : textOr(parsed.get("code"), "unknown");
         audit(session, "KNOWLEDGE_BASE_CREATE_REQUESTED", code, Map.of("code", code));
-        return respond(gateway.exchange("POST", KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/bases",
-                consoleTenantId, actorId(session), body, MediaType.APPLICATION_JSON_VALUE));
+        var result = gateway.exchange("POST", KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/bases",
+                consoleTenantId, actorId(session), body, MediaType.APPLICATION_JSON_VALUE);
+        registerCreated(session, parsed, result);
+        return KnowledgeBizIndexGateway.respond(result);
     }
 
     @DeleteMapping("/bases/{kbCode}")
     public ResponseEntity<byte[]> deleteBase(HttpServletRequest request, @PathVariable String kbCode) {
         PlatformAuthenticatedSession session = requireSession(request);
         String code = identifier(kbCode, "kbCode");
-        HttpStatus denied = scopeDenied(catalog.baseForWrite(session, code));
+        var scoped = catalog.baseForWrite(session, code);
+        HttpStatus denied = scopeDenied(scoped);
         if (denied != null) return ResponseEntity.status(denied).build();
+        String resourceId = requireDeletable(session, scoped);
         references.beforeDelete(code);
         audit(session, "KNOWLEDGE_BASE_DELETE_REQUESTED", code, Map.of("kbCode", code));
-        return respond(gateway.exchange("DELETE",
+        var result = gateway.exchange("DELETE",
                 KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/bases/" + encode(code),
-                consoleTenantId, actorId(session), null, null));
+                consoleTenantId, actorId(session), null, null);
+        retireDeleted(resourceId, result);
+        return KnowledgeBizIndexGateway.respond(result);
     }
 
     @PostMapping("/external/test")
@@ -105,7 +117,7 @@ public class KnowledgeConsoleMutationController
         PlatformAuthenticatedSession session = requireSession(request);
         HttpStatus denied = checkExternalTestPermission(session, body);
         if (denied != null) return ResponseEntity.status(denied).build();
-        return respond(gateway.exchange("POST",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST",
                 KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/external/test",
                 consoleTenantId, actorId(session), body, MediaType.APPLICATION_JSON_VALUE));
     }
@@ -119,7 +131,7 @@ public class KnowledgeConsoleMutationController
         HttpStatus denied = scopeDenied(catalog.baseForWrite(session, code));
         if (denied != null) return ResponseEntity.status(denied).build();
         audit(session, "KNOWLEDGE_BASE_EXTERNAL_UPDATE_REQUESTED", code, Map.of("kbCode", code));
-        return respond(gateway.exchange("PUT",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("PUT",
                 KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/bases/" + encode(code) + "/external",
                 consoleTenantId, actorId(session), body, MediaType.APPLICATION_JSON_VALUE));
     }
@@ -131,7 +143,7 @@ public class KnowledgeConsoleMutationController
         HttpStatus denied = scopeDenied(catalog.fileChunksForWrite(session, id));
         if (denied != null) return ResponseEntity.status(denied).build();
         audit(session, "KNOWLEDGE_FILE_DELETE_REQUESTED", id, Map.of("fileId", id));
-        return respond(gateway.exchange("DELETE",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("DELETE",
                 KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/files/" + encode(id),
                 consoleTenantId, actorId(session), null, null));
     }
@@ -146,25 +158,9 @@ public class KnowledgeConsoleMutationController
         if (denied != null) return ResponseEntity.status(denied).build();
         audit(session, "KNOWLEDGE_CHUNK_UPDATE_REQUESTED", String.valueOf(chunkId),
                 Map.of("chunkId", chunkId, "fileId", fileId.trim()));
-        return respond(gateway.exchange("PUT",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("PUT",
                 KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/chunks/" + chunkId,
                 consoleTenantId, actorId(session), body, MediaType.APPLICATION_JSON_VALUE));
-    }
-
-    @PostMapping("/chunks/{chunkId}/toggle")
-    public ResponseEntity<byte[]> toggleChunk(HttpServletRequest request,
-                                              @PathVariable long chunkId,
-                                              @RequestParam(value = "fileId", required = false) String fileId,
-                                              @RequestParam(value = "enabled", defaultValue = "1") int enabled) {
-        PlatformAuthenticatedSession session = requireSession(request);
-        HttpStatus denied = checkChunkWritePermission(session, fileId, chunkId);
-        if (denied != null) return ResponseEntity.status(denied).build();
-        byte[] payload = jsonBytes(Map.of("enabled", enabled == 0 ? 0 : 1));
-        audit(session, "KNOWLEDGE_CHUNK_TOGGLE_REQUESTED", String.valueOf(chunkId),
-                Map.of("chunkId", chunkId, "enabled", enabled == 0 ? 0 : 1));
-        return respond(gateway.exchange("POST",
-                KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/chunks/" + chunkId + "/toggle",
-                consoleTenantId, actorId(session), payload, MediaType.APPLICATION_JSON_VALUE));
     }
 
     @PostMapping("/chunks/{chunkId}/reembed")
@@ -176,7 +172,7 @@ public class KnowledgeConsoleMutationController
         if (denied != null) return ResponseEntity.status(denied).build();
         audit(session, "KNOWLEDGE_CHUNK_REEMBED_REQUESTED", String.valueOf(chunkId),
                 Map.of("chunkId", chunkId, "fileId", fileId.trim()));
-        return respond(gateway.exchange("POST",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST",
                 KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/chunks/" + chunkId + "/reembed",
                 consoleTenantId, actorId(session), null, null));
     }
@@ -186,7 +182,7 @@ public class KnowledgeConsoleMutationController
         PlatformAuthenticatedSession session = requireSession(request);
         HttpStatus denied = checkRetrievalPermission(session, body);
         if (denied != null) return ResponseEntity.status(denied).build();
-        return respond(gateway.exchange("POST",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST",
                 KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/retrieval/test",
                 consoleTenantId, actorId(session), body, MediaType.APPLICATION_JSON_VALUE));
     }
@@ -210,6 +206,7 @@ public class KnowledgeConsoleMutationController
         String method = (operation == McpPlatformKnowledgeBasePort.Operation.DELETE_BASE
                 || operation == McpPlatformKnowledgeBasePort.Operation.DELETE_FILE) ? "DELETE" : "POST";
         String internalPath;
+        String resourceId = null;
         HttpStatus denied;
         try {
             switch (operation) {
@@ -219,7 +216,12 @@ public class KnowledgeConsoleMutationController
                 }
                 case DELETE_BASE -> {
                     String code = identifier(target, "kbCode");
-                    denied = scopeDenied(catalog.baseForWrite(actor, code));
+                    var scoped = catalog.baseForWrite(actor, code);
+                    denied = scopeDenied(scoped);
+                    if (denied == null) {
+                        resourceId = requireDeletable(actor, scoped);
+                        references.beforeDelete(code);
+                    }
                     internalPath = KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/bases/" + encode(code);
                 }
                 case DELETE_FILE -> {
@@ -252,6 +254,10 @@ public class KnowledgeConsoleMutationController
                     actorId(actor),
                     payload,
                     payload == null ? null : MediaType.APPLICATION_JSON_VALUE);
+            if (operation == McpPlatformKnowledgeBasePort.Operation.CREATE_BASE) {
+                registerCreated(actor, readObject(payload), response);
+            }
+            retireDeleted(resourceId, response);
             return unwrapMcpResponse(response);
         } catch (Exception lost) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
@@ -265,11 +271,8 @@ public class KnowledgeConsoleMutationController
         String basePath = KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/chunks/" + chunkId;
         try {
             KnowledgeBizIndexGateway.GatewayResponse response = switch (operation) {
-                case UPDATE -> gateway.exchange("PUT", basePath, consoleTenantId, "mcp-approved-chunk",
+                case UPDATE, TOGGLE -> gateway.exchange("PUT", basePath, consoleTenantId, "mcp-approved-chunk",
                         objectMapper.writeValueAsBytes(body), MediaType.APPLICATION_JSON_VALUE);
-                case TOGGLE -> gateway.exchange("POST", basePath + "/toggle", consoleTenantId, "mcp-approved-chunk",
-                        objectMapper.writeValueAsBytes(Map.of("enabled", Boolean.TRUE.equals(body.get("enabled")) ? 1 : 0)),
-                        MediaType.APPLICATION_JSON_VALUE);
                 case REEMBED -> gateway.exchange("POST", basePath + "/reembed", consoleTenantId, "mcp-approved-chunk",
                         null, null);
             };
@@ -281,6 +284,36 @@ public class KnowledgeConsoleMutationController
 
     // ==================== Permission & Envelope Helpers ====================
 
+    private String requireDeletable(PlatformAuthenticatedSession actor, ResponseEntity<?> scoped) {
+        if (!(scoped.getBody() instanceof Map<?, ?> scope) || !"RESOURCE".equals(scope.get("scope"))) return null;
+        String id = String.valueOf(scope.get("id"));
+        if (!resources.allows(actor, "KNOWLEDGE", id, "DELETE")) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "缺少知识库删除权限");
+        }
+        return id;
+    }
+
+    private void retireDeleted(String id, KnowledgeBizIndexGateway.GatewayResponse response) {
+        if (id == null || response == null || response.status() / 100 != 2) return;
+        var envelope = readObject(response.body());
+        if (envelope != null && envelope.get("code") instanceof Number code && code.intValue() == 200) {
+            resources.unregister("KNOWLEDGE", id);
+        }
+    }
+
+    private void registerCreated(PlatformAuthenticatedSession actor, Map<String, Object> request,
+                                 KnowledgeBizIndexGateway.GatewayResponse response) {
+        if (request == null || !"RESOURCE".equals(request.get("scope")) || response == null || response.status() / 100 != 2) return;
+        var result = readObject(response.body());
+        if (result != null && result.get("code") instanceof Number code && code.intValue() != 200) return;
+        if (result == null || !Integer.valueOf(200).equals(result.get("code"))
+                || !(result.get("data") instanceof Number id) || id.longValue() <= 0
+                || !Long.toString(id.longValue()).equals(id.toString())) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "知识库未返回稳定 ID");
+        }
+        resources.register(actor, "KNOWLEDGE", id.toString());
+    }
+
     private HttpStatus checkCreatePermission(PlatformAuthenticatedSession session, byte[] body) {
         Map<String, Object> request = readObject(body);
         if (request == null) return HttpStatus.BAD_REQUEST;
@@ -288,6 +321,22 @@ public class KnowledgeConsoleMutationController
             String scope = textOr(request.get("scope"), "WORKSPACE");
             String workspace = textOr(request.get("workspaceId"), "default");
             String project = textOr(request.get("projectCode"), null);
+            if ("RESOURCE".equals(scope)) {
+                if (project != null || !"default".equals(workspace) || !scope.equals(request.get("scope"))) return HttpStatus.BAD_REQUEST;
+                if (!resources.canCreate(session, "KNOWLEDGE")) return HttpStatus.FORBIDDEN;
+                String source = textOr(request.get("sourceType"), "LOCAL");
+                String embedding = textOr(request.get("embeddingModelInstanceId"), null);
+                String reranker = textOr(request.get("rerankModelInstanceId"), null);
+                if ("EXTERNAL".equals(source)) {
+                    // The owner classifies EXTERNAL exactly, without whitespace normalization.
+                    return source.equals(request.get("sourceType")) && embedding == null && reranker == null
+                            ? null : HttpStatus.BAD_REQUEST;
+                }
+                if (!"LOCAL".equals(source)) return HttpStatus.BAD_REQUEST;
+                modelAccess.require(session, embedding, "EMBEDDING");
+                if (reranker != null) modelAccess.require(session, reranker, "RERANKER");
+                return null;
+            }
             if (!List.of("SHARED", "WORKSPACE", "PROJECT").contains(scope)
                     || ("PROJECT".equals(scope) && project == null)) {
                 return HttpStatus.BAD_REQUEST;
@@ -306,6 +355,11 @@ public class KnowledgeConsoleMutationController
             String kbCode = textOr(request.get("kbCode"), null);
             if (kbCode != null) {
                 return scopeDenied(catalog.baseForWrite(session, identifier(kbCode, "kbCode")));
+            }
+            if ("RESOURCE".equals(request.get("scope"))) {
+                if (textOr(request.get("projectCode"), null) != null
+                        || !"default".equals(textOr(request.get("workspaceId"), "default"))) return HttpStatus.BAD_REQUEST;
+                return resources.canCreate(session, "KNOWLEDGE") ? null : HttpStatus.FORBIDDEN;
             }
             return checkCreatePermission(session, body);
         } catch (ResponseStatusException refused) {
@@ -406,9 +460,7 @@ public class KnowledgeConsoleMutationController
                        String eventType,
                        String target,
                        Map<String, ?> details) {
-        if (auditService != null) {
-            auditService.record(actor, eventType, "KNOWLEDGE_CONSOLE", sha256(target), details);
-        }
+        auditService.record(actor, eventType, "KNOWLEDGE_CONSOLE", sha256(target), details);
     }
 
     private Map<String, Object> readObject(byte[] body) {
@@ -418,27 +470,6 @@ public class KnowledgeConsoleMutationController
         } catch (Exception invalid) {
             return null;
         }
-    }
-
-    private byte[] jsonBytes(Object value) {
-        try {
-            return objectMapper.writeValueAsBytes(value);
-        } catch (Exception invalid) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid JSON payload", invalid);
-        }
-    }
-
-    private static ResponseEntity<byte[]> respond(KnowledgeBizIndexGateway.GatewayResponse response) {
-        MediaType mediaType;
-        try {
-            mediaType = MediaType.parseMediaType(response.contentType());
-        } catch (Exception invalid) {
-            mediaType = MediaType.APPLICATION_JSON;
-        }
-        return ResponseEntity.status(response.status())
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .contentType(mediaType)
-                .body(response.body());
     }
 
     private static String identifier(String value, String field) {
@@ -459,22 +490,5 @@ public class KnowledgeConsoleMutationController
         if (value == null) return fallback;
         if (!(value instanceof String text)) throw new IllegalArgumentException("text expected");
         return text.isBlank() ? fallback : text.trim();
-    }
-
-    private static String encode(String value) {
-        return UriUtils.encodePathSegment(value, StandardCharsets.UTF_8);
-    }
-
-    private static String actorId(PlatformAuthenticatedSession actor) {
-        return String.valueOf(actor.user().getId());
-    }
-
-    private static String sha256(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(String.valueOf(value).getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
     }
 }

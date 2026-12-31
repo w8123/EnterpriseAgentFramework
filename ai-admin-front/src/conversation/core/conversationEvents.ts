@@ -37,6 +37,15 @@ export function isDebugEventType(type: string): boolean {
   return type.startsWith('debug.')
 }
 
+export function isTerminalTurn(type: string): boolean {
+  return type === 'turn.completed' || type === 'turn.waiting' || type === 'turn.failed' || type === 'turn.cancelled'
+}
+
+export function unconfirmedTurn(sessionId?: string, code = 'CONVERSATION_OUTCOME_UNCONFIRMED') {
+  const message = '操作结果尚未确认，请先核对业务记录或运行状态，避免重复提交。'
+  return createEvent('turn.failed', { code, message, error: message, retryable: false }, { sessionId })
+}
+
 export function createEvent<T>(
   type: ConversationEventType | string,
   data: T,

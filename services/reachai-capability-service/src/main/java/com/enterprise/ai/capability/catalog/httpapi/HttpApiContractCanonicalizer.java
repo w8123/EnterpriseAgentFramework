@@ -35,7 +35,7 @@ public class HttpApiContractCanonicalizer {
     private static final Set<String> SUPPORTED_METHODS = Set.of(
             "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE");
     private static final Set<String> SUPPORTED_SIDE_EFFECTS = Set.of(
-            "NONE", "READ_ONLY", "IDEMPOTENT_WRITE", "WRITE", "IRREVERSIBLE");
+            "NONE", "READ_ONLY", "IDEMPOTENT_WRITE", "WRITE", "IRREVERSIBLE", HttpApiImportRisk.REVIEW);
     // Sample/default annotations can carry production request material. They are stripped from
     // the stable contract while schema constraints such as enum/const remain semantic.
     private static final Set<String> SAMPLE_SCHEMA_KEYWORDS = Set.of(
@@ -53,6 +53,22 @@ public class HttpApiContractCanonicalizer {
     public CanonicalHttpApiContract canonicalize(HttpApiServiceScope scope,
                                                   HttpApiOperationContract operation) {
         Objects.requireNonNull(scope, "scope");
+        var contract = normalize(scope.stableScope(), operation);
+        var identity = contract.identity();
+        String identityHash = sha256(canonicalJson(new ScopedIdentity(contract.scope(), identity)));
+        String contractJson = canonicalJson(contract);
+        return new CanonicalHttpApiContract(scope, identityHash, scope.qualifiedNamePrefix() + identityHash,
+                identity.method(), identity.routeTemplate(), canonicalJson(identity.mappingConditions()), sha256(contractJson), contractJson);
+    }
+
+    /** The application catalog owns the identity. No project scope may be inferred or fabricated here. */
+    public JsonNode marketContract(HttpApiOperationContract operation) {
+        com.fasterxml.jackson.databind.node.ObjectNode result = objectMapper.valueToTree(normalize(null, operation));
+        result.remove("scope");
+        return result;
+    }
+
+    private CanonicalContract normalize(HttpApiServiceScope.StableScope scope, HttpApiOperationContract operation) {
         Objects.requireNonNull(operation, "operation");
 
         String method = httpMethod(operation.httpMethod());
@@ -64,24 +80,16 @@ public class HttpApiContractCanonicalizer {
         List<CanonicalResponse> responses = responses(operation.responses());
         CanonicalAuthentication authentication = authentication(operation.authentication());
         String sideEffect = sideEffect(operation.sideEffect());
+        // Apply the same conflict check to read declarations received from SDK inventories.
+        if ("GET".equals(method) && Set.of("NONE", "READ_ONLY").contains(sideEffect)
+                && HttpApiImportRisk.REVIEW.equals(HttpApiImportRisk.classify(method, operation.endpointPath(), "READ_ONLY"))) {
+            sideEffect = HttpApiImportRisk.REVIEW;
+        }
 
         CanonicalIdentity identity = new CanonicalIdentity(method, routeTemplate, conditions);
-        HttpApiServiceScope.StableScope stableScope = scope.stableScope();
-        String identityHash = sha256(canonicalJson(new ScopedIdentity(stableScope, identity)));
-        CanonicalContract contract = new CanonicalContract(
-                stableScope, identity, parameters, requestBody, responses, authentication, sideEffect);
-        String contractJson = canonicalJson(contract);
-        String mappingConditionsJson = canonicalJson(conditions);
-        return new CanonicalHttpApiContract(
-                scope,
-                identityHash,
-                scope.qualifiedNamePrefix() + identityHash,
-                method,
-                routeTemplate,
-                mappingConditionsJson,
-                sha256(contractJson),
-                contractJson);
+        return new CanonicalContract(scope, identity, parameters, requestBody, responses, authentication, sideEffect);
     }
+
 
     /** Decode persisted owner evidence without reconstructing or guessing a different contract. */
     public JsonNode readStoredContract(HttpApiAssetEntity owner, String contractHash, String contractJson) {
@@ -97,9 +105,8 @@ public class HttpApiContractCanonicalizer {
                     || !Objects.equals(owner.getRouteTemplate(), identity.path("routeTemplate").asText())) return null;
             String identityHash = sha256(canonicalJson(Map.of("scope", scope, "identity", identity)));
             if (!Objects.equals(owner.getIdentityHash(), identityHash)) return null;
-            String externalKey = scope.path("externalServiceKey").isMissingNode() || scope.path("externalServiceKey").isNull()
-                    ? null : scope.path("externalServiceKey").asText();
-            var ownerScope = new HttpApiServiceScope(owner.getProjectId(), owner.getProjectCode(), owner.getEnvironment(), externalKey);
+            if (scope.has("externalServiceKey")) return null;
+            var ownerScope = new HttpApiServiceScope(owner.getProjectId(), owner.getProjectCode(), owner.getEnvironment());
             if (!Objects.equals(owner.getQualifiedName(), ownerScope.qualifiedNamePrefix() + identityHash)
                     || !Objects.equals(objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                     .readTree(owner.getMappingConditionsJson()), identity.path("mappingConditions"))) return null;
@@ -199,8 +206,10 @@ public class HttpApiContractCanonicalizer {
     }
 
     private String authenticationState(String raw, boolean required) {
-        String state = raw == null || raw.isBlank() ? (required ? "REQUIRED" : "NONE")
-                : raw.trim().toUpperCase(Locale.ROOT);
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException("HTTP API authentication state is required");
+        }
+        String state = raw.trim().toUpperCase(Locale.ROOT);
         if (!Set.of("UNKNOWN", "NONE", "REQUIRED").contains(state)) {
             throw new IllegalArgumentException("HTTP API authentication state is invalid: " + state);
         }

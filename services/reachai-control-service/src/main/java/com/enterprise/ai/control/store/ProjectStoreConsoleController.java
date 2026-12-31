@@ -1,12 +1,16 @@
 package com.enterprise.ai.control.store;
 
 import com.enterprise.ai.common.dto.ApiResult;
+import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.api.management.McpHubManagementAccess;
+import feign.FeignException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -30,6 +34,7 @@ public class ProjectStoreConsoleController {
     private final ControlProjectStoreService storeService;
     private final McpHubManagementAccess access;
     private final PlatformAuthAuditService audit;
+    private final CapabilityProjectOnboardingClient projects;
 
     @GetMapping("/namespaces")
     public ApiResult<List<ControlProjectStoreService.StoreNamespaceSummary>> listNamespaces(
@@ -39,7 +44,7 @@ public class ProjectStoreConsoleController {
             @RequestParam(required = false) Integer maxDepth,
             @RequestParam(required = false) Integer limit) {
         requireRead(request, projectCode);
-        return ApiResult.ok(storeService.listNamespaces(projectCode, prefix, maxDepth, limit));
+        return ApiResult.ok(storeService.listNamespaces(projectId(projectCode), projectCode, prefix, maxDepth, limit));
     }
 
     @GetMapping("/items")
@@ -49,7 +54,7 @@ public class ProjectStoreConsoleController {
             @RequestParam String namespace,
             @RequestParam String key) {
         requireRead(request, projectCode);
-        return ApiResult.ok(storeService.getItem(projectCode, namespace, key));
+        return ApiResult.ok(storeService.getItem(projectId(projectCode), projectCode, namespace, key));
     }
 
     @PostMapping("/search")
@@ -59,7 +64,7 @@ public class ProjectStoreConsoleController {
         String projectCode = body == null ? null : body.projectCode();
         requireRead(request, projectCode);
         return ApiResult.ok(storeService.searchItems(new ControlProjectStoreService.SearchStoreCommand(
-                projectCode,
+                projectId(projectCode), projectCode,
                 body == null ? null : body.namespacePrefix(),
                 body == null ? null : body.query(),
                 null,
@@ -74,8 +79,7 @@ public class ProjectStoreConsoleController {
         String projectCode = body == null ? null : body.projectCode();
         PlatformAuthenticatedSession session = requireWrite(request, projectCode);
         var saved = storeService.putItem(new ControlProjectStoreService.PutStoreItemCommand(
-                null,
-                projectCode,
+                projectId(projectCode), projectCode,
                 body == null ? null : body.namespace(),
                 body == null ? null : body.key(),
                 body == null ? null : body.value(),
@@ -97,11 +101,28 @@ public class ProjectStoreConsoleController {
             @RequestParam String namespace,
             @RequestParam String key) {
         PlatformAuthenticatedSession session = requireWrite(request, projectCode);
-        var deleted = storeService.deleteItem(projectCode, namespace, key);
+        var deleted = storeService.deleteItem(projectId(projectCode), projectCode, namespace, key);
         audit.record(session, "PROJECT_STORE_ITEM_DELETED", "PROJECT_ENTITY_STORE",
                 projectCode + ":" + deleted.namespacePath() + ":" + deleted.key(),
                 Map.of("deleted", deleted.deleted()));
         return ApiResult.ok(deleted);
+    }
+
+    private long projectId(String projectCode) {
+        String code = ControlProjectStoreService.normalizeProjectCode(projectCode);
+        Map<String, Object> summary;
+        try {
+            summary = projects.getProjectByCode(code);
+        } catch (FeignException.NotFound missing) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found");
+        } catch (FeignException unavailable) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Project lookup unavailable", unavailable);
+        }
+        Long id = CapabilityProjectOnboardingClient.summaryProjectId(summary);
+        if (id == null || !code.equals(summary.get("projectCode"))) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Project identity could not be verified");
+        }
+        return id;
     }
 
     private PlatformAuthenticatedSession requireRead(HttpServletRequest request, String projectCode) {

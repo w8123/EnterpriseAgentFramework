@@ -20,8 +20,6 @@ public class PlatformSessionCookieService {
     public static final String SESSION_COOKIE_NAME = "reachai_platform_session";
     /** The console reaches Knowledge (/ai) and Model (/model) through Control, so the session covers the site. */
     public static final String SESSION_COOKIE_PATH = "/";
-    /** Earlier releases scoped the cookie to /api; it is expired on login and logout so it cannot shadow the current one. */
-    public static final String LEGACY_SESSION_COOKIE_PATH = "/api";
 
     private final PlatformAuthProperties authProperties;
 
@@ -29,10 +27,6 @@ public class PlatformSessionCookieService {
         return readSessionTokens(request).stream().findFirst();
     }
 
-    /**
-     * Every session cookie the browser sent, most specific path first. A stale
-     * /api cookie from an earlier release can precede the current one.
-     */
     public List<String> readSessionTokens(HttpServletRequest request) {
         Cookie[] cookies = request.getCookies();
         if (cookies == null) {
@@ -61,23 +55,12 @@ public class PlatformSessionCookieService {
                 .toString();
     }
 
-    public String expireLegacyCookie(HttpServletRequest request) {
-        return cookieBuilder(request, "", LEGACY_SESSION_COOKIE_PATH)
-                .maxAge(Duration.ZERO)
-                .build()
-                .toString();
-    }
-
     private ResponseCookie.ResponseCookieBuilder cookieBuilder(HttpServletRequest request, String value) {
-        return cookieBuilder(request, value, SESSION_COOKIE_PATH);
-    }
-
-    private ResponseCookie.ResponseCookieBuilder cookieBuilder(HttpServletRequest request, String value, String path) {
         return ResponseCookie.from(SESSION_COOKIE_NAME, value)
                 .httpOnly(true)
                 .secure(secureCookie(request))
                 .sameSite("Strict")
-                .path(path);
+                .path(SESSION_COOKIE_PATH);
     }
 
     private boolean secureCookie(HttpServletRequest request) {

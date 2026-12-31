@@ -51,7 +51,6 @@ class ModelCatalogPublisherTest {
         AtomicReference<ModelTemplateEntity> inserted = new AtomicReference<>();
         when(templateMapper.findByCatalogKey("openai", "LLM", "gpt-5.6-sol"))
                 .thenAnswer(invocation -> inserted.get());
-        when(templateMapper.findByProviderAndModelName("openai", "gpt-5.6-sol")).thenReturn(List.of());
         doAnswer(invocation -> {
             inserted.set(invocation.getArgument(0));
             return 1;
@@ -72,9 +71,24 @@ class ModelCatalogPublisherTest {
     }
 
     @Test
+    void anotherModelTypeWithTheSameNameCannotReplaceTheCandidateType() {
+        var other = new ModelTemplateEntity();
+        other.setModelType("EMBEDDING");
+        other.setModelName("same-name");
+        when(templateMapper.findByCatalogKey("openai", "EMBEDDING", "same-name")).thenReturn(other);
+        var result = publisher.publish(source(), run(), snapshot("Official model id: same-name"),
+                analysis(candidate("same-name", "ACTIVE", 0.99d)));
+        var created = ArgumentCaptor.forClass(ModelTemplateEntity.class);
+        verify(templateMapper).insertIgnore(created.capture());
+        assertEquals("LLM", created.getValue().getModelType());
+        verify(templateMapper, never()).updateById(any(ModelTemplateEntity.class));
+        verify(templateMapper, never()).findByCatalogKey("openai", "EMBEDDING", "same-name");
+        assertEquals(1, result.reviewCount(), "the exact template was not returned after insert");
+    }
+
+    @Test
     void lowConfidenceCandidateRequiresReviewAndCannotCreateTemplate() {
         when(templateMapper.findByCatalogKey(anyString(), anyString(), anyString())).thenReturn(null);
-        when(templateMapper.findByProviderAndModelName(anyString(), anyString())).thenReturn(List.of());
 
         ModelCatalogPublisher.PublishSummary summary = publisher.publish(
                 source(), run(), snapshot("Official model id: gpt-5.6-sol"),
@@ -90,7 +104,6 @@ class ModelCatalogPublisherTest {
     @Test
     void analyzerExcerptMustBeTraceableToOfficialSnapshot() {
         when(templateMapper.findByCatalogKey(anyString(), anyString(), anyString())).thenReturn(null);
-        when(templateMapper.findByProviderAndModelName(anyString(), anyString())).thenReturn(List.of());
         ModelCatalogCandidate hallucinatedEvidence = new ModelCatalogCandidate(
                 "gpt-5.6-sol",
                 "GPT-5.6 Sol",

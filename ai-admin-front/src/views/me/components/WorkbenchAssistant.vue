@@ -8,14 +8,14 @@
       </div>
       <p v-if="error" class="workbench-assistant__error" role="alert">{{ error }}</p>
       <div class="eaf-chat workbench-assistant__composer" :data-theme="theme">
-        <ConversationComposer ref="composer" :disabled="sending || expired" :placeholder="`说说要办的事，让 AI 帮你处理${systemName}的业务`" @send="send" />
+        <ConversationComposer ref="composer" :disabled="sending" :placeholder="`说说要办的事，让 AI 帮你处理${systemName}的业务`" @send="send" />
       </div>
       <div class="workbench-assistant__suggestions" aria-label="试试这样问">
-        <button type="button" :disabled="sending || expired" @click="fill('我在这个系统里可以请你帮忙办哪些事？')">我能办什么 <ArrowRight aria-hidden="true" /></button>
-        <button v-for="suggestion in suggestions" :key="suggestion.label" type="button" :disabled="sending || expired" :title="suggestion.label" @click="fill(suggestion.prompt)">{{ suggestion.label }} <ArrowRight aria-hidden="true" /></button>
+        <button type="button" :disabled="sending" @click="fill('我在这个系统里可以请你帮忙办哪些事？')">我能办什么 <ArrowRight aria-hidden="true" /></button>
+        <button v-for="suggestion in suggestions" :key="suggestion.label" type="button" :disabled="sending" :title="suggestion.label" @click="fill(suggestion.prompt)">{{ suggestion.label }} <ArrowRight aria-hidden="true" /></button>
       </div>
     </div>
-    <EmployeeAssistant v-if="started" ref="assistant" :get-token="getToken" class="workbench-assistant__chat" @busy="hostBusy = $event" @completed="$emit('completed')" @expired="$emit('expired')" />
+    <EmployeeAssistant v-if="started" ref="assistant" :get-token="getToken" business-only class="workbench-assistant__chat" @busy="hostBusy = $event" @completed="$emit('completed', $event)" @cleared="$emit('cleared')" @expired="$emit('expired', attempted)" />
   </div>
 </template>
 
@@ -27,13 +27,13 @@ import EmployeeAssistant from '@/views/portal/EmployeeAssistant.vue'
 import { useTheme } from '@/composables/useTheme'
 import '@/sdk/style.css'
 
-const props = defineProps<{
+defineProps<{
   systemName: string
   getToken: () => Promise<string>
   suggestions: { label: string; prompt: string }[]
-  expired?: boolean
 }>()
-const emit = defineEmits<{ busy: [value: boolean]; completed: []; expired: [] }>()
+const emit = defineEmits<{ busy: [value: boolean]; completed: [sessionId?: string]; expired: [draft?: string]; cleared: [] }>()
+let attempted: string | undefined
 const started = ref(false)
 const sending = ref(false)
 const hostBusy = ref(false)
@@ -49,8 +49,9 @@ function fill(text: string) {
 }
 
 async function send(text: string) {
-  if (sending.value || props.expired) return
+  if (sending.value) return
   sending.value = true
+  attempted = text
   error.value = ''
   started.value = true
   await nextTick()
@@ -58,7 +59,7 @@ async function send(text: string) {
     await assistant.value!.sendMessage(text)
   } catch (failure) {
     const status = failure && typeof failure === 'object' && 'httpStatus' in failure ? failure.httpStatus : undefined
-    if (status === 401) emit('expired')
+    if (status === 401) emit('expired', text)
     // Before a session exists the shared host has no message to retain: restore the exact draft.
     if (status === 401 || status === 409 || (failure instanceof Error && failure.name === 'EafChatTokenError')) {
       started.value = false
@@ -67,6 +68,7 @@ async function send(text: string) {
       fill(text)
     }
   } finally {
+    attempted = undefined
     sending.value = false
   }
 }

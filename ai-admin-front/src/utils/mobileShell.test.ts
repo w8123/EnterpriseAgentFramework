@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest'
 import {
   detectImClient,
   imClientLabel,
-  isMobileAllowedConsolePath,
   isMobileUserAgent,
   provideMobileShell,
   resolveMobileNavItems,
@@ -37,31 +36,14 @@ describe('mobileShell', () => {
     expect(isMobileUserAgent(desktopChrome)).toBe(false)
   })
 
-  it('allows user and manager mobile paths while blocking developer authoring paths', () => {
-    expect(isMobileAllowedConsolePath('/me')).toBe(true)
-    expect(isMobileAllowedConsolePath('/me/ai-approvals?tab=workflows')).toBe(true)
-    expect(isMobileAllowedConsolePath('/me/documents')).toBe(true)
-    expect(isMobileAllowedConsolePath('/me/memories')).toBe(true)
-    expect(isMobileAllowedConsolePath('/dashboard')).toBe(true)
-    expect(isMobileAllowedConsolePath('/usage')).toBe(true)
-    expect(isMobileAllowedConsolePath('/workflows/wf-123/app')).toBe(true)
-
-    expect(isMobileAllowedConsolePath('/workflows')).toBe(false)
-    expect(isMobileAllowedConsolePath('/workflows/studio/wf-123')).toBe(false)
-    expect(isMobileAllowedConsolePath('/business-capabilities')).toBe(false)
-    expect(isMobileAllowedConsolePath('/registry/projects')).toBe(false)
-    expect(isMobileAllowedConsolePath('/agent/ag-1/edit')).toBe(false)
-    expect(isMobileAllowedConsolePath('/settings/auth-providers')).toBe(false)
-  })
-
   it('resolves manager vs regular user bottom tabs', () => {
     const userTabs = resolveMobileNavItems([], [])
-    expect(userTabs.map((item) => item.path)).toEqual(['/me', '/me/ai-approvals', '/me/memories'])
+    expect(userTabs.map((item) => item.path)).toEqual(['/me', '/me/work', '/me/memories'])
 
     const managerTabs = resolveMobileNavItems(['MANAGER'], ['runops:read'])
     expect(managerTabs.map((item) => item.path)).toEqual([
       '/me',
-      '/me/ai-approvals',
+      '/me/work',
       '/usage',
       '/dashboard',
       '/me/memories',
@@ -91,4 +73,11 @@ describe('mobileShell', () => {
     await hosted.vm.$nextTick()
     expect(hosted.find('span').attributes('data-mobile')).toBe('false')
   })
+})
+
+it('checks mobile usage access independently from manager navigation', () => {
+  const hasUsage = (permissions: string[]) => resolveMobileNavItems(['OPERATOR'], permissions).some(tab => tab.key === 'usage')
+  expect(hasUsage(['agent:evaluate', 'model:read'])).toBe(false)
+  expect(hasUsage(['mcp-hub:read'])).toBe(true)
+  expect(hasUsage(['*'])).toBe(true)
 })

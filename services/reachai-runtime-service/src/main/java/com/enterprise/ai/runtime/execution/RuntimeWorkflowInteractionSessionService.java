@@ -31,7 +31,7 @@ import static com.enterprise.ai.common.util.Texts.firstText;
 @Service
 public class RuntimeWorkflowInteractionSessionService {
 
-    static final java.util.List<String> RESUME_SOURCE_TYPES = java.util.List.of("WORKFLOW", "DEBUG");
+    static final java.util.List<String> RESUME_SOURCE_TYPES = java.util.List.of("WORKFLOW");
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };

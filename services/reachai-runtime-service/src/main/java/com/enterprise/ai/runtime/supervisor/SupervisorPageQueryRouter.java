@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.supervisor;
 
+import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.agent.RuntimeResolvedWorkflowTarget;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowSchemaResolver;
@@ -152,32 +153,17 @@ final class SupervisorPageQueryRouter {
             return null;
         }
         try {
-            Map<String, Object> graph = objectMapper.readValue(graphJson, new TypeReference<>() { });
-            Object rawNodes = graph.get("nodes");
-            if (!(rawNodes instanceof List<?> nodes)) {
-                return null;
-            }
+            GraphSpec graph = objectMapper.readValue(graphJson, GraphSpec.class);
+            if (graph.getNodes() == null) return null;
             int pageActionCount = 0;
             PageActionReference reference = null;
-            for (Object rawNode : nodes) {
-                if (!(rawNode instanceof Map<?, ?> rawMap)) {
-                    continue;
-                }
-                Map<String, Object> node = new LinkedHashMap<>();
-                rawMap.forEach((key, value) -> node.put(String.valueOf(key), value));
-                String nodeType = textObj(node.get("type"));
-                if (!"PAGE_ACTION".equalsIgnoreCase(nodeType)) {
-                    if (!"ANSWER".equalsIgnoreCase(nodeType)) {
-                        return null;
-                    }
-                    continue;
-                }
+            for (GraphSpec.Node node : graph.getNodes()) {
+                if (node == null || node.unsupportedConfigField() != null) return null;
+                if ("ANSWER".equals(node.getType())) continue;
+                if (!"PAGE_ACTION".equals(node.getType())) return null;
                 pageActionCount++;
-                Map<String, Object> config = schemaFromObject(node.get("config"));
-                if (Boolean.TRUE.equals(config.get("confirm"))
-                        || Boolean.TRUE.equals(config.get("confirmRequired"))) {
-                    return null;
-                }
+                Map<String, Object> config = node.configOrEmpty();
+                if (Boolean.TRUE.equals(config.get("confirm"))) return null;
                 String projectCode = textObj(config.get("projectCode"));
                 String pageKey = textObj(config.get("pageKey"));
                 String actionKey = textObj(config.get("actionKey"));

@@ -1,7 +1,6 @@
 package com.enterprise.ai.control.platform;
 
 import com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway;
-import com.enterprise.ai.control.runtime.RuntimeAgentStreamProxy;
 import com.enterprise.ai.control.runtime.SseStreamRelay;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -22,6 +21,29 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 class PlatformEmbedStreamRelayTest {
+    private static PlatformEmbedSessionEntity employeeSession(String sessionId) {
+        var session = new PlatformEmbedSessionEntity();
+        session.setSessionId(sessionId);
+        session.setTenantId("default");
+        session.setExternalUserId("user-1");
+        session.setProjectCode("erp");
+        return session;
+    }
+
+    @Test
+    void incompleteEmployeeIdentityNeverStartsExecution() {
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
+        var relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        var session = employeeSession("embed-1");
+        session.setGlobalUserId("global");
+        session.setExternalUserId(null);
+        var leases = leases();
+        org.junit.jupiter.api.Assertions.assertThrows(PlatformEmbedTokenException.class,
+                () -> relay.streamMessage(session, Map.of(), new ByteArrayOutputStream(), admission(1), leases));
+        org.mockito.Mockito.verifyNoInteractions(gateway);
+        verify(leases).unknown(session, admission(1));
+    }
+
     private static PlatformEmbedTurnLeaseService.TurnAdmission admission(long epoch) {
         return new PlatformEmbedTurnLeaseService.TurnAdmission(epoch, 1L, 1L);
     }
@@ -33,19 +55,18 @@ class PlatformEmbedStreamRelayTest {
 
     @Test
     void readOnlyUiCardDoesNotMarkTheTurnWaiting() throws Exception {
-        var proxy = mock(RuntimeAgentStreamProxy.class);
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
         var lease = leases();
-        var relay = new PlatformEmbedStreamRelay(proxy, mock(RuntimeTrustedAgentExecutionGateway.class),
-                mock(PlatformEmbedChatEventService.class), new ObjectMapper());
-        var session = new PlatformEmbedSessionEntity(); session.setSessionId("embed-1");
+        var relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        var session = employeeSession("embed-1");
         var body = Map.<String, Object>of("agentId", "bot");
         doAnswer(invocation -> {
-            SseStreamRelay.FrameHandler handler = invocation.getArgument(2);
-            ByteArrayOutputStream downstream = invocation.getArgument(1);
+            SseStreamRelay.FrameHandler handler = invocation.getArgument(6);
+            ByteArrayOutputStream downstream = invocation.getArgument(5);
             handler.handle("ui.requested", "{\"component\":\"table\",\"interactionId\":\"display-1\"}", downstream);
             handler.handle("execution.completed", "{\"answer\":\"ok\",\"metadata\":{\"code\":\"SUPERVISOR_COMPLETED\"}}", downstream);
             return null;
-        }).when(proxy).streamAgentExecute(eq(body), any(), any());
+        }).when(gateway).streamTrusted(eq(body), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any(), any(), any());
         var output = new ByteArrayOutputStream();
         relay.streamMessage(session, body, output, admission(7), lease);
         verify(lease, org.mockito.Mockito.never()).waiting(any(), any(), any());
@@ -54,59 +75,53 @@ class PlatformEmbedStreamRelayTest {
 
     @Test
     void bindsRuntimeInteractionToTheAdmittedTurnEpoch() throws Exception {
-        var proxy = mock(RuntimeAgentStreamProxy.class);
-        var events = mock(PlatformEmbedChatEventService.class);
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
         var leases = leases();
-        var relay = new PlatformEmbedStreamRelay(proxy, mock(RuntimeTrustedAgentExecutionGateway.class), events, new ObjectMapper());
-        var session = new PlatformEmbedSessionEntity();
-        session.setSessionId("embed-1");
+        var relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        var session = employeeSession("embed-1");
         var body = Map.<String, Object>of("agentId", "bot");
         doAnswer(invocation -> {
-            SseStreamRelay.FrameHandler handler = invocation.getArgument(2);
-            ByteArrayOutputStream downstream = invocation.getArgument(1);
+            SseStreamRelay.FrameHandler handler = invocation.getArgument(6);
+            ByteArrayOutputStream downstream = invocation.getArgument(5);
             handler.handle("execution.completed", "{\"metadata\":{\"code\":\"RUNTIME_GRAPH_INTERACTION_WAITING\"},\"uiRequest\":{\"interactionId\":\"interaction-1\"}}", downstream);
             return null;
-        }).when(proxy).streamAgentExecute(eq(body), any(), any());
+        }).when(gateway).streamTrusted(eq(body), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any(), any(), any());
         relay.streamMessage(session, body, new ByteArrayOutputStream(), admission(42L), leases);
         verify(leases).waiting(session, admission(42L), "interaction-1");
     }
 
     @Test
     void bindsInteractionBeforeForwardingTheWaitingEvent() throws Exception {
-        var proxy = mock(RuntimeAgentStreamProxy.class);
-        var events = mock(PlatformEmbedChatEventService.class);
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
         var leases = leases();
-        var relay = new PlatformEmbedStreamRelay(proxy, mock(RuntimeTrustedAgentExecutionGateway.class), events, new ObjectMapper());
-        var session = new PlatformEmbedSessionEntity();
-        session.setSessionId("embed-1");
+        var relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        var session = employeeSession("embed-1");
         var body = Map.<String, Object>of("agentId", "bot");
         doAnswer(invocation -> {
-            SseStreamRelay.FrameHandler handler = invocation.getArgument(2);
+            SseStreamRelay.FrameHandler handler = invocation.getArgument(6);
             var output = new java.io.OutputStream() {
                 @Override public void write(int b) { verify(leases).waiting(session, admission(42L), "interaction-1"); }
             };
             handler.handle("ui.requested", "{\"interactionId\":\"interaction-1\"}", output);
             handler.handle("execution.completed", "{\"metadata\":{\"code\":\"RUNTIME_GRAPH_INTERACTION_WAITING\"},\"uiRequest\":{\"interactionId\":\"interaction-1\"}}", output);
             return null;
-        }).when(proxy).streamAgentExecute(eq(body), any(), any());
+        }).when(gateway).streamTrusted(eq(body), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any(), any(), any());
         relay.streamMessage(session, body, new ByteArrayOutputStream(), admission(42L), leases);
     }
 
     @Test
     void knownIncompleteAndUnknownWriteErrorsDoNotEncourageBlindRetry() throws Exception {
-        var proxy = mock(RuntimeAgentStreamProxy.class);
-        var relay = new PlatformEmbedStreamRelay(proxy, mock(RuntimeTrustedAgentExecutionGateway.class),
-                mock(PlatformEmbedChatEventService.class), new ObjectMapper());
-        var session = new PlatformEmbedSessionEntity();
-        session.setSessionId("embed-1");
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
+        var relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        var session = employeeSession("embed-1");
         var body = Map.<String, Object>of("agentId", "bot");
         doAnswer(invocation -> {
-            SseStreamRelay.FrameHandler handler = invocation.getArgument(2);
-            ByteArrayOutputStream downstream = invocation.getArgument(1);
+            SseStreamRelay.FrameHandler handler = invocation.getArgument(6);
+            ByteArrayOutputStream downstream = invocation.getArgument(5);
             handler.handle("execution.error", "{\"code\":\"SUPERVISOR_PLAN_INCOMPLETE\",\"message\":\"private\"}", downstream);
             handler.handle("execution.error", "{\"code\":\"HTTP_API_WORKFLOW_RESULT_UNCONFIRMED\",\"message\":\"secret\"}", downstream);
             return null;
-        }).when(proxy).streamAgentExecute(eq(body), any(), any());
+        }).when(gateway).streamTrusted(eq(body), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any(), any(), any());
         var output = new ByteArrayOutputStream();
         relay.streamMessage(session, body, output, admission(0L), leases());
         String streamed = output.toString(StandardCharsets.UTF_8);
@@ -118,18 +133,15 @@ class PlatformEmbedStreamRelayTest {
 
     @Test
     void mapsRuntimeCompletionToEmbedMessageCompletedAndRecordsAssistantAudit() throws Exception {
-        RuntimeAgentStreamProxy streamProxy = mock(RuntimeAgentStreamProxy.class);
-        PlatformEmbedChatEventService chatEventService = mock(PlatformEmbedChatEventService.class);
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
         var leases = leases();
-        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(
-                streamProxy, mock(RuntimeTrustedAgentExecutionGateway.class), chatEventService, new ObjectMapper());
-        PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
-        session.setSessionId("embed-1");
+        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        PlatformEmbedSessionEntity session = employeeSession("embed-1");
         session.setAgentId("orders-bot");
         Map<String, Object> runtimeBody = Map.of("agentId", "orders-bot", "sessionId", "embed-1");
         doAnswer(invocation -> {
-            SseStreamRelay.FrameHandler handler = invocation.getArgument(2);
-            ByteArrayOutputStream downstream = invocation.getArgument(1);
+            SseStreamRelay.FrameHandler handler = invocation.getArgument(6);
+            ByteArrayOutputStream downstream = invocation.getArgument(5);
             handler.handle("message.delta", "{\"text\":\"订单\"}", downstream);
             handler.handle("supervisor.step", "{\"step\":\"plan\"}", downstream);
             handler.handle("execution.completed",
@@ -141,7 +153,7 @@ class PlatformEmbedStreamRelayTest {
                             + "}}",
                     downstream);
             return null;
-        }).when(streamProxy).streamAgentExecute(eq(runtimeBody), any(), any());
+        }).when(gateway).streamTrusted(eq(runtimeBody), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any(), any(), any());
 
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         relay.streamMessage(session, runtimeBody, output, admission(42L), leases);
@@ -174,21 +186,16 @@ class PlatformEmbedStreamRelayTest {
 
     @Test
     void mapsRuntimeExecutionErrorToEmbedErrorEvent() throws Exception {
-        RuntimeAgentStreamProxy streamProxy = mock(RuntimeAgentStreamProxy.class);
-        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(
-                streamProxy,
-                mock(RuntimeTrustedAgentExecutionGateway.class),
-                mock(PlatformEmbedChatEventService.class),
-                new ObjectMapper());
-        PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
-        session.setSessionId("embed-1");
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
+        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        PlatformEmbedSessionEntity session = employeeSession("embed-1");
         Map<String, Object> runtimeBody = Map.of("agentId", "orders-bot");
         doAnswer(invocation -> {
-            SseStreamRelay.FrameHandler handler = invocation.getArgument(2);
-            ByteArrayOutputStream downstream = invocation.getArgument(1);
+            SseStreamRelay.FrameHandler handler = invocation.getArgument(6);
+            ByteArrayOutputStream downstream = invocation.getArgument(5);
             handler.handle("execution.error", "{\"code\":\"FAILED\",\"message\":\"internal detail\",\"answer\":\"internal detail\"}", downstream);
             return null;
-        }).when(streamProxy).streamAgentExecute(eq(runtimeBody), any(), any());
+        }).when(gateway).streamTrusted(eq(runtimeBody), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any(), any(), any());
 
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         relay.streamMessage(session, runtimeBody, output, admission(0L), leases());
@@ -202,25 +209,20 @@ class PlatformEmbedStreamRelayTest {
 
     @Test
     void forwardsPageActionRequestedWithFullPayload() throws Exception {
-        RuntimeAgentStreamProxy streamProxy = mock(RuntimeAgentStreamProxy.class);
-        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(
-                streamProxy,
-                mock(RuntimeTrustedAgentExecutionGateway.class),
-                mock(PlatformEmbedChatEventService.class),
-                new ObjectMapper());
-        PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
-        session.setSessionId("embed-pa");
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
+        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        PlatformEmbedSessionEntity session = employeeSession("embed-pa");
         Map<String, Object> runtimeBody = Map.of("agentId", "orders-bot", "sessionId", "embed-pa");
         String payload = "{\"type\":\"page.action.requested\",\"protocolVersion\":\"1.0\","
                 + "\"requestId\":\"pa-1\",\"actionKey\":\"refresh\",\"title\":\"Refresh\","
                 + "\"args\":{\"id\":1},\"target\":{\"pageKey\":\"orders\"},\"confirm\":false,"
                 + "\"metadata\":{\"pageKey\":\"orders\"}}";
         doAnswer(invocation -> {
-            SseStreamRelay.FrameHandler handler = invocation.getArgument(2);
-            ByteArrayOutputStream downstream = invocation.getArgument(1);
+            SseStreamRelay.FrameHandler handler = invocation.getArgument(6);
+            ByteArrayOutputStream downstream = invocation.getArgument(5);
             handler.handle("page.action.requested", payload, downstream);
             return null;
-        }).when(streamProxy).streamAgentExecute(eq(runtimeBody), any(), any());
+        }).when(gateway).streamTrusted(eq(runtimeBody), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any(), any(), any());
 
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         relay.streamMessage(session, runtimeBody, output, admission(0L), leases());
@@ -233,25 +235,20 @@ class PlatformEmbedStreamRelayTest {
 
     @Test
     void stillFiltersSupervisorStepAndReasoningDelta() throws Exception {
-        RuntimeAgentStreamProxy streamProxy = mock(RuntimeAgentStreamProxy.class);
-        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(
-                streamProxy,
-                mock(RuntimeTrustedAgentExecutionGateway.class),
-                mock(PlatformEmbedChatEventService.class),
-                new ObjectMapper());
-        PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
-        session.setSessionId("embed-filter");
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
+        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        PlatformEmbedSessionEntity session = employeeSession("embed-filter");
         Map<String, Object> runtimeBody = Map.of("agentId", "orders-bot");
         doAnswer(invocation -> {
-            SseStreamRelay.FrameHandler handler = invocation.getArgument(2);
-            ByteArrayOutputStream downstream = invocation.getArgument(1);
+            SseStreamRelay.FrameHandler handler = invocation.getArgument(6);
+            ByteArrayOutputStream downstream = invocation.getArgument(5);
             handler.handle("supervisor.step", "{\"step\":\"plan\"}", downstream);
             handler.handle("reasoning.delta", "{\"text\":\"think\"}", downstream);
             handler.handle("debug.trace", "{\"id\":\"t1\"}", downstream);
             handler.handle("ui.requested", "{\"uiRequest\":{\"interactionId\":\"ix-1\"}}", downstream);
             handler.handle("execution.completed", "{\"answer\":\"done\",\"metadata\":{\"code\":\"SUPERVISOR_COMPLETED\"}}", downstream);
             return null;
-        }).when(streamProxy).streamAgentExecute(eq(runtimeBody), any(), any());
+        }).when(gateway).streamTrusted(eq(runtimeBody), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any(), any(), any());
 
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         relay.streamMessage(session, runtimeBody, output, admission(0L), leases());
@@ -265,23 +262,18 @@ class PlatformEmbedStreamRelayTest {
 
     @Test
     void exposesOnlySafeLifecycleProgressForRecognizedSupervisorPhases() throws Exception {
-        RuntimeAgentStreamProxy streamProxy = mock(RuntimeAgentStreamProxy.class);
-        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(
-                streamProxy,
-                mock(RuntimeTrustedAgentExecutionGateway.class),
-                mock(PlatformEmbedChatEventService.class),
-                new ObjectMapper());
-        PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
-        session.setSessionId("embed-progress");
+        var gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
+        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        PlatformEmbedSessionEntity session = employeeSession("embed-progress");
         Map<String, Object> runtimeBody = Map.of("agentId", "orders-bot");
         doAnswer(invocation -> {
-            SseStreamRelay.FrameHandler handler = invocation.getArgument(2);
-            ByteArrayOutputStream downstream = invocation.getArgument(1);
+            SseStreamRelay.FrameHandler handler = invocation.getArgument(6);
+            ByteArrayOutputStream downstream = invocation.getArgument(5);
             handler.handle("supervisor.step", "{\"stepId\":\"workflow-1\",\"name\":\"workflow\","
                     + "\"state\":\"started\",\"title\":\"internal workflow name\","
                     + "\"detail\":\"secret tool arguments\"}", downstream);
             return null;
-        }).when(streamProxy).streamAgentExecute(eq(runtimeBody), any(), any());
+        }).when(gateway).streamTrusted(eq(runtimeBody), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any(), any(), any());
 
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         relay.streamMessage(session, runtimeBody, output, admission(0L), leases());
@@ -296,14 +288,9 @@ class PlatformEmbedStreamRelayTest {
 
     @Test
     void usesSignedInternalStreamWhenEmbedClaimsUserIdPresent() throws Exception {
-        RuntimeAgentStreamProxy streamProxy = mock(RuntimeAgentStreamProxy.class);
         RuntimeTrustedAgentExecutionGateway gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
-        PlatformEmbedStreamRelay relay = new PlatformEmbedStreamRelay(
-                streamProxy, gateway, mock(PlatformEmbedChatEventService.class), new ObjectMapper());
-        PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
-        session.setSessionId("embed-1");
-        session.setProjectCode("erp");
-        session.setExternalUserId("user-1");
+        var relay = new PlatformEmbedStreamRelay(gateway, new ObjectMapper());
+        PlatformEmbedSessionEntity session = employeeSession("embed-1");
         Map<String, Object> runtimeBody = Map.of("agentId", "orders-bot", "userId", "attacker");
         doAnswer(invocation -> {
             SseStreamRelay.FrameHandler handler = invocation.getArgument(6);

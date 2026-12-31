@@ -15,6 +15,9 @@ public class ControlPromptTemplateEntity {
     @TableId(value = "id", type = IdType.AUTO)
     private Long id;
 
+    @TableField("resource_mode")
+    private String resourceMode;
+
     @TableField("project_id")
     private Long projectId;
 

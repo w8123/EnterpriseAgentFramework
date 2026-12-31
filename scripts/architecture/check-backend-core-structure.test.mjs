@@ -21,3 +21,10 @@ test('detects line-limit regressions when limits are exceeded', () => {
   assert.ok(res.failures.some(f => f.includes('McpPlatformProtocolService.java')))
   assert.ok(res.failures.some(f => f.includes('AgentScopeSupervisorRuntimeAdapter.java')))
 })
+
+test('keeps the split onboarding, approval and import entry points under review', () => {
+  for (const name of ['ProjectOnboardingCheckpointService.java', 'OnboardingModuleClosedLoopPanel.vue',
+    'PlatformApprovalDialog.vue', 'SkillImportDialog.vue']) {
+    assert.ok(CORE_LIMITS.secondTierLimits.some(([file]) => file.endsWith('/' + name)), name)
+  }
+})

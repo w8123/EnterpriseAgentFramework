@@ -16,6 +16,7 @@ import com.enterprise.ai.runtime.trace.RuntimeTraceRecords;
 import com.enterprise.ai.runtime.trace.RuntimeTraceSpanEntity;
 import com.enterprise.ai.runtime.trace.RuntimeTraceSpanMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.enterprise.ai.runtime.support.RuntimeQueryTestDatabase;
 import com.enterprise.ai.runtime.support.RuntimeSqlQueryRecorder;
 import org.junit.jupiter.api.AfterEach;
@@ -59,7 +60,7 @@ class RuntimeTraceRunOpsQueryPersistenceTest {
         context.registerBean(RuntimeTraceSpanMapper.class, () -> database.mapper(RuntimeTraceSpanMapper.class));
         context.registerBean(RuntimeToolCallLogMapper.class, () -> database.mapper(RuntimeToolCallLogMapper.class));
         context.registerBean(RuntimeGuardDecisionLogMapper.class, () -> database.mapper(RuntimeGuardDecisionLogMapper.class));
-        context.registerBean(ObjectMapper.class, () -> new ObjectMapper());
+        context.registerBean(ObjectMapper.class, () -> new ObjectMapper().registerModule(new JavaTimeModule()));
         context.register(RuntimeTraceQueryService.class, RuntimeRunOpsQueryService.class, RuntimeRunReader.class);
         context.refresh();
         runs = context.getBean(RuntimeRunMapper.class);
@@ -98,9 +99,10 @@ class RuntimeTraceRunOpsQueryPersistenceTest {
         spans.updateById(late);
         assertEquals("original output", records.spans().get(2).outputSummary());
 
-        var legacy = trace.getTraceDetail(" trace-1 ").orElseThrow();
-        assertEquals(List.of(2L, 3L, 20L, 1L, 10L), legacy.nodes().stream().map(RuntimeTraceNodeView::id).toList());
-        assertEquals(List.of(Map.of("docId", "kb-1")), legacy.nodes().get(2).retrievalCandidates());
+        var merged = trace.getTraceDetail(" trace-1 ").orElseThrow();
+        assertEquals(List.of(2L, 3L, 20L, 1L, 10L), merged.nodes().stream().map(RuntimeTraceNodeView::id).toList());
+        assertFalse(context.getBean(ObjectMapper.class).valueToTree(merged.nodes().get(2)).has("retrievalCandidates"));
+        assertEquals("{\"status\":\"SUCCESS\"}", records.toolCalls().get(0).retrievalTraceJson());
         var detail = runOps.detail(" trace-1 ");
         assertEquals(List.of(2L, 3L, 1L), detail.spans().stream().map(item -> item.id()).toList());
         assertEquals("WAITING_USER", detail.spans().get(1).status());
@@ -111,7 +113,7 @@ class RuntimeTraceRunOpsQueryPersistenceTest {
     }
 
     @Test
-    void legacyNodeTimeFallbackAndEmptyTraceDoNotBroadenTheQuery() {
+    void nodeTimeFallbackAndEmptyTraceDoNotBroadenTheQuery() {
         var missingStart = span(1L, "trace-fallback", null);
         missingStart.setCreatedAt(now);
         spans.insert(missingStart);
@@ -123,28 +125,49 @@ class RuntimeTraceRunOpsQueryPersistenceTest {
     }
 
     @Test
-    void legacyRecentListRetainsItsOwnLimitsWindowAndUserFilter() {
+    void recentRunWindowAndUserFilterApplyBeforeTheLimit() {
         for (int i = 1; i <= 205; i++) runs.insert(run("trace-" + i, "user-1", now.minusHours(1)));
         runs.insert(run("other-user", "user-2", now));
         runs.insert(run("history-2", "history-user", now.minusDays(2)));
         runs.insert(run("history-29", "history-user", now.minusDays(29)));
         runs.insert(run("history-31", "history-user", now.minusDays(31)));
 
-        var recent = runOps.listRecentTraces(" user-1 ", 999, 999);
-        assertEquals(200, recent.size());
+        var recent = runOps.recent(null, null, null, null, null, " user-1 ", null, null, 999, 999);
+        assertEquals(100, recent.size());
         assertEquals("trace-205", recent.get(0).traceId());
-        assertEquals("trace-6", recent.get(199).traceId());
+        assertEquals("trace-106", recent.get(99).traceId());
         assertTrue(recent.stream().allMatch(item -> "user-1".equals(item.userId())));
-        assertEquals("工作流快照", recent.get(0).agentName());
+        assertEquals("工作流快照", recent.get(0).workflowName());
         assertEquals("session-user-1", recent.get(0).sessionId());
-        assertEquals("API", recent.get(0).intentType());
-        assertEquals(0, recent.get(0).callCount());
-        assertEquals(1L, recent.get(0).successCount());
-        assertEquals(1, runOps.listRecentTraces("user-1", 0, 0).size());
-        assertEquals(2, runOps.listRecentTraces("history-user", 10, 999).size());
-        assertTrue(runOps.listRecentTraces("history-user", 10, 0).isEmpty());
-        assertEquals(100, runOps.recent(null, null, null, null, null, "user-1", 999, 999).size());
-        assertEquals(3, runOps.recent(null, null, null, null, null, "history-user", 10, 999).size());
+        assertEquals("API", recent.get(0).entryType());
+        assertEquals(0, recent.get(0).toolCallCount());
+        assertEquals("COMPLETED", recent.get(0).status());
+        assertEquals(50, runOps.recent(null, null, null, null, null, "user-1", null, null, 0, 0).size());
+        assertEquals(1, runOps.recent(null, null, null, null, null, "history-user", null, null, 10, 0).size());
+        assertEquals(3, runOps.recent(null, null, null, null, null, "history-user", null, null, 10, 999).size());
+    }
+
+    @Test
+    void workflowScopePrecedesLimitAndTraceEvidenceLookup() {
+        var target = run("orders-trace", "user", now.minusHours(1));
+        target.setWorkflowId("wf"); target.setProjectId(7L); target.setProjectCode("orders");
+        runs.insert(target);
+        for (String traceId : List.of("other-flow", "other-id", "other-code", "other-type", "personal")) {
+            var row = run(traceId, "user", now);
+            row.setWorkflowId("other-flow".equals(traceId) ? "wf-2" : "wf");
+            if (!"personal".equals(traceId)) {
+                row.setProjectId("other-id".equals(traceId) ? 8L : 7L);
+                row.setProjectCode("other-code".equals(traceId) ? "other" : "orders");
+            }
+            if ("other-type".equals(traceId)) row.setRunType("AGENT");
+            runs.insert(row);
+            sql.clear();
+            assertThrows(IllegalArgumentException.class, () -> runOps.workflowDetail("wf", 7L, "orders", traceId));
+            assertEquals(1, sql.queries().size(), "foreign trace must not load child evidence");
+        }
+        assertEquals("orders-trace", runOps.recentWorkflow("wf", 7L, "orders", 1, 7).get(0).traceId());
+        assertEquals("orders-trace", runOps.workflowDetail("wf", 7L, "orders", "orders-trace").summary().traceId());
+        assertEquals("personal", runOps.recentWorkflow("wf", null, null, 1, 7).get(0).traceId());
     }
 
     @Test
@@ -229,9 +252,35 @@ class RuntimeTraceRunOpsQueryPersistenceTest {
                 "agent-1", "user-1", "picked-", 100, 7);
 
         assertEquals(4, sql.queries().size(), "diagnostic SQL count for " + count + " selected roots");
+        assertEquals(count, diagnostics.totals().runs());
         assertEquals(count, diagnostics.versionComparisons().get(0).runCount());
         assertTrue(diagnostics.failureClusters().isEmpty());
         assertTrue(diagnostics.versionComparisons().stream().allMatch(row -> row.toolErrorCount() == 0));
+    }
+
+    @Test
+    void truncatedDiagnosticsSummarizeAllMatchesButLoadEvidenceOnlyForTheSample() {
+        var recent = agentRun("recent", "chat", "COMPLETED", now);
+        recent.setLatencyMs(10);
+        var failed = agentRun("failed", "chat", "TIMED_OUT", now.minusSeconds(1));
+        failed.setLatencyMs(30);
+        var approval = agentRun("approval", "chat", "SUSPENDED", now.minusSeconds(2));
+        approval.setSuspensionReason("APPROVAL");
+        approval.setLatencyMs(null);
+        runs.insert(recent);
+        runs.insert(failed);
+        runs.insert(approval);
+        runs.insert(run("unrelated", "other", now));
+        sql.clear();
+
+        var diagnostics = runOps.diagnostics(null, null, "AGENT", null, null, null, null, 1, 7);
+
+        assertEquals(5, sql.queries().size());
+        assertEquals(3L, diagnostics.totals().runs());
+        assertEquals(1L, diagnostics.totals().failed());
+        assertEquals(1L, diagnostics.totals().waitingApproval());
+        assertEquals(20L, diagnostics.totals().averageLatencyMs());
+        assertTrue(diagnostics.failureClusters().isEmpty());
     }
 
     @Test
@@ -276,7 +325,7 @@ class RuntimeTraceRunOpsQueryPersistenceTest {
         spans.insert(span(1L, "orphan", now));
         tools.insert(tool(1L, "orphan", now));
 
-        var diagnostics = runOps.diagnostics(null, null, null, null, null, null, 100, 7);
+        var diagnostics = runOps.diagnostics(null, null, null, null, null, null, null, 100, 7);
 
         assertTrue(diagnostics.failureClusters().isEmpty());
         assertTrue(diagnostics.versionComparisons().isEmpty());
@@ -299,7 +348,7 @@ class RuntimeTraceRunOpsQueryPersistenceTest {
                 VALUES (?, ?, ?, ?, ?, 'ACL', 'TOOL', 'orders.read')
                 """, decisions);
 
-        var diagnostics = runOps.diagnostics(null, null, null, null, null, "user-1", 100, 7);
+        var diagnostics = runOps.diagnostics(null, null, null, null, null, "user-1", null, 100, 7);
 
         assertEquals(4, sql.queries().size());
         assertEquals(502, sql.queries().stream().filter(query -> query.sql().contains("runtime_guard_decision_log"))
@@ -337,7 +386,7 @@ class RuntimeTraceRunOpsQueryPersistenceTest {
         assertEquals("span-1", detail.toolCalls().get(0).statusSourceSpanId());
         assertFalse(detail.toolCalls().get(0).success());
         assertTrue(detail.repairHints().isEmpty(), "the completed resume must not suggest repairing a failed tool");
-        var diagnostics = runOps.diagnostics(null, null, null, null, null, "user-1", 100, 7);
+        var diagnostics = runOps.diagnostics(null, null, null, null, null, "user-1", null, 100, 7);
         assertTrue(diagnostics.failureClusters().isEmpty());
         assertTrue(diagnostics.versionComparisons().stream().allMatch(row -> row.toolErrorCount() == 0));
         assertEquals(pause.getRetrievalTraceJson(), tools.selectById(1L).getRetrievalTraceJson());
@@ -378,7 +427,7 @@ class RuntimeTraceRunOpsQueryPersistenceTest {
         tool.setId(id);
         tool.setTraceId(traceId);
         tool.setToolName("orders.read");
-        tool.setRetrievalTraceJson("[{\"docId\":\"kb-1\"}]");
+        tool.setRetrievalTraceJson("{\"status\":\"SUCCESS\"}");
         tool.setCreateTime(createdAt);
         return tool;
     }

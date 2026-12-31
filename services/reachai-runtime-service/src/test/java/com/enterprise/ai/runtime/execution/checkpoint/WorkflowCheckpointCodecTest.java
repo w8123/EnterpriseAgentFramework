@@ -31,7 +31,7 @@ class WorkflowCheckpointCodecTest {
                 encoded.json(), encoded.schemaVersion(), encoded.engineVersion(), encoded.digest(),
                 encoded.sizeBytes(), GRAPH, "form");
 
-        assertFalse(decoded.legacy());
+        assertEquals(WorkflowCheckpointCodec.SCHEMA_VERSION, decoded.schemaVersion());
         assertEquals("run-1", decoded.state().get("runId"));
         assertFalse(decoded.state().containsKey("__workflowExecutionIdentity"));
         Map<?, ?> nested = (Map<?, ?>) decoded.state().get("nested");
@@ -57,12 +57,13 @@ class WorkflowCheckpointCodecTest {
     }
 
     @Test
-    void supportsLegacyMapButRejectsOversizedV1() {
-        WorkflowCheckpointCodec.DecodedCheckpoint legacy = codec.decode(
-                "{\"runId\":\"legacy\",\"__workflowExecutionIdentity\":{\"forged\":true}}",
-                0, null, null, null, GRAPH, "form");
-        assertEquals(true, legacy.legacy());
-        assertEquals(Map.of("runId", "legacy"), legacy.state());
+    void rejectsMissingLegacyAndOversizedPayloads() {
+        for (String payload : new String[]{null, "", " ", "null", "{}", "{\"runId\":\"old\"}"}) {
+            assertThrows(WorkflowCheckpointException.class, () -> codec.decode(
+                    payload, 1, WorkflowCheckpointCodec.ENGINE_VERSION, "digest", 1, GRAPH, "form"));
+            assertThrows(WorkflowCheckpointException.class, () -> codec.decode(
+                    payload, 0, "LEGACY", null, null, GRAPH, "form"));
+        }
 
         String oversized = "x".repeat(WorkflowCheckpointCodec.DEFAULT_MAX_CHECKPOINT_BYTES);
         WorkflowCheckpointException failure = assertThrows(WorkflowCheckpointException.class,

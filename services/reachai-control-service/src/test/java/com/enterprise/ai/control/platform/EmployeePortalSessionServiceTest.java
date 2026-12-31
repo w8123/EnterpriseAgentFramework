@@ -319,23 +319,24 @@ class EmployeePortalSessionServiceTest {
     }
 
     @Test
-    void unmigratedTableFallsBackToMemoryAndWarnsOnce() {
-        EmployeePortalSessionMapper brokenMapper = mock(EmployeePortalSessionMapper.class);
-        var dbDown = new org.springframework.dao.InvalidDataAccessResourceUsageException("Table control_employee_portal_session doesn't exist");
-        doThrow(dbDown).when(brokenMapper).insert(org.mockito.ArgumentMatchers.any());
-        doThrow(dbDown).when(brokenMapper).consumeActiveTicket(anyString(), org.mockito.ArgumentMatchers.any());
-        doThrow(dbDown).when(brokenMapper).findByDigestAndKind(anyString(), anyString());
-        doThrow(dbDown).when(brokenMapper).revokeSession(anyString(), org.mockito.ArgumentMatchers.any());
+    void persistenceFailuresNeverActivateLocalSessionsOrHideRevocationErrors() {
+        var mapper = mock(EmployeePortalSessionMapper.class);
+        var service = new EmployeePortalSessionService(Clock.fixed(now, ZoneOffset.UTC), null, mapper);
+        var failure = new org.springframework.dao.DataAccessResourceFailureException("unavailable");
+        org.mockito.Mockito.when(mapper.insert(org.mockito.ArgumentMatchers.any(EmployeePortalSessionEntity.class)))
+                .thenReturn(1, 1, 1).thenThrow(failure);
+        org.mockito.Mockito.when(mapper.consumeActiveTicket(anyString(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(1).thenThrow(failure);
+        doThrow(failure).when(mapper).findByDigestAndKind(anyString(), anyString());
+        doThrow(failure).when(mapper).revokeSession(anyString(), org.mockito.ArgumentMatchers.any());
 
-        var fallbackService = new EmployeePortalSessionService(Clock.fixed(now, ZoneOffset.UTC), null, brokenMapper);
-        org.junit.jupiter.api.Assertions.assertFalse(fallbackService.isPersistenceFallbackWarned());
-
-        var ticket = fallbackService.issueTicket(OWNER);
-        assertTrue(fallbackService.isPersistenceFallbackWarned());
-        var session = fallbackService.redeem(ticket.value()).orElseThrow();
-        assertEquals(OWNER, fallbackService.resolve(session.value()).orElseThrow());
-        fallbackService.end(session.value());
-        assertTrue(fallbackService.resolve(session.value()).isEmpty());
+        var session = service.redeem(service.issueTicket(OWNER).value()).orElseThrow();
+        var ticket = service.issueTicket(OWNER);
+        assertThrows(org.springframework.dao.DataAccessException.class, () -> service.issueTicket(OWNER));
+        assertThrows(org.springframework.dao.DataAccessException.class, () -> service.redeem(ticket.value()));
+        assertThrows(org.springframework.dao.DataAccessException.class, () -> service.resolve(session.value()));
+        assertThrows(org.springframework.dao.DataAccessException.class, () -> service.end(session.value()));
+        assertEquals(0, service.sessionCount());
     }
 
     private static EmployeePortalSessionEntity copyEntity(EmployeePortalSessionEntity src) {

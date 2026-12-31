@@ -24,6 +24,61 @@ class HttpApiDocumentImportServiceTest {
     }
 
     @Test
+    void holdsOpaqueOrContradictoryGetsAndHonoursExplicitReadOnlyQueries() {
+        var rows = byKey(service.parse("""
+                openapi: 3.0.3
+                info: {title: Demo, version: '1'}
+                paths:
+                  /items/delete: {get: {summary: 查询, responses: {'200': {}}}}
+                  /doIt: {get: {responses: {'200': {}}}}
+                  /items/get: {get: {operationId: removeItem, summary: 详情, responses: {'200': {}}}}
+                  /items/lookup: {get: {summary: 删除记录, x-reachai-side-effect: READ_ONLY, responses: {'200': {}}}}
+                  /items/query: {post: {x-reachai-side-effect: READ_ONLY, responses: {'200': {}}}}
+                """, ""));
+        assertEquals(5, rows.size());
+        for (var row : rows.values()) {
+            if ("POST".equals(row.request().httpMethod())) assertEquals("READ_ONLY", row.request().sideEffect());
+            else {
+                assertEquals("REVIEW_REQUIRED", row.request().sideEffect(), row.key());
+                assertTrue(row.warnings().stream().anyMatch(w -> w.contains("核实")));
+            }
+        }
+    }
+
+    @Test
+    void preservesOpenApiMediaAndUsesTheSameRequiredOrderAsTheProjectScan() throws Exception {
+        String doc = """
+                openapi: 3.0.3
+                paths:
+                  /reservations:
+                    post:
+                      requestBody:
+                        required: true
+                        content:
+                          application/json:
+                            schema:
+                              type: object
+                              required: [sku, quantity]
+                              properties:
+                                sku: {type: string}
+                                quantity: {type: integer}
+                      responses:
+                        '200': {$ref: '#/components/responses/Receipt'}
+                components:
+                  responses:
+                    Receipt:
+                      description: ok
+                      content:
+                        application/json: {schema: {type: object}}
+                """;
+        var request = service.parse(doc, "").candidates().get(0).request();
+        assertEquals("openapi", request.origin());
+        assertEquals(List.of("application/json"), request.openApiMedia().consumes());
+        assertEquals(List.of("application/json"), request.openApiMedia().produces());
+        assertEquals(json.readTree("[\"quantity\",\"sku\"]"), request.requestBody().schema().get("required"));
+    }
+
+    @Test
     void openApi3YamlWithRefsAllOfSecurityAndServerPrefix() {
         String yaml = """
                 openapi: 3.0.1
@@ -223,17 +278,22 @@ class HttpApiDocumentImportServiceTest {
     @Test
     void aHostOnTheIntranetAllowlistMayBeThisMachineAndNothingElseOpens() {
         // Port 1 refuses the connection: getting that far means the address check let it through.
-        var allowed = new HttpApiDocumentFetcher(false, () -> List.of("127.0.0.1"));
-        var passed = assertThrows(IllegalArgumentException.class, () -> allowed.fetch("http://127.0.0.1:1/v3/api-docs", null));
+        var allowed = new HttpApiDocumentFetcher(false, () -> List.of("127.0.0.1:1@orders"));
+        var denied = assertThrows(IllegalArgumentException.class,
+                () -> allowed.fetch("http://127.0.0.1:1/v3/api-docs", null, "another"));
+        assertTrue(denied.getMessage().contains("内网地址白名单"), denied.getMessage());
+        assertThrows(IllegalArgumentException.class,
+                () -> allowed.fetch("http://127.0.0.1:1/v3/api-docs", null, " "));
+        var passed = assertThrows(IllegalArgumentException.class, () -> allowed.fetch("http://127.0.0.1:1/v3/api-docs", null, "orders"));
         assertTrue(passed.getMessage().startsWith("无法访问文档地址"), passed.getMessage());
         var blocked = assertThrows(IllegalArgumentException.class,
-                () -> new HttpApiDocumentFetcher(false).fetch("http://127.0.0.1:1/v3/api-docs", null));
+                () -> new HttpApiDocumentFetcher(false).fetch("http://127.0.0.1:1/v3/api-docs", null, "orders"));
         assertTrue(blocked.getMessage().contains("内网地址白名单"), blocked.getMessage());
         var metadata = new HttpApiDocumentFetcher(false, () -> List.of("169.254.169.254"));
-        assertTrue(assertThrows(IllegalArgumentException.class, () -> metadata.fetch("http://169.254.169.254/latest", null))
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> metadata.fetch("http://169.254.169.254/latest", null, "orders"))
                 .getMessage().contains("云平台内部地址"));
         var unavailable = new HttpApiDocumentFetcher(false, () -> { throw new IllegalStateException("runtime down"); });
-        assertTrue(assertThrows(IllegalArgumentException.class, () -> unavailable.fetch("http://127.0.0.1:1/v3/api-docs", null))
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> unavailable.fetch("http://127.0.0.1:1/v3/api-docs", null, "orders"))
                 .getMessage().contains("内网地址白名单"));
     }
 
@@ -250,16 +310,16 @@ class HttpApiDocumentImportServiceTest {
                 "allowLoopback alone must not open RFC1918 private addresses");
         var platformPort = assertThrows(IllegalArgumentException.class,
                 () -> new HttpApiDocumentFetcher(false, () -> List.of("127.0.0.1"))
-                        .fetch("http://127.0.0.1:18601/actuator/health", null));
+                        .fetch("http://127.0.0.1:18601/actuator/health", null, "orders"));
         assertTrue(platformPort.getMessage().contains("内部端口"), platformPort.getMessage());
         assertFalse(new HttpApiDocumentFetcher(true).blocked(InetAddress.getByName("127.0.0.1")));
         assertTrue(new HttpApiDocumentFetcher(true).blocked(InetAddress.getByName("169.254.169.254")),
                 "cloud metadata IP stays blocked even when private/loopback is allowed");
         assertTrue(new HttpApiDocumentFetcher(true).blocked(InetAddress.getByName("100.100.100.200")),
                 "Alibaba Cloud metadata IP stays blocked even when private/loopback is allowed");
-        assertThrows(IllegalArgumentException.class, () -> fetcher.fetch("file:///etc/passwd", null));
-        assertThrows(IllegalArgumentException.class, () -> fetcher.fetch("http://user:pw@example.com/v3/api-docs", null));
-        assertThrows(IllegalArgumentException.class, () -> fetcher.fetch("http://127.0.0.1:1/v3/api-docs", null));
+        assertThrows(IllegalArgumentException.class, () -> fetcher.fetch("file:///etc/passwd", null, "orders"));
+        assertThrows(IllegalArgumentException.class, () -> fetcher.fetch("http://user:pw@example.com/v3/api-docs", null, "orders"));
+        assertThrows(IllegalArgumentException.class, () -> fetcher.fetch("http://127.0.0.1:1/v3/api-docs", null, "orders"));
         assertEquals(List.of("https://erp.example.com/admin-api/v3/api-docs", "https://erp.example.com/admin-api/v2/api-docs"),
                 HttpApiDocumentFetcher.guesses(java.net.URI.create("https://erp.example.com/admin-api/swagger-ui/index.html"))
                         .stream().map(Object::toString).toList());

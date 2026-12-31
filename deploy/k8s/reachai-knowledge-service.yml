@@ -74,6 +74,11 @@ spec:
                   key: knowledge-artifact-s3-bucket
             - name: REACHAI_KNOWLEDGE_ARTIFACT_S3_AUTO_CREATE_BUCKET
               value: "false"
+            - name: REACHAI_INTERNAL_SERVICE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ai-secrets
+                  key: reachai-internal-service-secret
           resources:
             requests:
               memory: "512Mi"

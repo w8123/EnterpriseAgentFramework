@@ -5,6 +5,7 @@ import com.enterprise.ai.control.agentskill.AgentSkillEmployeeCatalog;
 import com.enterprise.ai.control.agentskill.AgentSkillEmployeeCatalog.EmployeeSkill;
 import com.enterprise.ai.control.agentskill.AgentSkillException;
 import com.enterprise.ai.control.mcp.application.calllog.McpCallLogReader;
+import com.enterprise.ai.control.platform.sso.EmployeeBusinessTokens;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.ConnectionView;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.EmployeeOwner;
@@ -60,25 +61,22 @@ public class EmployeePortalController {
     private final McpCallLogReader callLogReader;
     private final McpHubProperties properties;
     private final AgentSkillEmployeeCatalog skillCatalog;
-    private com.enterprise.ai.control.platform.sso.EmployeeBusinessTokens employeeBusinessTokens;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void setEmployeeBusinessTokens(com.enterprise.ai.control.platform.sso.EmployeeBusinessTokens tokens) {
-        this.employeeBusinessTokens = tokens;
-    }
+    private final EmployeeBusinessTokens employeeBusinessTokens;
 
     public EmployeePortalController(EmployeePortalSessionService sessions,
                                     AiToolConnectionService connectionService,
                                     McpWriteApprovalService approvalService,
                                     McpCallLogReader callLogReader,
                                     McpHubProperties properties,
-                                    AgentSkillEmployeeCatalog skillCatalog) {
+                                    AgentSkillEmployeeCatalog skillCatalog,
+                                    EmployeeBusinessTokens employeeBusinessTokens) {
         this.sessions = sessions;
         this.connectionService = connectionService;
         this.approvalService = approvalService;
         this.callLogReader = callLogReader;
         this.properties = properties;
         this.skillCatalog = skillCatalog;
+        this.employeeBusinessTokens = employeeBusinessTokens;
     }
 
     /** 「可用的做法」, same as the chat panel: published Skills of the systems this employee can connect. */
@@ -133,11 +131,12 @@ public class EmployeePortalController {
     public ResponseEntity<ApiResult<Boolean>> signOut(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
         String token = bearer(authorization);
-        if (employeeBusinessTokens != null) {
+        try {
             sessions.resolve(token).ifPresent(owner ->
                     employeeBusinessTokens.revokeUser(owner.tenantId(), owner.externalUserId()));
+        } finally {
+            sessions.end(token);
         }
-        sessions.end(token);
         return ResponseEntity.ok(ApiResult.ok(true));
     }
 

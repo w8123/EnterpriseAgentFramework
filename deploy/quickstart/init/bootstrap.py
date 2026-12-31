@@ -20,10 +20,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+
+def public_url(name, default_port):
+    port = os.environ.get(name + "_PORT") or default_port
+    return (os.environ.get(name + "_PUBLIC_URL") or f"http://localhost:{port}").rstrip("/")
+
+
 BASE = os.environ.get("REACHAI_URL", "http://reachai-control:18603").rstrip("/")
 ADMIN_USER = os.environ.get("REACHAI_ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("REACHAI_ADMIN_PASSWORD", "admin123")
-YUDAO_PUBLIC_URL = os.environ.get("YUDAO_PUBLIC_URL", "http://localhost:48080").rstrip("/")
+YUDAO_PUBLIC_URL = public_url("YUDAO", 48080)
 TOKEN_FILE = os.environ.get("ENROLLMENT_TOKEN_FILE", "/shared/yudao-enrollment-token")
 PROJECT_CODE = "yudao-erp"
 AGENT_SLUG = "erp-assistant"
@@ -86,15 +92,11 @@ def call(method, path, body=None, params=None, timeout=120):
     return payload
 
 
-def items_of(page):
-    if page is None:
-        return []
-    if isinstance(page, list):
-        return page
-    for key in ("records", "items", "content", "list", "data"):
-        if isinstance(page.get(key), list):
-            return page[key]
-    return []
+def items_of(value, field=None):
+    rows = value if field is None else value.get(field) if isinstance(value, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ApiError(502, f"列表响应格式错误，预期 {field or '直接数组'}")
+    return rows
 
 
 def wait_for(desc, fn, timeout=900, interval=5):
@@ -186,21 +188,23 @@ def sync_business_methods():
         return project if project and project.get("projectKind") in ("REGISTERED", "HYBRID") else None
     project = wait_for("芋道启动并注册到 ReachAI（首次约需 1–2 分钟）", registered, timeout=1200, interval=5)
 
+    def business_methods():
+        page = call("GET", "/api/business-methods", params={"projectId": project["id"], "size": 100, "current": 1})
+        return items_of(page, "records")
+
     def synced():
-        page = call("GET", "/api/business-methods", params={"projectCode": PROJECT_CODE, "size": 100, "current": 1})
-        codes = {m.get("methodCode") for m in items_of(page)}
+        codes = {m.get("methodCode") for m in business_methods()}
         if set(READ_METHODS) <= codes:
             return codes
         call("POST", f"/api/scan-projects/{project['id']}/sdk-sync/scan", timeout=160)
         return None
     wait_for("同步芋道业务方法", synced, timeout=300, interval=5)
-    for change in items_of(call("GET", f"/api/capability-review/projects/{PROJECT_CODE}/changes")):
+    for change in items_of(call("GET", f"/api/capability-review/projects/{PROJECT_CODE}/changes"), "records"):
         if change.get("reviewStatus") == "PENDING":
             call("POST", f"/api/capability-review/projects/{PROJECT_CODE}/diff-items/{change['id']}/review",
                  {"action": "APPLY", "note": "一键体验：演示环境直接接纳"})
             log(f"已接纳待确认能力 {change.get('name')}")
-    methods = {m["methodCode"]: m for m in items_of(
-        call("GET", "/api/business-methods", params={"projectCode": PROJECT_CODE, "size": 100, "current": 1}))}
+    methods = {m["methodCode"]: m for m in business_methods()}
     log(f"芋道业务方法已就绪：{len(methods)} 个")
     return project, methods
 
@@ -212,7 +216,7 @@ def ensure_tool_acl(project):
         YUDAO_ACCEPTANCE_ROLE: (f"{PROJECT_CODE}:erpStockPage", f"{PROJECT_CODE}:erpCustomerCreate"),
     }
     for role, targets in grants.items():
-        rules = items_of(call("GET", "/api/tool-acl", params={"roleCode": role, "size": 100}))
+        rules = items_of(call("GET", "/api/tool-acl", params={"roleCode": role, "size": 100}), "records")
         existing = {rule.get("targetName") for rule in rules if rule.get("projectCode") == PROJECT_CODE}
         for target in targets:
             if target in existing:
@@ -239,7 +243,7 @@ def ensure_embed_policy(agent_ids):
 
 def ensure_mcp_publication(project, methods):
     name = "yudao-erp-employee"
-    pub = next((p for p in items_of(call("GET", "/api/mcp/publications", params={"size": 100}))
+    pub = next((p for p in items_of(call("GET", "/api/mcp/publications", params={"limit": 100}), "items")
                 if p.get("name") == name), None)
     if pub is None:
         pub = call("POST", "/api/mcp/publications", {"name": name, "description": "员工在自己的 Claude Code / Codex 里查询和办理芋道 ERP 业务"})
@@ -302,7 +306,7 @@ def ensure_tool_workflows(project):
                 "projectId": project["id"], "projectCode": PROJECT_CODE, "workflowKind": "GENERAL",
                 "inputSchemaJson": json.dumps(input_schema, ensure_ascii=False)})
         state = call("GET", f"/api/workflows/{wf['id']}/working-copy")
-        if not state.get("activeVersion"):
+        if state.get("activeVersion") is None:
             state = call("PUT", f"/api/workflows/{wf['id']}/working-copy", {
                 "baseRevision": state["revision"], "graphSpecJson": json.dumps(graph, ensure_ascii=False),
                 "inputSchemaJson": json.dumps(input_schema, ensure_ascii=False)})
@@ -310,8 +314,10 @@ def ensure_tool_workflows(project):
                  {"version": "1.0.0", "note": "一键体验自动发布", "baseRevision": state["revision"]})
             state = call("GET", f"/api/workflows/{wf['id']}/working-copy")
             log(f"已发布 Workflow「{spec['name']}」")
-        version = state["activeVersion"]
-        tools.append({"workflowId": wf["id"], "workflowVersionId": version.get("id") or version.get("versionId"),
+        version = state.get("activeVersion")
+        if not isinstance(version, dict) or type(version.get("id")) is not int or version["id"] <= 0:
+            raise ApiError(502, "Workflow 工作副本缺少有效的 activeVersion.id")
+        tools.append({"workflowId": wf["id"], "workflowVersionId": version["id"],
                       "workflowVersion": version.get("version"), "toolName": spec["tool"],
                       "description": spec["description"], "riskLevel": "READ", "readOnly": True, "enabled": True})
     return tools
@@ -332,6 +338,16 @@ def checked_agent_edit_context(value, agent_id, project):
     return value
 
 
+def workflow_bindings(tools):
+    versions = {}
+    for tool in tools:
+        key, version = tool.get("workflowId"), tool.get("workflowVersionId")
+        if not isinstance(key, str) or not key or type(version) is not int or version <= 0 or key in versions:
+            raise ApiError(502, "Workflow 引用缺失或重复，请核对流程及版本。")
+        versions[key] = version
+    return versions
+
+
 def ensure_agent(project, model_id, tools):
     agent = next((a for a in items_of(call("GET", "/api/agents", params={"projectCode": PROJECT_CODE}))
                   if a.get("keySlug") == AGENT_SLUG), None)
@@ -346,7 +362,9 @@ def ensure_agent(project, model_id, tools):
     if active and not model_id:
         log("Agent「ERP 助手」已发布")
         return agent
-    if active and (active.get("modelInstanceId") or None) == model_id and len(active.get("tools") or []) == len(tools):
+    expected = workflow_bindings(tools)
+    if (active and (active.get("modelInstanceId") or None) == model_id
+            and workflow_bindings(active.get("tools") or []) == expected):
         log("Agent「ERP 助手」已是最新发布版本")
         return agent
     context = checked_agent_edit_context(call("GET", f"/api/agents/{agent['id']}/config-versions/draft-context"), agent["id"], project)
@@ -367,8 +385,17 @@ def ensure_agent(project, model_id, tools):
     if not model_id:
         log("Agent「ERP 助手」已保存草稿；没有模型不能发布。填好 LLM_API_KEY 后重新执行 reachai-init 即可发布。")
         return agent
-    published = checked_agent_edit_context(call("POST", f"/api/agents/{agent['id']}/config-versions/{draft['id']}/publish-if-unchanged",
-                                               {"baseRevision": saved["revision"]}), agent["id"], project)
+    path = f"/api/agents/{agent['id']}/config-versions/{draft['id']}"
+    review = checked_agent_edit_context(call("POST", path + "/publication-context",
+                                            {"baseRevision": saved["revision"]}), agent["id"], project)
+    reviewed = review.get("base")
+    if (not isinstance(reviewed, dict) or reviewed.get("id") != draft["id"]
+            or reviewed.get("agentId") != agent["id"] or reviewed.get("status") != "DRAFT"
+            or review.get("workflowVersions") != expected or review.get("businessReview")):
+        raise ApiError(409, "发布前的草稿、流程版本或业务范围与初始化配置不一致，请核对后再发布。")
+    published = checked_agent_edit_context(call("POST", path + "/publish-if-unchanged",
+                                               {"baseRevision": review["revision"], "workflowVersions": expected}),
+                                           agent["id"], project)
     active = published.get("base")
     if (not isinstance(active, dict) or active.get("agentId") != agent["id"] or type(active.get("id")) is not int or active.get("id") != draft["id"]
             or active.get("status") != "ACTIVE"):
@@ -377,7 +404,24 @@ def ensure_agent(project, model_id, tools):
     return agent
 
 
+def show_browser_addresses():
+    for key, address in [("REACHAI", public_url("REACHAI", 18080)), ("YUDAO", YUDAO_PUBLIC_URL)]:
+        url = urllib.parse.urlsplit(address)
+        if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+                or url.query or url.fragment):
+            raise ApiError(400, f"请检查 {key}_PUBLIC_URL，使用不带凭据和查询参数的 HTTP 或 HTTPS 地址")
+        try:
+            port = url.port or (443 if url.scheme == "https" else 80)
+        except ValueError:
+            raise ApiError(400, f"请检查 {key}_PUBLIC_URL 的端口") from None
+        log(f"{key} 浏览器地址 {url.scheme}://{url.netloc}")
+        mapped = os.environ.get(key + "_PORT")
+        if mapped and url.hostname in ("localhost", "127.0.0.1", "::1") and str(port) != mapped:
+            log(f"{key}_PUBLIC_URL 与映射端口 {mapped} 不同。本机直连请清空 {key}_PUBLIC_URL，反向代理可保留。")
+
+
 def main():
+    show_browser_addresses()
     login()
     model_id = ensure_model()
     ensure_enrollment()

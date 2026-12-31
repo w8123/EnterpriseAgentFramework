@@ -39,9 +39,8 @@ final class Cli
                 case 'sync':
                     $this->ensureRegistered(false);
                     $result = $this->reach->sync('SDK');
-                    $data = $result['data'] ?? $result;
                     $this->say('能力同步已提交：' . count($this->reach->catalog()->all()) . ' 个业务方法，快照 '
-                        . (is_array($data) ? (string) ($data['syncId'] ?? '') : ''));
+                        . $result['syncId']);
                     return 0;
                 case 'offline':
                     $this->reach->offline();

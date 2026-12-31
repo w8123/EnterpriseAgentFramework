@@ -5,6 +5,7 @@ import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ExecutionSta
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEventMapper;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskMapper;
+import com.enterprise.ai.control.aicoding.work.AiWorkAttribution;
 import com.enterprise.ai.control.managed.ControlManagedExecutionInboxProjector;
 import com.enterprise.ai.control.managed.ControlManagedExecutionInboxProjector.ProjectionEvent;
 import com.enterprise.ai.control.managed.ControlManagedExecutionInboxProjector.ProjectionResult;
@@ -32,6 +33,12 @@ public class AiCodingManagedExecutionProjectionService
     private final AiCodingTaskMapper taskMapper;
     private final AiCodingTaskEventMapper eventMapper;
     private final ObjectMapper objectMapper;
+    private AiWorkAttribution attribution;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setAttribution(AiWorkAttribution attribution) {
+        this.attribution = attribution;
+    }
 
     @Transactional
     public AiCodingTaskEntity bindStarted(
@@ -67,6 +74,9 @@ public class AiCodingManagedExecutionProjectionService
             task = concurrent;
         } else {
             task = requireTask(taskId);
+        }
+        if (attribution != null) {
+            attribution.managed(taskId, task.getProjectId(), actorUserId, execution.requestedByUserId(), now);
         }
         ObjectNode payload = snapshotPayload(execution);
         if (StringUtils.hasText(actorUserId)) payload.put("startedByUserId", actorUserId);

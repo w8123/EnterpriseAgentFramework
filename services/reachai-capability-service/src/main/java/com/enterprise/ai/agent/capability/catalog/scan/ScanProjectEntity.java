@@ -29,8 +29,16 @@ public class ScanProjectEntity {
 
     private String sdkLanguage;
 
+    /** Null until the first SDK registration, heartbeat or source inventory fixes the project mode. */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Boolean sdkPartitioned;
+
     /** 环境：dev / test / prod / default。 */
     private String environment;
+
+    public static String normalizeEnvironment(String raw) {
+        return raw == null || raw.isBlank() ? "default" : raw.trim().toLowerCase(java.util.Locale.ROOT);
+    }
 
     /** 项目负责人或团队标识。 */
     private String owner;
@@ -60,24 +68,9 @@ public class ScanProjectEntity {
     /** 上传文档内容的 SHA-256，参与扫描修订判断。 */
     private String openapiDocumentSha256;
 
-    private Integer toolCount;
-
     private String status;
 
     private String errorMessage;
-
-    /** 鉴权类型：none / api_key */
-    private String authType;
-
-    /** api_key 时：header / query */
-    private String authApiKeyIn;
-
-    private String authApiKeyName;
-
-    private String authApiKeyValue;
-
-    /** 扫描行为 JSON 配置，见 {@link com.enterprise.ai.agent.capability.catalog.scan.ScanSettings} */
-    private String scanSettings;
 
     /** 上次成功完成扫描时间，作增量基线 */
     private LocalDateTime lastScannedAt;

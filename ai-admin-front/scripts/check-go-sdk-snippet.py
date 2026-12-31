@@ -16,7 +16,7 @@ if match is None:
     raise AssertionError('Go wizard template not found')
 snippet = match.group(1)
 for key, value in {'registry': 'http://127.0.0.1:18603', 'projectCode': 'snippet-test',
-                   'projectName': '测试项目', 'baseUrl': 'http://127.0.0.1:18790'}.items():
+                   'projectName': '测试项目', 'environment': 'test', 'baseUrl': 'http://127.0.0.1:18790'}.items():
     marker = '${' + key + '}'
     if marker not in snippet:
         raise AssertionError(f'missing {marker}')
@@ -40,8 +40,8 @@ with tempfile.TemporaryDirectory(prefix='reachai-go-snippet-') as directory:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(archive.read(entry))
     (target / 'go.mod').write_text(
-        f'module example.com/go-snippet\n\ngo 1.22\n\nrequire github.com/w8123/EnterpriseAgentFramework/reachai-go v{version}\n'
-        'replace github.com/w8123/EnterpriseAgentFramework/reachai-go => ./third_party/reachai-go\n', encoding='utf-8')
+        f'module example.com/go-snippet\n\ngo 1.22\n\nrequire github.com/w8123/EnterpriseAgentFramework/reachai-go/v2 v{version}\n'
+        'replace github.com/w8123/EnterpriseAgentFramework/reachai-go/v2 => ./third_party/reachai-go\n', encoding='utf-8')
     (target / 'main.go').write_text(snippet, encoding='utf-8')
     env = dict(os.environ, GOCACHE=str(target / 'cache'), GOPATH=str(target / 'gopath'), GOWORK='off', GOPROXY='off', GOTOOLCHAIN='local')
     subprocess.run(['go', 'build', '-o', str(target / 'example'), '.'], cwd=target, env=env, check=True)
@@ -49,5 +49,8 @@ with tempfile.TemporaryDirectory(prefix='reachai-go-snippet-') as directory:
                REACHAI_CREDENTIAL_FILE=str(target / 'credentials.json'),
                REACHAI_ENROLLMENT_TOKEN='fixture-enrollment-token',
                REACHAI_BUSINESS_ORIGIN='http://127.0.0.1:18790')
+    env.pop('REACHAI_CONFIRMED_EMPTY', None)
     subprocess.run(['go', 'run', '.'], cwd=target, env=env, check=True)
-print('Go wizard template compiled and registered the sample against the verified distribution')
+    env['REACHAI_CONFIRMED_EMPTY'] = 'true'
+    subprocess.run(['go', 'run', '.'], cwd=target, env=env, check=True)
+print('Go onboarding builds and mounts with and without explicit empty inventory confirmation')

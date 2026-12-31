@@ -14,6 +14,7 @@ export function useSdkAccessWizardPhpSnippets(
     const registry = phpString(manifest.value?.sdk?.config?.registryUrl || 'https://reachai.example.com')
     const projectCode = phpString(project.value?.projectCode || 'your-project')
     const projectName = phpString(project.value?.name || '业务系统')
+    const environment = phpString(project.value?.environment || 'default')
     const baseUrl = phpString(project.value?.baseUrl || 'https://business.example.com')
     return `<?php
 // reachai.php：入口文件和命令行共用，返回配置好的实例。
@@ -32,6 +33,7 @@ $reach = new ReachAI(Options::fromEnvironment([
     'projectCode' => ${projectCode},
     'projectName' => ${projectName},
     'baseUrl' => ${baseUrl},
+    'environment' => ${environment},
 ]), [
     // 加密凭据文件放在 Web 根目录之外，密钥由 vendor/bin/reachai generate-key 生成并放进环境变量。
     'credentialStore' => new EncryptedFileCredentialStore(
@@ -44,17 +46,6 @@ $reach = new ReachAI(Options::fromEnvironment([
     'securityBridge' => function (InvocationContext $identity, callable $next) {
         throw new \\LogicException('请接入业务身份与权限校验，然后 return $next();');
     },
-]);
-
-$reach->capability('order.query', function (string $orderId): array {
-    throw new \\LogicException('请调用已授权的业务方法');
-}, [
-    'title' => '查询订单', 'sideEffect' => 'READ', 'businessIdentityRequired' => true,
-    'parameters' => ['orderId' => ['type' => 'string', 'description' => '订单号']],
-    'returns' => ['type' => 'object', 'properties' => [
-        'orderId' => ['type' => 'string', 'required' => true],
-        'status' => ['type' => 'string', 'required' => true],
-    ]],
 ]);
 
 return $reach;`

@@ -339,12 +339,6 @@ export function setWAttr(el: Element, local: string, value: string): void {
   setAttr(el, W_NS, 'w', local, value)
 }
 
-export function removeWAttr(el: Element, local: string): void {
-  el.removeAttribute(`w:${local}`)
-  el.removeAttributeNS(W_NS, local)
-  el.removeAttribute(local)
-}
-
 export function setXmlSpacePreserve(el: Element): void {
   el.removeAttribute('xml:space')
   el.setAttributeNS(XML_NS, 'xml:space', 'preserve')

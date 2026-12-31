@@ -82,7 +82,7 @@ async function save() {
     ElMessage.success(`已保存为 ${data.skill.name}@${data.version.version}，审核发布后员工就能下载`)
     emit('saved', data.skill.id)
     visible.value = false
-    void router.push({ path: '/skills', query: { skillId: String(data.skill.id), versionId: String(data.version.id) } })
+    void router.push({ name: 'SkillDetail', params: { skillId: String(data.skill.id) }, query: { versionId: String(data.version.id) } })
   } catch (cause) {
     ElMessage.error(errorMessage(cause, '保存 Skill 失败'))
   } finally {

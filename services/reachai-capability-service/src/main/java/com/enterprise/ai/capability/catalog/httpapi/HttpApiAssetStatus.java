@@ -1,6 +1,6 @@
 package com.enterprise.ai.capability.catalog.httpapi;
 
-/** Aggregate state derived from active source bindings and a future accepted contract. */
+/** Aggregate state derived from active source bindings and the accepted contract. */
 public enum HttpApiAssetStatus {
     DISCOVERED,
     ACCEPTED,

@@ -35,4 +35,9 @@ final class CapabilityMcpPlatformHttpConnectionAdapter implements McpPlatformHtt
     public ResponseEntity<?> accept(PlatformAuthenticatedSession actor, long apiId, String expectedSourceSetRevision) {
         return scope.run(actor, request -> httpApis.accept(request, apiId, Map.of("expectedSourceSetRevision", expectedSourceSetRevision)));
     }
+
+    @Override
+    public ResponseEntity<?> batchAccept(PlatformAuthenticatedSession actor, Map<String, Object> body) {
+        return scope.run(actor, request -> httpApis.batchAccept(request, body));
+    }
 }

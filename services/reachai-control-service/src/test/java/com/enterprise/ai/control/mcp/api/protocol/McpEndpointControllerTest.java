@@ -4,6 +4,7 @@ import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplication
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService.McpAuthenticatedSession;
 import com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolService;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
+import com.enterprise.ai.control.identity.PlatformAiManagedCardService;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.enterprise.ai.control.mcp.domain.client.McpClient;
 import com.enterprise.ai.control.mcp.domain.client.McpClientStatus;
@@ -43,6 +44,7 @@ class McpEndpointControllerTest {
     private McpHubProperties properties;
     private McpEndpointController controller;
     private McpPlatformProtocolService platformService;
+    private final PlatformAiManagedCardService managedCards = mock(PlatformAiManagedCardService.class);
 
     @BeforeEach
     void setUp() {
@@ -55,7 +57,7 @@ class McpEndpointControllerTest {
                 new McpProtocolRequestGuard(properties), service, properties, objectMapper,
                 new McpAuditPayloadSanitizer(objectMapper, properties),
                 mock(com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.class),
-                platformService);
+                platformService, new McpApprovalApp("", ""), managedCards);
     }
 
     @Test
@@ -112,6 +114,156 @@ class McpEndpointControllerTest {
         assertEquals(200, response.getStatusCode().value());
         assertEquals(List.of(Map.of("name", "reachai_context")), result(response).get("tools"));
         verify(service, never()).authenticate(org.mockito.ArgumentMatchers.any());
+    }
+
+    private ConnectionIdentity enableApprovalApp() {
+        var json = new ObjectMapper();
+        controller = new McpEndpointController(new McpProtocolRequestGuard(properties), service, properties,
+                json, new McpAuditPayloadSanitizer(json, properties),
+                mock(com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.class),
+                platformService, new McpApprovalApp("https://reach.example/app", "https://chat.example"), managedCards);
+        var identity = new ConnectionIdentity(19L, "CODEX", null);
+        when(platformService.authenticate("secret-key")).thenReturn(identity);
+        return identity;
+    }
+
+    @Test void approvalResourceIsPlatformOnlyAndRequiresAnAuthenticatedConnection() {
+        var read = Map.<String, Object>of("jsonrpc", "2.0", "id", 4, "method", "resources/read",
+                "params", Map.of("uri", McpApprovalApp.URI_NAME));
+        assertEquals(-32601, error(controller.platformJsonRpc(legacyRequest(true), read)).get("code"));
+        var identity = enableApprovalApp();
+        assertEquals(-32601, error(controller.jsonRpc(legacyRequest(true), read)).get("code"));
+        assertEquals(-32601, error(controller.employeeJsonRpc(legacyRequest(true), read)).get("code"));
+        var request = legacyRequest(true);
+        request.addHeader("Host", "malicious.example");
+        request.addHeader("X-Forwarded-Host", "malicious.example");
+        var json = new ObjectMapper();
+        var contents = json.valueToTree(result(controller.platformJsonRpc(request, read))).at("/contents/0");
+        assertEquals(McpApprovalApp.URI_NAME, contents.path("uri").asText());
+        assertTrue(contents.path("text").asText().contains("https://reach.example/app"));
+        assertFalse(contents.toString().contains("malicious.example"));
+        assertFalse(contents.toString().contains("secret-key"));
+        for (String path : List.of("file:///etc/anything", "ui://reachai/approval-v1.html?user=other",
+                "ui://reachai/../approval-v1.html", "https://reach.example/app")) {
+            var body = new LinkedHashMap<>(read);
+            body.put("params", Map.of("uri", path));
+            assertEquals(-32002, error(controller.platformJsonRpc(legacyRequest(true), body)).get("code"));
+        }
+        when(platformService.authenticate("secret-key")).thenThrow(new McpDomainException("MCP_CLIENT_INVALID", "denied"));
+        assertEquals(401, controller.platformJsonRpc(legacyRequest(true), read).getStatusCode().value());
+        verify(platformService, never()).callTool(eq(identity), org.mockito.ArgumentMatchers.any(), anyMap());
+    }
+
+    @Test void enabledPlatformDiscoversCardAndResourceInBothVersions() {
+        var identity = enableApprovalApp();
+        when(platformService.instructions(identity)).thenReturn("test");
+        when(platformService.protocolTools(identity)).thenReturn(List.of(Map.of("name", "reachai_approval")));
+        var json = new ObjectMapper();
+        var init = Map.<String, Object>of("jsonrpc", "2.0", "id", 2, "method", "initialize",
+                "params", Map.of("protocolVersion", "2025-11-25"));
+        var legacy = json.valueToTree(result(controller.platformJsonRpc(legacyRequest(false), init)));
+        assertTrue(legacy.at("/capabilities/resources").isObject());
+        assertTrue(legacy.path("instructions").asText().contains(McpApprovalApp.TOOL));
+        assertFalse(json.valueToTree(result(controller.jsonRpc(legacyRequest(false), init))).at("/capabilities").has("resources"));
+        for (String method : List.of("server/discover", "resources/list", "resources/templates/list", "tools/list")) {
+            var response = controller.platformJsonRpc(modernRequest(method, null), modernBody(6, method, Map.of()));
+            var data = json.valueToTree(result(response));
+            assertTrue(data.has("_meta"));
+            switch (method) {
+                case "server/discover" -> assertTrue(data.at("/capabilities/resources").isObject());
+                case "resources/list" -> assertEquals(McpApprovalApp.URI_NAME, data.at("/resources/0/uri").asText());
+                case "resources/templates/list" -> assertTrue(data.path("resourceTemplates").isArray() && data.path("resourceTemplates").isEmpty());
+                case "tools/list" -> {
+                    assertFalse(data.at("/tools/0").has("_meta"));
+                    assertEquals(McpApprovalApp.TOOL, data.at("/tools/1/name").asText());
+                    assertEquals(McpApprovalApp.URI_NAME, data.at("/tools/1/_meta/ui/resourceUri").asText());
+                    assertTrue(data.at("/tools/1/annotations/readOnlyHint").asBoolean());
+                    assertEquals(McpApprovalApp.MANAGED_TOOL, data.at("/tools/2/name").asText());
+                    assertEquals(McpApprovalApp.URI_NAME, data.at("/tools/2/_meta/ui/resourceUri").asText());
+                    assertTrue(data.at("/tools/2/annotations/readOnlyHint").asBoolean());
+                    assertFalse(data.at("/tools/2/inputSchema/additionalProperties").asBoolean(true));
+                    assertEquals(1, data.at("/tools/2/inputSchema/properties").size());
+                    assertEquals("taskId", data.at("/tools/2/inputSchema/required/0").asText());
+                }
+            }
+        }
+    }
+
+    private ResponseEntity<?> managedReview(Map<String, Object> input) {
+        return controller.platformJsonRpc(modernRequest("tools/call", McpApprovalApp.MANAGED_TOOL),
+                modernBody(3, "tools/call", Map.of("name", McpApprovalApp.MANAGED_TOOL, "arguments", input)));
+    }
+
+    @Test void managedReviewUsesOnlyOwnerBoundTaskLocatorsAndAuditsTheRead() {
+        var actor = enableApprovalApp();
+        String task = "ait_" + "1".repeat(24), execution = "mex_" + "2".repeat(32), interaction = "mei_" + "3".repeat(32);
+        when(managedCards.status(actor, task)).thenReturn(
+                new PlatformAiManagedCardService.Status(19L, task, execution, interaction, "WAITING_APPROVAL", "private-request-id", "orders"),
+                new PlatformAiManagedCardService.Status(19L, task, execution, null, "RUNNING", null, "orders"));
+        var args = Map.<String, Object>of("taskId", task);
+        var json = new ObjectMapper();
+        var pending = json.valueToTree(result(managedReview(args))).at("/structuredContent");
+        assertEquals("MANAGED_EXECUTION", pending.path("kind").asText());
+        assertEquals(19L, pending.at("/data/connectionId").asLong());
+        assertEquals(interaction, pending.at("/data/interactionId").asText());
+        assertEquals(execution, pending.at("/data/executionId").asText());
+        assertEquals("MANAGED_APPROVAL", pending.at("/decision/kind").asText());
+        assertEquals("/registry/projects/orders/sdk-access?workTask=" + task, pending.at("/decision/reviewPath").asText());
+        assertEquals(McpApprovalApp.MANAGED_TOOL, pending.at("/decision/resume/executor").asText());
+        assertEquals(task, pending.at("/decision/resume/arguments/taskId").asText());
+        assertTrue(pending.at("/decision/requiresOwner").asBoolean());
+        assertFalse(pending.at("/decision").has("submit"));
+        assertFalse(pending.toString().contains("private-request-id"));
+        verify(platformService).audit(eq(actor), eq("tools/call"), eq(McpApprovalApp.MANAGED_TOOL), eq(true),
+                eq(null), eq(null), org.mockito.ArgumentMatchers.anyLong(), eq(null));
+        var running = json.valueToTree(result(managedReview(args))).at("/structuredContent");
+        assertEquals("RUNNING", running.at("/data/status").asText());
+        assertFalse(running.has("decision"));
+        assertFalse(running.path("data").has("interactionId"));
+        verify(managedCards, org.mockito.Mockito.times(2)).status(actor, task);
+        org.mockito.Mockito.verifyNoMoreInteractions(managedCards);
+        verify(platformService, never()).callTool(eq(actor), org.mockito.ArgumentMatchers.anyString(), anyMap());
+    }
+
+    @Test void managedReviewRejectsHostSuppliedAuthorityAndNeverExposesForeignDetails() {
+        var actor = enableApprovalApp();
+        String task = "ait_" + "1".repeat(24);
+        for (String field : List.of("approve", "tool", "connectionId", "interactionId", "expectedDigest", "executionId", "token", "owner")) {
+            assertEquals(-32602, error(managedReview(Map.of("taskId", task, field, true))).get("code"));
+        }
+        for (Object id : List.of("", "wrong", task + "/../", " " + task, List.of(task))) {
+            assertEquals(-32602, error(managedReview(Map.of("taskId", id))).get("code"));
+        }
+        org.mockito.Mockito.verifyNoInteractions(managedCards);
+        when(managedCards.status(actor, task)).thenThrow(new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.FORBIDDEN, "secret foreign command"));
+        var denied = result(managedReview(Map.of("taskId", task)));
+        assertEquals(true, denied.get("isError"));
+        assertFalse(denied.toString().contains("secret foreign command"));
+    }
+
+    @Test void reviewOnlyDelegatesServerChosenReadsUsingOriginalIdentityAndAudit() {
+        var identity = enableApprovalApp();
+        var id = java.util.UUID.randomUUID().toString();
+        for (var ids : List.of(List.of(id), List.of(id, java.util.UUID.randomUUID().toString()))) {
+            String name = ids.size() == 1 ? "reachai_platform_approval_status" : "reachai_platform_approval_group";
+            var read = Map.<String,Object>of("tool", name, "arguments", ids.size() == 1
+                    ? Map.of("approvalId", id) : Map.of("approvalIds", ids));
+            when(platformService.effectiveAuditToolName("reachai_read", read)).thenReturn(name);
+            var metadata = Map.<String, Object>of("data", Map.of("id", id, "connectionId", 19L, "status", "PENDING"));
+            when(platformService.callTool(identity, "reachai_read", read)).thenReturn(
+                    new McpProtocolApplicationService.McpToolCallResult(true, metadata, null, null, null));
+            var response = controller.platformJsonRpc(modernRequest("tools/call", McpApprovalApp.TOOL),
+                    modernBody(2, "tools/call", Map.of("name", McpApprovalApp.TOOL, "arguments", Map.of("approvalIds", ids))));
+            assertEquals(metadata, result(response).get("structuredContent"));
+            verify(platformService).callTool(identity, "reachai_read", read);
+            verify(platformService).audit(eq(identity), eq("tools/call"), eq(name), eq(true), eq(null), eq(null),
+                    org.mockito.ArgumentMatchers.anyLong(), eq(null));
+        }
+        var forged = modernBody(3, "tools/call", Map.of("name", McpApprovalApp.TOOL,
+                "arguments", Map.of("approvalIds", List.of(id), "approve", true)));
+        assertEquals(-32602, error(controller.platformJsonRpc(modernRequest("tools/call", McpApprovalApp.TOOL), forged)).get("code"));
+        verify(platformService, never()).callTool(eq(identity), eq("reachai_approval"), anyMap());
     }
 
     @Test

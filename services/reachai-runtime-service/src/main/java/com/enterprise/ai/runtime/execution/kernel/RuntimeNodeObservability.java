@@ -2,15 +2,24 @@ package com.enterprise.ai.runtime.execution.kernel;
 
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
-import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Node trace rows and attempt fields shared by the main path, parallel branches and Debug/RunOps. */
 final class RuntimeNodeObservability {
 
     private RuntimeNodeObservability() {
+    }
+
+    static RuntimeGraphSpecExecutionResult withSteps(RuntimeGraphSpecExecutionResult result,
+                                                      List<Map<String, Object>> steps,
+                                                      List<Map<String, Object>> nodeTraces) {
+        Map<String, Object> metadata = new LinkedHashMap<>(result.metadata());
+        metadata.put("workflowNodeTraces", nodeTraces == null ? List.of() : List.copyOf(nodeTraces));
+        return new RuntimeGraphSpecExecutionResult(result.success(), result.code(), result.answer(),
+                result.nodeId(), result.nodeType(), steps, metadata, result.resumeCheckpoint());
     }
 
     static Map<String, Object> buildInternalNodeTrace(GraphSpec.Node node,
@@ -23,7 +32,7 @@ final class RuntimeNodeObservability {
         trace.put("nodeId", node.getId());
         trace.put("nodeType", nodeType);
         String status;
-        if (nodeResult.isWaitingUser() || WorkflowInteractionCodes.WAITING.equals(nodeResult.code())) {
+        if (nodeResult.isWaitingUser()) {
             status = "WAITING_USER";
         } else if ("RUNTIME_GRAPH_CANCELLED".equals(nodeResult.code())) {
             status = "CANCELLED";
@@ -40,28 +49,28 @@ final class RuntimeNodeObservability {
             trace.put("endedAt", endedAtMs);
         }
         trace.put("latencyMs", latencyMs);
-        if (nodeResult.metadata() != null) {
-            putIfPresent(trace, "attempt", nodeResult.metadata().get("attempt"));
-            putIfPresent(trace, "maxAttempts", nodeResult.metadata().get("maxAttempts"));
-            putIfPresent(trace, "errorPolicy", nodeResult.metadata().get("errorPolicyDecision"));
-            putIfPresent(trace, "fallbackNodeId", nodeResult.metadata().get("fallbackNodeId"));
-            putIfPresent(trace, "outcomeClass", nodeResult.metadata().get("outcomeClass"));
-            putIfPresent(trace, "businessOutcome", nodeResult.metadata().get("businessOutcome"));
-            putIfPresent(trace, "qualifiedName", nodeResult.metadata().get("qualifiedName"));
-            putIfPresent(trace, "failureCategory", nodeResult.metadata().get("failureCategory"));
-            putIfPresent(trace, "retryableFailure", nodeResult.metadata().get("retryableFailure"));
-            putIfPresent(trace, "sideEffect", nodeResult.metadata().get("sideEffect"));
-            putIfPresent(trace, "dispatchStage", nodeResult.metadata().get("dispatchStage"));
-            putIfPresent(trace, "nonRecoverableWrite", nodeResult.metadata().get("nonRecoverableWrite"));
-            putIfPresent(trace, "httpStatus", nodeResult.metadata().get("httpStatus"));
-            putIfPresent(trace, "inputField", nodeResult.metadata().get("inputField"));
-            putIfPresent(trace, "interactionType", nodeResult.metadata().get("interactionType"));
-            Object summary = nodeResult.metadata().get("traceSummary");
-            if (summary instanceof Map<?, ?> map) {
-                trace.put("traceSummary", new LinkedHashMap<>((Map<String, Object>) map));
-            } else if (summary != null) {
-                trace.put("traceSummary", summary);
-            }
+        putIfPresent(trace, "attempt", nodeResult.metadata().get("attempt"));
+        putIfPresent(trace, "maxAttempts", nodeResult.metadata().get("maxAttempts"));
+        putIfPresent(trace, "errorPolicy", nodeResult.metadata().get("errorPolicyDecision"));
+        putIfPresent(trace, "fallbackNodeId", nodeResult.metadata().get("fallbackNodeId"));
+        putIfPresent(trace, "outcomeClass", nodeResult.metadata().get("outcomeClass"));
+        putIfPresent(trace, "businessOutcome", nodeResult.metadata().get("businessOutcome"));
+        putIfPresent(trace, "confirmedBusinessData", nodeResult.metadata().get("confirmedBusinessData"));
+        putIfPresent(trace, "qualifiedName", nodeResult.metadata().get("qualifiedName"));
+        putIfPresent(trace, "failureCategory", nodeResult.metadata().get("failureCategory"));
+        putIfPresent(trace, "retryableFailure", nodeResult.metadata().get("retryableFailure"));
+        putIfPresent(trace, "sideEffect", nodeResult.metadata().get("sideEffect"));
+        putIfPresent(trace, "sideEffectCommitted", nodeResult.metadata().get("sideEffectCommitted"));
+        putIfPresent(trace, "dispatchStage", nodeResult.metadata().get("dispatchStage"));
+        putIfPresent(trace, "nonRecoverableWrite", nodeResult.metadata().get("nonRecoverableWrite"));
+        putIfPresent(trace, "httpStatus", nodeResult.metadata().get("httpStatus"));
+        putIfPresent(trace, "inputField", nodeResult.metadata().get("inputField"));
+        putIfPresent(trace, "interactionType", nodeResult.metadata().get("interactionType"));
+        Object summary = nodeResult.metadata().get("traceSummary");
+        if (summary instanceof Map<?, ?> map) {
+            trace.put("traceSummary", new LinkedHashMap<>((Map<String, Object>) map));
+        } else if (summary != null) {
+            trace.put("traceSummary", summary);
         }
         if (!nodeResult.success()) {
             putIfPresent(trace, "failureCode", nodeResult.code());
@@ -79,11 +88,10 @@ final class RuntimeNodeObservability {
 
 
     static void putAttemptObservability(Map<String, Object> payload, RuntimeGraphSpecExecutionResult result) {
-        if (result == null || result.metadata() == null || payload == null) {
+        if (result == null || payload == null) {
             return;
         }
         putIfPresent(payload, "attempt", result.metadata().get("attempt"));
-        putIfPresent(payload, "attemptCount", result.metadata().get("attemptCount"));
         putIfPresent(payload, "maxAttempts", result.metadata().get("maxAttempts"));
         putIfPresent(payload, "errorPolicyDecision", result.metadata().get("errorPolicyDecision"));
         putIfPresent(payload, "fallbackNodeId", result.metadata().get("fallbackNodeId"));
@@ -104,7 +112,6 @@ final class RuntimeNodeObservability {
     static boolean isBusinessTerminalResult(RuntimeGraphSpecExecutionResult result) {
         return result != null
                 && result.success()
-                && result.metadata() != null
                 && result.metadata().get("outcomeClass") != null
                 && "BUSINESS_TERMINAL".equalsIgnoreCase(String.valueOf(result.metadata().get("outcomeClass")).trim());
     }

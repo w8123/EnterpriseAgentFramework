@@ -31,7 +31,7 @@ import static org.mockito.Mockito.*;
 
 class CapabilityCatalogReadAuthorizationInterceptorTest {
     private static final String SECRET = "catalog-grant-test-secret-32bytes";
-    private static final String RESOURCE = "/internal/capability/business-capabilities/projects/7/groups";
+    private static final String RESOURCE = "/internal/capability/business-methods";
     private final ObjectMapper json = new ObjectMapper();
     private final ScanProjectMapper projects = mock(ScanProjectMapper.class);
     private final ToolDefinitionMapper tools = mock(ToolDefinitionMapper.class);
@@ -48,7 +48,7 @@ class CapabilityCatalogReadAuthorizationInterceptorTest {
 
     @Test void signedForeignGrantIsDeniedBeforeTheBusinessHandler() throws Exception {
         owner(7L, "orders");
-        var response = dispatch(request(RESOURCE, body(false, List.of("billing"), 7L)));
+        var response = dispatch(projectList(body(false, List.of("billing"), 7L)));
         assertEquals(403, response.getStatus());
         assertEquals(0, handlers.get());
         verify(projects).selectOne(any());
@@ -57,7 +57,7 @@ class CapabilityCatalogReadAuthorizationInterceptorTest {
 
     @Test void signedSessionGrantUsesActualOwnerAndReturnsEncodedIdentity() throws Exception {
         owner(7L, "orders + 中文");
-        var response = dispatch(request(RESOURCE, body(false, List.of("orders + 中文"), 7L)));
+        var response = dispatch(projectList(body(false, List.of("orders + 中文"), 7L)));
         assertEquals(200, response.getStatus());
         assertEquals(1, handlers.get());
         assertEquals("PROJECT", response.getHeader("X-EAF-Catalog-Scope"));
@@ -69,7 +69,7 @@ class CapabilityCatalogReadAuthorizationInterceptorTest {
         var unsigned = new MockHttpServletRequest("GET", RESOURCE);
         unsigned.setContent(body(true, List.of(), 7L));
         assertEquals(401, dispatch(unsigned).getStatus());
-        var tampered = request(RESOURCE, body(false, List.of("billing"), 7L));
+        var tampered = projectList(body(false, List.of("billing"), 7L));
         tampered.setContent(body(true, List.of(), 7L));
         assertEquals(401, dispatch(tampered).getStatus());
         assertEquals(0, handlers.get());
@@ -100,20 +100,27 @@ class CapabilityCatalogReadAuthorizationInterceptorTest {
         verify(projects, times(1)).selectOne(any());
     }
 
-    @Test void absentGrantMalformedScopeAndForeignPathIdAreDeniedBeforeBusinessHandler() throws Exception {
-        assertEquals(400, dispatch(request(RESOURCE, "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8))).getStatus());
-        assertEquals(403, dispatch(request(RESOURCE, body(true, List.of(), 8L))).getStatus());
+    @Test void absentGrantMalformedScopeAndForeignProjectIdAreDeniedBeforeBusinessHandler() throws Exception {
+        assertEquals(400, dispatch(projectList("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8))).getStatus());
+        assertEquals(403, dispatch(projectList(body(true, List.of(), 8L))).getStatus());
         assertEquals(0, handlers.get());
         verifyNoInteractions(projects);
     }
 
-    @Test void existingWriteAuthorizationRemainsWithItsOriginalBoundary() throws Exception {
-        var request = new MockHttpServletRequest("PUT", RESOURCE);
+    @Test void acceptanceRemainsWithTheSignedWriteBoundary() throws Exception {
+        String path = "/internal/capability/http-apis/9/accept";
+        var request = new MockHttpServletRequest("POST", path);
         request.setContent("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        headers("PUT", RESOURCE, request.getContentAsByteArray()).forEach(request::addHeader);
+        headers("POST", path, request.getContentAsByteArray()).forEach(request::addHeader);
         assertEquals(200, dispatch(request).getStatus());
         assertEquals(1, handlers.get());
         verifyNoInteractions(projects);
+    }
+
+    private MockHttpServletRequest projectList(byte[] body) {
+        var request = request(RESOURCE, body);
+        request.setParameter("projectId", "7");
+        return request;
     }
 
     @Test void namedMethodResolvesMinimalActualOwnerBeforeAllowingItsHandler() throws Exception {
@@ -203,7 +210,7 @@ class CapabilityCatalogReadAuthorizationInterceptorTest {
     }
 
     private MockHttpServletResponse dispatch(MockHttpServletRequest request) throws Exception {
-        var properties = new CapabilityInternalAuthProperties(SECRET, 300, 600, 10_000, 1_048_576);
+        var properties = new CapabilityInternalAuthProperties(SECRET, "", 300, 600, 10_000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
         var verifier = new CapabilityInternalAuthVerifier(properties, (caller, nonce, now, ttl, max) -> true, json);
         var filter = new CapabilityInternalAuthFilter(verifier, properties);
         var interceptor = new CapabilityCatalogReadAuthorizationInterceptor(projects, tools, methods, apis, json);

@@ -11,7 +11,7 @@ import org.springframework.stereotype.Service;
 import java.util.Map;
 
 /**
- * Registering a page by hand only adds catalog entries, triaging an analysis finding is a reversible review mark, and
+ * Manual registration preserves unlisted actions. Triaging a finding is a reversible review mark, and
  * instance status or cleanup of offline instances is reversible operations work (a live instance re-registers on its
  * next heartbeat), so these run directly. A lost result is reported as unknown, never resent.
  */

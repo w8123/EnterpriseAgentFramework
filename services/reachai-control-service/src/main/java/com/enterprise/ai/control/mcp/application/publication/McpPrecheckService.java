@@ -4,11 +4,15 @@ import com.enterprise.ai.control.mcp.application.CompositeMcpItemContractResolve
 import com.enterprise.ai.control.mcp.application.port.McpPublicationRepository;
 import com.enterprise.ai.control.mcp.domain.publication.McpPublication;
 import com.enterprise.ai.control.mcp.domain.publication.McpPublicationItem;
+import com.enterprise.ai.control.mcp.domain.publication.McpPublicationItemKind;
 import com.enterprise.ai.control.mcp.domain.publication.McpToolProjection;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Publish-time gate: every enabled item must resolve, IRREVERSIBLE tools must be
@@ -27,12 +31,49 @@ public class McpPrecheckService {
     }
 
     public List<McpToolProjection> resolveEnabledItems(McpPublication publication) {
+        return resolveEnabledItems(publication, null);
+    }
+
+    private record Source(McpPublicationItemKind kind, String ref) {}
+
+    /** Only the server resolver can construct this short-lived snapshot. Missing evidence fails closed. */
+    public static final class PreparedSources {
+        private final Map<Source, McpToolProjection> sources;
+
+        private PreparedSources(Map<Source, McpToolProjection> sources) {
+            this.sources = Map.copyOf(sources);
+        }
+
+        public McpToolProjection capability(String ref) {
+            return require(McpPublicationItemKind.CAPABILITY, ref);
+        }
+
+        private McpToolProjection require(McpPublicationItemKind kind, String ref) {
+            var projection = sources.get(new Source(kind, ref));
+            if (projection == null) throw new IllegalStateException("待发布能力已变化，请重新核对员工发布");
+            return projection;
+        }
+    }
+
+    public PreparedSources prepare(List<McpPublicationItem> current, Set<String> capabilityRefs) {
+        Map<Source, McpToolProjection> sources = new LinkedHashMap<>();
+        for (String ref : capabilityRefs) sources.put(new Source(McpPublicationItemKind.CAPABILITY, ref),
+                contractResolver.resolve(McpPublicationItemKind.CAPABILITY, ref));
+        for (var item : current) {
+            if (item.enabled()) sources.computeIfAbsent(new Source(item.sourceKind(), item.sourceRef()),
+                    key -> contractResolver.resolve(key.kind(), key.ref()));
+        }
+        return new PreparedSources(sources);
+    }
+
+    List<McpToolProjection> resolveEnabledItems(McpPublication publication, PreparedSources prepared) {
         List<McpToolProjection> resolved = new ArrayList<>();
         for (McpPublicationItem item : publicationRepository.findItems(publication.id())) {
             if (!item.enabled()) {
                 continue;
             }
-            McpToolProjection source = contractResolver.resolve(item.sourceKind(), item.sourceRef());
+            McpToolProjection source = prepared == null ? contractResolver.resolve(item.sourceKind(), item.sourceRef())
+                    : prepared.require(item.sourceKind(), item.sourceRef());
             McpToolProjection projected = applyOverrides(source, item);
             if (!projected.hasTrustedRiskContract()) {
                 throw new com.enterprise.ai.control.mcp.domain.McpDomainException(
@@ -70,6 +111,6 @@ public class McpPrecheckService {
                 riskLevel,
                 source.capabilityContractHash(),
                 source.minimumRiskLevel(),
-                source.riskContractVersion(), source.sdkWorkflow());
+                source.riskContractVersion(), source.sdkWorkflow(), null, source.businessMethodAssetId());
     }
 }

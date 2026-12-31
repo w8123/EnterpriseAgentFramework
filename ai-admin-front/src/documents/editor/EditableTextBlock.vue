@@ -23,7 +23,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'text-change', payload: { blockId: string; text: string; caretOffset: number }): void
+  (e: 'text-change', payload: { blockId: string; text: string }): void
   (e: 'split', payload: { blockId: string; start: number; end: number }): void
   (e: 'merge-prev', payload: { blockId: string }): void
   (e: 'paste-text', payload: { blockId: string; start: number; end: number; text: string }): void
@@ -169,7 +169,6 @@ function commitDomText() {
     emit('text-change', {
       blockId: props.block.id,
       text: newText,
-      caretOffset: caret,
     })
   } else {
     renderDom(true)

@@ -46,7 +46,7 @@
         type="warning"
         title="已绑定可执行脚本的 Skill，但沙箱工作区开关尚未开启"
       >
-        当前有 {{ activeReviewedSkillBindings.length }} 个 Skill 开启了「沙箱可执行」策略。沙箱关闭期间，这些脚本无法运行。开启后可分别授权读取附件、回传文件和复用工作区。
+        当前有 {{ activeReviewedSkillBindings.length }} 个 Skill 已授权脚本执行。沙箱关闭期间，这些脚本无法运行。开启后可分别授权读取附件、回传文件和复用工作区。
       </LiquidGlassNotice>
 
       <section class="sandbox-group">
@@ -196,7 +196,7 @@
                 <strong>{{ row.displayName || row.name }}</strong>
                 <span class="sandbox-skill-row__ver">v{{ row.version }}</span>
                 <StatusTag
-                  :label="row.scriptPolicy === 'SANDBOX_REVIEWED' ? '沙箱可执行' : '暂不执行脚本'"
+                  :label="row.scriptPolicy === 'SANDBOX_REVIEWED' ? '已授权脚本' : '暂不执行脚本'"
                   :tone="row.scriptPolicy === 'SANDBOX_REVIEWED' ? 'success' : 'warning'"
                 />
               </div>
@@ -281,13 +281,13 @@ const canEditDynamicCode = computed(() => (
 ))
 
 const scriptCapableBindings = computed(() => (
-  skillBindings.value.filter(item => Boolean(item.hasScripts || item.scriptPolicy === 'SANDBOX_REVIEWED'))
+  skillBindings.value.filter(item => item.hasScripts === true)
 ))
 
 const masterStatusLabel = computed(() => {
   if (!sandboxExecutionActive.value) return '未启用'
   if (sandboxEvaluation.value.blocking) return '依赖未满足'
-  return sandboxConfig.enabled ? '已开启' : '仅审核脚本'
+  return '已开启'
 })
 
 const masterStatusTone = computed(() => {

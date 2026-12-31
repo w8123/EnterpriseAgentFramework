@@ -8,7 +8,7 @@ import { handlePlatformSessionFailure } from '@/auth/platformSession'
 declare module 'axios' {
   export interface AxiosRequestConfig {
     /** Prevent login endpoint failures from being treated as an expired platform session. */
-    platformAuthFailure?: 'handle' | 'ignore'
+    platformAuthFailure?: 'ignore'
     /** Delegate error messages to the caller without disabling platform session handling. */
     errorFeedback?: 'global' | 'local'
   }
@@ -40,7 +40,6 @@ export function isCanceledRequestError(error: unknown): boolean {
 export function shouldHandlePlatformSessionFailure(error: any): boolean {
   const config = error?.config
   if (!config || config.platformAuthFailure === 'ignore') return false
-  if (config.platformAuthFailure === 'handle') return true
   // Only Control's explicit marker proves this 401 belongs to the platform
   // session. A project credential, task token, or downstream service can also
   // reject a request with 401 and must not sign the console out.
@@ -71,10 +70,9 @@ function createInstance(baseURL: string, platformSession = false): AxiosInstance
   instance.interceptors.response.use(
     (response: AxiosResponse<unknown>) => {
       const res = response.data as Record<string, unknown> | null
-      // ai-common ApiResult: success is usually code=200; some gateway responses use code=0.
       if (res !== null && typeof res === 'object' && 'code' in res && typeof res.code === 'number') {
         const code = res.code as number
-        if (code !== 200 && code !== 0) {
+        if (code !== 200) {
           const msg = typeof res.message === 'string' ? res.message : '请求失败'
           if (response.config.errorFeedback !== 'local') ElMessage.error(msg)
           const err = new Error(msg) as ApiBusinessError

@@ -67,7 +67,6 @@
               dropdown-title="切换可管理项目"
               aria-label="切换管理项目"
               @update:model-value="handleProjectSwitch"
-              @change="handleProjectSwitch"
             >
               <el-option
                 v-for="project in projects"
@@ -184,7 +183,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Connection, FolderOpened, Refresh, User } from '@element-plus/icons-vue'
 import MetricStrip from '@/components/common/MetricStrip.vue'
@@ -209,9 +209,10 @@ import {
   buildMemberViewRows,
   buildRulePayload,
   canGrantProjectRole,
+  canGrantByRule,
   getProjectMembersDetail,
   listManagedProjects,
-  PROJECT_ADMIN_ROLE_CODE,
+  parseLocalDateTime,
   resolveRoleName,
   resolveRuleState,
   submitProjectMemberChange,
@@ -224,6 +225,8 @@ import {
   type ProjectRulePayload,
 } from './personnel/projectMembers'
 
+const route = useRoute()
+const router = useRouter()
 const activeTab = ref<'members' | 'rules'>('members')
 const projects = ref<ProjectMemberProject[]>([])
 const projectsLoaded = ref(false)
@@ -320,14 +323,33 @@ const metrics = computed<MetricStripItem[]>(() => {
   ]
 })
 
-function readInitialQueryProjectCode(): string {
-  if (typeof window === 'undefined') return ''
-  try {
-    return new URLSearchParams(window.location.search).get('projectCode')?.trim() ?? ''
-  } catch {
-    return ''
+// 首次无项目参数时才选首项，后续刷新不能将已失效的选择切换到另一项目。
+let initialProjectCode: string | undefined
+
+async function syncRouteProject() {
+  const requested = route.query.projectCode
+  if (initialProjectCode === undefined && projects.value.length) {
+    initialProjectCode = requested === undefined ? projects.value[0].code : ''
   }
+  const code = requested === undefined ? initialProjectCode : requested
+  const nextCode = typeof code === 'string' && projects.value.some(item => item.code === code) ? code : ''
+  if (!nextCode || nextCode !== selectedProjectCode.value) {
+    detailRequestToken += 1
+    detailLoading.value = false
+    closeAllPendingOverlays()
+    selectedProjectCode.value = nextCode
+    detail.value = null
+  }
+  if (!nextCode) {
+    detailError.value = projects.value.length ? '指定项目不存在或已无管理权限，请重新选择项目' : ''
+    return
+  }
+  await loadProjectDetail(nextCode)
 }
+
+watch(() => route.query.projectCode, () => {
+  if (projectsLoaded.value) void syncRouteProject()
+}, { flush: 'sync' })
 
 function closeAllPendingOverlays() {
   grantDialogOpen.value = false
@@ -364,30 +386,8 @@ async function reloadAll() {
     projects.value = list
     projectsLoaded.value = true
 
-    if (list.length === 0) {
-      detailRequestToken += 1
-      detailLoading.value = false
-      selectedProjectCode.value = ''
-      detail.value = null
-      detailError.value = ''
-      closeAllPendingOverlays()
-      lastRefreshedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-      return
-    }
-
-    const queryCode = readInitialQueryProjectCode()
-    const currentValid = list.some((item) => item.code === selectedProjectCode.value)
-    const nextCode = currentValid
-      ? selectedProjectCode.value
-      : (list.find((item) => item.code === queryCode)?.code ?? list[0].code)
-
-    const switched = nextCode !== selectedProjectCode.value
-    selectedProjectCode.value = nextCode
-    if (switched) {
-      closeAllPendingOverlays()
-      detail.value = null
-    }
-    await loadProjectDetail(nextCode)
+    await syncRouteProject()
+    if (!list.length) lastRefreshedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (error) {
     if (unmounted || token !== projectsRequestToken) return
     projectsError.value = extractErrorMessage(error, '无法获取可管理项目列表，请稍后重试')
@@ -409,12 +409,22 @@ async function loadProjectDetail(projectCode: string) {
     if (unmounted || token !== detailRequestToken || projectCode !== selectedProjectCode.value) {
       return
     }
-    detail.value = response.data
+    const data = response.data
+    if (!Array.isArray(data.rules) || data.rules.some(rule => !Array.isArray(rule.matchedIds))) {
+      throw new Error('自动授权规则缺少匹配名单，请重新加载')
+    }
+    if (data.rules.some(rule => rule.expiresAt != null && !parseLocalDateTime(rule.expiresAt))
+        || data.members.some(member => member.grants.some(grant => grant.expiresAt != null && !parseLocalDateTime(grant.expiresAt)))) {
+      throw new Error('授权期限无效，请重新加载并核对')
+    }
+    detail.value = data
     lastRefreshedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (error) {
     if (unmounted || token !== detailRequestToken || projectCode !== selectedProjectCode.value) {
       return
     }
+    detail.value = null
+    closeAllPendingOverlays()
     detailError.value = extractErrorMessage(error, '项目成员详情加载失败，请重试')
   } finally {
     if (!unmounted && token === detailRequestToken) {
@@ -432,14 +442,8 @@ async function reloadCurrentDetail() {
 }
 
 function handleProjectSwitch(nextCode: string) {
-  if (!nextCode || nextCode === selectedProjectCode.value) return
-  // 切换项目立即作废未完成请求并撤销过期弹窗确认
-  detailRequestToken += 1
-  closeAllPendingOverlays()
-  selectedProjectCode.value = nextCode
-  detail.value = null
-  detailError.value = ''
-  void loadProjectDetail(nextCode)
+  if (!nextCode || nextCode === selectedProjectCode.value || !projects.value.some(item => item.code === nextCode)) return
+  void router.replace({ query: { ...route.query, projectCode: nextCode } })
 }
 
 function openAddMemberDialog() {
@@ -486,8 +490,8 @@ function openCreateRuleDialog() {
 
 function openEditRuleDialog(rule: ProjectAutoGrantRule) {
   if (!detail.value) return
-  if (!canGrantProjectRole(rule.roleCode, detail.value.platformAdmin)) {
-    ElMessage.warning(`仅平台管理员可以管理授予 ${PROJECT_ADMIN_ROLE_CODE} 的规则`)
+  if (!canGrantByRule(rule.roleCode)) {
+    ElMessage.warning('规则只能授予项目观察者或项目编辑者')
     return
   }
   editingRule.value = rule
@@ -496,8 +500,8 @@ function openEditRuleDialog(rule: ProjectAutoGrantRule) {
 
 function openToggleRuleConfirm(rule: ProjectAutoGrantRule) {
   if (!detail.value) return
-  if (!canGrantProjectRole(rule.roleCode, detail.value.platformAdmin)) {
-    ElMessage.warning(`仅平台管理员可以管理授予 ${PROJECT_ADMIN_ROLE_CODE} 的规则`)
+  if (!canGrantByRule(rule.roleCode)) {
+    ElMessage.warning('规则只能授予项目观察者或项目编辑者')
     return
   }
   confirmIntent.value = {
@@ -539,7 +543,7 @@ async function handleGrantAdd(payload: {
   reason: string
 }) {
   if (!canGrantProjectRole(payload.roleCode, Boolean(detail.value?.platformAdmin))) {
-    ElMessage.warning(`仅平台管理员可以授予 ${PROJECT_ADMIN_ROLE_CODE}`)
+    ElMessage.warning('当前人员无权直接授予该角色')
     return
   }
   await executeChange(
@@ -582,8 +586,8 @@ async function handleGrantRemoveFromDialog(payload: {
 }
 
 async function handleRuleSave(payload: { rule: ProjectRulePayload; reason: string }) {
-  if (!canGrantProjectRole(payload.rule.roleCode, Boolean(detail.value?.platformAdmin))) {
-    ElMessage.warning(`仅平台管理员可以授予 ${PROJECT_ADMIN_ROLE_CODE}`)
+  if (!canGrantByRule(payload.rule.roleCode)) {
+    ElMessage.warning('规则只能授予项目观察者或项目编辑者')
     return
   }
   const isEdit = payload.rule.id != null

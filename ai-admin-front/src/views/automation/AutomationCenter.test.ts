@@ -8,7 +8,7 @@ import AutomationHistory from './AutomationHistory.vue'
 import { executionError, executionSummary, identityReasonLabel, occurrenceStatusLabel, scheduleLabel, statusLabel } from './automationPresentation'
 
 it('历史记录解释脱敏结果和身份原因，按执行版本提示收件位置', () => {
-  expect(executionSummary('[omitted]', true)).toContain('员工定时报表箱')
+  expect(executionSummary('[omitted]', true)).toContain('业务系统内 AI 助手的「办公文件 → 定时报表」')
   expect(executionSummary('[omitted]')).toBe('执行完成，结果已脱敏')
   expect(executionSummary('已完成核对')).toBe('已完成核对')
   expect(executionError('FAILED', '[omitted]')).toBe('FAILED · 错误详情已脱敏')
@@ -23,6 +23,7 @@ const api = vi.hoisted(() => ({
   previewAutomation: vi.fn(),
   occurrencePage: vi.fn(),
   reviewOccurrence: vi.fn(),
+  retryAutomationOccurrence: vi.fn(),
   runAutomationNow: vi.fn(),
   pauseAutomation: vi.fn(),
 }))
@@ -51,8 +52,9 @@ vi.mock('@/auth/platformSession', async () => {
 vi.mock('@/composables/useCollapsiblePageHeader', () => ({
   useCollapsiblePageHeader: () => ({ collapsed: false, refreshScrollTargets: vi.fn() }),
 }))
+const route = vi.hoisted(() => ({ query: {} as Record<string, string>, path: '/automations' }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {}, path: '/automations' }),
+  useRoute: () => route,
   useRouter: () => ({ replace: vi.fn(), resolve: () => ({ fullPath: '/' }) }),
   onBeforeRouteLeave: vi.fn(),
   onBeforeRouteUpdate: vi.fn(),
@@ -103,6 +105,24 @@ function editor() {
 }
 
 describe('自动化中心', () => {
+  it('事件样例与保存使用相同映射规则，拒绝签名正文以外的请求头', () => {
+    const wrapper = editor()
+    const vm = wrapper.vm as unknown as {
+      form: { webhookAuthMode: string; webhookMappingText: string }
+      sample: string; mappingSample: string; parseWebhookMapping: () => unknown; webhookMappingError: string
+    }
+    vm.form.webhookAuthMode = 'HMAC_SHA256'
+    vm.sample = '{"id":7}'
+    vm.form.webhookMappingText = '# note = body.x\norder = body.id\norder = headers.id'
+    expect(vm.parseWebhookMapping()).toBeNull()
+    expect(vm.mappingSample).toBe(vm.webhookMappingError)
+    expect(vm.mappingSample).toContain('HMAC')
+    vm.form.webhookMappingText = '# note = body.x\norder = body.old\norder = body.id'
+    expect(vm.parseWebhookMapping()).toEqual({ order: 'body.id' })
+    expect(vm.mappingSample).toBe('order → 7')
+    wrapper.unmount()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     api.automationPage.mockResolvedValue({ data: { items: [], total: 0 } })
@@ -111,8 +131,29 @@ describe('自动化中心', () => {
     api.occurrencePage.mockResolvedValue({ data: { items: [], total: 0 } })
   })
   afterEach(() => {
+    route.query = {}
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('从个人工作台直达指定运行，核对计划和项目并且不触发重试或复核', async () => {
+    route.query = { projectCode: 'shop', workAutomation: 'a', workOccurrence: '41' }
+    const center = shallowMount(AutomationCenter, { global })
+    await flushPromises()
+    const target = (center.vm as any).history
+    expect(target.row.automationKey).toBe('a')
+    expect(target.occurrence).toBe('41')
+    api.occurrencePage.mockResolvedValueOnce({ data: { items: [{ id: 41 }], total: 1 } })
+    const drawer = shallowMount(AutomationHistory, { global, props: {
+      ...target, row: { ...target.row, reviewCount: 2 }, writable: false, operable: true, canTrace: false, enabled: true,
+    } })
+    await flushPromises()
+    expect(api.occurrencePage).toHaveBeenCalledWith('a', expect.objectContaining({ occurrenceId: '41', status: undefined }))
+    expect((drawer.vm as any).history).toHaveLength(1)
+    expect(api.reviewOccurrence).not.toHaveBeenCalled()
+    expect(api.retryAutomationOccurrence).not.toHaveBeenCalled()
+    drawer.unmount()
+    center.unmount()
   })
 
   it('相同修订的计划先后加载，迟到的响应不能替换当前编辑目标或提交内容', async () => {
@@ -284,6 +325,58 @@ describe('自动化中心', () => {
       expect(api.previewAutomation).toHaveBeenCalledTimes(2)
       expect(vm.employeeReady).toBe(false)
       expect(vm.canActivate).toBe(false)
+    } finally {
+      w.unmount()
+    }
+  })
+  it('切换服务用途后重新预检，员工授权、交互或撤权均不能放行', async () => {
+    vi.useFakeTimers()
+    const preview = { engineReady: true, identityStatus: 'RESOLVED', nextFireTimes: ['2030-01-01'], target: {} }
+    api.previewAutomation.mockResolvedValue({ data: preview })
+    const w = editor()
+    try {
+      const vm = w.vm as any
+      await vi.advanceTimersByTimeAsync(260)
+      vm.form.requireEmployee = false
+      expect(vm.preview).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(260)
+      expect(api.previewAutomation).toHaveBeenLastCalledWith(expect.objectContaining({
+        executionPolicy: { requireEmployee: false },
+      }))
+      expect(vm.canActivate).toBeFalsy()
+      vm.preview = { ...preview, identityStatus: 'SERVICE_AUTHORIZED', target: { hasInteraction: true } }
+      expect(vm.canActivate).toBeFalsy()
+      vm.preview = { ...preview, identityStatus: 'AUTOMATION_AUTHORIZATION_REVOKED' }
+      expect(vm.canActivate).toBeFalsy()
+      vm.preview = { ...preview, identityStatus: 'SERVICE_AUTHORIZED' }
+      expect(vm.canActivate).toBe(true)
+    } finally {
+      w.unmount()
+    }
+  })
+  it('按回执重投单个失败文件，禁止重发未知、已送达或无操作权的记录', async () => {
+    const w = shallowMount(AutomationHistory, {
+      global,
+      props: { row: row('a') as any, writable: false, operable: true, canTrace: false, enabled: true },
+    })
+    try {
+      await flushPromises()
+      const vm = w.vm as any
+      vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any)
+      const receipt = { id: 'receipt-1', status: 'FAILED', channel: 'EMPLOYEE_REPORT_BOX', retryAllowed: true }
+      const item = { automationKey: 'a', id: 55, status: 'REVIEW', deliveries: [receipt] }
+      for (const status of ['UNKNOWN', 'SUBMITTED', 'DELIVERED', 'GENERATED', 'UNAVAILABLE']) {
+        receipt.status = status
+        await vm.operate('delivery', item, receipt)
+      }
+      expect(api.retryAutomationOccurrence).not.toHaveBeenCalled()
+      receipt.status = 'FAILED'
+      await vm.operate('delivery', item, receipt)
+      expect(api.retryAutomationOccurrence).toHaveBeenCalledWith('a', 55, 'receipt-1')
+      await w.setProps({ operable: false })
+      await vm.operate('delivery', item, receipt)
+      expect(api.retryAutomationOccurrence).toHaveBeenCalledTimes(1)
+      expect(api.runAutomationNow).not.toHaveBeenCalled()
     } finally {
       w.unmount()
     }

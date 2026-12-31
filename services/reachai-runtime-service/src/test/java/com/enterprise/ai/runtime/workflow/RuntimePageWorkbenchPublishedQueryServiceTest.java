@@ -10,6 +10,7 @@ import com.enterprise.ai.runtime.runops.RuntimeWorkflowRunMetricsReader;
 import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolEntity;
 import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolMapper;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.BindingView;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -44,7 +45,9 @@ class RuntimePageWorkbenchPublishedQueryServiceTest {
             context.registerBean(RuntimeWorkflowVersionMapper.class, () -> versions);
             context.registerBean(RuntimeAgentPublishedWorkflowToolQuery.class, () -> agents);
             context.registerBean(RuntimeWorkflowRunMetricsQuery.class, () -> metrics);
-            context.register(RuntimePublishedPageWorkflowQuery.class, RuntimePageWorkbenchPublishedQueryService.class);
+            context.registerBean(ObjectMapper.class, () -> new ObjectMapper());
+            context.register(RuntimePublishedPageWorkflowQuery.class, RuntimeWorkflowPageActionReferenceQuery.class,
+                    RuntimePageWorkbenchPublishedQueryService.class);
             context.refresh();
             var service = context.getBean(RuntimePageWorkbenchPublishedQueryService.class);
             assertEquals(List.of(), service.list("orders", "orders.detail"));
@@ -82,7 +85,8 @@ class RuntimePageWorkbenchPublishedQueryServiceTest {
         when(configs.selectById(31L)).thenReturn(wrongOwner);
         var service = new RuntimePageWorkbenchPublishedQueryService(
                 new RuntimePublishedPageWorkflowQuery(bindings, workflows, versions), new RuntimeAgentPublishedWorkflowToolReader(tools, agents, configs),
-                new RuntimeWorkflowRunMetricsReader(mock(JdbcTemplate.class)));
+                new RuntimeWorkflowRunMetricsReader(mock(JdbcTemplate.class)),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowPageActionReferenceQuery.class));
 
         assertEquals(List.of(), service.list("orders", null));
     }
@@ -129,7 +133,8 @@ class RuntimePageWorkbenchPublishedQueryServiceTest {
                 new RuntimePageWorkbenchPublishedQueryService(
                         new RuntimePublishedPageWorkflowQuery(bindingService, workflowMapper, versionMapper),
                         new RuntimeAgentPublishedWorkflowToolReader(workflowToolMapper, agentMapper, configMapper),
-                        new RuntimeWorkflowRunMetricsReader(jdbc));
+                        new RuntimeWorkflowRunMetricsReader(jdbc),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowPageActionReferenceQuery.class));
 
         List<RuntimePageWorkbenchPublishedQueryService.PublishedWorkflowView> result =
                 service.list("orders", null);

@@ -33,7 +33,7 @@
         </el-form-item>
         <el-form-item label="已注册页面">
           <el-select
-            v-model="config.pageKey"
+            :model-value="config.pageKey"
             filterable
             clearable
             placeholder="先选择前端 SDK 上报的页面"
@@ -50,7 +50,8 @@
         </el-form-item>
         <el-form-item label="已注册动作">
           <el-select
-            v-model="selectedCatalogActionKey"
+            :model-value="selectedCatalogActionKey"
+            :disabled="!config.pageKey"
             filterable
             clearable
             placeholder="选择该页面下的动作"
@@ -87,7 +88,7 @@
           </div>
         </div>
         <el-form-item label="动作标识 actionKey">
-          <el-input v-model="config.actionKey" placeholder="例如 team.openDetail / order.refreshList" @change="sync" />
+        <el-input :model-value="config.actionKey" placeholder="例如 team.openDetail / order.refreshList" @update:model-value="editActionKey" @change="sync" />
         </el-form-item>
         <el-form-item label="展示标题">
           <el-input v-model="config.title" placeholder="例如 打开班组详情" @change="sync" />
@@ -155,7 +156,7 @@
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
 import StudioVariableSelect from './StudioVariableSelect.vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   listPageActionCatalog,
@@ -170,6 +171,8 @@ import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 const props = defineProps<{
   data: CanvasNodeData
   nodeId?: string
+  workflowId?: string
+  requestScopeKey?: string | null
   variableOptions?: Array<string | StudioVariableOption>
 }>()
 
@@ -194,11 +197,12 @@ interface PageActionArgRow {
   required: boolean
   description: string
   expression: string
+  original?: unknown
 }
 
 const filteredCatalogActions = computed(() => {
   const pageKey = config.value.pageKey?.trim()
-  return catalogActions.value.filter((item) => !pageKey || item.pageKey === pageKey)
+  return catalogActions.value.filter((item) => pageKey && item.pageKey === pageKey)
 })
 
 const selectedCatalogPage = computed(() => {
@@ -229,16 +233,17 @@ watch(
   { immediate: true, deep: true },
 )
 
-onMounted(async () => {
-  await ensureProjectsLoaded(true)
-  if (!config.value.projectCode && projectStore.currentProjectCode) {
-    config.value.projectCode = projectStore.currentProjectCode
-    sync()
+let catalogRevision = 0
+onBeforeUnmount(() => { catalogRevision++ })
+watch([() => props.data, () => props.nodeId, () => props.workflowId, () => props.requestScopeKey], (_, previous) => {
+  clearCatalog()
+  if (!previous || props.data !== previous[0] || props.nodeId !== previous[1]) {
+    argsError.value = ''
+    argsText.value = JSON.stringify(config.value.args || {}, null, 2)
   }
-  if (config.value.projectCode) {
-    await loadCatalog()
-  }
-})
+  rebuildArgRows(undefined, config.value.args || {})
+  if (config.value.projectCode?.trim()) void loadCatalog()
+}, { immediate: true, flush: 'sync' })
 
 function sync() {
   config.value.outputAlias = config.value.outputAlias || 'page_action_result'
@@ -253,18 +258,46 @@ async function ensureProjectsLoaded(visible?: boolean) {
   }
 }
 
-function handleProjectCodeChange() {
+function clearCatalog() {
+  catalogRevision++
+  catalogLoading.value = false
   catalogPages.value = []
   catalogActions.value = []
   selectedCatalogActionKey.value = ''
   selectedCatalogAction.value = null
   catalogLoaded.value = false
-  config.value.pageKey = ''
+}
+
+function resetAction() {
+  selectedCatalogActionKey.value = ''
+  selectedCatalogAction.value = null
   config.value.actionKey = ''
-  sync()
-  if (config.value.projectCode) {
-    void loadCatalog()
+  config.value.title = props.data.label || '页面动作'
+  config.value.confirm = true
+  config.value.metadata = {}
+  config.value.args = {}
+  argsText.value = '{}'
+  argRows.value = []
+  if (argsError.value) {
+    argsError.value = ''
+    emit('validation-change', { nodeId: props.nodeId, valid: true })
   }
+}
+
+function handleProjectCodeChange() {
+  clearCatalog()
+  config.value.pageKey = ''
+  delete config.value.routePattern
+  resetAction()
+  sync()
+  if (config.value.projectCode?.trim()) void loadCatalog()
+}
+
+function editActionKey(actionKey: string) {
+  if (actionKey !== config.value.actionKey && (selectedCatalogAction.value || config.value.metadata?.catalogActionId)) {
+    resetAction()
+  }
+  config.value.actionKey = actionKey
 }
 
 async function loadCatalog() {
@@ -273,52 +306,61 @@ async function loadCatalog() {
     ElMessage.warning('请先填写项目编码')
     return
   }
+  const revision = ++catalogRevision
+  const current = () => revision === catalogRevision && config.value.projectCode?.trim() === code
   catalogLoading.value = true
   try {
     const [pages, actions] = await Promise.all([
       listPageRegistry({ projectCode: code, status: 'ACTIVE', limit: 200 }),
       listPageActionCatalog({ projectCode: code, status: 'ACTIVE', limit: 500 }),
     ])
-    catalogPages.value = pages.data
-    catalogActions.value = actions.data
+    if (!current()) return
+    catalogPages.value = pages.data.filter(item => item.projectCode === code)
+    catalogActions.value = actions.data.filter(item => item.projectCode === code)
     catalogLoaded.value = true
-    if (!pages.data.length && !actions.data.length) {
+    const saved = filteredCatalogActions.value.find(item => item.actionKey === config.value.actionKey)
+    selectedCatalogAction.value = saved ?? null
+    selectedCatalogActionKey.value = saved?.actionKey ?? ''
+    if (!argsError.value) rebuildArgRows(saved, config.value.args || {})
+    if (!catalogPages.value.length && !catalogActions.value.length) {
       ElMessage.info('当前项目还没有前端 SDK 上报的页面动作')
     }
   } catch (error) {
-    ElMessage.error((error as Error).message || '加载页面动作目录失败')
+    if (current()) ElMessage.error((error as Error).message || '加载页面动作目录失败')
   } finally {
-    catalogLoading.value = false
+    if (current()) catalogLoading.value = false
   }
 }
 
-function selectCatalogPage(pageKey: string) {
-  const page = catalogPages.value.find((item) => item.pageKey === pageKey)
-  config.value.pageKey = pageKey
-  config.value.routePattern = page?.routePattern || config.value.routePattern
-  selectedCatalogActionKey.value = ''
-  config.value.actionKey = ''
+function selectCatalogPage(pageKey?: string) {
+  const page = catalogPages.value.find(item => item.pageKey === pageKey)
+  if ((page?.pageKey || '') === (config.value.pageKey || '')) return
+  resetAction()
+  config.value.pageKey = page?.pageKey || ''
+  config.value.routePattern = page?.routePattern || undefined
   sync()
 }
 
-function applyCatalogAction(actionKey: string) {
-  const item = filteredCatalogActions.value.find((candidate) => candidate.actionKey === actionKey)
-  if (!item) return
+function applyCatalogAction(actionKey?: string) {
+  const item = filteredCatalogActions.value.find(candidate => candidate.actionKey === actionKey)
+  if (!item) {
+    resetAction()
+    sync()
+    return
+  }
+  const sameAction = config.value.actionKey === item.actionKey
+  if (!sameAction) resetAction()
   selectedCatalogAction.value = item
-  selectedCatalogActionKey.value = actionKey
-  config.value.projectCode = item.projectCode
-  config.value.pageKey = item.pageKey
-  config.value.routePattern = catalogPages.value.find((page) => page.pageKey === item.pageKey)?.routePattern || config.value.routePattern
+  selectedCatalogActionKey.value = item.actionKey
+  config.value.routePattern = selectedCatalogPage.value?.routePattern || undefined
   config.value.actionKey = item.actionKey
-  config.value.title = item.title || item.actionKey
-  config.value.confirm = item.confirmRequired ?? config.value.confirm
-  const sampleArgs = parseJsonRecord(item.sampleArgsJson)
-  if (sampleArgs) {
-    config.value.args = Object.fromEntries(Object.entries(sampleArgs).map(([key, raw]) => [key, String(raw ?? '')]))
+  if (!sameAction) {
+    config.value.title = item.title || item.actionKey
+    config.value.confirm = item.confirmRequired ?? true
+    config.value.args = parseJsonRecord(item.sampleArgsJson) || {}
     argsText.value = JSON.stringify(config.value.args, null, 2)
   }
   config.value.metadata = {
-    ...(config.value.metadata || {}),
     catalogActionId: item.id,
     inputSchemaJson: item.inputSchemaJson,
     outputSchemaJson: item.outputSchemaJson,
@@ -360,11 +402,12 @@ function insertIntoArgsJson(token: string) {
 }
 
 function syncArgRows() {
-  const next: Record<string, string> = {}
+  const next: Record<string, unknown> = {}
   argRows.value.forEach((row) => {
     const name = row.name.trim()
     if (name) {
-      next[name] = row.expression
+      next[name] = row.original !== undefined && row.expression === displayArg(row.original)
+        ? row.original : row.expression
     }
   })
   config.value.args = next
@@ -392,12 +435,15 @@ function rebuildArgRowsFromCurrentAction() {
   syncArgRows()
 }
 
+function displayArg(value: unknown) {
+  return typeof value === 'string' ? value : JSON.stringify(value) ?? ''
+}
+
 function rebuildArgRows(action: PageActionRegistryView | null | undefined, args: Record<string, unknown>) {
   const actionFromMetadata = action || selectedCatalogAction.value
   const schema = parseJsonRecord(actionFromMetadata?.inputSchemaJson)
   const sampleArgs = parseJsonRecord(actionFromMetadata?.sampleArgsJson) || {}
   const fields = schemaFields(schema)
-  const existing = new Map(argRows.value.map((row) => [row.name, row]))
   const keys = new Set<string>([
     ...fields.map((field) => field.name),
     ...Object.keys(sampleArgs),
@@ -405,13 +451,14 @@ function rebuildArgRows(action: PageActionRegistryView | null | undefined, args:
   ])
   argRows.value = Array.from(keys).map((key) => {
     const field = fields.find((item) => item.name === key)
-    const previous = existing.get(key)
+    const original = Object.prototype.hasOwnProperty.call(args, key) ? args[key] : sampleArgs[key]
     return {
       name: key,
-      type: field?.type || previous?.type || '',
+      type: field?.type || '',
       required: field?.required || false,
-      description: field?.description || previous?.description || '',
-      expression: String((args || {})[key] ?? sampleArgs[key] ?? previous?.expression ?? ''),
+      description: field?.description || '',
+      original,
+      expression: displayArg(original),
     }
   })
 }
@@ -455,10 +502,7 @@ function syncArgs() {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('动作参数必须是 JSON 对象')
     }
-    const next: Record<string, string> = {}
-    Object.entries(parsed as Record<string, unknown>).forEach(([key, value]) => {
-      next[key] = String(value ?? '')
-    })
+    const next = parsed as Record<string, unknown>
     config.value.args = next
     rebuildArgRows(undefined, next)
     argsError.value = ''

@@ -55,6 +55,9 @@
               </el-tag>
               <span v-if="row.sectionPath" class="source-section">{{ row.sectionPath }}</span>
               <span v-if="chunkSourceLabel(row)">{{ chunkSourceLabel(row) }}</span>
+              <el-tag v-if="hasGap(row.content, row.elementType)" size="small" type="warning" effect="plain">
+                疑似断词
+              </el-tag>
             </div>
             <div class="chunk-content">
               {{ expandedIds.has(row.id) ? row.content : truncate(row.content, 220) }}
@@ -74,6 +77,7 @@
           <template #default="{ row }">
             <el-switch
               :model-value="row.enabled !== 0"
+              :disabled="!canWriteKnowledge || togglingId === row.id"
               :loading="togglingId === row.id"
               @change="(val: boolean) => handleToggle(row, val)"
             />
@@ -101,6 +105,12 @@
         </el-form-item>
         <el-form-item label="内容">
           <el-input v-model="editForm.content" type="textarea" :rows="10" />
+          <div v-if="hasGap(editForm.content, editingElementType)" class="chunk-gap-suggestion">
+            <span>检测到汉字间空格，请核对专名与分隔符。</span>
+            <el-button link type="primary" :disabled="saving" @click="editForm.content = joinHanGaps(editForm.content)">
+              合并断词
+            </el-button>
+          </div>
           <div class="chunk-edit-hint">修改正文后保存会自动重建该段落的语义向量。</div>
         </el-form-item>
         <el-form-item label="启用">
@@ -125,18 +135,25 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import MetricStrip from '@/components/common/MetricStrip.vue'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import { LiquidGlassButton, LiquidGlassInput, LiquidGlassPage, LiquidGlassTable } from '@/components/common/liquid-glass'
-import { getFileChunks, getKbFiles, reembedChunk, toggleChunk, updateChunk } from '@/api/knowledge'
-import type { ChunkDetail, FileInfo } from '@/types/knowledge'
+import { getKnowledgeBase, getFileChunks, getKbFiles, reembedChunk, updateChunk } from '@/api/knowledge'
+import type { ChunkDetail, FileInfo, KnowledgeBase } from '@/types/knowledge'
 import { formatFileSize } from '@/utils'
 import {
   documentElementLabel,
   documentProviderLabel,
   formatDocumentSourceLocator,
 } from '@/utils/documentImport'
+import { hasGap, joinHanGaps } from './knowledge/knowledgeQuality'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 import { PLATFORM_PERMISSION_KNOWLEDGE_WRITE } from '@/auth/platformAccess'
 const { can } = usePlatformCan()
-const canWriteKnowledge = computed(() => can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
+const base = ref<KnowledgeBase>()
+const canWriteKnowledge = computed(() => {
+  const kb = base.value
+  if (!kb || kb.code !== kbCode || !fileInfo.value || kb.id <= 0 || !Number.isSafeInteger(kb.id)) return false
+  return kb.scope === 'RESOURCE' ? kb.resourceActions?.includes('WRITE') === true
+    : ['PROJECT', 'WORKSPACE', 'SHARED'].includes(kb.scope) && can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE)
+})
 
 const route = useRoute()
 const router = useRouter()
@@ -153,9 +170,10 @@ const expandedIds = ref<Set<number>>(new Set())
 const keyword = ref('')
 const enabledFilter = ref<'all' | 'enabled' | 'disabled'>('all')
 const editVisible = ref(false)
-const editingId = ref<number | null>(null)
+const editingChunk = ref<ChunkDetail | null>(null)
 const editEnabled = ref(true)
 const editForm = reactive({ title: '', content: '' })
+const editingElementType = computed(() => editingChunk.value?.elementType)
 
 const filterOptions = [
   { label: '全部', value: 'all' },
@@ -202,11 +220,14 @@ function toggleExpand(id: number) {
 
 async function fetchChunks() {
   loading.value = true
+  base.value = undefined
   try {
-    const [filesResponse, chunksResponse] = await Promise.all([
+    const [filesResponse, chunksResponse, knowledge] = await Promise.all([
       getKbFiles(kbCode),
       getFileChunks(fileId),
+      getKnowledgeBase(kbCode),
     ])
+    base.value = knowledge.data
     const files = Array.isArray(filesResponse.data) ? filesResponse.data : []
     fileInfo.value = files.find((item) => item.fileId === fileId) || null
     chunkList.value = Array.isArray(chunksResponse.data) ? chunksResponse.data : []
@@ -219,8 +240,17 @@ function chunkSourceLabel(row: ChunkDetail): string {
   return formatDocumentSourceLocator(row.sourceLocatorJson)
 }
 
+function observedVersion(row: ChunkDetail) {
+  return {
+    expectedVectorId: row.vectorId ?? '',
+    expectedTitle: row.title ?? '',
+    expectedEnabled: row.enabled,
+  }
+}
+
 function openEdit(row: ChunkDetail) {
-  editingId.value = row.id
+  if (!canWriteKnowledge.value) return
+  editingChunk.value = { ...row }
   editForm.title = row.title || ''
   editForm.content = row.content || ''
   editEnabled.value = row.enabled !== 0
@@ -228,18 +258,16 @@ function openEdit(row: ChunkDetail) {
 }
 
 async function handleSave() {
-  if (!editingId.value || !editForm.content.trim()) {
+  if (!canWriteKnowledge.value) return
+  const previous = editingChunk.value
+  if (!previous || !editForm.content.trim()) {
     ElMessage.warning('段落内容不能为空')
     return
   }
   saving.value = true
   try {
-    const previous = chunkList.value.find(item => item.id === editingId.value)
-    if (!previous) return
-    await updateChunk(fileId, editingId.value, {
-      expectedVectorId: previous.vectorId,
-      expectedTitle: previous.title || '',
-      expectedEnabled: previous.enabled,
+    await updateChunk(fileId, previous.id, {
+      ...observedVersion(previous),
       title: editForm.title,
       content: editForm.content,
       enabled: editEnabled.value ? 1 : 0,
@@ -253,19 +281,22 @@ async function handleSave() {
 }
 
 async function handleToggle(row: ChunkDetail, val: boolean) {
+  if (!canWriteKnowledge.value) return
   togglingId.value = row.id
   try {
-    await toggleChunk(fileId, row.id, val ? 1 : 0)
-    row.enabled = val ? 1 : 0
+    const { data } = await updateChunk(fileId, row.id, { ...observedVersion(row), enabled: val ? 1 : 0 })
+    Object.assign(row, data)
   } finally {
     togglingId.value = null
   }
 }
 
 async function handleReembed(row: ChunkDetail) {
+  if (!canWriteKnowledge.value) return
   reembeddingId.value = row.id
   try {
     await reembedChunk(fileId, row.id)
+    await fetchChunks()
     ElMessage.success('向量已重建')
   } finally {
     reembeddingId.value = null
@@ -322,5 +353,15 @@ onMounted(fetchChunks)
   margin-top: 4px;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.chunk-gap-suggestion {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--status-warning);
 }
 </style>

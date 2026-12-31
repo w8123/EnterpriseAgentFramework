@@ -11,9 +11,9 @@
 | http://localhost:48080 | 芋道 ERP（一个开源 ERP），右下角已经嵌好 AI 助手 | admin / admin123 |
 | http://localhost:18080 | ReachAI 管理端 | admin / admin123 |
 
-启动后，芋道已经接入 ReachAI，「ERP 助手」已经发布，你可以直接：
+首次初始化会把芋道接入 ReachAI。配置可用模型后，「ERP 助手」会发布。没有模型时只保存助手草稿，仍可通过员工 MCP 使用已开放的工具。
 
-- 在芋道右下角问「罗技无线鼠标还有多少库存？」；
+- 已发布助手后，在芋道右下角问「罗技无线鼠标还有多少库存？」；
 - 生成个人连接，在自己的 Codex / Claude Code 里查 ERP；
 - 让 AI 新建一个客户，到 ReachAI 里审批。
 
@@ -31,6 +31,8 @@
 
 ## 第 1 步：填写配置
 
+如果以前运行过体验环境，先保留原 `.env` 和数据卷，按[数据卷说明](../../deploy/quickstart/README.md#启动)核对数据库版本。旧版本链和未登记的非空库需另建 Compose 项目，使用空卷启动。
+
 在仓库根目录执行：
 
 ```bash
@@ -47,7 +49,7 @@ LLM_PROVIDER=deepseek
 LLM_API_KEY=你的 API Key
 ```
 
-其他配置都有演示默认值，本机体验不用改。如果端口 18080、48080、13306 被占用，改 `REACHAI_PORT`、`YUDAO_PORT`、`MYSQL_PORT`。
+其他配置都有演示默认值，本机体验不用改。如果端口 18080、48080、13306 被占用，改 `REACHAI_PORT`、`YUDAO_PORT`、`MYSQL_PORT`。本机直连时，保持 `REACHAI_PUBLIC_URL` 和 `YUDAO_PUBLIC_URL` 为空。浏览器地址会跟随新端口，后面的步骤也要使用新端口。有反向代理时，填写浏览器实际访问的完整地址。启动后可从初始化日志核对地址。
 
 ## 第 2 步：启动
 
@@ -55,7 +57,7 @@ LLM_API_KEY=你的 API Key
 docker compose up -d --build
 ```
 
-这一步会构建镜像并启动所有服务。构建完成后，`reachai-init` 会自动做初始化：添加模型、等芋道注册、同步芋道的业务方法、设置调用权限、发布「ERP 助手」等。
+这一步会构建镜像并启动所有服务。`reachai-init` 等待芋道注册，同步业务方法，设置调用权限并开放员工 MCP。已配置模型时还会创建模型并发布「ERP 助手」。
 
 看初始化进度：
 
@@ -63,7 +65,7 @@ docker compose up -d --build
 docker compose logs -f reachai-init
 ```
 
-看到最后一行是下面这样，就说明初始化完成了：
+最后一行表示初始化完成。`model=None` 表示未配置模型，首次启动时请跳到第 5 步。要在芋道里对话，先确认日志中已发布「ERP 助手」。
 
 ```text
 [reachai-init] 完成。model=...
@@ -91,7 +93,7 @@ docker compose logs -f reachai-init
 
 ## 第 5 步（可选）：在自己的 AI 工具里用
 
-在芋道助手的标题栏点「在我的 AI 工具中使用」，按 [在自己的 AI 工具里办业务](../business/own-ai-tool.md) 操作。然后在 Codex / Claude Code 里说「帮我在芋道 ERP 里新建一个客户，叫华东贸易有限公司」，再到 ReachAI 左侧点 **待办与审核**（或「AI 资产 → 集成与开放 → MCP 开放 → 写操作审批」，团队治理视角为「员工连接与审批 → 写操作审批」）批准，体验完整的审批过程。
+从芋道助手标题栏的「更多选项」中选择「在我的 AI 工具中使用」，按 [在自己的 AI 工具里办业务](../business/own-ai-tool.md) 操作。然后在 Codex / Claude Code 里说「帮我在芋道 ERP 里新建一个客户，叫华东贸易有限公司」，再到 ReachAI 左侧点 **消息与待办**（也可以从管理人员工作台的「使用与审批 → MCP 开放 → 写操作审批」进入）批准，体验完整的审批过程。
 
 ## 停止和清理
 

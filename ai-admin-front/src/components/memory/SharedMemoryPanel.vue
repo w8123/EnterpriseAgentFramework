@@ -15,9 +15,10 @@
       <nav class="shared-memory__systems" aria-label="选择关联账号">
         <button v-for="system in systems" :key="system.linkId" type="button"
           :aria-pressed="selectedId === system.linkId" :disabled="saving"
-          @click="selectSystem(system.linkId)">{{ system.projectCode }} · {{ system.accountHint }}</button>
+          @click="selectSystem(system.linkId)">{{ systemLabel(system.projectCode) }} · {{ system.accountHint }}</button>
       </nav>
-      <LiquidGlassButton v-if="identityApi && selectedId !== null" source="backdrop" :disabled="saving" @click="unlink">解除当前账号关联</LiquidGlassButton>
+      <span v-if="selectedSystem?.directory" class="shared-memory__muted">企业人员目录已自动互通个人层记忆</span>
+      <LiquidGlassButton v-if="identityApi && selectedSystem?.explicit" source="backdrop" :disabled="saving" @click="unlink">解除当前账号关联</LiquidGlassButton>
       <form class="shared-memory__search" role="search" @submit.prevent="search">
         <LiquidGlassInput v-model="keyword" source="backdrop" aria-label="搜索关联账号的记忆" placeholder="搜索标题或内容" />
         <LiquidGlassButton source="backdrop" native-type="submit" :disabled="loading">搜索</LiquidGlassButton>
@@ -53,7 +54,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { LiquidGlassButton, LiquidGlassInput } from '@/components/common/liquid-glass'
@@ -73,11 +74,18 @@ const loadingSystems = ref(false)
 const loading = ref(false)
 const saving = ref(false)
 const editing = ref(false)
+const editingRevision = ref<string>()
 const editingId = ref<number | null>(null)
 const form = reactive({ title: '', content: '' })
 let generation = 0
 let systemsGeneration = 0
 let disposed = false
+
+const selectedSystem = computed(() => systems.value.find(system => system.linkId === selectedId.value))
+
+function systemLabel(projectCode: string) {
+  return projectCode === 'platform' ? '平台个人空间' : projectCode
+}
 
 function messageOf(failure: unknown) {
   return failure instanceof Error && failure.message ? failure.message : '操作失败，请稍后重试'
@@ -136,16 +144,18 @@ function selectSystem(id: number) {
 function search() { searched.value = keyword.value.trim(); offset.value = 0; void loadPage() }
 function changePage(delta: number) { offset.value = Math.max(0, offset.value + delta * pageSize); void loadPage() }
 function openEdit(item: PersonalMemory) {
+  if (!item.revision) { error.value = '缺少记忆修订号，请刷新后重试'; return }
+  editingRevision.value = item.revision
   editingId.value = item.id; form.title = item.title || ''; form.content = item.content; error.value = ''; editing.value = true
 }
 
 async function save() {
   const linkId = selectedId.value; const id = editingId.value
-  if (linkId === null || id === null || saving.value) return
+  if (linkId === null || id === null || !editingRevision.value || saving.value) return
   if (!form.content.trim()) { ElMessage.warning('请输入记忆内容'); return }
   saving.value = true; error.value = ''
   try {
-    await props.api.update(linkId, id, { title: form.title, content: form.content })
+    await props.api.update(linkId, id, { title: form.title, content: form.content, expectedRevision: editingRevision.value })
     if (disposed || selectedId.value !== linkId) return
     editing.value = false; ElMessage.success('已保存'); await loadPage()
   } catch (failure) { if (!disposed) error.value = messageOf(failure) }
@@ -155,12 +165,13 @@ async function save() {
 async function forget(item: PersonalMemory) {
   const linkId = selectedId.value
   if (linkId === null || saving.value) return
+  if (!item.revision) { error.value = '缺少记忆修订号，请刷新后重试'; return }
   try { await ElMessageBox.confirm('删除后关联账号中的这条记忆也会被永久删除。是否继续？', '删除共享记忆', { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }) }
   catch { return }
   if (disposed || selectedId.value !== linkId || saving.value) return
   saving.value = true; error.value = ''
   try {
-    await props.api.forget(linkId, item.id)
+    await props.api.forget(linkId, item.id, item.revision)
     if (disposed || selectedId.value !== linkId) return
     if (offset.value > 0 && items.value.length === 1) offset.value = Math.max(0, offset.value - pageSize)
     ElMessage.success('已删除'); await loadPage()
@@ -170,8 +181,11 @@ async function forget(item: PersonalMemory) {
 
 async function unlink() {
   const linkId = selectedId.value
-  if (linkId === null || !props.identityApi || saving.value) return
-  try { await ElMessageBox.confirm('解除后双方不再共享个人记忆，已有记忆仍保留在各自系统。是否继续？', '解除账号关联', { confirmButtonText: '解除关联', cancelButtonText: '取消', type: 'warning' }) }
+  if (linkId === null || !props.identityApi || !selectedSystem.value?.explicit || saving.value) return
+  const message = selectedSystem.value.directory
+    ? '解除此关联后，企业人员目录仍允许双方共享个人记忆。要完全暂停共享，请关闭“与关联账号共享”。是否继续？'
+    : '解除此关联后，已有记忆仍保留在各自系统。是否继续？'
+  try { await ElMessageBox.confirm(message, '解除账号关联', { confirmButtonText: '解除关联', cancelButtonText: '取消', type: 'warning' }) }
   catch { return }
   if (disposed || selectedId.value !== linkId || saving.value) return
   saving.value = true; error.value = ''

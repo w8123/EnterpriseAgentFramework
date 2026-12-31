@@ -46,10 +46,6 @@ public class MybatisMcpHubOverviewReader implements McpHubOverviewReader {
                         .eq(McpCallLogEntity::getDirection, "OUTBOUND")
                         .eq(McpCallLogEntity::getSuccess, true)
                         .ge(McpCallLogEntity::getCreatedAt, since));
-        long inboundCalls = callLogMapper.selectCount(
-                Wrappers.<McpCallLogEntity>lambdaQuery()
-                        .eq(McpCallLogEntity::getDirection, "INBOUND")
-                        .ge(McpCallLogEntity::getCreatedAt, since));
         Long p95 = outboundP95Ms(outboundCalls, since);
         return new McpHubOverviewView(
                 publications,
@@ -58,8 +54,7 @@ public class MybatisMcpHubOverviewReader implements McpHubOverviewReader {
                 expiringCredentials,
                 outboundCalls,
                 outboundCalls == 0 ? 1.0 : (double) outboundSuccesses / outboundCalls,
-                p95,
-                inboundCalls);
+                p95);
     }
 
     private Long outboundP95Ms(long outboundCalls, LocalDateTime since) {

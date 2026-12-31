@@ -68,9 +68,7 @@ class PlatformIdentityControllerTest {
         assertTrue(setCookie.contains("SameSite=Strict"));
         assertTrue(setCookie.contains("Path=/;"));
         List<String> setCookies = response.getHeaders().get("Set-Cookie");
-        assertEquals(2, setCookies.size());
-        assertTrue(setCookies.get(1).contains("Path=/api"));
-        assertTrue(setCookies.get(1).contains("Max-Age=0"));
+        assertEquals(1, setCookies.size());
         assertEquals("no-store", response.getHeaders().getCacheControl());
         ArgumentCaptor<PlatformLoginSessionEntity> sessionCaptor = ArgumentCaptor.forClass(PlatformLoginSessionEntity.class);
         verify(fixture.sessionMapper).insert(sessionCaptor.capture());
@@ -109,22 +107,18 @@ class PlatformIdentityControllerTest {
     }
 
     @Test
-    void legacyPlaintextPasswordIsRehashedOnlyAfterItMatches() {
+    void plaintextPasswordCannotAuthenticateOrBeRewritten() {
         Fixture fixture = fixture(true);
         PlatformUserEntity user = user(7L, "legacy");
         user.setPasswordHash("{plain}secret");
         when(fixture.userMapper.selectOne(any())).thenReturn(user);
-        when(fixture.passwordEncoder.encode("secret")).thenReturn("$2a$12$rehash");
-        when(fixture.authorizationService.authenticatedSession(eq(user), any()))
-                .thenAnswer(invocation -> authenticatedSession(user, invocation.getArgument(1)));
-
         ResponseEntity<PlatformIdentityController.PlatformLoginResult> response = fixture.controller.login(
                 new MockHttpServletRequest(),
                 new PlatformIdentityController.PlatformLoginRequest("legacy", "secret"));
 
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals("$2a$12$rehash", user.getPasswordHash());
-        verify(fixture.userMapper).updateById(user);
+        assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode());
+        verify(fixture.passwordEncoder, never()).encode(any());
+        verify(fixture.userMapper, never()).updateById(user);
     }
 
     @Test
@@ -172,7 +166,7 @@ class PlatformIdentityControllerTest {
 
         ResponseStatusException error = assertThrows(
                 ResponseStatusException.class,
-                () -> fixture.controller.listUsers(request));
+                () -> fixture.accounts.listUsers(request));
 
         assertEquals(HttpStatus.FORBIDDEN, error.getStatusCode());
         verify(fixture.userMapper, never()).selectList(any());
@@ -215,10 +209,10 @@ class PlatformIdentityControllerTest {
         when(fixture.roleMapper.selectOne(any())).thenReturn(adminRole);
 
         ResponseEntity<List<PlatformIdentityController.PlatformUserRoleGrantView>> response =
-                fixture.controller.saveUserRoleGrants(
+                fixture.accounts.saveUserGrants(
                         authenticatedRequest(),
                         7L,
-                        List.of(new PlatformIdentityController.PlatformUserRoleGrantCommand(3L, "GLOBAL", "*")));
+                        List.of(new PlatformAccountRoleController.RoleGrantCommand(3L, "GLOBAL", "*")));
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         verify(fixture.userRoleMapper, never()).delete(any());
@@ -232,10 +226,10 @@ class PlatformIdentityControllerTest {
 
         ResponseStatusException invalidScope = assertThrows(
                 ResponseStatusException.class,
-                () -> fixture.controller.saveUserRoleGrants(
+                () -> fixture.accounts.saveUserGrants(
                         authenticatedRequest(),
                         7L,
-                        List.of(new PlatformIdentityController.PlatformUserRoleGrantCommand(3L, "PROJECT", "demo"))));
+                        List.of(new PlatformAccountRoleController.RoleGrantCommand(3L, "PROJECT", "demo"))));
         assertEquals(HttpStatus.BAD_REQUEST, invalidScope.getStatusCode());
     }
 
@@ -244,7 +238,7 @@ class PlatformIdentityControllerTest {
         Fixture fixture = fixture(true);
         PlatformUserEntity user = user(7L, "designer");
         PlatformUserEntity otherAdmin = user(8L, "other-admin");
-        PlatformRoleEntity designerRole = role(2L, "AGENT_DESIGNER");
+        PlatformRoleEntity designerRole = role(2L, "DEVELOPER");
         PlatformRoleEntity adminRole = role(3L, "PLATFORM_ADMIN");
         when(fixture.userMapper.selectById(7L)).thenReturn(user);
         when(fixture.roleMapper.selectBatchIds(any())).thenReturn(List.of(designerRole));
@@ -255,13 +249,13 @@ class PlatformIdentityControllerTest {
         when(fixture.userRoleMapper.selectList(any())).thenReturn(List.of());
 
         ResponseEntity<List<PlatformIdentityController.PlatformUserRoleGrantView>> response =
-                fixture.controller.saveUserRoleGrants(
+                fixture.accounts.saveUserGrants(
                         authenticatedRequest(),
                         7L,
                         List.of(
-                                new PlatformIdentityController.PlatformUserRoleGrantCommand(
+                                new PlatformAccountRoleController.RoleGrantCommand(
                                         2L, "PROJECT", "PROJECT_A"),
-                                new PlatformIdentityController.PlatformUserRoleGrantCommand(
+                                new PlatformAccountRoleController.RoleGrantCommand(
                                         2L, "PROJECT", "PROJECT_B")));
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
@@ -280,7 +274,7 @@ class PlatformIdentityControllerTest {
 
         ResponseStatusException error = assertThrows(
                 ResponseStatusException.class,
-                () -> fixture.controller.saveUserRoleGrants(authenticatedRequest(), 7L, List.of()));
+                () -> fixture.accounts.saveUserGrants(authenticatedRequest(), 7L, List.of()));
 
         assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
         verify(fixture.userRoleMapper, never()).delete(any());
@@ -327,7 +321,6 @@ class PlatformIdentityControllerTest {
         PlatformLoginSessionMapper sessionMapper = mock(PlatformLoginSessionMapper.class);
         PlatformAuthProviderMapper authProviderMapper = mock(PlatformAuthProviderMapper.class);
         PlatformConsoleAuthAvailability consoleAuthAvailability = mock(PlatformConsoleAuthAvailability.class);
-        PlatformBearerAuthService bearerAuthService = mock(PlatformBearerAuthService.class);
         PlatformAuthorizationService authorizationService = mock(PlatformAuthorizationService.class);
         PlatformAuthAuditService authAuditService = mock(PlatformAuthAuditService.class);
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
@@ -346,8 +339,6 @@ class PlatformIdentityControllerTest {
                 authProviderMapper,mock(PersonnelDirectory.class));
         PlatformIdentityController controller = new PlatformIdentityController(
                 userMapper,
-                roleMapper,
-                userRoleMapper,
                 sessionMapper,
                 authProviderMapper,
                 properties,
@@ -357,7 +348,7 @@ class PlatformIdentityControllerTest {
                 authAuditService,
                 new PlatformSessionTokenCodec(),
                 new PlatformSessionCookieService(properties),
-                passwordEncoder, accounts);
+                passwordEncoder);
         return new Fixture(
                 controller,
                 userMapper,
@@ -365,7 +356,7 @@ class PlatformIdentityControllerTest {
                 userRoleMapper,
                 sessionMapper,
                 authProviderMapper,
-                bearerAuthService,
+                accounts,
                 authorizationService,
                 authAuditService,
                 passwordEncoder);
@@ -373,6 +364,7 @@ class PlatformIdentityControllerTest {
 
     private MockHttpServletRequest authenticatedRequest() {
         MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("X-ReachAI-Directory-Revision", "12");
         request.setAttribute(
                 PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE,
                 authenticatedSession(user(7L, "admin"), loginSession("pls_admin", 7L)));
@@ -414,6 +406,7 @@ class PlatformIdentityControllerTest {
         PlatformRoleEntity entity = new PlatformRoleEntity();
         entity.setId(id);
         entity.setRoleCode(roleCode);
+        entity.setRoleKind("SYSTEM");
         entity.setRoleName(roleCode);
         entity.setStatus("ACTIVE");
         return entity;
@@ -435,7 +428,7 @@ class PlatformIdentityControllerTest {
             PlatformUserRoleMapper userRoleMapper,
             PlatformLoginSessionMapper sessionMapper,
             PlatformAuthProviderMapper authProviderMapper,
-            PlatformBearerAuthService bearerAuthService,
+            PlatformAccountRoleController accounts,
             PlatformAuthorizationService authorizationService,
             PlatformAuthAuditService authAuditService,
             PasswordEncoder passwordEncoder

@@ -1,14 +1,12 @@
 package com.enterprise.ai.bizindex.domain.dto;
 
-import com.enterprise.ai.runtime.contract.bizindex.BusinessIndexReference;
 import lombok.Builder;
 import lombok.Data;
 
 import java.util.List;
-import java.util.Map;
 
 /**
- * 业务语义搜索响应
+ * 控制台检索测试结果。项目 SDK 只接收 {@link BizReceipts.Candidates}。
  */
 @Data
 @Builder
@@ -32,6 +30,8 @@ public class BizSearchResponse {
 
         /** 业务主键 */
         private String bizId;
+        private String sourceVersion;
+        private String matchSource;
 
         /** 业务子类型 */
         private String bizType;
@@ -39,21 +39,7 @@ public class BizSearchResponse {
         /** 最高相似度分数 */
         private float score;
 
-        /** 命中的文本片段 */
+        /** 命中的索引文本，仅供控制台核对匹配效果。 */
         private String matchContent;
-
-        /** 元数据（注册时 metadata 字段，原样返回给业务系统） */
-        private Map<String, Object> metadata;
-
-        /** Present only for indexes that satisfy the fail-closed Agent business-index reference contract. */
-        private BusinessIndexReference businessIndexReference;
-
-        /** Search projections are never authoritative business facts. */
-        private boolean authoritative;
-
-        /** True only when a valid resolver reference is available. */
-        private boolean hydrationRequired;
-
-        private boolean agentReferenceEligible;
     }
 }

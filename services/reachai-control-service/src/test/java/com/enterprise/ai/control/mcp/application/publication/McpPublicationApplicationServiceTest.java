@@ -25,6 +25,30 @@ import static org.mockito.Mockito.when;
 
 class McpPublicationApplicationServiceTest {
 
+    @Test void currentNamesCountsAndRiskUseTheSameAvailableProjection() throws Exception {
+        var repository = mock(McpPublicationRepository.class);
+        var json = new ObjectMapper();
+        var service = new McpPublicationApplicationService(repository, mock(McpClientRepository.class),
+                mock(McpPrecheckService.class), mock(CompositeMcpItemContractResolver.class), json);
+        var pub = new McpPublication(1L, "orders", "Orders", McpPublicationStatus.PUBLISHED, 7L, null, null);
+        var item = new McpPublicationItem(2L, 1L, McpPublicationItemKind.CAPABILITY, "orders:list",
+                "lookup", null, null, true, null, null);
+        var tool = McpPrecheckService.applyOverrides(new McpToolProjection("list", "Lookup", "{}",
+                McpPublicationItemKind.CAPABILITY, "orders:list", null, "READ", "f".repeat(64), "READ",
+                1, null, null, 41L), item);
+        assertEquals(41L, tool.businessMethodAssetId());
+        var revision = new com.enterprise.ai.control.mcp.domain.publication.McpPublicationRevision(
+                7L,1L,1,List.of(tool),"{\"write\":5}",java.time.LocalDateTime.now());
+        when(repository.findById(1L)).thenReturn(Optional.of(pub));
+        when(repository.findRevisions(1L)).thenReturn(List.of(revision));
+        var detail = service.detail(1L);
+        assertEquals(List.of("lookup"), detail.availableToolNames());
+        assertEquals(1, detail.revisions().get(0).toolCount());
+        var risk = json.readTree(detail.revisions().get(0).riskSummaryJson());
+        assertEquals(1, risk.path("read").intValue());
+        assertEquals(0, risk.path("write").intValue());
+    }
+
     @Test
     void refusesAutomaticExpansionWithUnrelatedUnpublishedChanges() {
         var repository = mock(McpPublicationRepository.class);
@@ -33,14 +57,15 @@ class McpPublicationApplicationServiceTest {
                 precheck, mock(CompositeMcpItemContractResolver.class), new ObjectMapper());
         var publication = new McpPublication(1L, "orders", "Orders", McpPublicationStatus.PUBLISHED, 7L, null, null);
         var tool = new McpToolProjection("lookup", "Lookup", "{}", McpPublicationItemKind.CAPABILITY,
-                "orders.lookup", null, "READ");
+                "orders:lookup", null, "READ", "a".repeat(64), "READ", 1);
         var revision = new com.enterprise.ai.control.mcp.domain.publication.McpPublicationRevision(
                 7L,1L,1,List.of(tool),"{}",java.time.LocalDateTime.now());
+        var prepared = mock(McpPrecheckService.PreparedSources.class);
         when(repository.findRevision(1L,7L)).thenReturn(Optional.of(revision));
-        when(precheck.resolveEnabledItems(publication)).thenReturn(List.of(tool));
-        assertEquals(true,service.matchesPublishedRevision(publication));
-        when(precheck.resolveEnabledItems(publication)).thenReturn(List.of());
-        assertEquals(false,service.matchesPublishedRevision(publication));
+        when(precheck.resolveEnabledItems(publication, prepared)).thenReturn(List.of(tool));
+        assertEquals(true,service.matchesPublishedRevision(publication, prepared));
+        when(precheck.resolveEnabledItems(publication, prepared)).thenReturn(List.of());
+        assertEquals(false,service.matchesPublishedRevision(publication, prepared));
     }
 
 
@@ -75,14 +100,14 @@ class McpPublicationApplicationServiceTest {
                 1L, "orders", "Orders MCP", McpPublicationStatus.DRAFT,
                 null, null, null);
         McpPublicationItem item = new McpPublicationItem(
-                10L, 1L, McpPublicationItemKind.CAPABILITY, "orders.lookup",
+                10L, 1L, McpPublicationItemKind.CAPABILITY, "orders:lookup",
                 "externalLookup", "External lookup", null, true, null, null);
         McpToolProjection resolved = new McpToolProjection(
                 "lookup", "Lookup", "{\"type\":\"object\",\"properties\":{}}",
-                McpPublicationItemKind.CAPABILITY, "orders.lookup", null, "READ");
+                McpPublicationItemKind.CAPABILITY, "orders:lookup", null, "READ", "a".repeat(64), "READ", 1);
         when(publicationRepository.findById(1L)).thenReturn(Optional.of(publication));
         when(publicationRepository.findItems(1L)).thenReturn(List.of(item));
-        when(contractResolver.resolve(McpPublicationItemKind.CAPABILITY, "orders.lookup"))
+        when(contractResolver.resolve(McpPublicationItemKind.CAPABILITY, "orders:lookup"))
                 .thenReturn(resolved);
         McpPublicationApplicationService service = new McpPublicationApplicationService(
                 publicationRepository, clientRepository, precheckService,
@@ -98,6 +123,6 @@ class McpPublicationApplicationServiceTest {
         assertEquals("External lookup", tool.get("description"));
         JsonNode schema = assertInstanceOf(JsonNode.class, tool.get("inputSchema"));
         assertTrue(schema.path("properties").isObject());
-        verify(contractResolver).resolve(McpPublicationItemKind.CAPABILITY, "orders.lookup");
+        verify(contractResolver).resolve(McpPublicationItemKind.CAPABILITY, "orders:lookup");
     }
 }

@@ -7,7 +7,27 @@ import test from 'node:test';
 import { executeManagedJob } from './execute-job.js';
 import { loadManagedExecutorJob, MANAGED_EXECUTOR_JOB_SCHEMA } from './job-config.js';
 import type { ManagedExecutionEventV1 } from './managed-events.js';
-import { buildManagedOpenCodeConfig, OpenCodeExecutorHarness } from './opencode-harness.js';
+import { buildManagedOpenCodeConfig, OpenCodeExecutorHarness, resolveOpenCodeInvocation } from './opencode-harness.js';
+
+test('Windows invokes the locked OpenCode package entry via Node without a shell', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'reachai-opencode-path-'));
+  try {
+    const entry = path.join(root, 'node_modules', 'opencode-ai', 'bin', 'opencode');
+    await mkdir(path.dirname(entry), { recursive: true });
+    await writeFile(entry, '');
+    const args = ['run', '--format', 'json'];
+    const invocation = { command: process.execPath, args: [entry, ...args] };
+    assert.deepEqual(resolveOpenCodeInvocation('opencode', args, { PATH: root }), invocation);
+    assert.deepEqual(resolveOpenCodeInvocation(path.join(root, 'opencode.cmd'), args), invocation);
+    const native = path.join(root, 'opencode.exe');
+    await writeFile(native, '');
+    assert.deepEqual(resolveOpenCodeInvocation('opencode', args, { PATH: root }), { command: native, args });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('OpenCode rejects empty, malformed, mixed-session or unfinished output even with exit code zero', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'reachai-opencode-events-'));
@@ -19,6 +39,9 @@ test('OpenCode rejects empty, malformed, mixed-session or unfinished output even
       [[], /NO_VALID_EVENTS/],
       [['plain text'], /PROTOCOL_MISMATCH/],
       [[message], /INCOMPLETE_RESULT/],
+      [[JSON.stringify({ type: 'tool', sessionID: 'one' }), message, finish], /PROTOCOL_MISMATCH/],
+      [[JSON.stringify({ type: 'text', sessionID: 'one', part: { type: 'reasoning', text: 'private' } }), finish], /PROTOCOL_MISMATCH/],
+      [[JSON.stringify({ type: 'reasoning', sessionID: 'one', part: { type: 'text', text: 'private' } }), finish], /INCOMPLETE_RESULT/],
       [[finish], /INCOMPLETE_RESULT/],
       [[message, finish.replace('one', 'two')], /PROTOCOL_MISMATCH/],
       [[message, finish.replace('stop', 'tool-calls')], /INCOMPLETE_RESULT/],
@@ -34,6 +57,7 @@ test('OpenCode rejects empty, malformed, mixed-session or unfinished output even
         sandboxProfile: 'ANALYZE_READONLY', maxWallTimeMs: 5000,
       }), reason);
       assert.equal(events.at(-1)?.phase, 'FAILED');
+      assert.doesNotMatch(JSON.stringify(events), /private/);
     }
   } finally {
     await rm(root, { recursive: true, force: true });

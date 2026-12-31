@@ -31,13 +31,15 @@ class AiCodingSecurityPrimitivesTest {
         AiCodingSecretDigester digester =
                 new AiCodingSecretDigester(properties);
 
-        String secret = digester.generate("rtt_");
+        String secret = digester.generate("rhc_");
         String digest = digester.digest(secret);
 
-        assertTrue(secret.startsWith("rtt_"));
+        assertTrue(secret.startsWith("rhc_"));
         assertNotEquals(secret, digest);
         assertTrue(digester.matches(secret, digest));
         assertFalse(digester.matches(secret + "x", digest));
+        assertFalse(digester.matches(secret, "not-hex"));
+        assertFalse(digester.matches(secret, "a"));
     }
 
     @Test

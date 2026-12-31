@@ -4,15 +4,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 
 import java.lang.reflect.Method;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -25,18 +24,19 @@ class ExternalApiCatalogControllerTest {
                 "listEntries", int.class, int.class, String.class, String.class, String.class,
                 String.class, String.class, String.class, Boolean.class);
         Method detail = ExternalApiCatalogController.class.getDeclaredMethod("getEntry", String.class);
-        Method createIntegration = ExternalApiCatalogController.class.getDeclaredMethod(
-                "createIntegration", String.class, Map.class);
-        Method updateStatus = ExternalApiCatalogController.class.getDeclaredMethod(
-                "updateIntegrationStatus", Long.class, Map.class);
 
-        assertArrayEquals(new String[] {"/api/api-market", "/internal/capability/api-market"}, mapping.value());
+        assertArrayEquals(new String[] {"/internal/capability/api-market"}, mapping.value());
         assertArrayEquals(new String[] {"/entries"}, entries.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/entries/{entryKey}"}, detail.getAnnotation(GetMapping.class).value());
-        assertArrayEquals(new String[] {"/entries/{entryKey}/integrations"},
-                createIntegration.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[] {"/integrations/{integrationId}/status"},
-                updateStatus.getAnnotation(PutMapping.class).value());
+        assertFalse(java.util.Arrays.stream(ExternalApiCatalogController.class.getDeclaredMethods())
+                .anyMatch(m -> m.getName().toLowerCase(java.util.Locale.ROOT).contains("integration")));
+        for (Method method : ExternalApiCatalogController.class.getDeclaredMethods()) {
+            PostMapping post = method.getAnnotation(PostMapping.class);
+            if (post != null) {
+                assertFalse(List.of(post.value()).contains("/entries/{entryKey}/integrations"));
+                assertFalse(List.of(post.path()).contains("/entries/{entryKey}/integrations"));
+            }
+        }
     }
 
     @Test

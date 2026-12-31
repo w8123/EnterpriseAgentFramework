@@ -246,8 +246,6 @@ function assertNoStandaloneTextUnder(rel, pattern, description) {
 const architectureOverviewDoc = 'docs/architecture.md'
 const knowledgeAssetDoc = 'docs/data.md'
 const embedSupportDoc = 'docs/integration.md'
-const jdkRuntimeLayeringDoc = 'docs/architecture.md'
-const backendNamingDoc = 'docs/architecture.md'
 const aiMemoryDocs = [
   'docs/README.md',
   'docs/architecture.md',
@@ -265,14 +263,14 @@ const readableServiceDocs = [
   'services/reachai-runtime-service/README.md',
   'services/reachai-capability-service/README.md',
   'services/reachai-knowledge-service/README.md',
-  'services/reachai-model-service/README.md'
+  'services/reachai-model-service/README.md',
+  'services/reachai-document-service/README.md'
 ]
 const readableAuthorityDocs = [
   architectureOverviewDoc,
   knowledgeAssetDoc,
-  embedSupportDoc,
-  jdkRuntimeLayeringDoc
-].filter(Boolean)
+  embedSupportDoc
+]
 const mojibakeSignatures = [
   '鈥',
   '鍩',
@@ -335,13 +333,11 @@ for (const rel of readableAuthorityDocs) {
   }
 }
 
-if (backendNamingDoc) {
-  assertFile(backendNamingDoc)
-  assertNotIncludes(backendNamingDoc, '鍚庣')
-  assertNotIncludes(backendNamingDoc, '褰撳墠')
-  assertNotIncludes(backendNamingDoc, '绂佺敤鍝嶅簲')
-  assertNotIncludes(backendNamingDoc, '杩斿洖鏄庣‘ disabled')
-}
+assertFile(architectureOverviewDoc)
+assertNotIncludes(architectureOverviewDoc, '鍚庣')
+assertNotIncludes(architectureOverviewDoc, '褰撳墠')
+assertNotIncludes(architectureOverviewDoc, '绂佺敤鍝嶅簲')
+assertNotIncludes(architectureOverviewDoc, '杩斿洖鏄庣‘ disabled')
 assertNoFilesUnder('docs/superpowers', '.md')
 for (const rel of [
   'docs/09-AI长任务代码审计提示词.md',
@@ -376,10 +372,8 @@ assertNotIncludes('README.md', '鐫挎睜')
 assertNotIncludes('README.md', '绯荤粺鎴')
 assertNotIncludes('README.md', '鍚姩')
 assertNotIncludes('README.md', '绂佺敤鍝嶅簲')
-if (architectureOverviewDoc) {
-  assertIncludes(architectureOverviewDoc, 'Knowledge / Retrieval')
-  assertIncludes(architectureOverviewDoc, 'Model Gateway')
-}
+assertIncludes(architectureOverviewDoc, 'Knowledge / Retrieval')
+assertIncludes(architectureOverviewDoc, 'Model Gateway')
 assertIncludes('docs/contracts/public-routes.md', 'Control 是浏览器')
 assertIncludes('docs/contracts/public-routes.md', '## 路由规则')
 assertIncludes('docs/contracts/public-routes.md', '| 业务入口 | 公共路径 | Owner | 凭证 |')
@@ -391,7 +385,8 @@ assertIncludes('docs/contracts/public-routes.md', '`/internal/runtime/**`')
 assertIncludes('docs/README.md', 'contracts/public-routes.md')
 assertIncludes('docs/contracts/tables.md', '`runtime_interaction_session`')
 assertIncludes('docs/contracts/tables.md', '同库不允许跨服务直接访问')
-assertIncludes('docs/contracts/internal-apis.md', '`GET /internal/control/page-actions/{projectCode}/{pageKey}/{actionKey}`')
+assertIncludes('docs/contracts/internal-apis.md', '`GET /internal/control/page-actions/lookup`')
+assertNotIncludes('docs/contracts/internal-apis.md', '`GET /internal/control/page-actions/{projectCode}/{pageKey}/{actionKey}`')
 assertIncludes('docs/contracts/internal-apis.md', '浏览器只调用 Control 公开入口')
 assertDefaultMavenModuleAbsent('ai-agent-service')
 assertDefaultMavenModuleAbsent('ai-model-service')
@@ -403,7 +398,10 @@ assertFile('deploy/k8s/reachai-document-service.yml')
 assertIncludes('deploy/Dockerfile.reachai-document-service', 'EXPOSE 18609')
 assertIncludes('services/reachai-document-service/src/main/resources/application.yml', 'REACHAI_DOCUMENT_PORT:')
 assertIncludes('services/reachai-document-service/README.md', '# ReachAI Document Service')
-assertIncludes('sql/initV2.sql', '当前归属 reachai-document-service')
+for (const table of ['document_internal_auth_nonce', 'document_workspace_doc', 'document_workspace_version']) {
+  assertIncludes('sql/initV2.sql', 'CREATE TABLE IF NOT EXISTS `' + table + '`')
+  assertIncludes('docs/contracts/tables.md', '| `' + table + '` | `reachai-document-service` |')
+}
 assertFile('deploy/Dockerfile.reachai-model-service')
 assertFile('deploy/Dockerfile.reachai-control-service')
 assertFile('deploy/Dockerfile.reachai-runtime-service')
@@ -449,7 +447,8 @@ for (const rel of [
   'services/reachai-knowledge-service/pom.xml',
   'services/reachai-capability-service/pom.xml',
   'services/reachai-runtime-service/pom.xml',
-  'services/reachai-control-service/pom.xml'
+  'services/reachai-control-service/pom.xml',
+  'services/reachai-document-service/pom.xml'
 ]) {
   assertIncludes(rel, '<artifactId>spring-boot-maven-plugin</artifactId>')
 }
@@ -482,9 +481,6 @@ assertIncludes(
 assertIncludes(
   'services/reachai-control-service/src/main/java/com/enterprise/ai/control/aicoding/application/AiCodingHandoffApplicationService.java',
   'package com.enterprise.ai.control.aicoding.application;')
-assertIncludes(
-  'ai-admin-front/scripts/check-page-workbench-ui.mjs',
-  'src/components/ai-access/prompts/page-workbench.ts')
 assertIncludes('services/reachai-model-service/pom.xml', '<name>ReachAI Model Gateway Service</name>')
 assertNotIncludes('services/reachai-model-service/pom.xml', '<name>AI Model Service</name>')
 assertIncludes('services/reachai-knowledge-service/pom.xml', '<name>ReachAI Knowledge Retrieval Service</name>')
@@ -505,7 +501,7 @@ assertNotIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', '鏈嶅姟
 assertNotIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', '鏌ョ湅')
 assertNotIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', '妯″瀷')
 assertNotIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', '绯荤粺')
-assertNotIncludes('services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/scan/openapi/ScanOptions.java', 'ai-agent-service')
+assertNotIncludes('services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/scan/openapi/OpenApiHttpApiInventoryExtractor.java', 'ai-agent-service')
 assertIncludes('services/reachai-knowledge-service/src/main/java/com/enterprise/ai/client/ModelServiceClient.java', 'ReachAI Model Gateway deployment unit')
 assertIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', "['runtime', 'Runtime']")
 assertIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', "['capability', 'Capability']")
@@ -576,7 +572,7 @@ const keyApiPaths = [
   ['services/reachai-knowledge-service/src/main/java/com/enterprise/ai/bizindex/controller/BizIndexController.java', '@RequestMapping("/internal/knowledge/console/biz-index")'],
   ['services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/registry/CapabilityRegistryOperationsCompatibilityController.java', '@RequestMapping("/api/registry")'],
   ['services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/registry/CapabilityRegistryCompatibilityController.java', '@RequestMapping("/api/registry/projects")'],
-  ['services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/enrichment/CapabilityCatalogEnrichmentController.java', '@RequestMapping("/internal/capability/business-capabilities/projects/{projectId}")'],
+  ['services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/businessmethod/BusinessMethodCatalogInternalController.java', '@RequestMapping("/internal/capability/business-methods")'],
   ['services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/scan/CapabilityScanProjectCatalogController.java', '@RequestMapping("/api/scan-projects")'],
   ['services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/tool/CapabilityToolCatalogController.java', '@RequestMapping("/api/tools")'],
   ['services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/api/RuntimePublicController.java', '@PostMapping("/api/runtime/agents/execute")'],
@@ -587,9 +583,8 @@ const keyApiPaths = [
   ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/aiassist/ControlAiAssistSkillController.java', '@RequestMapping("/api/ai-assist")'],
   ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/aiassist/ControlAiCodingProjectController.java', '@RequestMapping("/api/ai-coding/projects/{projectId}")'],
   ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/api/management/McpPublicationController.java', '@RequestMapping("/api/mcp/publications")'],
-  ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/api/management/McpHubOverviewController.java', '@RequestMapping("/api/mcp/overview")'],
   ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/api/management/McpCallLogController.java', '@RequestMapping("/api/mcp/call-logs")'],
-  ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/api/protocol/McpEndpointController.java', '@PostMapping({"/mcp", "/mcp/jsonrpc"})'],
+  ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/api/protocol/McpEndpointController.java', '@PostMapping("/mcp")'],
   ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/governance/ControlToolAclController.java', '@RequestMapping("/api/tool-acl")'],
   ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/internal/InternalPageActionCatalogController.java', '@RequestMapping("/internal/control/page-actions")']
 ]
@@ -597,6 +592,10 @@ const keyApiPaths = [
 for (const [rel, apiPath] of keyApiPaths) {
   assertIncludes(rel, apiPath)
 }
+assertNotIncludes('services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/api/protocol/McpEndpointController.java', '"/mcp/jsonrpc"')
+const pageActionsController = 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/internal/InternalPageActionCatalogController.java'
+assertIncludes(pageActionsController, '@GetMapping("/lookup")')
+assertNotIncludes(pageActionsController, '"/{projectCode}/{pageKey}/{actionKey}"')
 
 for (const retiredController of [
   'services/reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/PipelineController.java',
@@ -609,10 +608,14 @@ for (const retiredController of [
   'services/reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/DedupController.java',
   'services/reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/EmbeddingController.java',
   'services/reachai-knowledge-service/src/main/java/com/enterprise/ai/bizindex/controller/BizIndexDataController.java',
+  'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/enrichment/CapabilityCatalogEnrichmentController.java',
   'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/mining/CapabilityMiningController.java',
   'services/reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/composition/CapabilityCompositionCatalogController.java',
   'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/internal/RuntimeToolCallLogInternalController.java',
-  'services/reachai-control-service/src/main/java/com/enterprise/ai/control/governance/ControlMcpAdminController.java'
+  'services/reachai-control-service/src/main/java/com/enterprise/ai/control/governance/ControlMcpAdminController.java',
+  'services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/api/management/McpHubOverviewController.java',
+  'services/reachai-control-service/src/main/java/com/enterprise/ai/control/market/ControlMarketController.java',
+  'services/reachai-control-service/src/main/java/com/enterprise/ai/control/identity/RuntimeUserMappingController.java'
 ]) {
   assertPathAbsent(retiredController)
 }

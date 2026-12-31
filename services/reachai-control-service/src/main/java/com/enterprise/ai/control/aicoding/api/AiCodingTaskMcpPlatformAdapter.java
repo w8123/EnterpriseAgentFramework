@@ -7,12 +7,15 @@ import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ArtifactEnve
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.AskQuestionCommand;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.CreateTaskCommand;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.EventCommand;
+import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.QuestionView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues;
 import com.enterprise.ai.control.aicoding.security.AiCodingTaskTokenGuard;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformDelegatedRequestScope;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformAiCodingPort;
+import com.enterprise.ai.control.mcp.application.port.McpDecisionView;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -71,7 +74,7 @@ class AiCodingTaskMcpPlatformAdapter implements McpPlatformAiCodingPort {
 
     @Override
     public ResponseEntity<?> cancel(PlatformAuthenticatedSession actor, String taskId) {
-        return scope.run(actor, request -> console.cancel(taskId, null, request));
+        return scope.run(actor, request -> console.cancel(taskId, request));
     }
 
     @Override
@@ -83,7 +86,7 @@ class AiCodingTaskMcpPlatformAdapter implements McpPlatformAiCodingPort {
     public ResponseEntity<?> claim(ConnectionIdentity identity, String taskId, String claimCode) {
         return scope.run(identity.session(), request -> refusals(() -> {
             console.requireTaskAccess(request, taskId, true);
-            return ResponseEntity.ok(claims.claim(taskId, claimCode, identity, AiCodingRequestSupport.publicBaseUrl(request)));
+            return ResponseEntity.ok(claims.claim(taskId, claimCode, identity));
         }));
     }
 
@@ -91,7 +94,7 @@ class AiCodingTaskMcpPlatformAdapter implements McpPlatformAiCodingPort {
     public ResponseEntity<?> claimAsCreator(ConnectionIdentity identity, String taskId) {
         return scope.run(identity.session(), request -> refusals(() -> {
             console.requireTaskAccess(request, taskId, true);
-            return ResponseEntity.ok(claims.claimAsCreator(taskId, identity, AiCodingRequestSupport.publicBaseUrl(request)));
+            return ResponseEntity.ok(claims.claimAsCreator(taskId, identity));
         }));
     }
 
@@ -101,15 +104,15 @@ class AiCodingTaskMcpPlatformAdapter implements McpPlatformAiCodingPort {
             // The person may have lost the project since claiming; check both the project and the claim every time.
             console.requireTaskAccess(request, taskId, true);
             guard.requireConnectionTaskAccess(taskId, identity.connectionId());
-            Map<String, Object> command = withSchema(step, body);
+            Map<String, Object> command = withSchema(taskId, step, body);
             Object result = switch (step) {
                 case CONTEXT -> tasks.context(taskId, AiCodingRequestSupport.publicBaseUrl(request));
                 case HEARTBEAT -> tasks.task(taskId).connection();
                 case EVENTS -> tasks.events(taskId, command.get("afterEventId") instanceof Number number ? number.longValue() : null);
                 case EVENT -> tasks.recordEvent(taskId, json.convertValue(command, EventCommand.class));
                 case QUESTIONS -> tasks.questions(taskId, command.get("updatedAfter") instanceof String text && !text.isBlank()
-                        ? LocalDateTime.parse(text) : null);
-                case ASK -> tasks.askQuestion(taskId, json.convertValue(command, AskQuestionCommand.class));
+                        ? LocalDateTime.parse(text) : null).stream().map(q -> question(taskId, q)).toList();
+                case ASK -> question(taskId, tasks.askQuestion(taskId, json.convertValue(command, AskQuestionCommand.class)));
                 case ARTIFACT -> tasks.submitArtifact(taskId, json.convertValue(command, ArtifactEnvelope.class));
                 case VERIFY -> tasks.requestVerification(taskId, String.valueOf(command.get("verificationKey")));
             };
@@ -147,9 +150,24 @@ class AiCodingTaskMcpPlatformAdapter implements McpPlatformAiCodingPort {
         }
     }
 
+    private record OpenQuestion(@JsonUnwrapped QuestionView question, Map<String, Object> decision) {}
+
+    private static Object question(String taskId, QuestionView question) {
+        if (question == null || !"OPEN".equals(question.status())) return question;
+        String path = "/me/work?kind=coding&ref=" + java.net.URLEncoder.encode(taskId, java.nio.charset.StandardCharsets.UTF_8);
+        var decision = McpDecisionView.pending("TASK_QUESTION", path, "reachai_ai_coding_task_questions",
+                Map.of("taskId", taskId));
+        decision.put("submit", McpDecisionView.input("reachai_ai_coding_question_answer",
+                Map.of("taskId", taskId, "questionId", question.questionId()), "answer"));
+        return new OpenQuestion(question, decision);
+    }
+
     /** The connection speaks for the task's own executor; schemas are filled in so the agent only sends content. */
-    private static Map<String, Object> withSchema(Agent step, Map<String, Object> body) {
+    private static Map<String, Object> withSchema(String taskId, Agent step, Map<String, Object> body) {
         Map<String, Object> command = new LinkedHashMap<>(body == null ? Map.of() : body);
+        if (command.containsKey("reportedBy") || command.containsKey("askedBy") || command.containsKey("sessionRef")) {
+            throw new IllegalArgumentException("task actor is assigned by the platform");
+        }
         String schema = switch (step) {
             case EVENT -> AiCodingTaskValues.EVENT_SCHEMA;
             case ASK -> AiCodingTaskValues.QUESTION_SCHEMA;
@@ -157,6 +175,11 @@ class AiCodingTaskMcpPlatformAdapter implements McpPlatformAiCodingPort {
             default -> null;
         };
         if (schema != null) command.putIfAbsent("schema", schema);
+        // Event identifiers are scoped to a task. Question identifiers are global and must survive a retry.
+        if (step == Agent.ASK && command.get("clientEventId") instanceof String eventId) {
+            command.putIfAbsent("questionId", "q_" + java.util.UUID.nameUUIDFromBytes(
+                    (taskId.length() + ":" + taskId + eventId.trim()).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        }
         return command;
     }
 

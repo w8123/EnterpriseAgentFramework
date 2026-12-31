@@ -13,12 +13,12 @@ public interface DocumentImportJobService {
                                      String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
                                      boolean autoCommit, DocumentImportAccessContext accessContext);
 
-    /** Compatibility ingress for callers that already own a stable file ID. */
-    DocumentImportJobResponse submitWithFileId(MultipartFile file, String knowledgeBaseCode, String fileId,
-                                               String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
-                                               boolean autoCommit, DocumentImportAccessContext accessContext);
-
     List<DocumentImportJobResponse> recent(String knowledgeBaseCode, DocumentImportAccessContext accessContext);
+
+    record PersonalJob(String jobId, String knowledgeBaseCode, DocumentImportResourceScope scope,
+                       String status, boolean autoCommit, int attempt, long updatedAt) {}
+
+    List<PersonalJob> personalWork(DocumentImportAccessContext accessContext);
 
     DocumentImportJobResponse get(String jobId, boolean includePreview, DocumentImportAccessContext accessContext);
 

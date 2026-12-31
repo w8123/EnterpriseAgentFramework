@@ -25,15 +25,15 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
     @Test void createsOnlyWithinTheDelegatedCanonicalProjectAndRestoresTheRequest() {
         var runtime = mock(RuntimeProxyClient.class);
         var projects = mock(CapabilityProjectOnboardingClient.class);
-        var controller = new ControlRuntimePublicController(runtime);
+        var controller = new RuntimeControllerFixture(runtime).build();
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
-        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         var request = new MockHttpServletRequest("POST", "/mcp/platform");
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         var actor = actor("agent:write");
-        when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));
-        when(projects.getProjectById(13L)).thenReturn(Map.of("id", 13L, "projectCode", "billing"));
+        when(projects.getProjectById(12L)).thenReturn(Map.of("projectId", 12L, "projectCode", "orders"));
+        when(projects.getProjectById(13L)).thenReturn(Map.of("projectId", 13L, "projectCode", "billing"));
         var own = Map.<String, Object>of("id", "1234567890abcdef1234567890abcdef", "name", "订单助手",
                 "keySlug", "orders-assistant", "projectId", 12L, "projectCode", "orders", "enabled", true);
         doAnswer(invocation -> {
@@ -55,15 +55,15 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
         var runtime = mock(RuntimeProxyClient.class);
         var projects = mock(CapabilityProjectOnboardingClient.class);
         var gateway = mock(RuntimeAgentDraftGateway.class);
-        var controller = new ControlRuntimePublicController(runtime);
+        var controller = new RuntimeControllerFixture(runtime).build();
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
         controller.setAgentDraftGateway(gateway);
-        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         var reader = actor("agent:read"); var writer = actor("agent:write");
-        when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));
-        when(projects.getProjectById(13L)).thenReturn(Map.of("id", 13L, "projectCode", "billing"));
+        when(projects.getProjectById(12L)).thenReturn(Map.of("projectId", 12L, "projectCode", "orders"));
+        when(projects.getProjectById(13L)).thenReturn(Map.of("projectId", 13L, "projectCode", "billing"));
         when(runtime.getAgent("own")).thenReturn(ResponseEntity.ok(Map.of("id", "own", "projectId", 12L, "projectCode", "orders")));
         when(runtime.getAgent("other")).thenReturn(ResponseEntity.ok(Map.of("id", "other", "projectId", 13L, "projectCode", "billing")));
         when(gateway.context("own", 12L, "orders", reader)).thenReturn(ResponseEntity.ok(
@@ -80,13 +80,13 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
         var runtime = mock(RuntimeProxyClient.class);
         var projects = mock(CapabilityProjectOnboardingClient.class);
         var gateway = mock(RuntimeAgentDraftGateway.class);
-        var controller = new ControlRuntimePublicController(runtime);
+        var controller = new RuntimeControllerFixture(runtime).build();
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
         controller.setAgentDraftGateway(gateway);
         var request = new MockHttpServletRequest();
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
-        when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));
+        when(projects.getProjectById(12L)).thenReturn(Map.of("projectId", 12L, "projectCode", "orders"));
         when(runtime.getAgent("own")).thenReturn(ResponseEntity.ok(Map.of("id", "own", "projectId", 12L, "projectCode", "orders")));
         request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor("agent:read"));
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class, () -> controller.copyAgentDraftIfUnchanged(
@@ -108,14 +108,14 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
         var projects = mock(CapabilityProjectOnboardingClient.class);
         var gateway = mock(RuntimeAgentDraftGateway.class);
         var assembler = mock(AgentSkillBindingSnapshotAssembler.class);
-        var controller = new ControlRuntimePublicController(runtime, null, null, null, null, null, assembler);
+        var controller = new RuntimeControllerFixture(runtime).skills(assembler).build();
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
         controller.setAgentDraftGateway(gateway);
         var request = new MockHttpServletRequest();
         request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor("agent:read", "agent:publish"));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
-        when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));
+        when(projects.getProjectById(12L)).thenReturn(Map.of("projectId", 12L, "projectCode", "orders"));
         when(runtime.getAgent("own")).thenReturn(ResponseEntity.ok(Map.of("id", "own", "projectId", 12L, "projectCode", "orders")));
         when(runtime.agentVersion("own", 8L)).thenReturn(ResponseEntity.ok(
                 Map.of("id", 8L, "agentId", "own", "skills", List.of(Map.of("skillId", "before")))));
@@ -125,7 +125,7 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
         verify(gateway, never()).publishApproved(any(), any(), any(), any(), any(), any(), any());
         request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor("agent:read", "agent:publish"));
         assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class, () -> controller.authoring().platformAgentPublishApproved(
-                request, "own", 8L, "a".repeat(64), 12L, "orders", Map.of())).getStatusCode());
+                request, "own", 8L, "a".repeat(64), 12L, "orders", Map.of(), null)).getStatusCode());
         verify(gateway, never()).publishApproved(any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -133,14 +133,14 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
         var runtime = mock(RuntimeProxyClient.class);
         var projects = mock(CapabilityProjectOnboardingClient.class);
         var gateway = mock(RuntimeAgentDraftGateway.class);
-        var controller = new ControlRuntimePublicController(runtime);
+        var controller = new RuntimeControllerFixture(runtime).build();
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
         controller.setAgentDraftGateway(gateway);
-        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         var request = new MockHttpServletRequest();
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
-        when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));
+        when(projects.getProjectById(12L)).thenReturn(Map.of("projectId", 12L, "projectCode", "orders"));
         when(runtime.getAgent("own")).thenReturn(ResponseEntity.ok(Map.of("id", "own", "projectId", 12L, "projectCode", "orders")));
         var reader = actor("agent:read"); var publisher = actor("agent:read", "agent:publish");
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentForm, WorkflowGraphSpec } from '@/types/agent'
+import type { WorkflowCanvasSource, WorkflowGraphSpec } from '@/types/agent'
 import { canvasToDefinition, definitionToCanvas } from './studio'
 import { generateJavaReachGraphCode } from './workflowJavaCodegen'
 import {
@@ -8,6 +8,64 @@ import {
 } from './workflowPolyglotCodegen'
 
 describe('S4 Three-SDK ReachGraph Codegen & Studio Serialization Parity', () => {
+  it('does not silently drop independent grants, accept retired MCP fields or invent a sub-workflow pin', () => {
+    for (const generate of [generateJavaReachGraphCode, generatePythonReachGraphCode, generateTypeScriptReachGraphCode]) {
+      const render = (type: string, config: Record<string, unknown>) =>
+        generate({ graphSpec: { nodes: [{ id: 'a', type, config }] } })
+      expect(() => render('TOOL', { businessBinding: { projectId: 1 } })).toThrow('业务只读授权')
+      for (const versionId of [undefined, 0, -1, 1.5]) {
+        expect(() => render('SUB_WORKFLOW', { workflowId: 'child', versionId })).toThrow('versionId')
+      }
+      for (const key of ['arguments', 'args']) {
+        expect(() => render('MCP_CALL', { inputMapping: {}, [key]: {} })).toThrow('inputMapping')
+      }
+    }
+  })
+
+  it('exports pinned child workflows with native inputs only', () => {
+    const inputs = { flag: false, n: 2, ids: [1, 2], data: { x: 1 }, nothing: null, expr: 'params.sku' }
+    const input = { graphSpec: { nodes: [{ id: 'child', type: 'SUB_WORKFLOW',
+      config: { workflowId: 'review', versionId: 7, allowPause: true, inputs } }] } }
+    const java = generateJavaReachGraphCode(input).javaSource
+    const python = generatePythonReachGraphCode(input).definitionSource
+    const ts = generateTypeScriptReachGraphCode(input).definitionSource
+    for (const source of [java, python, ts]) {
+      expect(source).not.toMatch(/inputMapping|input_mapping|subWorkflowConfig|workflowCode|\[object Object\]/)
+      expect(source).toContain('params.sku')
+    }
+    expect(java).toContain('.subWorkflow("child", "review", 7L)')
+    expect(java).toContain('.config("inputs", mapOf("flag", Boolean.FALSE, "n", Integer.valueOf(2)')
+    expect(java).toContain('"nothing", null')
+    expect(python).toContain('version_id=7')
+    expect(python).toContain('"flag": False, "n": 2, "ids": [1, 2], "data": {"x": 1}, "nothing": None')
+    expect(ts).toContain(JSON.stringify(inputs))
+    expect(ts).toContain('"versionId":7')
+  })
+
+  it('preserves exact workflow codes, execution modes, nested arguments and skill pins, excluding approval state', () => {
+    const input = { code: 'Order.Audit_42', graphSpec: { nodes: [
+      { id: 'managed', type: 'CODE', config: { executionMode: 'MANAGED', executorProvider: 'worker', objective: 'review' } },
+      { id: 'sandbox', type: 'CODE', config: { executionMode: 'SANDBOX', language: 'python', environmentId: 'sandbox-A',
+        code: 'def main(inputs): return {}', sandboxApproved: true } },
+      { id: 'skill', type: 'SKILL', config: { skillId: 3, skillVersionId: 6, modelInstanceId: 'custom-ID', skillSnapshot: 'forbidden' } },
+      { id: 'mcp', type: 'MCP_CALL', config: { toolName: 'lookup', serverUrl: 'https://example.test',
+        inputMapping: { data: { flags: [false, 0] } } } },
+    ] } }
+    const java = generateJavaReachGraphCode(input)
+    const python = generatePythonReachGraphCode(input)
+    const ts = generateTypeScriptReachGraphCode(input)
+    for (const source of [java.javaSource, python.definitionSource, ts.definitionSource]) {
+      for (const expected of [input.code, 'MANAGED', 'executorProvider', 'review', 'SANDBOX', 'sandbox-A', 'skillVersionId', 'custom-ID', 'flags']) {
+        expect(source).toContain(expected)
+      }
+      expect(source).not.toMatch(/sandboxApproved|skillSnapshot|forbidden|\[object Object\]/)
+    }
+    expect(java.javaSource).toContain('.mcpInput("data", mapOf("flags", Arrays.<Object>asList(Boolean.FALSE, Integer.valueOf(0))))')
+    expect(python.definitionSource).toContain('[False, 0]')
+    expect(ts.definitionSource).toContain('[false,0]')
+    for (const snippet of [java.clientSnippet, python.clientSnippet, ts.clientSnippet]) expect(snippet).toContain(input.code)
+  })
+
   it('exports FILE_INPUT as first/entry node and FILE_OUTPUT as last/exit node across Java, Python, and TypeScript without TODO or private _add_node', () => {
     const fileFirstAndLastSpec = {
       schemaVersion: 2,
@@ -128,7 +186,6 @@ describe('S4 Three-SDK ReachGraph Codegen & Studio Serialization Parity', () => 
           },
           config: {
             modelInstanceId: 'deepseek-v3',
-            userPrompt: '提取订单 {{ input }}',
             promptTemplateMode: 'messages',
             messages: [
               { id: 'sys', role: 'system', content: '按 Schema 输出 JSON', enabled: true },
@@ -166,7 +223,7 @@ describe('S4 Three-SDK ReachGraph Codegen & Studio Serialization Parity', () => 
           id: 'llm_loose_strict',
           type: 'LLM',
           config: {
-            userPrompt: '宽松 JSON',
+            messages: [{ role: 'user', content: '宽松 JSON' }],
             structuredOutput: true,
             strictJsonSchema: false,
             schemaRepairRetries: 0,
@@ -280,8 +337,11 @@ describe('S4 Three-SDK ReachGraph Codegen & Studio Serialization Parity', () => 
       name: 'S4 全链路校验',
       graphSpec: s4FullParitySpec as unknown as Record<string, unknown>,
     })
-    expect(javaRes.warnings).toHaveLength(1)
-    expect(javaRes.warnings[0]).toContain('REACHAI_APPROVAL_WEBHOOK_SECRET')
+    expect(javaRes.warnings).toEqual([
+      expect.stringContaining('模型实例 ID'),
+      expect.stringContaining('需要模型的节点'),
+      expect.stringContaining('REACHAI_APPROVAL_WEBHOOK_SECRET'),
+    ])
     expect(javaRes.javaSource).not.toContain('RAW_SECRET_MUST_NEVER_LEAK_9988')
     expect(javaRes.javaSource).toContain('.notifyWebhookSecret(System.getenv("REACHAI_APPROVAL_WEBHOOK_SECRET"))')
     expect(javaRes.javaSource).toContain('.defaultRoute("rejected")')
@@ -318,8 +378,11 @@ describe('S4 Three-SDK ReachGraph Codegen & Studio Serialization Parity', () => 
       name: 'S4 全链路校验',
       graphSpec: s4FullParitySpec as unknown as Record<string, unknown>,
     })
-    expect(pyRes.warnings).toHaveLength(1)
-    expect(pyRes.warnings[0]).toContain('REACHAI_APPROVAL_WEBHOOK_SECRET')
+    expect(pyRes.warnings).toEqual([
+      expect.stringContaining('模型实例 ID'),
+      expect.stringContaining('需要模型的节点'),
+      expect.stringContaining('REACHAI_APPROVAL_WEBHOOK_SECRET'),
+    ])
     expect(pyRes.definitionSource).not.toContain('RAW_SECRET_MUST_NEVER_LEAK_9988')
     expect(pyRes.definitionSource).toContain('import os')
     expect(pyRes.definitionSource).toContain('notify_webhook_secret=os.environ.get("REACHAI_APPROVAL_WEBHOOK_SECRET", "")')
@@ -351,8 +414,11 @@ describe('S4 Three-SDK ReachGraph Codegen & Studio Serialization Parity', () => 
       name: 'S4 全链路校验',
       graphSpec: s4FullParitySpec as unknown as Record<string, unknown>,
     })
-    expect(tsRes.warnings).toHaveLength(1)
-    expect(tsRes.warnings[0]).toContain('REACHAI_APPROVAL_WEBHOOK_SECRET')
+    expect(tsRes.warnings).toEqual([
+      expect.stringContaining('模型实例 ID'),
+      expect.stringContaining('需要模型的节点'),
+      expect.stringContaining('REACHAI_APPROVAL_WEBHOOK_SECRET'),
+    ])
     expect(tsRes.definitionSource).not.toContain('RAW_SECRET_MUST_NEVER_LEAK_9988')
     expect(tsRes.definitionSource).toContain('"notifyWebhookSecret":process.env.REACHAI_APPROVAL_WEBHOOK_SECRET ?? \'\'')
     expect(tsRes.definitionSource).toContain('"defaultRoute":"rejected"')
@@ -378,13 +444,12 @@ describe('S4 Three-SDK ReachGraph Codegen & Studio Serialization Parity', () => 
     expect(tsRes.definitionSource).toContain('.errorFallback("ans_end")')
 
     // 4. Studio Round-Trip -> Codegen end-to-end check
-    const baseForm = {
-      name: 'S4 全链路校验',
+    const baseForm: WorkflowCanvasSource = {
       keySlug: 's4-parity',
       modelInstanceId: '',
       systemPrompt: '',
       graphSpec: s4FullParitySpec,
-    } as AgentForm
+    }
     const canvas = definitionToCanvas(baseForm)
     const afterSave = canvasToDefinition(baseForm, canvas)
     const javaAfterSave = generateJavaReachGraphCode({

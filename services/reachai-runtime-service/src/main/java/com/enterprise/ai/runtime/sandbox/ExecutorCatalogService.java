@@ -44,8 +44,11 @@ public class ExecutorCatalogService {
         this.workers = workers;
         this.backend = backend;
         shared = !directory.isBlank();
-        store = new ExecutorReleaseStore(shared ? Path.of(directory) :
-                environments.configFile().getParent().resolve("executors"), mapper);
+        Path configFile = environments.configFile();
+        Path fallbackRoot = configFile != null && configFile.getParent() != null
+                ? configFile.getParent().resolve("executors")
+                : Path.of(System.getProperty("user.home", "."), ".reachai", "runtime-skill-sandbox-admin", "executors");
+        store = new ExecutorReleaseStore(shared ? Path.of(directory) : fallbackRoot, mapper);
     }
 
     record Version(String version, String sha256, boolean installed, boolean available, boolean verified,
@@ -169,6 +172,10 @@ public class ExecutorCatalogService {
 
     public void reserve(String executionId, Pin pin) {
         store.reserve(executionId, pin);
+    }
+
+    public void release(String executionId) {
+        store.release(executionId);
     }
 
     public Selected reserved(String executionId, String provider) {

@@ -54,7 +54,6 @@ public final class PlatformPermissions {
     public static final String RUNOPS_READ = "runops:read";
     public static final String RUNOPS_OPERATE = "runops:operate";
 
-    public static final String RUNTIME_USER_MAPPING_MANAGE = "context:runtime-user:mapping:manage";
     public static final String MEMORY_ERASURE_MANAGE = "context:memory:erasure:manage";
     public static final String SESSION_RETENTION_MANAGE = "runtime:session:retention:manage";
 

@@ -39,7 +39,7 @@ class ControlAgentWorkflowFreshnessRoutesTest {
 
     private final RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
     private final PlatformRequestAuthorization requestAuthorization = mock(PlatformRequestAuthorization.class);
-    private final ControlRuntimePublicController controller = new ControlRuntimePublicController(runtime);
+    private final ControlRuntimePublicController controller = new RuntimeControllerFixture(runtime).build();
 
     @BeforeEach
     void setUp() {
@@ -93,6 +93,8 @@ class ControlAgentWorkflowFreshnessRoutesTest {
         verify(runtime, never()).publishLatestAgentWorkflowVersions(anyString(), any());
 
         grant(new PlatformPermissionGrant(PlatformPermissions.AGENT_PUBLISH, "PROJECT", "sales"));
+        when(runtime.agentVersion("agent-1", 5L)).thenReturn(ResponseEntity.ok(
+                Map.of("id", 5L, "agentId", "agent-1", "status", "ACTIVE")));
         when(runtime.publishLatestAgentWorkflowVersions(anyString(), any()))
                 .thenReturn(ResponseEntity.ok(Map.of("published", true)));
         controller.publishLatestAgentWorkflowVersions(new MockHttpServletRequest(), "agent-1",

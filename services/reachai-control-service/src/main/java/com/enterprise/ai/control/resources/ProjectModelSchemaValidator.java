@@ -30,7 +30,7 @@ final class ProjectModelSchemaValidator {
             schemaSpec.put("schema", mapper.convertValue(jsonSchema, Map.class));
             return Map.of("type", "json_schema", "json_schema", schemaSpec);
         }
-        if ("json_object".equals(responseFormat) || "json".equals(responseFormat)) {
+        if ("json_object".equals(responseFormat)) {
             return Map.of("type", "json_object");
         }
         return null;

@@ -195,7 +195,6 @@ public class RuntimePageWorkbenchWorkflowDeliveryService {
             publishedVersion = workflowVersionService.publish(
                     targetWorkflowId,
                     version,
-                    100,
                     "Delivered from Page Workbench task " + taskId,
                     "system:page-workbench",
                     workflow.getUpdatedAt().toString());
@@ -497,21 +496,6 @@ public class RuntimePageWorkbenchWorkflowDeliveryService {
             List<String> acceptanceCriteria,
             String replaceWorkflowId,
             List<String> remainingQuestions) {
-        public EngineeringDraftRequest(
-                Long projectId,
-                String projectCode,
-                String taskId,
-                String pageKey,
-                String summary,
-                WorkflowInput workflow,
-                List<String> selectedActionKeys,
-                List<String> referencedFiles,
-                List<String> acceptanceCriteria,
-                List<String> remainingQuestions) {
-            this(projectId, projectCode, taskId, pageKey, summary, workflow,
-                    selectedActionKeys, referencedFiles, acceptanceCriteria,
-                    null, remainingQuestions);
-        }
     }
 
     public record WorkflowInput(
@@ -535,21 +519,6 @@ public class RuntimePageWorkbenchWorkflowDeliveryService {
             List<String> remainingQuestions,
             WorkflowView workflow,
             ValidationView validation) {
-        public EngineeringDraftView(
-                String schema,
-                String taskId,
-                String pageKey,
-                String summary,
-                List<String> selectedActionKeys,
-                List<String> referencedFiles,
-                List<String> acceptanceCriteria,
-                List<String> remainingQuestions,
-                WorkflowView workflow,
-                ValidationView validation) {
-            this(schema, taskId, pageKey, summary, selectedActionKeys,
-                    referencedFiles, acceptanceCriteria, null,
-                    remainingQuestions, workflow, validation);
-        }
     }
 
     public record WorkflowView(
@@ -576,18 +545,6 @@ public class RuntimePageWorkbenchWorkflowDeliveryService {
             String modelInstanceId,
             String publishedBy,
             String replaceWorkflowId) {
-        public DeliveryRequest(
-                Long projectId,
-                String projectCode,
-                String taskId,
-                String pageKey,
-                String version,
-                String agentId,
-                String modelInstanceId,
-                String publishedBy) {
-            this(projectId, projectCode, taskId, pageKey, version, agentId,
-                    modelInstanceId, publishedBy, null);
-        }
     }
 
     public record DeliveryView(
@@ -608,27 +565,5 @@ public class RuntimePageWorkbenchWorkflowDeliveryService {
             String configStatus,
             boolean published,
             String replacedWorkflowId) {
-        public DeliveryView(
-                String schema,
-                String taskId,
-                String pageKey,
-                String workflowId,
-                String workflowKeySlug,
-                String workflowName,
-                Long workflowVersionId,
-                String workflowVersion,
-                LocalDateTime publishedAt,
-                String agentId,
-                String agentKeySlug,
-                Long agentConfigVersionId,
-                Integer agentConfigVersion,
-                String toolName,
-                String configStatus,
-                boolean published) {
-            this(schema, taskId, pageKey, workflowId, workflowKeySlug,
-                    workflowName, workflowVersionId, workflowVersion,
-                    publishedAt, agentId, agentKeySlug, agentConfigVersionId,
-                    agentConfigVersion, toolName, configStatus, published, null);
-        }
     }
 }

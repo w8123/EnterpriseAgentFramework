@@ -1,21 +1,22 @@
 import type { AiPromptScenario } from '../aiPromptScenarios'
-import { PLATFORM_PREAMBLE } from '../promptHelpers'
 
 const scenario: AiPromptScenario = {
   key: 'skill-manage',
-  title: '管理与评审 Skill',
-  category: 'agent',
-  audience: ['developer', 'manager'],
-  connection: 'platform',
-  summary: '让 AI 查看或搜索 Skill、探查并导入 Skill 包，并协助提交版本评审或生命周期变更申请。',
-  order: 20,
-  variables: [],
-  template: `${PLATFORM_PREAMBLE}
-
-请先读取 reachai_guide（topic="skill-manage"），按指南核对目标、权限与实际影响。
-
-任务：管理或评审 Skill
-我的需求：<请在这里补充真实需求>`,
+  title: '用一句话查找、导入或评审 Skill',
+  examples: [
+    {
+      title: '查看可绑定的已发布 Skill',
+      description: '帮我查看当前可见的 Skill 列表，看看有哪些已发布版本可以绑定到智能体。',
+    },
+    {
+      title: '探查本地压缩包并申请评审',
+      description: '帮我探查并导入本地的 Skill 压缩包，核对风险报告后提交版本评审申请。',
+    },
+    {
+      title: '从 Skill 市场搜索并导入',
+      description: '帮我在 Skill 市场搜索数据分析相关技能，探查包内容后导入到平台。',
+    },
+  ],
 }
 
 export default scenario

@@ -78,7 +78,7 @@ class RuntimeToolResultArtifactServiceTest {
         assertEquals(1, stored.get().getActiveSlot());
 
         RuntimeToolResultArtifactService.ArtifactChunk first = service.read(
-                        owner, "orders-agent", pointer.artifactRef(), 0, 4)
+                        owner, pointer.artifactRef(), 0, 4)
                 .orElseThrow();
         assertEquals("abcd", first.content());
         assertEquals(4, first.nextOffset());
@@ -88,9 +88,9 @@ class RuntimeToolResultArtifactServiceTest {
                 .userId("u:other-owner")
                 .sessionId("a:agent-hash:s:session-hash")
                 .build();
-        assertTrue(service.read(otherUser, "orders-agent", pointer.artifactRef(), 0, 4).isEmpty());
+        assertTrue(service.read(otherUser, pointer.artifactRef(), 0, 4).isEmpty());
 
-        service.scrubSession("u:owner-hash", "a:agent-hash:s:session-hash", "orders-agent");
+        service.scrubSession("u:owner-hash", "a:agent-hash:s:session-hash");
         verify(mapper).update(isNull(), any());
 
         // The ACTIVE-only dedupe slot is released by scrub, so a later replay can safely
@@ -180,7 +180,7 @@ class RuntimeToolResultArtifactServiceTest {
         RuntimeToolResultArtifactService service = new RuntimeToolResultArtifactService(
                 mapper, new RuntimeToolResultArtifactCipher(properties), properties);
 
-        service.scrubSession("u:key", "a:key:s:key", "orders-agent");
+        service.scrubSession("u:key", "a:key:s:key");
         assertEquals(0, service.scrubExpired());
         org.mockito.Mockito.verifyNoInteractions(mapper);
     }

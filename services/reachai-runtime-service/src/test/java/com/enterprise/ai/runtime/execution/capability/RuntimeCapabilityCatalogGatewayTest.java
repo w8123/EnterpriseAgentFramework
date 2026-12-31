@@ -197,7 +197,7 @@ class RuntimeCapabilityCatalogGatewayTest {
         assertEquals(objectMapper.valueToTree(Map.of("tenantId", "orders")), wire.path("context"));
         assertEquals("a".repeat(64), wire.path("constraints").path("expectedContractHash").asText());
         assertTrue(wire.path("constraints").path("studioReadOnlyTrial").asBoolean());
-        assertTrue(signatureValid(auth, body.getValue(), "orders:normalize"));
+        assertTrue(signatureValid(auth, body.getValue()));
         assertEquals("BUSINESS_METHOD_TRIAL_SCOPE_REQUIRED", assertThrows(IllegalStateException.class,
                 () -> gateway.invokeTool("orders:normalize", methodRequest())).getMessage());
     }
@@ -323,7 +323,7 @@ class RuntimeCapabilityCatalogGatewayTest {
         assertEquals("tenant-a", headers.get(InternalServiceAuthHeaders.IDENTITY_TENANT_ID));
         assertEquals("", headers.get(InternalServiceAuthHeaders.IDENTITY_USER_ID));
         assertFalse(wire.containsKey(RuntimeCapabilityCatalogClient.TRUSTED_IDENTITY_ATTRIBUTE));
-        assertTrue(signatureValid(headers, bodyCaptor.getValue(), "bzjs20:audit.inventory.lookup"));
+        assertTrue(signatureValid(headers, bodyCaptor.getValue()));
     }
 
     @Test
@@ -364,7 +364,7 @@ class RuntimeCapabilityCatalogGatewayTest {
         var gateway = new RuntimeCapabilityCatalogGateway(transport, new RuntimeCapabilityInternalAuthSigner(SECRET), objectMapper);
         var executor = new com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor(objectMapper,
                 mock(com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.class), gateway,
-                mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class));
+                mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class), null, null, null);
         String graph = """
                 {"entryNodeId":"quote","exitNodeIds":["quote"],"nodes":[{"id":"quote","type":"TOOL",
                 "ref":{"kind":"TOOL","qualifiedName":"orders:quote"}}],"edges":[]}
@@ -383,7 +383,7 @@ class RuntimeCapabilityCatalogGatewayTest {
         assertEquals(1, context.path("roles").size());
         assertFalse(context.has("attributes"));
         assertEquals("session-1", context.path("sessionId").asText());
-        assertTrue(signatureValid(headers.getValue(), body.getValue(), "orders:quote"));
+        assertTrue(signatureValid(headers.getValue(), body.getValue()));
     }
 
     @Test
@@ -394,7 +394,7 @@ class RuntimeCapabilityCatalogGatewayTest {
                 .thenAnswer(invocation -> successResponse(invocation.getArgument(1)));
         var gateway = new RuntimeCapabilityCatalogGateway(transport, new RuntimeCapabilityInternalAuthSigner(SECRET), objectMapper);
         var identity = WorkflowExecutionIdentity.fromMcpEmployee("tenant-a", 35L, "bzjs20", "user-7", java.util.List.of("sales"));
-        gateway.executeTool("bzjs20:team.memory.resolve", Map.of("input", Map.of("roles", java.util.List.of("ADMIN")),
+        gateway.invokeTool("bzjs20:team.memory.resolve", Map.of("input", Map.of("roles", java.util.List.of("ADMIN")),
                 "context", Map.of("roles", java.util.List.of("ADMIN")),
                 RuntimeCapabilityCatalogClient.TRUSTED_IDENTITY_ATTRIBUTE, identity));
         var headers = ArgumentCaptor.forClass(Map.class);
@@ -403,7 +403,7 @@ class RuntimeCapabilityCatalogGatewayTest {
         var wire = objectMapper.readTree(body.getValue());
         assertEquals("sales", wire.path("context").path("roles").get(0).asText());
         assertEquals(1, wire.path("context").path("roles").size());
-        assertTrue(signatureValid(headers.getValue(), body.getValue(), "bzjs20:team.memory.resolve"));
+        assertTrue(signatureValid(headers.getValue(), body.getValue()));
     }
 
     @Test
@@ -427,7 +427,7 @@ class RuntimeCapabilityCatalogGatewayTest {
         request.put(RuntimeCapabilityCatalogClient.TRUSTED_IDENTITY_ATTRIBUTE,
                 WorkflowExecutionIdentity.fromAgent("tenant-a", 35L, "bzjs20", "user-7"));
 
-        gateway.executeTool("bzjs20:team.memory.resolve", request);
+        gateway.invokeTool("bzjs20:team.memory.resolve", request);
 
         ArgumentCaptor<Map> headerCaptor = ArgumentCaptor.forClass(Map.class);
         ArgumentCaptor<byte[]> bodyCaptor = ArgumentCaptor.forClass(byte[].class);
@@ -449,15 +449,12 @@ class RuntimeCapabilityCatalogGatewayTest {
                 headers.get(InternalServiceAuthHeaders.IDENTITY_SOURCE));
         assertEquals("tenant-a", headers.get(InternalServiceAuthHeaders.IDENTITY_TENANT_ID));
         assertEquals("user-7", headers.get(InternalServiceAuthHeaders.IDENTITY_USER_ID));
-        assertTrue(signatureValid(headers, body, "bzjs20:team.memory.resolve"));
+        assertTrue(signatureValid(headers, body));
     }
 
     @Test
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    void publicMapMarkerCannotCreateTrustAndAllIdentityFieldsAreScrubbed() throws Exception {
+    void forgedPublicIdentityCannotReachCapabilityTransport() {
         RuntimeCapabilityCatalogFeignClient transport = mock(RuntimeCapabilityCatalogFeignClient.class);
-        when(transport.invokeCapability(anyMap(), any(byte[].class)))
-                .thenAnswer(invocation -> successResponse(invocation.getArgument(1)));
         RuntimeCapabilityCatalogGateway gateway = new RuntimeCapabilityCatalogGateway(
                 transport, new RuntimeCapabilityInternalAuthSigner(SECRET), objectMapper);
 
@@ -495,7 +492,7 @@ class RuntimeCapabilityCatalogGatewayTest {
         request.put(RuntimeCapabilityCatalogClient.TRUSTED_IDENTITY_ATTRIBUTE,
                 WorkflowExecutionIdentity.fromAgent("orders", 41L, "orders", "user-7"));
 
-        gateway.executeTool("orders:query", request);
+        gateway.invokeTool("orders:query", request);
 
         ArgumentCaptor<Map> headerCaptor = ArgumentCaptor.forClass(Map.class);
         ArgumentCaptor<byte[]> bodyCaptor = ArgumentCaptor.forClass(byte[].class);
@@ -510,7 +507,7 @@ class RuntimeCapabilityCatalogGatewayTest {
         assertEquals("exp-1", policy.get("experimentId"));
         assertEquals("item-7", policy.get("itemId"));
         assertTrue(signatureValid((Map<String, String>) headerCaptor.getValue(),
-                bodyCaptor.getValue(), "orders:query"));
+                bodyCaptor.getValue()));
     }
 
     @Test
@@ -522,7 +519,7 @@ class RuntimeCapabilityCatalogGatewayTest {
                 transport, new RuntimeCapabilityInternalAuthSigner(SECRET), objectMapper);
 
         RuntimeException thrown = assertThrows(RuntimeException.class,
-                () -> gateway.executeTool("bzjs20:missing", Map.of(RuntimeCapabilityCatalogClient.TRUSTED_IDENTITY_ATTRIBUTE,
+                () -> gateway.invokeTool("bzjs20:missing", Map.of(RuntimeCapabilityCatalogClient.TRUSTED_IDENTITY_ATTRIBUTE,
                         WorkflowExecutionIdentity.fromAgent("tenant-a", 35L, "bzjs20", "user-7"))));
 
         assertSame(downstream, thrown);
@@ -553,13 +550,13 @@ class RuntimeCapabilityCatalogGatewayTest {
                 transport, new RuntimeCapabilityInternalAuthSigner(SECRET), objectMapper);
 
         IllegalStateException thrown = assertThrows(IllegalStateException.class,
-                () -> gateway.executeTool("orders:query", Map.of(RuntimeCapabilityCatalogClient.TRUSTED_IDENTITY_ATTRIBUTE,
+                () -> gateway.invokeTool("orders:query", Map.of(RuntimeCapabilityCatalogClient.TRUSTED_IDENTITY_ATTRIBUTE,
                         WorkflowExecutionIdentity.fromAgent("orders", 41L, "orders", "user-7"))));
 
         assertEquals("Capability Tool response correlation is invalid", thrown.getMessage());
     }
 
-    private boolean signatureValid(Map<String, String> headers, byte[] body, String qualifiedName) {
+    private boolean signatureValid(Map<String, String> headers, byte[] body) {
         String digest = InternalServiceHmac.bodySha256Hex(body);
         String canonical = InternalServiceHmac.canonical(
                 "POST",

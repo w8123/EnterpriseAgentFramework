@@ -33,6 +33,11 @@ import org.springframework.stereotype.Service;
 @Service
 public class OfficeWorkspaceStore {
 
+    /** A local refusal before any persistence, distinguishable from an ambiguous storage failure. */
+    public static final class QuotaRejected extends IllegalArgumentException {
+        public QuotaRejected(String message) { super(message); }
+    }
+
     private static final int MAX_SCOPE_FILES = 32;
     private static final long MAX_SCOPE_BYTES = 24L * 1024 * 1024;
     private static final int MAX_SNAPSHOT_BYTES = 36 * 1024 * 1024;
@@ -75,7 +80,7 @@ public class OfficeWorkspaceStore {
     private record Snapshot(Map<String, Integer> versions, List<Download> entries, long expiresAt) {}
 
     @Autowired
-    OfficeWorkspaceStore(ObjectMapper mapper,
+    public OfficeWorkspaceStore(ObjectMapper mapper,
                          @Value("${reachai.runtime.skill-sandbox.workspace-root:}") String root,
                          @Value("${reachai.runtime.skill-sandbox.office-storage:local}") String type,
                          java.util.Optional<OfficeSnapshotBackend> remote) {
@@ -83,14 +88,6 @@ public class OfficeWorkspaceStore {
         if (!(("local".equals(type) && backend == null) || ("s3".equals(type) && backend != null))) {
             throw new IllegalArgumentException("Unsupported office storage configuration");
         }
-    }
-
-    public OfficeWorkspaceStore(ObjectMapper mapper, String root) {
-        this(mapper, root, Clock.systemUTC());
-    }
-
-    OfficeWorkspaceStore(ObjectMapper mapper, String root, Clock clock) {
-        this(mapper, root, clock, null);
     }
 
     OfficeWorkspaceStore(ObjectMapper mapper, String root, Clock clock, OfficeSnapshotBackend backend) {
@@ -172,10 +169,10 @@ public class OfficeWorkspaceStore {
             int bytes = Base64.getDecoder().decode(file.contentBase64()).length;
             size += bytes;
             if (size > MAX_SCOPE_BYTES || snapshot.entries().size() >= MAX_SCOPE_FILES) {
-                throw new IllegalArgumentException("Workspace quota exceeded");
+                throw new QuotaRejected("Workspace quota exceeded");
             }
             int version = snapshot.versions().merge(file.name().toLowerCase(Locale.ROOT), 1, Integer::sum);
-            if (snapshot.versions().size() > 4096) throw new IllegalArgumentException("Too many file names");
+            if (snapshot.versions().size() > 4096) throw new QuotaRejected("Too many file names");
             Artifact artifact = new Artifact(UUID.randomUUID().toString(), file.name(), bytes, file.sha256(),
                     kind, version, now, now + TTL_MILLIS, skill, runId, inputIds);
             snapshot.entries().add(new Download(artifact, file.contentBase64()));

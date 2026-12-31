@@ -44,9 +44,9 @@ class RuntimeWorkflowSchemaResolverTest {
     }
 
     @Test
-    void derivesOutputSchemaFromWorkingGraphWhenNoVersionExists() throws Exception {
+    void usesExplicitOutputSchemaWhenNoVersionExists() throws Exception {
         RuntimeWorkflowDefinitionEntity workflow = new RuntimeWorkflowDefinitionEntity();
-        workflow.setGraphSpecJson("{\"outputSchema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}");
+        workflow.setOutputSchemaJson("{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}");
 
         JsonNode resolved = objectMapper.readTree(
                 RuntimeWorkflowSchemaResolver.outputSchemaJson(objectMapper, workflow, null));
@@ -72,6 +72,21 @@ class RuntimeWorkflowSchemaResolverTest {
 
         assertEquals(override, RuntimeWorkflowSchemaResolver.publishedInputSchemaJson(
                 objectMapper, publishedVersion(), override));
+    }
+
+    @Test
+    void ignoresEmbeddedGraphAndDraftWhenThePublishedGraphIsMissing() {
+        var version = new RuntimeWorkflowVersionEntity();
+        version.setSnapshotJson("""
+                {"graphSpec":{"inputSchema":{"properties":{"wrong":{}}}}}
+                """);
+        var draft = new RuntimeWorkflowDefinitionEntity();
+        draft.setInputSchemaJson("{}");
+        assertNull(RuntimeWorkflowSchemaResolver.inputSchemaJson(objectMapper, draft, version));
+        version.setGraphSpecSnapshotJson("{\"outputSchema\":{\"type\":\"string\"}}");
+        assertNull(RuntimeWorkflowSchemaResolver.outputSchemaJson(objectMapper, draft, version));
+        assertEquals(new RuntimeWorkflowPersonalRisk(true, false),
+                RuntimeWorkflowPersonalRisk.inspect(version.getGraphSpecSnapshotJson(), null));
     }
 
     private RuntimeWorkflowPublishedVersionView publishedVersion() {

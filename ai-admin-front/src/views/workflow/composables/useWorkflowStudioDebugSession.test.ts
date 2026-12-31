@@ -99,6 +99,7 @@ describe('Workflow Studio debug-session account isolation', () => {
     await f.loadStoredDebugSession()
     expect(f.getDebugSessionById).not.toHaveBeenCalled()
     expect(f.deps.debugSession.value).toBeNull()
+    expect(localStorage.getItem(legacyKey)).toBe('legacy-private-session')
   })
 
   it('discards a late restoration from the previous account', async () => {

@@ -11,7 +11,7 @@
         :collapsed="isProjectHeaderCollapsed"
       >
         <template #actions>
-          <LiquidGlassButton v-if="canCreateProject" type="primary" :icon="Plus" source="wallpaper" @click="openAccessDialog('ai')">接入项目</LiquidGlassButton>
+          <LiquidGlassButton v-if="canCreateProject" type="primary" :icon="Plus" source="wallpaper" @click="openAccessDialog()">接入项目</LiquidGlassButton>
         </template>
       </PageHeader>
 
@@ -139,7 +139,7 @@
                 </div>
                 <div class="empty-actions">
                   <LiquidGlassButton v-if="hasActiveFilters" @click="resetFilters">清除筛选</LiquidGlassButton>
-                  <LiquidGlassButton v-else-if="canCreateProject" type="primary" :icon="Plus" @click="openAccessDialog('ai')">接入项目</LiquidGlassButton>
+                  <LiquidGlassButton v-else-if="canCreateProject" type="primary" :icon="Plus" @click="openAccessDialog()">接入项目</LiquidGlassButton>
                 </div>
               </div>
             </div>
@@ -215,6 +215,7 @@
                 </el-form-item>
                 <el-form-item label="项目编码" required>
                   <el-input v-model="sdkForm.projectCode" placeholder="如：customer-service" />
+                  <small>创建后无法修改，删除后不能复用。</small>
                 </el-form-item>
                 <el-form-item label="环境">
                   <el-input v-model="sdkForm.environment" placeholder="dev / test / prod" />
@@ -268,6 +269,7 @@
                 </el-form-item>
                 <el-form-item label="项目编码">
                   <el-input v-model="scanForm.projectCode" placeholder="如 order-service" />
+                  <small>创建后无法修改，删除后不能复用。</small>
                 </el-form-item>
                 <el-form-item label="环境">
                   <el-input v-model="scanForm.environment" placeholder="dev / test / prod" />
@@ -297,7 +299,7 @@
                     <LiquidGlassButton @click="openapiFileInput?.click()">选择文件</LiquidGlassButton>
                     <span class="form-hint">{{ scanForm.specFile || '未选择，支持 .json / .yaml / .yml，最大 5MB' }}</span>
                   </div>
-                  <div class="form-hint">Java / Spring 项目推荐改用 SDK 接入；没有 SDK 的系统上传 Swagger / OpenAPI 导出的文档即可。</div>
+                  <div class="form-hint">这里只保存 OpenAPI 3 文档。创建后在「业务资源管理 → 业务能力 → 更多」中重新扫描文档。Swagger 2 请通过「添加能力」导入。</div>
                 </el-form-item>
                 <div class="app-overlay-form-grid__full project-access-background-item">
                   <ProjectBackgroundField
@@ -376,14 +378,14 @@
         v-if="enrollmentRegistered"
         type="success"
         title="业务服务已完成首次注册"
-        description="项目状态已更新为「已注册」，可以进入项目详情继续核对能力同步与页面对话。"
+        description="项目状态已更新为「已注册」。请到项目详情查看服务心跳，按需继续配置身份和对话框。"
         source="backdrop"
       />
 
       <AiHandoffPanel
         v-else-if="enrollmentDialogMode === 'ai'"
         :active="enrollmentDialogVisible && enrollmentDialogMode === 'ai' && !enrollmentRegistered"
-        scenario="project-workbench-onboarding"
+        scenario="project-onboarding"
         :context="{ projectCode: enrollmentProject?.projectCode }"
       >
         <template #notice>
@@ -391,7 +393,7 @@
             type="info"
             source="backdrop"
             title="项目当前待接入"
-            description="在业务仓库把任务说明发给 AI，完成 SDK 安装、令牌配置并启动服务后，状态会自动更新为「已注册」。"
+            description="在业务仓库里对已连接的 AI 工具描述接入需求，完成 SDK 安装、令牌配置并启动服务后，状态会自动更新为「已注册」。"
           />
         </template>
       </AiHandoffPanel>
@@ -446,7 +448,7 @@
         </template>
         <p><el-link :href="sdkGuideUrls[enrollmentLanguage]" type="primary" target="_blank" rel="noopener noreferrer">查看当前技术栈的配置与启动指南</el-link></p>
         <h3>3. 回到项目管理</h3>
-        <p>显示「已注册」后，进入「项目详情 → 项目接入工作台」，继续声明业务方法、配置身份与网关、同步能力并验收。</p>
+        <p>显示「已注册」后，在「项目详情 → 项目接入工作台」核对基础连接，按需配置业务身份和嵌入对话框。页面、业务能力和语义在「业务资源管理」中接入。</p>
       </el-form>
       <template v-if="enrollmentRegistered || enrollmentDialogMode === 'manual'" #footer>
         <template v-if="enrollmentRegistered">
@@ -503,21 +505,23 @@ import {
   type ScanProjectListQuery,
 } from '@/api/scanProject'
 import { issueRegistryEnrollment } from '@/api/registry'
+import { isSdkBackedProjectKind } from '@/views/registry/registryProjectDetailViewModel'
 import type { ScanProject, ScanProjectUpsertRequest } from '@/types/scanProject'
-import type { RegistryEnrollmentToken, RegistryProjectRegisterRequest } from '@/types/registry'
+import type { RegistryEnrollmentToken, RegistryEnrollmentRequest } from '@/types/registry'
 import {
   VISIBILITY_SELECT_OPTIONS,
   formatProjectKindLabel,
   formatScanStatusLabel,
 } from '@/utils/projectLabels'
 import { OPENAPI_DOCUMENT_ACCEPT, readOpenApiDocumentFile } from '@/utils/openapiDocument'
-import { usePlatformCan } from '@/auth/usePlatformCan'
-import { PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
-const { can } = usePlatformCan()
-const canCreateProject = computed(() => can(PLATFORM_PERMISSION_WRITE))
+import { platformSessionUser } from '@/auth/platformSession'
+import { hasPlatformGlobalPermissionGrant, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
+const canCreateProject = computed(() => hasPlatformGlobalPermissionGrant(
+  platformSessionUser.value?.permissionGrants,
+  PLATFORM_PERMISSION_WRITE,
+))
 
 const router = useRouter()
-
 const loading = ref(false)
 const saving = ref(false)
 const projects = ref<ScanProject[]>([])
@@ -532,7 +536,7 @@ const accessDialogTab = ref<'sdk' | 'scan'>('sdk')
 const enrollmentDialogVisible = ref(false)
 const enrollmentDialogMode = ref<'ai' | 'manual'>('ai')
 const issuedEnrollment = ref<RegistryEnrollmentToken | null>(null)
-const enrollmentProject = ref<(RegistryProjectRegisterRequest & { projectId?: number }) | null>(null)
+const enrollmentProject = ref<RegistryEnrollmentRequest | null>(null)
 const enrollmentTokenVisible = ref(false)
 const enrollmentError = ref('')
 const retryEnrollmentError = ref('')
@@ -611,7 +615,6 @@ const {
     '.project-table .el-scrollbar__wrap',
     '.project-table .el-table__body-wrapper',
   ],
-  onScroll: scheduleUpdateProjectTableMaxHeight,
   onLayoutChange: scheduleUpdateProjectTableMaxHeight,
 })
 
@@ -634,7 +637,7 @@ function updateProjectTableMaxHeight() {
   projectTableMaxHeight.value = Math.max(260, Math.floor(h))
 }
 
-const sdkForm = reactive<RegistryProjectRegisterRequest & { sdkLanguage: SdkAccessLanguage; projectBackground: string }>({
+const sdkForm = reactive<RegistryEnrollmentRequest & { name: string; baseUrl: string; sdkLanguage: SdkAccessLanguage; projectBackground: string }>({
   projectCode: '',
   name: '',
   environment: 'dev',
@@ -673,8 +676,7 @@ const enrollmentSnippet = computed(() => {
     '  capability:',
     '    scan-beans: true',
     '    scan-mode: ANNOTATED_ONLY',
-    '    # ANNOTATED_ONLY 只同步 @ReachCapability 业务方法；要把 Controller 接口同步为 HTTP API，',
-    '    # 改为 ALL_CONTROLLERS 并用 scan-packages 限定包名。注解模式注册后自动同步，手动回调可在项目内触发。',
+    '    sync-on-startup: false',
   ].join('\n')
 })
 
@@ -817,20 +819,6 @@ function resetSdkForm() {
   sdkForm.sdkLanguage = 'java'
 }
 
-function applyScanForm(project: ScanProjectUpsertRequest) {
-  scanForm.name = project.name
-  scanForm.projectCode = project.projectCode ?? ''
-  scanForm.projectKind = project.projectKind || 'SCAN'
-  scanForm.environment = project.environment || 'dev'
-  scanForm.owner = project.owner ?? ''
-  scanForm.visibility = project.visibility || 'PRIVATE'
-  scanForm.baseUrl = project.baseUrl
-  scanForm.contextPath = project.contextPath || ''
-  scanForm.specFile = project.specFile || ''
-  scanForm.specContent = project.specContent || ''
-  scanForm.projectBackground = project.projectBackground ?? ''
-}
-
 function buildProjectListQuery(): ScanProjectListQuery {
   const keywordText = keyword.value.trim()
   const status = statusFilter.value
@@ -869,17 +857,12 @@ function handleSearch() {
   loadProjects()
 }
 
-function openAccessDialog(target: 'ai' | 'sdk' | 'scan' = 'ai') {
+function openAccessDialog() {
   enrollmentError.value = ''
   resetSdkForm()
-  applyScanForm(createEmptyScanForm())
-  if (target === 'ai') {
-    accessDialogMode.value = 'ai'
-    accessDialogTab.value = 'sdk'
-  } else {
-    accessDialogMode.value = 'manual'
-    accessDialogTab.value = target
-  }
+  Object.assign(scanForm, createEmptyScanForm())
+  accessDialogMode.value = 'ai'
+  accessDialogTab.value = 'sdk'
   accessDialogVisible.value = true
 }
 
@@ -997,7 +980,7 @@ function enrollmentFailure(error: unknown, fallback: string) {
   switch (error.response?.status) {
     case 400: return '请核对项目编码、地址和技术栈后重试。'
     case 403: return '当前账号没有签发接入令牌的权限。'
-    case 409: return '项目名称或编码已使用，或项目状态已变化。请刷新项目列表，待接入项目可从列表继续接入。'
+    case 409: return '项目名称或编码已使用，或项目状态已变化。已删除项目的编码不能复用。请刷新项目列表，待接入项目可从列表继续接入。'
     default: return fallback
   }
 }
@@ -1041,7 +1024,7 @@ async function saveScanProject() {
       contextPath: scanForm.contextPath || '',
     }
     await createScanProject(payload)
-    ElMessage.success('OpenAPI 项目已创建')
+    ElMessage.success('OpenAPI 项目已创建，请在业务资源管理中扫描文档')
     accessDialogVisible.value = false
     await loadProjects()
   } catch (error) {
@@ -1091,12 +1074,13 @@ function formatProjectStatusLabel(status?: string | null) {
 function statusLabel(project: ScanProject) {
   if (project.sdkRegistrationStatus === 'PENDING') return '待接入'
   if (project.sdkRegistrationStatus === 'REGISTERED') return '已注册'
+  if (isSdkBackedProjectKind(project.projectKind || '')) return '注册状态未知'
   if (project.registryStatusSummary) return formatProjectStatusLabel(project.registryStatusSummary)
   return formatProjectStatusLabel(project.status)
 }
 
 function apiCountOf(project: ScanProject) {
-  return project.apiCount ?? project.toolCount ?? 0
+  return project.apiCount ?? 0
 }
 
 function avatarClass(kind?: string) {
@@ -1117,7 +1101,7 @@ function projectDescription(project: ScanProject) {
 
 function sdkVersionLabel(project: ScanProject) {
   if (project.sdkRegistrationStatus === 'PENDING') return '-'
-  return project.sdkVersion || (['REGISTERED', 'HYBRID'].includes(project.projectKind || '') ? 'Starter' : '-')
+  return project.sdkVersion || '-'
 }
 
 function formatDate(value?: string | null) {

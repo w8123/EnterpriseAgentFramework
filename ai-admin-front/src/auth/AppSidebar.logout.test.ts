@@ -16,26 +16,6 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: mocks.replace }),
 }))
 
-vi.mock('@/composables/useTheme', () => ({
-  DARK_THEME_ENTRY_READY: true,
-  useTheme: () => ({
-    theme: { value: 'light' },
-    themeMode: { value: 'light' },
-    themeModeOptions: [],
-    setThemeMode: vi.fn(),
-    brand: { value: 'metro-green' },
-    brandOptions: [],
-    setBrand: vi.fn(),
-    density: { value: 'comfortable' },
-    densityOptions: [],
-    setDensity: vi.fn(),
-    glassRefraction: { value: false },
-    setGlassRefraction: vi.fn(),
-    reduceTransparency: { value: false },
-    setReduceTransparency: vi.fn(),
-  }),
-}))
-
 function mountSidebar() {
   return shallowMount(AppSidebar, {
     global: {
@@ -67,13 +47,13 @@ describe('AppSidebar account actions', () => {
     mocks.replace.mockResolvedValue(undefined)
   })
 
-  it('shows AI 工具接入 and 外观设置 in personal panel without 我的记忆', async () => {
+  it('keeps shortcuts in the workspace and appearance in the account panel', async () => {
     const wrapper = mountSidebar()
 
     await wrapper.findAll('.footer-entry')[0].trigger('click')
     const links = wrapper.findAll('.profile-link').map(item => item.text())
 
-    expect(links).toEqual(['AI 工具接入', '外观设置'])
+    expect(links).toEqual(['外观设置'])
     expect(links).not.toContain('我的记忆')
   })
 
@@ -94,16 +74,19 @@ describe('AppSidebar account actions', () => {
     expect(wrapper.find('.sidebar-footer-popover').exists()).toBe(false)
   })
 
-  it('uses the Capability platform positioning and hides unavailable theme modes', async () => {
+  it('uses the Capability platform positioning and switches among all theme modes', async () => {
     const wrapper = mountSidebar()
 
     expect(wrapper.get('.brand-sub').text()).toBe('企业 AI 能力中台')
     await openAppearance(wrapper)
 
     expect(wrapper.text()).toContain('主题配色')
-    expect(wrapper.find('.appearance-mode').exists()).toBe(false)
-    expect(wrapper.find('.appearance-mode-button').exists()).toBe(false)
-    expect(wrapper.find('[aria-label="明暗模式"]').exists()).toBe(true)
+    const modes = wrapper.get('[aria-label="明暗模式"]').findAll('[role="radio"]')
+    expect(modes.map(button => button.text())).toEqual(['浅色', '深色', '跟随系统'])
+    for (const button of [modes[1], modes[2], modes[0]]) {
+      await button.trigger('click')
+      expect(button.attributes('aria-checked')).toBe('true')
+    }
     expect(wrapper.find('[aria-label="显示密度"]').exists()).toBe(true)
   })
 

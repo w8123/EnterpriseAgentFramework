@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.knowledge;
 
+import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformAuthorizationService;
@@ -24,12 +25,13 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
-import org.springframework.web.util.UriUtils;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
+import java.util.HashMap;
 import java.util.Map;
+
+import static com.enterprise.ai.control.knowledge.KnowledgeConsoleRequest.actorId;
+import static com.enterprise.ai.control.knowledge.KnowledgeConsoleRequest.encode;
+import static com.enterprise.ai.control.knowledge.KnowledgeConsoleRequest.sha256;
 
 /**
  * Platform-session and resource/project-scoped RBAC protected public BFF for Knowledge business indexes.
@@ -47,13 +49,18 @@ public class KnowledgeBizIndexConsoleController {
     private final PlatformAuthAuditService auditService;
     private final ObjectMapper objectMapper;
     private final String consoleTenantId;
+    private final CapabilityProjectOnboardingClient projects;
+    private final KnowledgeModelAccess models;
 
     public KnowledgeBizIndexConsoleController(
             KnowledgeBizIndexGateway gateway,
             PlatformAuthorizationService authorizationService,
             PlatformAuthAuditService auditService,
             ObjectMapper objectMapper,
-            @Value("${reachai.knowledge.console-ingress.tenant-id:default}") String consoleTenantId) {
+            @Value("${reachai.knowledge.console-ingress.tenant-id:default}") String consoleTenantId,
+            CapabilityProjectOnboardingClient projects, KnowledgeModelAccess models) {
+        this.models = models;
+        this.projects = projects;
         this.gateway = gateway;
         this.authorizationService = authorizationService;
         this.auditService = auditService;
@@ -69,7 +76,7 @@ public class KnowledgeBizIndexConsoleController {
                 "GET", KnowledgeBizIndexGateway.INTERNAL_ROOT + "/list",
                 consoleTenantId, actorId(actor), null, null);
         if (actor.hasGlobalPermission(READ_PERMISSION) || response.status() < 200 || response.status() >= 300) {
-            return respond(response);
+            return KnowledgeBizIndexGateway.respond(response);
         }
         return filterListByProjectScope(actor, response);
     }
@@ -84,7 +91,7 @@ public class KnowledgeBizIndexConsoleController {
         if (!actor.hasGlobalPermission(READ_PERMISSION) && response.status() >= 200 && response.status() < 300) {
             requireIndexProjectPermission(actor, READ_PERMISSION, extractProjectCode(response));
         }
-        return respond(response);
+        return KnowledgeBizIndexGateway.respond(response);
     }
 
     @GetMapping("/{indexCode}/stats")
@@ -93,19 +100,22 @@ public class KnowledgeBizIndexConsoleController {
         String code = normalizeIndexCode(indexCode);
         requireExistingIndexAccess(actor, code, READ_PERMISSION);
         audit(actor, "KNOWLEDGE_BIZ_INDEX_STATS_REQUESTED", code, Map.of("indexCode", code));
-        return respond(gateway.exchange("GET", path(code) + "/stats",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("GET", path(code) + "/stats",
                 consoleTenantId, actorId(actor), null, null));
     }
 
     @PostMapping
     public ResponseEntity<byte[]> create(HttpServletRequest request, @RequestBody JsonNode body) {
         PlatformAuthenticatedSession actor = requireEntryPermission(request, WRITE_PERMISSION);
-        byte[] payload = jsonBody(body);
         String code = normalizeIndexCode(body == null ? null : body.path("indexCode").asText(null));
         String projectCode = optionalProjectCode(body == null ? null : body.get("projectCode"));
         requireIndexProjectPermission(actor, WRITE_PERMISSION, projectCode);
+        ObjectNode definition = definition(actor, body, projectCode);
+        // Manual creation has one source of truth. Activation retains the source declared by the SDK.
+        definition.put("sourceSystem", projectCode);
+        byte[] payload = jsonBody(definition);
         audit(actor, "KNOWLEDGE_BIZ_INDEX_CREATE_REQUESTED", code, Map.of("indexCode", code));
-        return respond(gateway.exchange("POST", KnowledgeBizIndexGateway.INTERNAL_ROOT,
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST", KnowledgeBizIndexGateway.INTERNAL_ROOT,
                 consoleTenantId, actorId(actor), payload, MediaType.APPLICATION_JSON_VALUE));
     }
 
@@ -115,13 +125,14 @@ public class KnowledgeBizIndexConsoleController {
                                          @RequestBody JsonNode body) {
         PlatformAuthenticatedSession actor = requireEntryPermission(request, WRITE_PERMISSION);
         String code = normalizeIndexCode(indexCode);
-        byte[] payload = jsonBody(body);
+        String projectCode = optionalProjectCode(body == null ? null : body.get("projectCode"));
         requireExistingIndexAccess(actor, code, WRITE_PERMISSION);
-        if (body != null && body.has("projectCode")) {
-            requireIndexProjectPermission(actor, WRITE_PERMISSION, optionalProjectCode(body.get("projectCode")));
-        }
+        requireIndexProjectPermission(actor, WRITE_PERMISSION, projectCode);
+        if (!code.equals(body == null ? null : body.path("indexCode").asText(null)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Index code cannot change");
+        byte[] payload = jsonBody(definition(actor, body, projectCode));
         audit(actor, "KNOWLEDGE_BIZ_INDEX_UPDATE_REQUESTED", code, Map.of("indexCode", code));
-        return respond(gateway.exchange("PUT", path(code), consoleTenantId, actorId(actor),
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("PUT", path(code), consoleTenantId, actorId(actor),
                 payload, MediaType.APPLICATION_JSON_VALUE));
     }
 
@@ -131,7 +142,7 @@ public class KnowledgeBizIndexConsoleController {
         String code = normalizeIndexCode(indexCode);
         requireExistingIndexAccess(actor, code, WRITE_PERMISSION);
         audit(actor, "KNOWLEDGE_BIZ_INDEX_DELETE_REQUESTED", code, Map.of("indexCode", code));
-        return respond(gateway.exchange("DELETE", path(code), consoleTenantId, actorId(actor), null, null));
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("DELETE", path(code), consoleTenantId, actorId(actor), null, null));
     }
 
     @PostMapping("/{indexCode}/rebuild")
@@ -140,8 +151,32 @@ public class KnowledgeBizIndexConsoleController {
         String code = normalizeIndexCode(indexCode);
         requireExistingIndexAccess(actor, code, WRITE_PERMISSION);
         audit(actor, "KNOWLEDGE_BIZ_INDEX_REBUILD_REQUESTED", code, Map.of("indexCode", code));
-        return respond(gateway.exchange("POST", path(code) + "/rebuild",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST", path(code) + "/rebuild",
                 consoleTenantId, actorId(actor), null, null));
+    }
+
+    @GetMapping("/{indexCode}/failures")
+    public ResponseEntity<byte[]> failures(HttpServletRequest request, @PathVariable String indexCode) {
+        PlatformAuthenticatedSession actor = requireEntryPermission(request, READ_PERMISSION);
+        String code = normalizeIndexCode(indexCode);
+        requireExistingIndexAccess(actor, code, READ_PERMISSION);
+        audit(actor, "KNOWLEDGE_BIZ_INDEX_FAILURES_REQUESTED", code, Map.of("indexCode", code));
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("GET", path(code) + "/failures",
+                consoleTenantId, actorId(actor), null, null));
+    }
+
+    @PostMapping("/{indexCode}/retry")
+    public ResponseEntity<byte[]> retry(HttpServletRequest request, @PathVariable String indexCode,
+                                         @RequestBody JsonNode body) {
+        PlatformAuthenticatedSession actor = requireEntryPermission(request, WRITE_PERMISSION);
+        String code = normalizeIndexCode(indexCode);
+        requireExistingIndexAccess(actor, code, WRITE_PERMISSION);
+        JsonNode ids = body.path("bizIds");
+        if (!ids.isArray() || ids.isEmpty() || ids.size() > 100)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select 1 to 100 failed records");
+        audit(actor, "KNOWLEDGE_BIZ_INDEX_RETRY_REQUESTED", code, Map.of("indexCode", code, "count", ids.size()));
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST", path(code) + "/retry", consoleTenantId, actorId(actor),
+                jsonBody(body), MediaType.APPLICATION_JSON_VALUE));
     }
 
     @PostMapping("/{indexCode}/search")
@@ -153,7 +188,7 @@ public class KnowledgeBizIndexConsoleController {
         byte[] payload = jsonBody(body);
         requireExistingIndexAccess(actor, code, READ_PERMISSION);
         audit(actor, "KNOWLEDGE_BIZ_INDEX_SEARCH_REQUESTED", code, Map.of("indexCode", code));
-        return respond(gateway.exchange("POST", path(code) + "/search",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST", path(code) + "/search",
                 consoleTenantId, actorId(actor), payload, MediaType.APPLICATION_JSON_VALUE));
     }
 
@@ -199,7 +234,11 @@ public class KnowledgeBizIndexConsoleController {
             if (!data.isObject()) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "business index not found");
             }
-            return optionalProjectCode(data.get("projectCode"));
+            String project = optionalProjectCode(data.get("projectCode"));
+            if (!StringUtils.hasText(project) || !ownsProject(data, project, new HashMap<>())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Project identity is no longer current");
+            }
+            return project;
         } catch (ResponseStatusException expected) {
             throw expected;
         } catch (Exception invalid) {
@@ -207,18 +246,37 @@ public class KnowledgeBizIndexConsoleController {
         }
     }
 
+    // A deleted project code may be registered again. A grant on the new project must not expose old data.
+    private boolean ownsProject(JsonNode item, String code, Map<String, Long> resolved) {
+        JsonNode id = item.path("projectId");
+        if (!id.isIntegralNumber() || !id.canConvertToLong() || id.longValue() <= 0) return false;
+        long current = resolved.computeIfAbsent(code, key -> {
+            try {
+                Map<String, Object> project = projects.getProjectByCode(key);
+                if (project != null && key.equals(project.get("projectCode"))
+                        && project.get("projectId") instanceof Number value) return value.longValue();
+                return -1L;
+            } catch (feign.FeignException.NotFound missing) {
+                return -1L;
+            }
+        });
+        return id.longValue() == current;
+    }
+
     private ResponseEntity<byte[]> filterListByProjectScope(PlatformAuthenticatedSession actor,
                                                             KnowledgeBizIndexGateway.GatewayResponse response) {
         try {
             JsonNode root = objectMapper.readTree(response.body());
             if (!(root instanceof ObjectNode objectRoot) || !objectRoot.path("data").isArray()) {
-                return respond(response);
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Invalid business data index list");
             }
+            Map<String, Long> resolved = new HashMap<>();
             ArrayNode visible = objectMapper.createArrayNode();
             for (JsonNode item : objectRoot.path("data")) {
                 String projectCode = optionalProjectCode(item.get("projectCode"));
                 if (StringUtils.hasText(projectCode)
-                        && actor.hasResourcePermission(READ_PERMISSION, "PROJECT", null, projectCode)) {
+                        && actor.hasResourcePermission(READ_PERMISSION, "PROJECT", null, projectCode)
+                        && ownsProject(item, projectCode, resolved)) {
                     visible.add(item);
                 }
             }
@@ -248,6 +306,24 @@ public class KnowledgeBizIndexConsoleController {
         auditService.record(actor, eventType, "KNOWLEDGE_BUSINESS_INDEX", sha256(target), details);
     }
 
+    private ObjectNode definition(PlatformAuthenticatedSession actor, JsonNode body, String projectCode) {
+        if (!(body instanceof ObjectNode input) || projectCode == null
+                || !projectCode.matches("[a-z0-9][a-z0-9_-]{0,95}"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A registered project is required");
+        Map<String, Object> project = projects.getProjectByCode(projectCode);
+        if (project == null || !projectCode.equals(project.get("projectCode"))
+                || !(project.get("projectId") instanceof Number id) || id.longValue() < 1)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Project identity is unavailable");
+        models.requireIndexModel(actor, projectCode, input.path("embeddingModelInstanceId").asText(null), "EMBEDDING");
+        String reranker = input.path("rerankModelInstanceId").asText(null);
+        if (StringUtils.hasText(reranker)) models.requireIndexModel(actor, projectCode, reranker, "RERANKER");
+        ObjectNode payload = input.deepCopy();
+        payload.remove("consoleTenantId");
+        payload.put("projectId", id.longValue());
+        payload.put("projectCode", projectCode);
+        return payload;
+    }
+
     private byte[] jsonBody(JsonNode body) {
         if (body == null || body.isNull()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "JSON request body is required");
@@ -257,19 +333,6 @@ public class KnowledgeBizIndexConsoleController {
         } catch (Exception invalid) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "JSON request body is invalid", invalid);
         }
-    }
-
-    private static ResponseEntity<byte[]> respond(KnowledgeBizIndexGateway.GatewayResponse response) {
-        MediaType mediaType;
-        try {
-            mediaType = MediaType.parseMediaType(response.contentType());
-        } catch (Exception invalid) {
-            mediaType = MediaType.APPLICATION_JSON;
-        }
-        return ResponseEntity.status(response.status())
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .contentType(mediaType)
-                .body(response.body());
     }
 
     private static String path(String indexCode) {
@@ -302,22 +365,5 @@ public class KnowledgeBizIndexConsoleController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, field + " is invalid");
         }
         return normalized;
-    }
-
-    private static String encode(String value) {
-        return UriUtils.encodePathSegment(value, StandardCharsets.UTF_8);
-    }
-
-    private static String actorId(PlatformAuthenticatedSession actor) {
-        return String.valueOf(actor.user().getId());
-    }
-
-    private static String sha256(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(String.valueOf(value).getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
     }
 }

@@ -5,7 +5,6 @@ import AppDialog from '@/components/common/AppDialog.vue'
 import { LiquidGlassButton, LiquidGlassNotice } from '@/components/common/liquid-glass'
 import { createModelWithSavedConnection, testModelWithSavedConnection } from '@/api/model'
 import type { ModelInstance, ModelInstanceTestResult, ModelType } from '@/types/model'
-import { readModelApiPayload } from '../modelCenterUi'
 import ModelTestResultPanel from './ModelTestResultPanel.vue'
 
 const props = defineProps<{ source: ModelInstance | null }>()
@@ -41,7 +40,7 @@ async function test() {
   try {
     const { data } = await testModelWithSavedConnection(sourceId, { modelType: modelType.value, modelName: target })
     if (attempt !== generation || !open.value || props.source?.id !== sourceId) return
-    result.value = readModelApiPayload<ModelInstanceTestResult>(data)
+    result.value = data
   } catch (error) {
     if (attempt === generation && open.value) ElMessage.error(error instanceof Error ? error.message : '测试失败')
   } finally { if (attempt === generation) testing.value = false }
@@ -59,7 +58,7 @@ async function create() {
   try {
     const { data } = await createModelWithSavedConnection(sourceId, { name: title, modelType: modelType.value, modelName: target })
     if (attempt !== generation || !open.value || props.source?.id !== sourceId) return
-    const created = readModelApiPayload<ModelInstance>(data)
+    const created = data
     open.value = false
     ElMessage.success('模型已添加，请测试已保存配置')
     emit('created', created.id)

@@ -20,6 +20,54 @@ function request(partial: Partial<PageActionRequest> = {}): PageActionRequest {
 }
 
 describe('createEafPageBridge pre-execution confirm', () => {
+  it.each([
+    ['/orders', '前往销售订单'],
+    ['/other', '确认页面跳转'],
+  ])('explains navigation using only a host label matching both key and route (%s)', async (route, heading) => {
+    const onNavigate = vi.fn()
+    const bridge = createEafPageBridge({
+      onNavigate,
+      navigationTargets: { orders: { name: '销售订单', route: '/orders' } },
+    })
+    const metadata = { pageKey: 'orders', route, pageName: '不可信标题' }
+    const args = { pageKey: 'orders', route, resumeActionKey: 'order.filter' }
+    const pending = bridge.handleEvent(request({
+      actionKey: EAF_PAGE_NAVIGATE_ACTION, confirm: true, title: 'Navigate to orders', metadata, args,
+    }))
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    expect(dialog.querySelector('h2')!.textContent).toBe(heading)
+    expect(dialog.textContent).toContain('请核对目标页面')
+    expect(dialog.textContent).toContain('目标页面：orders')
+    expect(dialog.textContent).toContain('目标路径：' + route)
+    expect(dialog.textContent).not.toContain('不可信标题')
+    expect(JSON.parse(dialog.querySelector('pre')!.textContent!)).toEqual(args)
+    dialog.querySelector('button')!.click()
+    await expect(pending).resolves.toMatchObject({ status: 'USER_CANCELLED' })
+    expect(onNavigate).not.toHaveBeenCalled()
+  })
+
+  it('shows the host action title and short field labels alongside the exact values', async () => {
+    const bridge = createEafPageBridge()
+    bridge.registerAction('page.search.applyFilters', async () => ({}), {
+      title: '按名称筛选',
+      inputSchema: { properties: {
+        name: { type: 'string', description: '客户名称' },
+        code: { type: 'string', title: '订单单号' },
+        notes: { type: 'string', description: '说明过长时不能用它替代字段标签，更不能用它替代用户实际提交的参数。' },
+      } },
+    })
+    const args = { name: '星辰', code: '023', notes: '其它' }
+    const pending = bridge.handleEvent(request({ confirm: true, title: 'Apply filters', args }))
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    expect(dialog.querySelector('h2')!.textContent).toBe('按名称筛选')
+    expect(dialog.textContent).toContain('客户名称为“星辰”')
+    expect(dialog.textContent).toContain('订单单号为“023”')
+    expect(dialog.textContent).not.toContain('说明过长')
+    expect(JSON.parse(dialog.querySelector('pre')!.textContent!)).toEqual(args)
+    dialog.querySelector('button')!.click()
+    await expect(pending).resolves.toMatchObject({ status: 'USER_CANCELLED' })
+  })
+
   it('advertises document navigation only when explicitly enabled with a handler', () => {
     const spa = createEafPageBridge({ onNavigate: () => {} })
     const missingHandler = createEafPageBridge({ documentNavigation: true })
@@ -377,20 +425,20 @@ describe('createEafPageBridge pre-execution confirm', () => {
     const result = await bridge.handleEvent(request({
       actionKey: EAF_PAGE_NAVIGATE_ACTION,
       metadata: {
-        pageKey: 'qmssmp.team-build.cycle-audit',
+        pageKey: 'demoqa.team-build.cycle-audit',
         route: '/team-build/cycle-management/audit/depart-1/cycle-1',
       },
     }))
 
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({
       requestId: 'req-1',
-      targetPageKey: 'qmssmp.team-build.cycle-audit',
+      targetPageKey: 'demoqa.team-build.cycle-audit',
       route: '/team-build/cycle-management/audit/depart-1/cycle-1',
     }))
     expect(result).toMatchObject({
       status: 'SUCCESS',
       data: {
-        pageKey: 'qmssmp.team-build.cycle-audit',
+        pageKey: 'demoqa.team-build.cycle-audit',
         route: '/team-build/cycle-management/audit/depart-1/cycle-1',
         ready: false,
       },

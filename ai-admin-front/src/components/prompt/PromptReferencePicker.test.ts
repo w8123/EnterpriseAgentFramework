@@ -7,10 +7,12 @@ import type { PromptTemplateSummary, PromptVersionView } from '@/types/prompt'
 
 const apiMocks = vi.hoisted(() => ({
   listPromptTemplates: vi.fn(),
+  listIndependentPromptTemplates: vi.fn(),
   listPromptVersions: vi.fn(),
 }))
 
 vi.mock('@/api/prompt', () => ({
+  listIndependentPromptTemplates: apiMocks.listIndependentPromptTemplates,
   listPromptTemplates: (...args: unknown[]) => apiMocks.listPromptTemplates(...args),
   listPromptVersions: (...args: unknown[]) => apiMocks.listPromptVersions(...args),
 }))
@@ -100,6 +102,34 @@ afterEach(() => {
 })
 
 describe('PromptReferencePicker', () => {
+  it('用稳定模板 ID 区分同名独立提示词，插入带别名和版本的引用', async () => {
+    apiMocks.listIndependentPromptTemplates.mockResolvedValue({ data: [
+      makeTemplate({ projectCode: '', templateId: 26 }),
+      makeTemplate({ projectCode: '', templateId: 48 }),
+      makeTemplate({ projectCode: 'other', templateId: 33 }),
+    ] })
+    apiMocks.listPromptVersions.mockImplementation((_code: string, templateId: number) => ({
+      data: [makeVersion({ projectCode: '', version: 4 }), makeVersion({ projectCode: '', templateId: 999, version: 3 }),
+        makeVersion({ projectCode: '', templateId })],
+    }))
+    const wrapper = mountPicker({ projectCode: '', projectLabel: '', independent: true })
+    await flushPromises()
+    expect(apiMocks.listPromptTemplates).not.toHaveBeenCalled()
+    expect(apiMocks.listPromptVersions).toHaveBeenCalledWith('', 26)
+    const items = document.body.querySelectorAll<HTMLButtonElement>('.prompt-ref-item')
+    expect(items).toHaveLength(2)
+    items[1].click()
+    await flushPromises()
+    expect(apiMocks.listPromptVersions).toHaveBeenLastCalledWith('', 48)
+    const alias = document.body.querySelector<HTMLInputElement>('input[aria-label="引用别名"]')!
+    alias.value = 'refund_preview'
+    alias.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    findDialogButton('插入引用')!.click()
+    await flushPromises()
+    expect(wrapper.emitted('select')?.[0]?.[0]).toMatchObject({ token: '{{prompt:refund_preview#48@v2}}' })
+  })
+
   it('prompts for owning project and avoids API calls when projectCode is empty', async () => {
     mountPicker({
       projectCode: '',

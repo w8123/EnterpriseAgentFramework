@@ -433,12 +433,11 @@ function resolveFirstSheetMeta(
   workbookRaw: Uint8Array | undefined,
   relsRaw: Uint8Array | undefined,
 ): { sheetName: string; sheetPath: string } {
-  const fallback = { sheetName: 'Sheet1', sheetPath: 'xl/worksheets/sheet1.xml' }
-  if (!workbookRaw) return fallback
+  if (!workbookRaw || !relsRaw) throw new Error('缺少工作簿或工作表关系，无法确认第一张工作表。')
 
   const workbookDoc = parseSafeXml(workbookRaw)
   const firstSheet = elementsByLocalName(workbookDoc, 'sheet')[0]
-  if (!firstSheet) return fallback
+  if (!firstSheet) throw new Error('工作簿没有声明工作表。')
 
   const sheetName = firstSheet.getAttribute('name')?.trim() || 'Sheet1'
   const relId =
@@ -446,17 +445,15 @@ function resolveFirstSheetMeta(
     || firstSheet.getAttributeNS(OFFICE_REL_NS, 'id')
     || firstSheet.getAttribute('id')
     || ''
-  if (!relId || !relsRaw) {
-    return { sheetName, sheetPath: fallback.sheetPath }
-  }
+  if (!relId) throw new Error('缺少第一张工作表的关系标识。')
 
   const relsDoc = parseSafeXml(relsRaw)
   const relEl = elementsByLocalName(relsDoc, 'Relationship').find(
     (item) => item.getAttribute('Id') === relId,
   )
   const rawTarget = relEl?.getAttribute('Target')?.trim()
-  if (!rawTarget) {
-    return { sheetName, sheetPath: fallback.sheetPath }
+  if (!rawTarget || relEl?.getAttribute('TargetMode') === 'External') {
+    throw new Error('第一张工作表缺少有效的本地关联路径。')
   }
 
   const cleanedTarget = normalizeZipEntryPath(rawTarget)
@@ -529,7 +526,6 @@ export function parsePersonnelExcelBytes(
     findExtractedEntry(metaFiles, 'xl/_rels/workbook.xml.rels'),
   )
   const targetSheetLower = sheetPath.toLowerCase()
-  const fallbackSheetLower = 'xl/worksheets/sheet1.xml'
 
   let declaredUncompressed = 0
   let contentFiles: Record<string, Uint8Array>
@@ -541,7 +537,6 @@ export function parsePersonnelExcelBytes(
         const isTarget =
           lower === 'xl/sharedstrings.xml'
           || lower === targetSheetLower
-          || (targetSheetLower !== fallbackSheetLower && lower === fallbackSheetLower)
         if (!isTarget) return false
         if (entry.originalSize > MAX_SINGLE_XML_BYTES) {
           throw new Error('工作表解压体积过大，请删除多余空白行列或拆分后重试。')
@@ -566,9 +561,7 @@ export function parsePersonnelExcelBytes(
     }
   }
 
-  const sheetRaw =
-    findExtractedEntry(contentFiles, targetSheetLower)
-    ?? findExtractedEntry(contentFiles, fallbackSheetLower)
+  const sheetRaw = findExtractedEntry(contentFiles, targetSheetLower)
   if (!sheetRaw) {
     throw new Error('未找到第一张工作表数据，请确认上传的是标准 .xlsx 工作簿。')
   }
@@ -877,13 +870,13 @@ export function validateAndBuildPersonnelRows(
         field: 'name',
         message: '姓名不能为空',
       })
-    } else if (name.length > 64) {
+    } else if (name.length > 128) {
       rowIssues.push({
         rowNumber: item.rowNumber,
         employeeNo,
         name,
         field: 'name',
-        message: '姓名长度不能超过 64 个字符',
+        message: '姓名长度不能超过 128 个字符',
       })
     }
 
@@ -911,13 +904,13 @@ export function validateAndBuildPersonnelRows(
           orgPath = rawOrgPath
         } else {
           orgPath = segments.join('/')
-          if (orgPath.length > 255) {
+          if (segments.length > 16 || segments.some(segment => segment.length > 96)) {
             rowIssues.push({
               rowNumber: item.rowNumber,
               employeeNo,
               name,
               field: 'orgPath',
-              message: '组织路径长度不能超过 255 个字符',
+              message: '组织路径最多 16 级，每级名称不能超过 96 个字符',
             })
           }
         }
@@ -925,6 +918,9 @@ export function validateAndBuildPersonnelRows(
     }
 
     if (position) {
+      if (!orgPath) {
+        rowIssues.push({ rowNumber: item.rowNumber, employeeNo, name, field: 'position', message: '岗位必须有对应组织' })
+      }
       if (/[,，;；、|/\\]/.test(position)) {
         rowIssues.push({
           rowNumber: item.rowNumber,
@@ -933,13 +929,13 @@ export function validateAndBuildPersonnelRows(
           field: 'position',
           message: '岗位仅支持单个值，请勿填写多个岗位或分隔符',
         })
-      } else if (position.length > 64) {
+      } else if (position.length > 96) {
         rowIssues.push({
           rowNumber: item.rowNumber,
           employeeNo,
           name,
           field: 'position',
-          message: '岗位长度不能超过 64 个字符',
+          message: '岗位长度不能超过 96 个字符',
         })
       }
     }
@@ -953,13 +949,13 @@ export function validateAndBuildPersonnelRows(
           field: 'team',
           message: '团队仅支持单个值，请勿填写多个团队或分隔符',
         })
-      } else if (team.length > 64) {
+      } else if (team.length > 96) {
         rowIssues.push({
           rowNumber: item.rowNumber,
           employeeNo,
           name,
           field: 'team',
-          message: '团队长度不能超过 64 个字符',
+          message: '团队长度不能超过 96 个字符',
         })
       }
     }

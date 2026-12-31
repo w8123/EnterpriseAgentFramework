@@ -16,9 +16,143 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InternalServiceAuthFilterTest {
 
+    @Test
+    void candidateDraftIsBoundToTheControlServiceAndTheExactSignedCommand() throws Exception {
+        String secret = "runtime-test-secret";
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024,
+                new org.springframework.mock.env.MockEnvironment());
+        var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
+                new InMemoryInternalAuthNonceStore()), properties);
+        String path = "/internal/runtime/runops/workflow-candidates/drafts";
+        String source = InternalServiceAuthHeaders.IDENTITY_SOURCE_TRACE_WORKFLOW_CANDIDATE;
+        String control = InternalServiceAuthHeaders.CALLER_CONTROL;
+        byte[] body = "{\"taskId\":\"task-1\",\"projectId\":7}".getBytes(StandardCharsets.UTF_8);
+        var chain = new MockFilterChain();
+        var response = new MockHttpServletResponse();
+        filter.doFilter(signedRequest(secret, path, body, "draft-ok", "POST", source, "default", control),
+                response, chain);
+        assertEquals(200, response.getStatus());
+        var principal = assertInstanceOf(VerifiedInternalServiceAuth.class,
+                chain.getRequest().getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR));
+        assertEquals(source, principal.identitySource());
+        assertEquals(control, principal.identityUserId());
+        var changed = signedRequest(secret, path, body, "draft-changed", "POST", source, "default", control);
+        changed.setContent("{\"taskId\":\"task-2\",\"projectId\":7}".getBytes(StandardCharsets.UTF_8));
+        var unsignedTenant = signedRequest(secret, path, body, "draft-tenant", "POST", source, "default", control);
+        unsignedTenant.removeHeader(InternalServiceAuthHeaders.IDENTITY_TENANT_ID);
+        for (var request : java.util.List.of(
+                new MockHttpServletRequest("POST", path), changed, unsignedTenant,
+                signedRequest(secret, path, body, "draft-ok", "POST", source, "default", control),
+                signedRequest(secret, path, body, "draft-method", "PUT", source, "default", control),
+                signedRequest(secret, path, body, "draft-user", "POST", source, "default", "42"),
+                signedRequest(secret, path, body, "draft-other", "POST", source, "tenant-a", control),
+                signedRequest(secret, path, body, "draft-session", "POST",
+                        InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "default", "42"),
+                signedRequest(secret, "/internal/runtime/agents/execute", body,
+                        "draft-agent", "POST", source, "default", control))) {
+            var rejected = new MockHttpServletResponse();
+            filter.doFilter(request, rejected, new MockFilterChain());
+            assertEquals(401, rejected.getStatus());
+        }
+    }
+
+    @Test void personalWriteProofAndDispatchEachRequireTheDedicatedSignedEmployeeEnvelope() throws Exception {
+        String secret = "runtime-test-secret";
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
+        var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
+                new InMemoryInternalAuthNonceStore()), properties);
+        byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+        for (String action : java.util.List.of("preflight", "execute")) {
+            String path = "/internal/runtime/business-writes/" + action;
+            String source = "BUSINESS_APPLICATION_WRITE";
+            var chain = new MockFilterChain();
+            var response = new MockHttpServletResponse();
+            filter.doFilter(signedRequest(secret, path, body, "write-" + action, "POST", source, "east", "alice"), response, chain);
+            assertEquals(200, response.getStatus());
+            var signed = assertInstanceOf(VerifiedInternalServiceAuth.class,
+                    chain.getRequest().getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR));
+            assertEquals("east", signed.identityTenantId());
+            assertEquals("alice", signed.identityUserId());
+            var invalid = new MockHttpServletResponse();
+            filter.doFilter(signedRequest(secret, path, body, "wrong-" + action, "POST",
+                    InternalServiceAuthHeaders.IDENTITY_SOURCE_MCP_EMPLOYEE, "east", "alice"), invalid, new MockFilterChain());
+            assertEquals(401, invalid.getStatus());
+            var changed = signedRequest(secret, path, body, "changed-" + action, "POST", source, "east", "alice");
+            changed.setContent("[]".getBytes(StandardCharsets.UTF_8));
+            var rejected = new MockHttpServletResponse();
+            filter.doFilter(changed, rejected, new MockFilterChain());
+            assertEquals(401, rejected.getStatus());
+        }
+    }
+
+    @Test void marketReadCannotReuseAReviewSignatureOrTheGeneralWritePurpose() throws Exception {
+        String secret = "runtime-test-secret";
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
+        var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
+                new InMemoryInternalAuthNonceStore()), properties);
+        byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+        String source = "BUSINESS_WRITE_MARKET_CONDITION";
+        for (boolean review : new boolean[] {true,false}) {
+            String path = "/internal/runtime/business-writes/" + (review ? "market-pin" : "market-read");
+            String actor = review ? "binding-review" : "platform-user:7";
+            for (int i = 0; i < 5; i++) {
+                var request = signedRequest(secret,path,body,"market-" + review + i,"POST",
+                        i == 1 ? "BUSINESS_APPLICATION_WRITE" : source,i == 2 ? "foreign" : "default",
+                        i == 3 ? (review ? "platform-user:7" : "binding-review") : actor);
+                if (i == 4) request.setContent("[]".getBytes(StandardCharsets.UTF_8));
+                var response = new MockHttpServletResponse();
+                var chain = new MockFilterChain();
+                filter.doFilter(request,response,chain);
+                assertEquals(i == 0 ? 200 : 401,response.getStatus());
+            }
+        }
+    }
+
+    @Test void agentLookupAndPersonalRunsRequireTheirOwnAuthenticatedRequest() throws Exception {
+        String secret = "runtime-test-secret";
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
+        var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
+                new InMemoryInternalAuthNonceStore()), properties);
+        for (boolean workflow : new boolean[] {false, true}) {
+            String path = workflow ? "/internal/runtime/workflows/personal/run" : "/internal/runtime/agents/execution-target";
+            String source = workflow ? InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION : "AGENT";
+            String user = workflow ? "platform-user:8" : "";
+            byte[] body = (workflow ? "{\"workflowId\":\"wf\",\"message\":\"hi\"}" : "{\"lookup\":\"alias\"}")
+                    .getBytes(StandardCharsets.UTF_8);
+            var unsigned = new MockHttpServletResponse();
+            filter.doFilter(new MockHttpServletRequest("POST", path), unsigned, new MockFilterChain());
+            assertEquals(401,unsigned.getStatus());
+            var chain = new MockFilterChain();
+            var accepted = new MockHttpServletResponse();
+            filter.doFilter(signedRequest(secret,path,body,"signed-target-" + workflow,"POST",source,"default",user),
+                    accepted,chain);
+            assertEquals(200,accepted.getStatus());
+            var auth = assertInstanceOf(VerifiedInternalServiceAuth.class,
+                    chain.getRequest().getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR));
+            assertEquals(source,auth.identitySource());
+            assertEquals(workflow ? user : null,auth.identityUserId());
+            if (!workflow) {
+                var agents = org.mockito.Mockito.mock(com.enterprise.ai.runtime.agent.RuntimeAgentService.class);
+                var view = org.mockito.Mockito.mock(com.enterprise.ai.runtime.agent.RuntimeAgentView.class);
+                org.mockito.Mockito.when(view.id()).thenReturn("canonical");
+                org.mockito.Mockito.when(agents.findByIdOrKeySlug("alias")).thenReturn(java.util.Optional.of(view));
+                var endpoint = new com.enterprise.ai.runtime.agent.RuntimeAgentTargetInternalController(agents);
+                var query = new com.enterprise.ai.runtime.agent.RuntimeAgentTargetInternalController.Query("alias");
+                assertEquals(401,endpoint.executionTarget(new MockHttpServletRequest(),query).getStatusCode().value());
+                var target = endpoint.executionTarget((jakarta.servlet.http.HttpServletRequest)chain.getRequest(),query);
+                assertEquals("canonical",target.getBody().id());
+            }
+            var tampered = signedRequest(secret,path,body,"changed-target-" + workflow,"POST",source,"default",user);
+            tampered.setContent("{}".getBytes(StandardCharsets.UTF_8));
+            var rejected = new MockHttpServletResponse();
+            filter.doFilter(tampered,rejected,new MockFilterChain());
+            assertEquals(401,rejected.getStatus());
+        }
+    }
+
     @Test void pageSmokeInternalPathRequiresSignedUntamperedControlRequest() throws Exception {
         String secret = "runtime-test-secret";
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
         String path = "/internal/runtime/workflows/ai-coding/page-assistant/smoke-test";
@@ -39,7 +173,7 @@ class InternalServiceAuthFilterTest {
     }
     @Test void workflowAttachmentRequiresProjectSignatureAndBindsTheProjectPath() throws Exception {
         String secret = "fixture-attachment-filter-secret-at-least-32bytes";
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties, new InMemoryInternalAuthNonceStore()), properties);
         String path = "/internal/runtime/projects/7/agent-supervisor/workflow-tools/attach";
         byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
@@ -63,7 +197,7 @@ class InternalServiceAuthFilterTest {
 
     @Test void projectAgentDraftsRequireIndependentProjectHmacAndRejectReplayTamperAndPlatformSource() throws Exception {
         String secret = "project-agent-draft-test-secret-at-least-32-bytes";
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
         byte[] body = "{\"projectCode\":\"orders\"}".getBytes(StandardCharsets.UTF_8);
@@ -104,7 +238,7 @@ class InternalServiceAuthFilterTest {
 
     @Test void workflowReleaseRoutesRequirePlatformHmacAndRejectTamperedCommands() throws Exception {
         String secret = "workflow-release-test-secret-at-least-32-bytes";
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
         byte[] body = "{\"baseRevision\":\"revision\"}".getBytes(StandardCharsets.UTF_8);
@@ -151,10 +285,10 @@ class InternalServiceAuthFilterTest {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"agent-graphs/sync", "agents/sync", "workflow-run-events"})
     void sdkSourceWritesRequireProjectCredentialForTheSameProject(String operation) throws Exception {
         String secret = "agent-graph-sync-test-secret-at-least-32-bytes";
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
-        String path = "/api/registry/projects/yudao-erp/" + operation;
+        String path = "/internal/runtime/registry/projects/yudao-erp/" + operation;
         byte[] body = "{\"graphs\":[]}".getBytes(StandardCharsets.UTF_8);
 
         var unsigned = new MockHttpServletResponse();
@@ -188,13 +322,14 @@ class InternalServiceAuthFilterTest {
 
     @Test void capabilityReferencesRequireAttestedPlatformSession() throws Exception {
         String secret = "runtime-capability-reference-secret-at-least-32bytes";
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         properties.validate();
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties, new InMemoryInternalAuthNonceStore()), properties);
         String path = "/internal/runtime/capability-references";
         byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
         var valid = new MockHttpServletResponse();
-        filter.doFilter(signedRequest(secret, path, body, "references-platform"), valid, new MockFilterChain());
+        filter.doFilter(signedRequest(secret, path, body, "references-platform", "POST",
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "tenant-a", "42"), valid, new MockFilterChain());
         assertEquals(200, valid.getStatus());
         var invalid = new MockHttpServletResponse();
         filter.doFilter(signedRequest(secret, path, body, "references-remote", "POST",
@@ -206,7 +341,7 @@ class InternalServiceAuthFilterTest {
     void retentionPrefixIsFailClosedAndForwardsVerifiedPlatformIdentity() throws Exception {
         String secret = "runtime-session-retention-filter-secret-32bytes";
         InternalServiceAuthProperties properties = new InternalServiceAuthProperties(
-                secret, "", 300, 600, 1000, 1024 * 1024);
+                secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         properties.validate();
         InternalServiceAuthFilter filter = new InternalServiceAuthFilter(
                 new InternalServiceAuthVerifier(properties, new InMemoryInternalAuthNonceStore()),
@@ -239,7 +374,7 @@ class InternalServiceAuthFilterTest {
     void a2aExecutionPathAcceptsControlAttestedRemotePrincipal() throws Exception {
         String secret = "runtime-a2a-filter-secret-at-least-32bytes";
         InternalServiceAuthProperties properties = new InternalServiceAuthProperties(
-                secret, "", 300, 600, 1000, 1024 * 1024);
+                secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         properties.validate();
         InternalServiceAuthFilter filter = new InternalServiceAuthFilter(
                 new InternalServiceAuthVerifier(properties, new InMemoryInternalAuthNonceStore()),
@@ -269,7 +404,7 @@ class InternalServiceAuthFilterTest {
     void consoleCapabilityRoutesRequireAnExactPlatformHmacForPathActorAndBody() throws Exception {
         String secret = "runtime-console-capability-filter-secret-32bytes";
         InternalServiceAuthProperties properties = new InternalServiceAuthProperties(
-                secret, "", 300, 600, 1000, 1024 * 1024);
+                secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         properties.validate();
         InternalServiceAuthFilter filter = new InternalServiceAuthFilter(
                 new InternalServiceAuthVerifier(properties, new InMemoryInternalAuthNonceStore()), properties);
@@ -325,7 +460,7 @@ class InternalServiceAuthFilterTest {
     @Test
     void httpApiConnectionRouteRequiresPlatformHmac() throws Exception {
         String secret = "runtime-http-api-connection-filter-secret-32bytes";
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
         String path = "/internal/runtime/http-api-connections";
@@ -349,7 +484,7 @@ class InternalServiceAuthFilterTest {
     @Test
     void automationWebhookRouteAcceptsWorkflowApiKeyAndBlocksNonWebhookAutomationRoutes() throws Exception {
         String secret = "runtime-automation-webhook-filter-secret-32bytes";
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
         String webhookPath = "/internal/runtime/automations/aut_0123456789abcdef0123456789abcdef:webhook";
@@ -378,7 +513,7 @@ class InternalServiceAuthFilterTest {
     @Test
     void blocksMatrixParameterPercentEncodedAndMalformedUriBypassesWhileAllowingHealthAndManagedWorkerContract() throws Exception {
         String secret = "runtime-path-canonical-filter-secret-32bytes";
-        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
 
@@ -398,6 +533,32 @@ class InternalServiceAuthFilterTest {
             MockHttpServletResponse denied = new MockHttpServletResponse();
             filter.doFilter(unsigned, denied, new MockFilterChain());
             assertEquals(401, denied.getStatus(), bypassUri);
+        }
+    }
+
+    @Test
+    void flowImprovementRequiresPlatformIdentityIncludingReviewedDraftSaves() throws Exception {
+        String secret = "runtime-flow-test-secret";
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
+        var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
+                new InMemoryInternalAuthNonceStore()), properties);
+        int nonce = 0;
+        for (String route : java.util.List.of("GET overview", "POST crystallize", "POST sop/save-reviewed-draft",
+                "PUT projects/erp/auto-draft", "POST projects/erp/sop-samples", "POST experience/review")) {
+            String[] parts = route.split(" ");
+            String path = "/api/flow-evolution/" + parts[1];
+            var denied = new MockHttpServletResponse();
+            filter.doFilter(new MockHttpServletRequest(parts[0], path), denied, new MockFilterChain());
+            assertEquals(401, denied.getStatus(), route);
+            for (String source : java.util.List.of(InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION,
+                    InternalServiceAuthHeaders.IDENTITY_SOURCE_MCP_EMPLOYEE)) {
+                var result = new MockHttpServletResponse();
+                var request = signedRequest(secret, path, "{}".getBytes(StandardCharsets.UTF_8), "flow-review-" + nonce++,
+                        parts[0], source, "default", "actor");
+                filter.doFilter(request, result, new MockFilterChain());
+                assertEquals(InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(source) ? 200 : 401,
+                        result.getStatus(), route);
+            }
         }
     }
 

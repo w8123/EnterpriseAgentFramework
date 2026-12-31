@@ -96,6 +96,30 @@ class ReachSpringMvcImplicitBindingTest {
     }
 
     @Test
+    void modelQueryAcceptsScalarListsAndIndexedBeanListsWithoutInventingABody() throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new FiltersController()).build();
+        mvc.perform(get("/filters").param("ids", "4,5").param("sort[0].column", "name"))
+                .andExpect(status().isOk()).andExpect(content().string("[4, 5]:name"));
+        ReachHttpApiDescriptor operation = scan(FiltersController.class, "/filters");
+        assertNull(operation.getRequestBody());
+        assertEquals(2, operation.getParameters().size());
+        assertQuery(operation, "ids", "array", false);
+        assertQuery(operation, "sort", "array", false);
+        assertEquals(Map.of("type", "integer"), operation.getParameters().get(0).getSchema().get("items"));
+        assertEquals(Map.of("type", "object", "properties", Map.of("column", Map.of("type", "string"))),
+                operation.getParameters().get(1).getSchema().get("items"));
+    }
+
+    @Test
+    void modelCollectionsStillRejectRecursiveOrUnknownBindings() {
+        for (Class<?> controller : List.of(RecursiveListController.class, DynamicListController.class)) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> ReachSpringMvcEndpointScanner.scanClass(controller));
+            assertTrue(error.getMessage().contains("ModelAttribute"));
+        }
+    }
+
+    @Test
     void recursiveModelBindingIsExplicitlyBlockedRatherThanSilentlyDroppedOrMisrepresented() {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> ReachSpringMvcEndpointScanner.scanClass(RecursiveController.class));
@@ -173,6 +197,41 @@ class ReachSpringMvcImplicitBindingTest {
         private RecursiveDTO recursive;
         public RecursiveDTO getRecursive() { return recursive; }
         public void setRecursive(RecursiveDTO value) { recursive = value; }
+    }
+    public static class Sort {
+        @com.fasterxml.jackson.annotation.JsonProperty("json_column")
+        private String column;
+        public String getColumn() { return column; }
+        public void setColumn(String column) { this.column = column; }
+        public String getReadOnly() { return "not a query parameter"; }
+    }
+    public static class Filters {
+        private List<Integer> ids;
+        private List<Sort> sort;
+        public List<Integer> getIds() { return ids; }
+        public void setIds(List<Integer> ids) { this.ids = ids; }
+        public List<Sort> getSort() { return sort; }
+        public void setSort(List<Sort> sort) { this.sort = sort; }
+    }
+    @RestController
+    static class FiltersController {
+        @GetMapping("/filters") public String query(Filters filters) {
+            return filters.getIds() + ":" + filters.getSort().get(0).getColumn();
+        }
+    }
+    public static class RecursiveListDTO {
+        public void setChildren(List<RecursiveListDTO> children) { }
+    }
+    public static class DynamicListDTO {
+        public void setItems(List<?> items) { }
+    }
+    @RestController
+    static class RecursiveListController {
+        @GetMapping("/list-recursive") public String query(RecursiveListDTO dto) { return ""; }
+    }
+    @RestController
+    static class DynamicListController {
+        @GetMapping("/list-dynamic") public String query(DynamicListDTO dto) { return ""; }
     }
     @RestController
     static class RecursiveController {

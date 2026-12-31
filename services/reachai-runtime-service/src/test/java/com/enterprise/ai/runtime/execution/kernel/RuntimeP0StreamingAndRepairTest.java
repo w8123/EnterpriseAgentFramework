@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.execution.kernel;
 
+import com.enterprise.ai.runtime.client.capability.CapabilityResponses;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
@@ -35,19 +36,19 @@ class RuntimeP0StreamingAndRepairTest {
         RuntimeCapabilityCatalogClient capabilityClient = mock(RuntimeCapabilityCatalogClient.class);
         RuntimeControlCatalogClient controlClient = mock(RuntimeControlCatalogClient.class);
 
-        when(capabilityClient.getToolDefinition("orders.query")).thenReturn(Map.of(
-                "qualifiedName", "orders.query",
+        when(capabilityClient.getToolDefinition("orders:query")).thenReturn(Map.of(
+                "qualifiedName", "orders:query",
                 "name", "query",
                 "sideEffect", "READ",
                 "status", "ENABLED"));
-        when(capabilityClient.executeTool(eq("orders.query"), any())).thenReturn(Map.of(
-                "success", true,
-                "output", Map.of("orderId", "ORD-99", "refundAmount", 128.5)));
+        when(capabilityClient.invokeTool(eq("orders:query"), any())).thenAnswer(
+                CapabilityResponses.returning(Map.of("orderId", "ORD-99", "refundAmount", 128.5)));
 
         AtomicInteger streamTurn = new AtomicInteger(0);
         RuntimeModelStreamHttpClient fakeStreamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost:18601") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         com.enterprise.ai.runtime.client.model.ModelStreamSubscription subscription) {
                 int turn = streamTurn.incrementAndGet();
                 if (turn == 1) {
                     ModelStreamEventDto r1 = new ModelStreamEventDto();
@@ -134,9 +135,9 @@ class RuntimeP0StreamingAndRepairTest {
                         "type", "LLM",
                         "config", Map.of(
                                 "modelInstanceId", "m-1",
-                                "userPrompt", "查询 ORD-99 可退金额",
+                                "messages", java.util.List.of(Map.of("role", "user", "content", "查询 ORD-99 可退金额")),
                                 "streamReasoning", true,
-                                "agentTools", List.of("orders.query"),
+                                "agentTools", List.of("orders:query"),
                                 "maxToolIterations", 3))),
                 "edges", List.of()));
 
@@ -145,7 +146,7 @@ class RuntimeP0StreamingAndRepairTest {
                 Map.of("input", "查询 ORD-99"),
                 sink,
                 RuntimeGraphSpecExecutionCancellation.none(),
-                WorkflowExecutionIdentity.fromAgent(1L, "orders", "emp-1"));
+                WorkflowExecutionIdentity.fromAgent("default", 1L, "orders", "emp-1"));
 
         assertTrue(result.success(), result.answer());
         assertEquals("可退金额：128.5 元", result.answer());
@@ -189,7 +190,7 @@ class RuntimeP0StreamingAndRepairTest {
                         "type", "LLM",
                         "config", Map.of(
                                 "modelInstanceId", "m-1",
-                                "userPrompt", "总结退款",
+                                "messages", java.util.List.of(Map.of("role", "user", "content", "总结退款")),
                                 "structuredOutput", true,
                                 "strictJsonSchema", true,
                                 "outputSchema", List.of(

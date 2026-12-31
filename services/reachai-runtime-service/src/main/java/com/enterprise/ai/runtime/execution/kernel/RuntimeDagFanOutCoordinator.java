@@ -162,6 +162,9 @@ public final class RuntimeDagFanOutCoordinator {
         try {
             int concurrency = Math.min(targets.size(), DEFAULT_MAX_CONCURRENCY);
             results = concurrentRunner.runAll(tasks, concurrency);
+            if (results.stream().anyMatch(result -> RuntimeNodeEffects.hasWrite(result.nodeType(), result))) {
+                context.put(RuntimeNodeEffects.CHECKPOINT_KEY, true);
+            }
         } catch (IllegalStateException ex) {
             if ("RUNTIME_GRAPH_CANCELLED".equals(ex.getMessage()) || cancellation.isCancelled()) {
                 return FanOutOutcome.failed(failure("RUNTIME_GRAPH_CANCELLED",

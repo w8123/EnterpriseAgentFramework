@@ -47,16 +47,24 @@ class CapabilityToolCatalogControllerTest {
         ToolDefinitionEntity tool = tool("orders_create");
         Page<ToolDefinitionEntity> page = new Page<>(1, 20, 1);
         page.setRecords(List.of(tool));
-        when(service.page(1, 20, "order", "manual", true, 7L)).thenReturn(page);
+        when(service.page(1, 20, "order", "scanner", true, 7L)).thenReturn(page);
         when(service.parseParameters(null)).thenReturn(List.of());
 
         ResponseEntity<CapabilityToolCatalogController.ToolListPageResponse> response =
-                controller.list(1, 20, "order", "manual", true, 7L);
+                controller.list(1, 20, "order", "scanner", true, 7L);
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(1, response.getBody().records().size());
         assertEquals("orders_create", response.getBody().records().get(0).name());
         assertEquals("创建订单", response.getBody().records().get(0).title());
+        var entry = response.getBody().records().get(0);
+        assertEquals("BUSINESS_METHOD", entry.assetType());
+        assertEquals("scanner", entry.source());
+        assertEquals("sdk:orders:create", entry.sourceLocation());
+        var wire = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(entry);
+        for (String key : List.of("catalogScanToolId", "catalogLinkStatus", "catalogLinkMessage")) {
+            org.junit.jupiter.api.Assertions.assertFalse(wire.has(key));
+        }
     }
 
     @Test
@@ -77,7 +85,10 @@ class CapabilityToolCatalogControllerTest {
         entity.setTitle("创建订单");
         entity.setDescription("Create order");
         entity.setParametersJson(null);
-        entity.setSource("manual");
+        entity.setAssetType("BUSINESS_METHOD");
+        entity.setSource("scanner");
+        entity.setSourceQualifiedName("orders:create");
+        entity.setSourceLocation("sdk:orders:create");
         entity.setHttpMethod("POST");
         entity.setEndpointPath("/create");
         entity.setEnabled(true);

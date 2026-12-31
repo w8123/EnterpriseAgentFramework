@@ -20,10 +20,8 @@ public final class ControlEmbedChatArtifactSupport {
     public static final String VERSION = "1.0.0-SNAPSHOT";
     public static final String FORMAT = "npm-tarball";
     public static final String TARBALL_FILE_NAME = "reachai-embed-chat-" + VERSION + ".tgz";
-    public static final String MANIFEST_FILE_NAME = "manifest-artifact.json";
     public static final String CLASS_PATH_DIR = "ai-assist/artifacts/embed-chat/";
     public static final String SKILL_RELATIVE_PATH = "artifacts/" + TARBALL_FILE_NAME;
-    public static final String SKILL_MANIFEST_RELATIVE_PATH = "artifacts/" + MANIFEST_FILE_NAME;
     public static final String SKILL_INSTALLER_RELATIVE_PATH = "scripts/install-embed-chat.mjs";
     public static final String ARTIFACT_PATH_WITHIN_SKILL = "reachai-onboarding/" + SKILL_RELATIVE_PATH;
     public static final String VENDORED_ARTIFACT_PATH = "vendor/reachai/" + TARBALL_FILE_NAME;
@@ -33,14 +31,12 @@ public final class ControlEmbedChatArtifactSupport {
     /**
      * Replace {skillExtractDir} with the absolute directory where the onboarding
      * skill zip was extracted. The installer verifies the bundled artifact,
-     * vendors it below the business frontend, and runs npm using a stable
-     * relative path.
+     * and vendors it below the business frontend using a stable relative path.
      */
     public static final String INSTALL_COMMAND_TEMPLATE =
             "node \"{skillExtractDir}/reachai-onboarding/"
                     + SKILL_INSTALLER_RELATIVE_PATH
                     + "\" --business-frontend-dir \".\"";
-    public static final String INSTALL_COMMAND = INSTALL_COMMAND_TEMPLATE;
 
     public static final List<String> REQUIRED_FILES = List.of(
             "package.json",
@@ -86,7 +82,6 @@ public final class ControlEmbedChatArtifactSupport {
                 VERSION,
                 SOURCE_POLICY,
                 List.of(),
-                INSTALL_COMMAND,
                 "Install from the business frontend package.json directory. "
                         + "Expand {skillExtractDir} in installCommandTemplate and run the bundled Node installer. "
                         + "It verifies integritySha256, copies the tarball to " + VENDORED_ARTIFACT_PATH + ", "
@@ -98,7 +93,6 @@ public final class ControlEmbedChatArtifactSupport {
                 FORMAT,
                 downloadUrl(baseUrl),
                 integritySha256(),
-                INSTALL_COMMAND,
                 FALLBACK_POLICY,
                 REQUIRED_FILES,
                 ARTIFACT_PATH_WITHIN_SKILL,

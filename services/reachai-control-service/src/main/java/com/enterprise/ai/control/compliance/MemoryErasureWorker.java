@@ -5,7 +5,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/** Opt-in worker. It stays disabled until the orchestration migration is installed. */
 @Component
 @ConditionalOnProperty(prefix = "reachai.context.personal-memory",
         name = "erasure-worker-enabled", havingValue = "true")

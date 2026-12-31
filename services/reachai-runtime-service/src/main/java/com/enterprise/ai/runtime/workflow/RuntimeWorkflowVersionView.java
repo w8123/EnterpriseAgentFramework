@@ -15,7 +15,6 @@ public class RuntimeWorkflowVersionView {
     String snapshotJson;
     String graphSpecSnapshotJson;
     String canvasSnapshotJson;
-    Integer rolloutPercent;
     String status;
     String publishedBy;
     LocalDateTime publishedAt;
@@ -25,7 +24,7 @@ public class RuntimeWorkflowVersionView {
     static RuntimeWorkflowVersionView fromEntity(RuntimeWorkflowVersionEntity entity) {
         return builder().id(entity.getId()).workflowId(entity.getWorkflowId()).version(entity.getVersion())
                 .snapshotJson(entity.getSnapshotJson()).graphSpecSnapshotJson(entity.getGraphSpecSnapshotJson())
-                .canvasSnapshotJson(entity.getCanvasSnapshotJson()).rolloutPercent(entity.getRolloutPercent())
+                .canvasSnapshotJson(entity.getCanvasSnapshotJson())
                 .status(entity.getStatus()).publishedBy(entity.getPublishedBy()).publishedAt(entity.getPublishedAt())
                 .note(entity.getNote()).createdAt(entity.getCreatedAt()).build();
     }

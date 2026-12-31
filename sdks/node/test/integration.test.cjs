@@ -6,7 +6,7 @@ const { tmpdir } = require('node:os')
 const path = require('node:path')
 const util = require('node:util')
 const express = require('express')
-const { ReachAI, EncryptedFileCredentialStore, createReachRouter, currentInvocation, registrySignature, bodySignature, BusinessIndexAccessScope, BusinessIndexResolution } = require('../dist')
+const { ReachAI, EncryptedFileCredentialStore, createReachRouter, currentInvocation, registrySignature, bodySignature } = require('../dist')
 
 const key='fixture-key', secret='fixture-secret'
 function sign(claims) { const b=x=>Buffer.from(JSON.stringify(x)).toString('base64url'); const input=b({alg:'HS256',typ:'JWT'})+'.'+b(claims); return input+'.'+createHmac('sha256',secret).update(input).digest('base64url') }
@@ -18,6 +18,10 @@ function fixtures() {
   const fetcher=async (url, options) => {
     const body=JSON.parse(Buffer.from(options.body).toString('utf8')); calls.push({url:String(url),headers:options.headers,body,bytes:Buffer.from(options.body)})
     let payload={code:200}
+    if (String(url).includes('/biz-index/')) {
+      const {bizId,revision}=body.items?.[0] || body
+      payload.data={received:1,accepted:1,unchanged:0,failed:0,items:[{bizId,revision,status:'ACCEPTED'}]}
+    }
     if (String(url).endsWith('/register')) payload={projectCode:'demo'}
     if (String(url).endsWith('/heartbeat')) payload={instance:{instanceId:body.instanceId}}
     if (String(url).endsWith('/capabilities/sync')) payload={syncId:body.syncId,projectCode:'demo',received:body.capabilities.length}
@@ -52,7 +56,7 @@ test('actual Express routes enforce identity, concurrent scope, schema and callb
     const first=await post(base,'/reachai/registry/capabilities/sync',{},headers); assert.equal(first.status,200); assert.equal(first.body.capabilityCount,1)
     assert.equal((await post(base,'/reachai/registry/capabilities/sync',{},headers)).status,401)
     const reg=calls.find(c=>c.url.endsWith('/register')); assert.deepEqual(reg.body.allowedOrigins,['http://host.test'])
-    const sync=calls.find(c=>c.url.endsWith('/capabilities/sync')); assert.equal(sync.body.capabilities[0].metadata.assetType,'BUSINESS_METHOD'); assert.equal('httpApis' in sync.body,false)
+    const sync=calls.find(c=>c.url.endsWith('/capabilities/sync')); assert.equal(sync.body.capabilities[0].metadata.assetType,'BUSINESS_METHOD'); assert.equal('httpApis' in sync.body,false); assert.equal('apply' in sync.body,false)
   } finally { await reach.stop(); server.close() }
 })
 
@@ -105,7 +109,7 @@ test('sync rejects malformed, wrong-project and incomplete snapshot responses',a
     // Legacy snapshot identifiers are opaque and need not be UUIDs.
     assert.equal((await reach.sync()).syncId,'snapshot-existing')
     for(const invalid of [
-      {projectCode:'demo',received:1}, {syncId:'   ',projectCode:'demo',received:1},
+      {code:200,data:response}, {projectCode:'demo',received:1}, {syncId:'   ',projectCode:'demo',received:1},
       {syncId:42,projectCode:'demo',received:1}, {syncId:'x'.repeat(65),projectCode:'demo',received:1},
       {syncId:'snapshot-existing',projectCode:'other',received:1},
       {syncId:'snapshot-existing',projectCode:'demo',received:0}, {code:500,message:'failed'},
@@ -148,37 +152,40 @@ test('uncertain enrollment cannot replay; encrypted credentials and secrets rema
   } finally { await rm(dir,{recursive:true,force:true}) }
 })
 
-test('business-index resolver binds tenant, row, user, and accepts flat and nested protocol inputs',async()=>{
-  assert.throws(()=>new BusinessIndexAccessScope('t1','alice','demo','order','42',Symbol()),/Authorized/)
-  assert.throws(()=>new BusinessIndexResolution({},'orders','v1',{},'now',Symbol()),/Authorized/)
-  const {reach}=fixtures()
-  const reqSchema={type:'object',properties:{resourceType:{type:'string'},resourceId:{type:'string'},expectedSourceVersion:{type:'string'}},required:['resourceType','resourceId','expectedSourceVersion']}
-  const args={type:'object',properties:{request:reqSchema},required:['request']}
-  reach.capability({name:'index.resolve',sideEffect:'READ',businessIdentityRequired:true,businessIndexResolver:true,inputSchema:args,outputSchema:{type:'object',properties:{},required:[]},handler:async({request})=>{
-    const ctx=currentInvocation(); const scope=BusinessIndexAccessScope.authorizeRow({invocationTenantId:ctx.tenantId,authoritativeRowTenantId:'t1',currentUserId:ctx.externalUserId,projectCode:ctx.projectCode,resourceType:request.resourceType,requestedResourceId:request.resourceId,authoritativeResourceId:'42',visibleToCurrentUser:ctx.externalUserId==='alice'})
-    return BusinessIndexResolution.createAuthorized(scope,'orders','v1',{name:'demo'})
-  }})
-  const {server,base}=await serve(reach)
-  try {
-    await reach.start(); const req={resourceType:'order',resourceId:'42',expectedSourceVersion:'v1'}, hdr={'X-ReachAI-Invocation-Token':token('alice','t1',[],'index.resolve')}
-    for(const body of [req,{request:req}]) { const r=await post(base,'/reachai/capabilities/index.resolve/invoke',body,hdr);assert.equal(r.status,200);assert.equal(r.body.resourceId,'42');assert.equal(r.body.tenantId,'t1') }
-    assert.equal((await post(base,'/reachai/capabilities/index.resolve/invoke',{...req,extra:'bad'},hdr)).status,400)
-    assert.equal((await post(base,'/reachai/capabilities/index.resolve/invoke',req,{'X-ReachAI-Invocation-Token':token('bob','t1',[],'index.resolve')})).status,500)
-    assert.equal((await post(base,'/reachai/capabilities/index.resolve/invoke',req,{'X-ReachAI-Invocation-Token':token('alice','other',[],'index.resolve')})).status,500)
-  } finally { await reach.stop();server.close() }
-})
-
 test('business-index writes sign the exact bytes and reject invalid index names',async()=>{
   const {reach,calls}=fixtures(); const {server}=await serve(reach)
   try {
-    await reach.start(); await reach.indexUpsert('orders_idx',{bizId:'42',title:'中文订单'}); await reach.indexBatch('orders_idx',[{bizId:'42'}]); await reach.indexDelete('orders_idx','42')
-    await assert.rejects(()=>reach.indexDelete('../bad','42'))
+    await reach.start()
+    const index=reach.businessIndex('orders_idx'), record={bizId:'42',revision:1,fields:{title:'中文订单'}}
+    await index.upsert(record)
+    await index.batchUpsert([record])
+    await index.delete('42',2)
+    assert.throws(()=>reach.businessIndex('../bad'))
     for (const call of calls.filter(c=>c.url.includes('/knowledge-ingress/'))) {
       const h=call.headers,p=new URL(call.url).pathname
       assert.equal(h['X-ReachAI-Signature'],bodySignature('POST',p,'demo',key,h['X-ReachAI-Timestamp'],h['X-ReachAI-Nonce'],call.bytes,secret))
       assert.equal(h['X-ReachAI-Body-SHA256'],require('node:crypto').createHash('sha256').update(call.bytes).digest('hex'))
     }
   } finally { await reach.stop();server.close() }
+})
+
+test('visible index results are host rows, failed sync never checkpoints',async()=>{
+  const {BusinessIndex,IndexWriteError}=require('../dist')
+  const batches=[]
+  const index=new BusinessIndex('demo','orders',async(path,body)=>({
+    code:200,data:path.endsWith('/search')?{costMs:1,results:Array.from({length:body.topK},(_,i)=>({
+      bizId:String(i), score:1,sourceVersion:'v1',text:'hidden'
+    }))}:{received:1,accepted:0,failed:1,unchanged:0,items:[{bizId:'0',revision:1,status:'STALE'}]}
+  }))
+  const result=await index.searchVisible({query:'采购',topK:2},ids=>{
+    batches.push(ids)
+    return new Map([['3','three'],['2','two'],['unrelated','hidden']])
+  })
+  assert.deepEqual(batches,[['0','1'],['2','3']])
+  assert.deepEqual(result,['two','three'])
+  assert.equal((await index.similar('abc',1))[0].text,undefined)
+  await assert.rejects(()=>index.initialize(null,()=>({items:[{bizId:'0',revision:1,fields:{name:'a'}}],nextCursor:'1'}),
+    ()=>assert.fail('unexpected checkpoint')),IndexWriteError)
 })
 
 test('roles require identity; unknown inventory and unsupported schemas fail closed',()=>{
@@ -188,7 +195,6 @@ test('roles require identity; unknown inventory and unsupported schemas fail clo
   assert.throws(()=>reach.capability({name:'x',businessIdentityRequired:false,requiredRoles:['Admin'],inputSchema,outputSchema,handler:()=>{}}),/identity/)
   assert.throws(()=>reach.capability({name:'x',inputSchema:{type:'object',properties:{payload:{type:'object',additionalProperties:true}},required:['payload']},outputSchema,handler:()=>{}}),/Object/)
   assert.throws(()=>reach.capability({name:'x',inputSchema:{type:'object',properties:{},required:['toString']},outputSchema,handler:()=>{}}),/Invalid required/)
-  assert.throws(()=>reach.capability({name:'x',businessIndexResolver:true,businessIdentityRequired:true,inputSchema,outputSchema,handler:()=>{}}),/typed request/)
   assert.throws(()=>reach.capability({name:'x',inputSchema:{type:'object',properties:{value:{type:'string',format:'made-up-format'}},required:['value']},outputSchema,handler:()=>{}}),/unknown format/)
 })
 
@@ -213,7 +219,7 @@ test('shutdown waits for an in-flight heartbeat before marking instance offline'
       if (heartbeatCount===2) await new Promise(resolve=>{release=resolve})
       order.push('heartbeat-end'); return new Response(JSON.stringify({instance:{instanceId:body.instanceId}}))
     }
-    if (String(url).endsWith('/offline')) { order.push('offline'); return new Response('{"code":200}') }
+    if (String(url).endsWith('/offline')) { order.push('offline'); return new Response(null,{status:204}) }
     throw new Error('unexpected route')
   }
   const reach=new ReachAI({registryUrl:'http://registry.test',projectCode:'demo',baseUrl:'http://host.test',appKey:key,appSecret:secret},{fetch:upstream}); reach.markEmptyInventoryComplete(); const {server}=await serve(reach)
@@ -227,14 +233,23 @@ test('shutdown waits for an in-flight heartbeat before marking instance offline'
 test('successful one-time registration persists credentials and subsequent startup uses signed registration',async()=>{
   const dir=await mkdtemp(path.join(tmpdir(),'reach-node-enroll-')); const store=new EncryptedFileCredentialStore(path.join(dir,'credentials'),randomBytes(32).toString('base64')); const calls=[]
   const upstream=async(url,options)=>{
-    calls.push(options.headers); return new Response(JSON.stringify({projectCode:'demo',appKey:key,appSecret:secret}),{status:200})
+    assert.equal(new URL(url).pathname, '/api/registry/projects/register')
+    const body=JSON.parse(options.body.toString('utf8'))
+    assert.equal(body.projectCode, 'demo')
+    assert.equal(Object.hasOwn(body, 'appKey'), false)
+    assert.equal(Object.hasOwn(body, 'appSecret'), false)
+    calls.push(options.headers)
+    const result = calls.length === 1 ? {projectCode:'demo',appKey:key,appSecret:secret} : {projectCode:'demo'}
+    return new Response(JSON.stringify(result),{status:200})
   }
   try {
     const options={registryUrl:'http://registry.test',projectCode:'demo',baseUrl:'http://host.test',enrollmentToken:'one-time'}
     await new ReachAI(options,{credentialStore:store,fetch:upstream}).register()
     assert.equal(await store.enrollmentUncertain(),false); assert.deepEqual(await store.load(),{appKey:key,appSecret:secret}); assert.equal(calls[0]['X-ReachAI-Registry-Enrollment-Token'],'one-time')
     const fresh=new ReachAI({registryUrl:options.registryUrl,projectCode:options.projectCode,baseUrl:options.baseUrl},{credentialStore:store,fetch:upstream}); await fresh.register()
+    assert.equal(calls[0]['X-ReachAI-App-Key'],undefined)
     assert.equal(calls[1]['X-ReachAI-App-Key'],key); assert.equal(calls[1]['X-ReachAI-Registry-Enrollment-Token'],undefined)
+    assert.equal(calls[1]['X-ReachAI-Signature'],registrySignature('demo',calls[1]['X-ReachAI-Timestamp'],calls[1]['X-ReachAI-Nonce'],secret))
   } finally { await rm(dir,{recursive:true,force:true}) }
 })
 
@@ -253,7 +268,27 @@ test('text extraction omits hidden elements and registry URLs lose only trailing
   const {extractHtmlText}=require('../dist/html-text')
   const {withoutTrailingSlashes}=require('../dist/url')
   assert.equal(extractHtmlText('<div>A<br>B</div><SCRIPT hidden>x</SCRIPT ><style>y</style>C'), 'A\nB\nC')
+  assert.equal(extractHtmlText('A&amp;B<!--hidden--><script>1 < 2</script>&#42;'), 'A&amp;B&#42;')
+  assert.equal(extractHtmlText('<span>'.repeat(20000)+'visible'+'</span>'.repeat(20000)), 'visible')
   assert.equal(extractHtmlText('ok<style>'+'a'.repeat(50000)), 'ok')
   assert.equal(withoutTrailingSlashes('https://host/path'+'/'.repeat(50000)), 'https://host/path')
   assert.equal(withoutTrailingSlashes('https://host//path'), 'https://host//path')
+})
+
+test('registry DTOs and Embed success envelopes are not interchangeable', async () => {
+  let reply
+  const reach = new ReachAI({registryUrl:'http://registry.test',projectCode:'demo',baseUrl:'http://host.test',
+    appKey:key,appSecret:secret,allowedOrigins:['http://host.test']}, {
+    fetch: async () => new Response(JSON.stringify(reply)),
+    principalResolver: async () => ({externalUserId:'alice'}),
+  })
+  reply = {code:200,data:{projectCode:'demo'}}
+  await assert.rejects(reach.register(), /project mismatch/)
+  reply = {code:200,data:{instance:{instanceId:reach.instanceId}}}
+  await assert.rejects(reach.heartbeat(), /heartbeat response/)
+  const token = {token:'fixture',expiresIn:60}
+  for (reply of [token, {data:token}, {code:'200',data:token}, {code:200,data:null,...token}]) {
+    const res = await reach.embed({get:()=> 'http://host.test'}, {agentId:'agent',pageInstanceId:'page'})
+    assert.equal(res.status,502)
+  }
 })

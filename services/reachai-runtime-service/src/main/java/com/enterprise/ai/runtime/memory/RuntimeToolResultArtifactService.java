@@ -101,7 +101,6 @@ public class RuntimeToolResultArtifactService {
 
     public Optional<ArtifactChunk> read(
             RuntimeContext runtimeContext,
-            String agentName,
             String artifactRef,
             int offset,
             int requestedMaxChars) {
@@ -153,7 +152,7 @@ public class RuntimeToolResultArtifactService {
                 content.substring(offset, end)));
     }
 
-    public void scrubSession(String stateUserKey, String stateSessionKey, String agentName) {
+    public void scrubSession(String stateUserKey, String stateSessionKey) {
         if (!properties.toolResultArtifactStoreConfigured()) {
             return;
         }
@@ -172,7 +171,7 @@ public class RuntimeToolResultArtifactService {
      * Physical retention/manual-erasure path. Unlike user clear, this also removes
      * bounded metadata tombstones after the session has been lifecycle-claimed.
      */
-    public void purgeSession(String stateUserKey, String stateSessionKey, String agentName) {
+    public void purgeSession(String stateUserKey, String stateSessionKey) {
         if (!properties.toolResultArtifactStoreConfigured()) {
             return;
         }

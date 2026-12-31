@@ -1,8 +1,6 @@
 package com.enterprise.ai.control.mcp.application.platform;
 
-import com.enterprise.ai.control.governance.ControlToolAclPlatformOperations;
 import com.enterprise.ai.control.identity.PlatformAiApprovalService;
-import com.enterprise.ai.control.identity.PlatformAiCallRecords;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
@@ -49,6 +47,8 @@ class McpPlatformGatewayToolsTest {
         verify(service.toolAcl).explain(caller.session(), roles, targets, 7L, "shop");
         assertThrows(McpDomainException.class, () -> McpPlatformGovernanceHubTools.dispatch(service, caller,
                 "reachai_tool_acl_explain", Map.of("roles", roles, "targets", targets, "projectCode", "hidden")));
+        assertThrows(McpDomainException.class, () -> McpPlatformGovernanceHubTools.dispatch(service, caller,
+                "reachai_tool_acl_explain", Map.of("roles", roles, "targets", List.of(Map.of("name", "shop:mall.sales")))));
         org.mockito.Mockito.verifyNoMoreInteractions(service.toolAcl);
     }
 
@@ -172,6 +172,8 @@ class McpPlatformGatewayToolsTest {
     void everyRegisteredDomainToolHasValidModulesAndDeterministicExecutorAndApprovalStage() {
         List<Tool> allTools = McpPlatformProtocolService.registeredDomainTools();
         assertTrue(allTools.size() >= 325);
+        assertTrue(allTools.stream().map(Tool::name).toList().containsAll(
+                List.of("reachai_api_market_entries", "reachai_api_market_entry", "reachai_api_market_overview")));
         assertTrue(allTools.stream().map(Tool::name).noneMatch(name -> name.startsWith("reachai_api_graph_")
                 || name.startsWith("reachai_business_capability_semantic_")
                 || Set.of("reachai_business_capability_subject", "reachai_business_system_tools",
@@ -360,14 +362,41 @@ class McpPlatformGatewayToolsTest {
                 Map.entry("将企业现有知识交给 AI 使用", "reachai_knowledge_bases_list"),
                 Map.entry("把员工反复执行的操作固化成流程", "reachai_workflow_create_draft"),
                 Map.entry("查询员工写操作审批进度", "reachai_mcp_employee_write_approvals"),
+                Map.entry("查询业务模块", "reachai_project_business_resources_get"),
+                Map.entry("调整业务能力分类", "reachai_project_business_resources_get"),
+                Map.entry("为订单新建业务模块", "reachai_project_business_resources_get"),
                 Map.entry("员工使用情况", "reachai_mcp_usage"),
+                Map.entry("查看 MCP 用量明细", "reachai_mcp_usage"),
+                Map.entry("查询用户操作采集设置", "reachai_mcp_usage_activity_settings"),
+                Map.entry("对比项目提示词版本", "reachai_prompts_list"),
                 Map.entry("分析模型消耗", "reachai_mcp_usage_cost"),
                 Map.entry("工作流列表", "reachai_workflows_search"),
                 Map.entry("知识库命中率", "reachai_knowledge_stats"),
                 Map.entry("知识库被哪些流程引用", "reachai_knowledge_usage"),
                 Map.entry("MCP 发布改名", "reachai_mcp_publications_list"),
                 Map.entry("让我的 ERP 支持 AI 对话和操作", "reachai_projects_list"),
+                Map.entry("帮我把当前项目接入 ReachAI", "reachai_projects_list"),
+                Map.entry("接入当前项目", "reachai_projects_list"),
+                Map.entry("帮我扫描项目的候选模块", "reachai_onboarding_checkpoint"),
+                Map.entry("查看项目的 AI 改造记录对账状态", "reachai_retrofit_records"),
+                Map.entry("查看可见的 Skill 列表", "reachai_skills_list"),
+                Map.entry("查看 API 市场里可用的外部接口", "reachai_api_market_entries"),
+                Map.entry("查看项目的业务数据索引状态", "reachai_business_indexes_list"),
                 Map.entry("继续编程任务", "reachai_ai_coding_task_context"),
+                Map.entry("查看 AI Coding 任务进度", "reachai_ai_coding_tasks"),
+                Map.entry("回答编程任务的问题", "reachai_ai_coding_task_questions"),
+                Map.entry("选择要接入的业务模块", "reachai_onboarding_checkpoint"),
+                Map.entry("恢复接入断点", "reachai_onboarding_checkpoint"),
+                Map.entry("提取项目业务语义", "reachai_project_semantics_get"),
+                Map.entry("核对角色调用权限", "reachai_tool_acl_explain"),
+                Map.entry("给 sales 角色批量授权", "reachai_tool_acl_explain"),
+                Map.entry("接纳新增业务方法", "reachai_capability_changes"),
+                Map.entry("查看页面动作审核记录", "reachai_page_workbench_read"),
+                Map.entry("对比智能体历史版本", "reachai_agent_config_versions"),
+                Map.entry("检查查询默认值字段", "reachai_project_input_default_policy_get"),
+                Map.entry("查看流程执行经验列表", "reachai_flow_evolution_experience_list"),
+                Map.entry("预览 SOP 节点改动", "reachai_flow_evolution_sop_preview"),
+                Map.entry("对比流程进化建议的版本效果", "reachai_flow_evolution_sop_effects"),
                 Map.entry("查询审批进度", "reachai_platform_approval_status"));
         for (var goal : goals.entrySet()) {
             var results = service.callTool(admin, "reachai_catalog", Map.of("query", goal.getKey())).output();
@@ -381,6 +410,10 @@ class McpPlatformGatewayToolsTest {
             assertEquals(results.get("guideTopic"), ((Map<?, ?>) topics.get(0)).get("topic"), goal.getKey());
             var task = (Map<?, ?>) service.callTool(admin, "reachai_context", Map.of("task", goal.getKey())).output().get("task");
             assertEquals(items, task.get("items"), goal.getKey());
+            if (goal.getKey().contains("把当前项目接入 ReachAI")) {
+                assertEquals("project-onboarding", task.get("guideTopic"));
+                assertTrue(String.valueOf(task.get("nextStep")).contains("reachai_guide(topic=\"project-onboarding\")"));
+            }
             if (goal.getKey().contains("老系统")) assertEquals("http-api-import", task.get("guideTopic"));
             if (goal.getKey().contains("表单")) {
                 assertEquals("document-form", task.get("guideTopic"));
@@ -410,6 +443,10 @@ class McpPlatformGatewayToolsTest {
         var noRelease = service.callTool(admin, "reachai_catalog", Map.of("query", "请不要发布智能体")).output();
         assertTrue(((List<?>) noRelease.get("items")).stream().allMatch(row -> "READ".equals(((Map<?, ?>) row).get("executionMode"))));
         assertTrue(McpPlatformTaskSearch.find("不要创建智能体") == null);
+        assertTrue(McpPlatformTaskSearch.find("不要给角色批量授权") == null);
+        assertTrue(McpPlatformTaskSearch.find("查询角色权限").names().stream().noneMatch(name -> name.contains("request")));
+        assertTrue(McpPlatformTaskSearch.find("给新的项目成员分配角色") == null);
+        assertTrue(McpPlatformTaskSearch.find("查看独立提示词版本") == null);
         assertTrue(McpPlatformTaskSearch.find("创建并发布智能体") == null);
         assertTrue(McpPlatformTaskSearch.find("核对这个智能体能否发布") == null);
         assertTrue(McpPlatformTaskSearch.find("reachai_agent_create") == null);
@@ -457,7 +494,7 @@ class McpPlatformGatewayToolsTest {
         assertEquals("reachai_workflow_create_draft", created.publishedName());
 
         // 5. Approval state machine: request, read status, then execute the approved operation explicitly.
-        doReturn(ResponseEntity.ok(Map.of("id", "appr-1", "status", "PENDING")))
+        doReturn(ResponseEntity.ok(approval("WORKFLOW_PUBLISH", "WORKFLOW:wf-1", "PENDING")))
                 .when(workflowReleases).request(eq(writer), eq("wf-1"), eq("r1"), eq("v1"), eq(null), any());
         var requested = service.callTool(writer, "reachai_approval", Map.of(
                 "stage", "REQUEST",
@@ -465,6 +502,7 @@ class McpPlatformGatewayToolsTest {
                 "arguments", Map.of("workflowId", "wf-1", "baseRevision", "r1", "version", "v1",
                         "invocationId", "00000000-0000-0000-0000-000000000099")));
         assertTrue(requested.success());
+        assertEquals("/me/work?tab=todo&reviews=appr-1", ((Map<?,?>)requested.output().get("decision")).get("reviewPath"));
         assertEquals("reachai_workflow_request_publish", requested.publishedName());
 
         doReturn(ResponseEntity.ok(Map.of("id", "wf-1", "version", "v1")))
@@ -508,6 +546,59 @@ class McpPlatformGatewayToolsTest {
     private static PlatformAiApprovalService.ApprovalView approval(String action, String subject, String status) {
         return new PlatformAiApprovalService.ApprovalView("appr-1", 19L, action, subject, null, status,
                 "digest", null, null, null, null, null, null);
+    }
+
+    @Test
+    void approvalGroupsReturnOneLinkAndOnlyOwnedExecutableNextSteps() {
+        var approvals = mock(PlatformAiApprovalService.class);
+        var service = newService(mock(PlatformAuthAuditService.class), mock(McpPlatformWorkflowAuthoringPort.class),
+                mock(McpPlatformWorkflowReleaseService.class), approvals, null);
+        var actor = identity(false, "*");
+        var ids = List.of(java.util.UUID.randomUUID().toString(), java.util.UUID.randomUUID().toString());
+        var pending = java.util.stream.IntStream.range(0, 2).mapToObj(i -> new PlatformAiApprovalService.ApprovalView(
+                ids.get(i), 19L, "CAPABILITY_CHANGE_REVIEW", "CAPABILITY_CHANGE:orders:" + (i+1), null,
+                "PENDING", "digest", null, null, null, null, null, null)).toList();
+        doReturn(pending).when(approvals).statuses(actor, ids);
+        var result = service.callTool(actor, "reachai_read", Map.of("tool", "reachai_platform_approval_group",
+                "arguments", Map.of("approvalIds", ids)));
+        assertTrue(result.success());
+        var decision = (Map<?, ?>) result.output().get("decision");
+        assertEquals("/me/work?tab=todo&reviews=" + String.join(",", ids), decision.get("reviewPath"));
+        assertEquals(2, ((List<?>)result.output().get("items")).size());
+        assertFalse(result.output().containsKey("approvedTool"));
+        verify(approvals).checkPendingAdditions(actor, pending);
+        var approved = new PlatformAiApprovalService.ApprovalView(ids.get(0), 19L, "CAPABILITY_CHANGE_REVIEW",
+                pending.get(0).subject(), null, "APPROVED", "digest", null, null, null, null, null, null);
+        doReturn(pending, List.of(approved, pending.get(1))).when(approvals).statuses(actor, ids);
+        var resumed = service.callTool(actor, "reachai_read", Map.of("tool", "reachai_platform_approval_group",
+                "arguments", Map.of("approvalIds", ids, "waitSeconds", 2))).output();
+        var items = (List<?>)resumed.get("items");
+        assertTrue(((Map<?,?>) items.get(0)).containsKey("approvedTool"));
+        assertFalse(((Map<?,?>) items.get(1)).containsKey("approvedTool"));
+        assertEquals("/me/work?tab=todo&reviews=" + ids.get(1), ((Map<?,?>)resumed.get("decision")).get("reviewPath"));
+        for (var invalid : List.of(-1, 21, 0.5, "20")) {
+            assertFalse(service.callTool(actor, "reachai_read", Map.of("tool", "reachai_platform_approval_status",
+                    "arguments", Map.of("approvalId", ids.get(0), "waitSeconds", invalid))).success());
+        }
+        assertFalse(service.callTool(actor, "reachai_read", Map.of("tool", "reachai_platform_approval_group",
+                "arguments", Map.of("approvalIds", List.of(ids.get(0), ids.get(0))))).success());
+    }
+
+    @Test
+    void projectPolicyAndAgentVersionReadsRequireTheirRespectivePermissionsAndExactReference() {
+        var service = newService(mock(PlatformAuthAuditService.class), mock(McpPlatformWorkflowAuthoringPort.class),
+                mock(McpPlatformWorkflowReleaseService.class), mock(PlatformAiApprovalService.class), null);
+        var actor = identity(false, "agent:read", "platform:read");
+        doReturn(ResponseEntity.ok("ok")).when(service.reads).getAgentConfigVersion(actor.session(), "bot", 5L);
+        doReturn(ResponseEntity.ok("ok")).when(service.capabilities).inputDefaultPolicy(actor.session(), "erp", "CAPABILITY", "orders.get");
+        var agent = Map.<String,Object>of("tool", "reachai_agent_config_version_get",
+                "arguments", Map.of("agentId", "bot", "configVersionId", 5L));
+        var defaults = Map.<String,Object>of("tool", "reachai_project_input_default_policy_get",
+                "arguments", Map.of("projectCode", "erp", "sourceKind", "CAPABILITY", "sourceRef", "orders.get"));
+        assertTrue(service.callTool(actor, "reachai_read", agent).success());
+        assertTrue(service.callTool(actor, "reachai_read", defaults).success());
+        assertThrows(McpDomainException.class, () -> service.callTool(identity(false, "agent:read"), "reachai_read", defaults));
+        assertThrows(McpDomainException.class, () -> service.callTool(identity(false, "platform:read"), "reachai_read", agent));
     }
 
     @Test
@@ -587,70 +678,13 @@ class McpPlatformGatewayToolsTest {
                                                          McpPlatformWorkflowReleaseService workflowReleases,
                                                          PlatformAiApprovalService approvals,
                                                          McpPlatformIntegrationService integration) {
-        return new McpPlatformProtocolService(
-                mock(PlatformAiConnectionService.class),
-                mock(McpPlatformReadPort.class),
-                mock(McpPlatformProjectCatalogPort.class),
-                mock(McpPlatformCapabilityReadPort.class),
-                mock(McpPlatformCapabilityInvocationPort.class),
-                mock(McpPlatformKnowledgePort.class),
-                authoring,
-                mock(McpPlatformWorkflowTrialPort.class),
-                mock(McpPlatformAgentAuthoringPort.class),
-                mock(McpPlatformAgentReleaseService.class),
-                approvals,
-                new ObjectMapper(),
-                audit,
-                workflowReleases,
-                mock(McpPlatformModelCatalogPort.class),
-                mock(McpPlatformSkillCatalogPort.class),
-                mock(McpPlatformKnowledgeCatalogPort.class),
-                mock(McpPlatformKnowledgeSettingsPort.class),
-                mock(McpPlatformKnowledgeSettingsApprovalService.class),
-                mock(McpPlatformPageAssistantSyncService.class),
-                mock(McpPlatformWorkflowRollbackService.class),
-                mock(McpPlatformKnowledgeImportService.class),
-                mock(McpPlatformSkillGovernanceService.class),
-                mock(McpPlatformSkillMarketPort.class),
-                mock(McpPlatformBusinessSystemReadPort.class),
-                mock(ControlToolAclPlatformOperations.class),
-                mock(McpPlatformToolAclService.class),
-                mock(McpPlatformBusinessSystemChangeService.class),
-                mock(McpPlatformKnowledgeChunkService.class),
-                mock(McpPlatformUploadToolsService.class),
-                mock(McpPlatformSkillCapturePort.class),
-                mock(McpPlatformModelWritePort.class),
-                mock(McpPlatformModelChangeService.class),
-                mock(McpPlatformModelAccountService.class),
-                mock(McpPlatformPublicationPort.class),
-                mock(McpPlatformPublicationService.class),
-                mock(McpPlatformAutomationPort.class),
-                mock(McpPlatformAutomationService.class),
-                mock(McpPlatformRunOpsService.class),
-                mock(McpPlatformAccountService.class),
-                mock(McpPlatformBusinessIndexService.class),
-                mock(McpPlatformA2aReadPort.class),
-                mock(McpPlatformOpsReadPort.class),
-                mock(McpPlatformAgentLifecycleService.class),
-                mock(McpPlatformHttpConnectionService.class),
-                mock(McpPlatformIdentityMappingService.class),
-                mock(McpPlatformKnowledgeBaseService.class),
-                mock(McpPlatformCapabilityReviewService.class),
-                mock(McpPlatformMemoryPort.class),
-                mock(PlatformAiCallRecords.class),
-                mock(McpPlatformEmbedService.class),
-                mock(McpPlatformApiMarketService.class),
-                mock(McpPlatformCatalogResourceService.class),
-                mock(McpPlatformProjectPagesService.class),
-                mock(McpPlatformWorkflowCredentialService.class),
-                mock(McpPlatformDebugSessionService.class),
-                mock(McpPlatformHttpApiAcceptService.class),
-                mock(McpPlatformSystemStatusService.class),
-                mock(McpPlatformAiCodingService.class),
-                mock(McpPlatformMemoryErasureService.class),
-                mock(McpPlatformAgentWorkflowService.class),
-                mock(McpPlatformPageWorkflowDeliveryService.class),
-                mock(McpPlatformRunCandidateService.class),
-                integration);
+        return new McpPlatformProtocolFixture()
+                .authoring(authoring)
+                .approvals(approvals)
+                .objectMapper(new ObjectMapper())
+                .audit(audit)
+                .workflowReleases(workflowReleases)
+                .integration(integration)
+                .build();
     }
 }

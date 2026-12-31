@@ -30,6 +30,27 @@ function apiVariables(properties: Record<string, unknown>) {
 }
 
 describe('Workflow graph output candidate labels', () => {
+  it('recognizes native zero and false values in action bindings', () => {
+    const mapping = { quantity: 0, notify: false }
+    const inputs = Object.keys(mapping).map(id => ({ id, name: id, type: 'any' as const, required: true }))
+    const nodes = ref<CanvasNode[]>([
+      { id: 'read', type: 'tool', position: { x: 0, y: 0 },
+        data: { label: '查询', kind: 'tool', configVersion: 2, inputs, toolConfig: { inputMapping: mapping } } },
+      { id: 'open', type: 'pageAction', position: { x: 100, y: 0 },
+        data: { label: '展示', kind: 'pageAction', configVersion: 2, inputs,
+          pageActionConfig: { actionKey: 'open', title: '展示', args: { ...mapping }, outputAlias: 'out', confirm: true } } },
+    ])
+    const analysis = useWorkflowStudioGraphAnalysis({
+      nodes, edges: ref<CanvasEdge[]>([]), decorateWorkflowNode: (node) => node,
+      markCanvasDirty: vi.fn(), syncJsonFromCanvas: vi.fn(),
+      waitForNodeMeasurements: vi.fn(async () => undefined), getNodeMeasurement: () => undefined,
+    })
+    const missing = () => analysis.graphLintErrors.value.filter(item => item.message.includes('必填输入未绑定'))
+    expect(missing()).toHaveLength(0)
+    delete nodes.value[1].data.pageActionConfig!.args.quantity
+    expect(missing()).toHaveLength(1)
+  })
+
   it('allows an input node with no fields for parameterless business methods', () => {
     const nodes = ref<CanvasNode[]>([{
       id: 'input', type: 'userInput', position: { x: 0, y: 0 },
@@ -123,7 +144,8 @@ describe('Workflow graph output candidate labels', () => {
     expect(analysis.graphLintErrors.value).toEqual([])
 
     nodes.value[1]!.data.variableOperations!.push({ target: 'conversation.undeclaredVar', operator: 'set', value: 'x' })
-    expect(analysis.graphLintErrors.value.some((item) => item.message.includes('conversation.undeclaredVar'))).toBe(true)
+    expect(analysis.graphLintErrors.value.some((item) => item.level === 'error' && item.message.includes('conversation.undeclaredVar'))).toBe(true)
+    expect(analysis.graphVariables.value.map(v => v.name)).not.toContain('conversation.undeclaredVar')
   })
 
   it('exposes downstream output fields for documentExtract, mcp, approval, and knowledge and enforces lint parity rules', () => {
@@ -172,7 +194,7 @@ describe('Workflow graph output candidate labels', () => {
           approvalConfig: {
             title: '确认',
             prompt: '确认执行？',
-            approvers: [],
+
             timeoutSeconds: 30,
             onTimeout: 'route_timeout',
           },
@@ -197,7 +219,7 @@ describe('Workflow graph output candidate labels', () => {
           label: '写入知识库',
           kind: 'knowledgeWrite',
           configVersion: 2,
-          knowledgeWriteConfig: { knowledgeBaseCode: '', titleExpression: 't', contentExpression: 'c', tags: [], mode: 'draft' },
+          knowledgeWriteConfig: { knowledgeBaseCode: '', titleExpression: 't', contentExpression: 'c' },
         },
       },
       {

@@ -5,7 +5,7 @@ import java.time.LocalDateTime;
 /** Read port kept independent from MyBatis and the management API. */
 public interface A2aHubOverviewReader {
 
-    Snapshot read(LocalDateTime since, LocalDateTime credentialExpiryCutoff);
+    Snapshot read(LocalDateTime since, LocalDateTime now, LocalDateTime credentialExpiryCutoff);
 
     record Snapshot(
             long publishedPublications,

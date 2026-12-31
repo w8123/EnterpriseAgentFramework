@@ -40,15 +40,16 @@ export function parseBatchDataset(raw: string): ParsedBatchDataset {
   if (lines.length < 2) {
     throw new Error('CSV 至少需要 1 行表头和 1 行数据')
   }
-  const headers = lines[0].map((h) => h.trim()).filter(Boolean)
-  if (!headers.length) {
-    throw new Error('CSV 表头不能为空')
-  }
+  const headers = lines[0].map((h) => h.trim())
+  if (headers.some((name) => !name)) throw new Error('CSV 表头不能为空')
+  if (new Set(headers).size !== headers.length) throw new Error('CSV 表头不能重复')
   const rows: Array<Record<string, unknown>> = []
   for (let i = 1; i < lines.length; i++) {
     const cells = lines[i]
-    if (cells.every((c) => !c.trim())) continue
-    const row: Record<string, unknown> = {}
+    if (cells.length === 1 && !cells[0].trim()) continue
+    if (cells.length !== headers.length) throw new Error(`CSV 第 ${i + 1} 行列数与表头不一致`)
+    if (cells.every((c) => !c.trim())) throw new Error(`CSV 第 ${i + 1} 行没有数据`)
+    const row: Record<string, unknown> = Object.create(null)
     for (let c = 0; c < headers.length; c++) {
       row[headers[c]] = (cells[c] ?? '').trim()
     }
@@ -138,6 +139,7 @@ function parseCsvMatrix(text: string): string[][] {
   let row: string[] = []
   let cell = ''
   let inQuotes = false
+  let afterQuote = false
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]
     if (inQuotes) {
@@ -146,21 +148,29 @@ function parseCsvMatrix(text: string): string[][] {
         i++
       } else if (ch === '"') {
         inQuotes = false
+        afterQuote = true
       } else {
         cell += ch
       }
+    } else if (afterQuote && ![',', '\r', '\n'].includes(ch)) {
+      if (ch.trim()) throw new Error('CSV 引号后有多余字符')
     } else if (ch === '"') {
+      if (cell.trim()) throw new Error('CSV 字段内的双引号需要转义')
+      cell = ''
       inQuotes = true
     } else if (ch === ',') {
+      afterQuote = false
       row.push(cell)
       cell = ''
     } else if (ch === '\r' && text[i + 1] === '\n') {
+      afterQuote = false
       row.push(cell)
       rows.push(row)
       row = []
       cell = ''
       i++
     } else if (ch === '\n' || ch === '\r') {
+      afterQuote = false
       row.push(cell)
       rows.push(row)
       row = []
@@ -169,6 +179,7 @@ function parseCsvMatrix(text: string): string[][] {
       cell += ch
     }
   }
+  if (inQuotes) throw new Error('CSV 双引号尚未闭合')
   if (cell.length > 0 || row.length > 0) {
     row.push(cell)
     rows.push(row)

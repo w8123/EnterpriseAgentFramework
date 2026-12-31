@@ -8,7 +8,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -20,10 +19,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class GraphSpecLoopConfigTest {
 
     @Test
-    void preservesFlatConfigurationDefaultsAndLegacyAliases() {
+    void preservesConfigurationDefaults() {
         GraphSpecLoopConfig config = GraphSpecLoopConfig.from(node(Map.of(
-                "itemExpression", " var.items ",
-                "loopKey", " results ",
+                "collection", " var.items ",
+                "outputAlias", " results ",
                 "bodyEntry", " body ")));
 
         assertEquals("FOREACH", config.mode());
@@ -38,26 +37,11 @@ class GraphSpecLoopConfigTest {
     }
 
     @Test
-    void nestedValuesWinAndMissingValuesFallBackToTheOuterConfiguration() {
-        Map<String, Object> nested = new LinkedHashMap<>();
-        nested.put("collection", "var.nested");
-        nested.put("outputAlias", null);
-        nested.put("bodyEntry", "nested-body");
-        nested.put("maxIterations", 2);
+    void readsOnlyCanonicalLoopFields() {
         GraphSpecLoopConfig config = GraphSpecLoopConfig.from(node(Map.of(
-                "loopConfig", nested,
-                "collection", "var.outer",
-                "outputAlias", "results",
-                "bodyEntry", "outer-body",
-                "bodyOutput", "nodeOutput.nested-body",
-                "maxIterations", 1)));
-
-        assertEquals("var.nested", config.collection());
-        assertEquals("nested-body", config.bodyEntry());
-        assertEquals("results", config.outputAlias());
-        assertEquals("nodeOutput.nested-body", config.bodyOutput());
-        assertEquals(2, config.maxIterations());
-        assertNull(nested.get("outputAlias"));
+                "itemExpression", "ignored", "loopKey", "ignored", "bodyEntry", "body")));
+        assertNull(config.collection());
+        assertEquals("loop_results", config.outputAlias());
     }
 
     @Test

@@ -25,6 +25,21 @@ var (
 	storeKeyPattern      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,127}$`)
 )
 
+func addFallbackAliases(body map[string]any, fallbackAliases []string) error {
+	if len(fallbackAliases) > 0 {
+		fb := make([]string, 0, len(fallbackAliases))
+		for _, a := range fallbackAliases {
+			clean, err := requireAlias(a)
+			if err != nil {
+				return err
+			}
+			fb = append(fb, clean)
+		}
+		body["fallbackAliases"] = fb
+	}
+	return nil
+}
+
 func requireAlias(alias string) (string, error) {
 	trimmed := strings.TrimSpace(alias)
 	if !resourceAliasPattern.MatchString(trimmed) {
@@ -136,7 +151,7 @@ func signedProjectRequest(
 	if err := decodeJSON(b, &envelope); err != nil || envelope == nil {
 		return nil, errors.New("invalid ReachAI response")
 	}
-	if code, ok := envelope["code"]; !ok || fmt.Sprint(code) != "200" {
+	if envelope["code"] != json.Number("200") {
 		return nil, errors.New("ReachAI application request rejected")
 	}
 	data, exists := envelope["data"]
@@ -209,8 +224,7 @@ type StoreSearchOptions struct {
 	Limit           int
 }
 
-// Resources invokes HMAC-signed project model, knowledge, prompt registry, and ReachStore endpoints.
-type Resources struct {
+type projectClient struct {
 	registryURL string
 	projectCode string
 	appKey      string
@@ -218,8 +232,7 @@ type Resources struct {
 	http        *http.Client
 }
 
-// NewResources creates a project-signed ReachAI resource client.
-func NewResources(registryURL, projectCode, appKey, appSecret string, httpClient *http.Client) (*Resources, error) {
+func newProjectClient(registryURL, projectCode, appKey, appSecret string, httpClient *http.Client) (*projectClient, error) {
 	if !projectName.MatchString(projectCode) {
 		return nil, errors.New("invalid project code")
 	}
@@ -238,13 +251,22 @@ func NewResources(registryURL, projectCode, appKey, appSecret string, httpClient
 		}
 	}
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Resources{
+	return &projectClient{
 		registryURL: strings.TrimRight(registryURL, "/"),
 		projectCode: projectCode,
 		appKey:      strings.TrimSpace(appKey),
 		appSecret:   strings.TrimSpace(appSecret),
 		http:        hc,
 	}, nil
+}
+
+// Resources invokes HMAC-signed project model, knowledge, prompt registry, and ReachStore endpoints.
+type Resources projectClient
+
+// NewResources creates a project-signed ReachAI resource client.
+func NewResources(registryURL, projectCode, appKey, appSecret string, httpClient *http.Client) (*Resources, error) {
+	client, err := newProjectClient(registryURL, projectCode, appKey, appSecret, httpClient)
+	return (*Resources)(client), err
 }
 
 // Resources returns a project-signed resource client using this Client's loaded credentials.
@@ -386,16 +408,8 @@ func (r *Resources) Chat(ctx context.Context, modelAlias string, messages []Chat
 		if opts.SchemaRepairRetries != nil {
 			body["schemaRepairRetries"] = *opts.SchemaRepairRetries
 		}
-		if len(opts.FallbackAliases) > 0 {
-			fb := make([]string, 0, len(opts.FallbackAliases))
-			for _, a := range opts.FallbackAliases {
-				clean, err := requireAlias(a)
-				if err != nil {
-					return nil, err
-				}
-				fb = append(fb, clean)
-			}
-			body["fallbackAliases"] = fb
+		if err := addFallbackAliases(body, opts.FallbackAliases); err != nil {
+			return nil, err
 		}
 	}
 	data, err := r.invoke(ctx, "model/chat", body)
@@ -418,16 +432,8 @@ func (r *Resources) Embed(ctx context.Context, modelAlias string, texts []string
 		return nil, errors.New("texts must not be empty")
 	}
 	body := map[string]any{"alias": alias, "texts": texts}
-	if len(fallbackAliases) > 0 {
-		fb := make([]string, 0, len(fallbackAliases))
-		for _, a := range fallbackAliases {
-			clean, err := requireAlias(a)
-			if err != nil {
-				return nil, err
-			}
-			fb = append(fb, clean)
-		}
-		body["fallbackAliases"] = fb
+	if err := addFallbackAliases(body, fallbackAliases); err != nil {
+		return nil, err
 	}
 	data, err := r.invoke(ctx, "model/embed", body)
 	if err != nil {
@@ -452,16 +458,8 @@ func (r *Resources) Rerank(ctx context.Context, modelAlias, query string, docume
 	if topN > 0 {
 		body["topN"] = topN
 	}
-	if len(fallbackAliases) > 0 {
-		fb := make([]string, 0, len(fallbackAliases))
-		for _, a := range fallbackAliases {
-			clean, err := requireAlias(a)
-			if err != nil {
-				return nil, err
-			}
-			fb = append(fb, clean)
-		}
-		body["fallbackAliases"] = fb
+	if err := addFallbackAliases(body, fallbackAliases); err != nil {
+		return nil, err
 	}
 	data, err := r.invoke(ctx, "model/rerank", body)
 	if err != nil {

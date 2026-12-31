@@ -100,7 +100,7 @@ class RuntimePageWorkbenchWorkflowDeliveryServiceTest {
                         List.of("getPageState"),
                         List.of("src/views/orders/Detail.vue"),
                         List.of("只读取当前页面"),
-                        List.of()));
+                        null, List.of()));
 
         ArgumentCaptor<CreateRequest> captor =
                 ArgumentCaptor.forClass(CreateRequest.class);
@@ -163,7 +163,7 @@ class RuntimePageWorkbenchWorkflowDeliveryServiceTest {
                 List.of("getPageState"),
                 List.of("src/views/orders/Detail.vue"),
                 List.of("Only read the current page"),
-                List.of());
+                null, List.of());
 
         service.createDraft("orders", request);
         submissionReplay = true;
@@ -219,7 +219,7 @@ class RuntimePageWorkbenchWorkflowDeliveryServiceTest {
                         List.of("getPageState"),
                         List.of("src/views/orders/Detail.vue"),
                         List.of("Only read the current page"),
-                        List.of()));
+                        null, List.of()));
 
         ArgumentCaptor<CreateRequest> replaceCaptor =
                 ArgumentCaptor.forClass(CreateRequest.class);
@@ -265,7 +265,6 @@ class RuntimePageWorkbenchWorkflowDeliveryServiceTest {
         when(workflowVersionService.publish(
                 "wf-orders-detail",
                 "v1.0.0",
-                100,
                 "Delivered from Page Workbench task ait-orders-1",
                 "system:page-workbench", workflow.getUpdatedAt().toString())).thenReturn(version);
         when(attachmentService.attachPublishedPageWorkflow(
@@ -281,7 +280,7 @@ class RuntimePageWorkbenchWorkflowDeliveryServiceTest {
                         41L,
                         2,
                         "ACTIVE",
-                        true));
+                        true, null));
 
         var result = service.deliver(
                 "orders",
@@ -294,7 +293,7 @@ class RuntimePageWorkbenchWorkflowDeliveryServiceTest {
                         "v1.0.0",
                         null,
                         null,
-                        "tester"));
+                        "tester", null));
 
         InOrder writes = inOrder(
                 workflowVersionService,
@@ -302,7 +301,6 @@ class RuntimePageWorkbenchWorkflowDeliveryServiceTest {
         writes.verify(workflowVersionService).publish(
                 "wf-orders-detail",
                 "v1.0.0",
-                100,
                 "Delivered from Page Workbench task ait-orders-1",
                 "system:page-workbench", workflow.getUpdatedAt().toString());
         writes.verify(attachmentService)

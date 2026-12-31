@@ -68,6 +68,14 @@ public class MemoryErasureStore {
                 .last("LIMIT 1"));
     }
 
+    public List<MemoryErasureRequestEntity> recent(int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        return requestMapper.selectList(new LambdaQueryWrapper<MemoryErasureRequestEntity>()
+                .orderByDesc(MemoryErasureRequestEntity::getUpdatedAt)
+                .orderByDesc(MemoryErasureRequestEntity::getId)
+                .last("LIMIT " + safeLimit));
+    }
+
     public List<MemoryErasureDomainEntity> domains(Long requestId) {
         return domainMapper.selectList(new LambdaQueryWrapper<MemoryErasureDomainEntity>()
                 .eq(MemoryErasureDomainEntity::getErasureRequestId, requestId)

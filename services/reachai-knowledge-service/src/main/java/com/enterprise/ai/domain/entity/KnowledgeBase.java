@@ -35,7 +35,7 @@ public class KnowledgeBase {
 
     private String projectCode;
 
-    /** SHARED / WORKSPACE / PROJECT */
+    /** SHARED / WORKSPACE / PROJECT / RESOURCE */
     private String scope;
 
     /** 向量维度 */

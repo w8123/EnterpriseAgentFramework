@@ -7,10 +7,20 @@ import com.enterprise.ai.agent.capability.catalog.scan.*;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.*;
 import com.enterprise.ai.agent.registry.*;
 import com.enterprise.ai.agent.registry.RegistryContracts.*;
+import com.enterprise.ai.capability.config.CapabilityMybatisPlusConfiguration;
+import com.enterprise.ai.capability.semantic.SemanticMethodRemoval;
 import com.enterprise.ai.capability.internal.CapabilityHttpToolInvoker;
+import com.enterprise.ai.capability.internal.CapabilityInvocationApplicationService;
+import com.enterprise.ai.capability.internal.CapabilityInvocationAssetResolver;
+import com.enterprise.ai.capability.internal.CapabilityInvocationPolicyChain;
 import com.enterprise.ai.capability.internal.CapabilityInvocationPolicyException;
+import com.enterprise.ai.capability.internal.CapabilityInvokerRegistry;
 import com.enterprise.ai.capability.internal.CapabilitySourceContractGuard;
 import com.enterprise.ai.capability.internal.CapabilityToolExecutionService;
+import com.enterprise.ai.capability.internal.CatalogHttpCapabilityInvoker;
+import com.enterprise.ai.common.capability.CapabilityInvocationRequest;
+import com.enterprise.ai.common.capability.CapabilityInvocationStatus;
+import com.enterprise.ai.reach.sdk.auth.ReachAiInvocationToken;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetMapper;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetService;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryIntakeService;
@@ -22,8 +32,6 @@ import com.enterprise.ai.capability.catalog.httpapi.HttpApiCatalogService;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiContractCanonicalizer;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper;
 import com.enterprise.ai.capability.catalog.businessmethod.*;
-import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService;
-import com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,6 +70,7 @@ class CapabilityChangePersistenceTest {
     CapabilitySourceIntakeService intake;
     CapabilityReviewEvidenceStore evidence;
     RegistryInstanceLifecycleService instanceLifecycle;
+    ProjectInstanceMapper instances;
     AnnotationConfigApplicationContext context;
 
     @Configuration
@@ -79,22 +88,23 @@ class CapabilityChangePersistenceTest {
     CapabilitySourceStateMapper sources;
     BusinessMethodAssetStore methodAssets;
     BusinessMethodAssetMapper methodAssetMapper;
-    CapabilityCatalogGroupingService grouping;
+    CapabilitySyncLogMapper syncLogs;
     HttpApiCatalogService httpApiCatalog;
     RegistryCredentialMapper credentials;
     TransactionTemplate tx;
     JdbcTemplate jdbc;
+    final SemanticMethodRemoval semantics = mock(SemanticMethodRemoval.class);
 
     @BeforeEach void database() throws Exception {
         var datasource = new DriverManagerDataSource("jdbc:h2:mem:changes_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         jdbc = new JdbcTemplate(datasource);
         RegistryTestSchema.installH2Functions(jdbc);
         String baseline = RegistryTestSchema.baseline();
-        for (String table : List.of("capability_scan_project", "capability_scan_module", "capability_scan_project_tool", "capability_tool_definition",
+        for (String table : List.of("capability_retired_project", "capability_scan_project", "capability_scan_project_tool", "capability_tool_definition",
                 "capability_project_instance", "capability_sync_log", "capability_snapshot", "capability_sync_receipt", "capability_diff_item", "capability_apply_record", "capability_source_state",
                 "capability_http_api_asset", "capability_http_api_source_binding", "capability_http_api_inventory_state", "capability_http_api_inventory_member", "capability_http_api_acceptance",
                 "capability_business_method_asset", "capability_business_method_revision", "capability_registry_project_credential",
-                "capability_catalog_group_member", "capability_catalog_classification_state")) {
+                "capability_module_assignment", "capability_module_reference", "capability_input_default_policy")) {
             var match = Pattern.compile("(?is)CREATE TABLE(?: IF NOT EXISTS)? `?" + table + "`?\\s*\\(.*?;", Pattern.DOTALL).matcher(baseline);
             assertTrue(match.find(), "baseline missing " + table);
             String sql = match.group().replaceAll("(?is)\\) ENGINE=.*?;", ");")
@@ -102,24 +112,19 @@ class CapabilityChangePersistenceTest {
                     .replaceAll("(?i)(KEY\\s+)`([^`]+)`", "$1`" + table + "_$2`")
                     .replaceAll("(?i)\\bJSON\\b", "LONGTEXT"); // MySQL JDBC returns raw JSON; H2 JSON otherwise double-encodes setString.
             jdbc.execute(sql);
-            var additions = Pattern.compile("CALL add_col_if_absent\\('" + table + "',\\s*'([^']+)',\\s*'((?:''|[^'])*)'\\);", Pattern.DOTALL).matcher(baseline);
-            while (additions.find()) {
-                String definition = additions.group(2).replace("''", "'").replaceAll("(?i)\\s+AFTER\\s+`[^`]+`", "")
-                        .replaceAll("(?i)\\bJSON\\b", "LONGTEXT");
-                jdbc.execute("ALTER TABLE `" + table + "` ADD COLUMN IF NOT EXISTS `" + additions.group(1) + "` " + definition);
-            }
         }
         MybatisConfiguration configuration = new MybatisConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
-        for (Class<?> type : List.of(ScanProjectMapper.class, ScanModuleMapper.class, ScanProjectToolMapper.class, ToolDefinitionMapper.class,
+        for (Class<?> type : List.of(ScanProjectMapper.class, ScanProjectToolMapper.class, ToolDefinitionMapper.class,
                 ProjectInstanceMapper.class, CapabilitySyncLogMapper.class, CapabilitySnapshotMapper.class,
                 CapabilityDiffItemMapper.class, CapabilityApplyRecordMapper.class, CapabilitySourceStateMapper.class, CapabilitySyncReceiptMapper.class,
                 HttpApiAssetMapper.class, HttpApiSourceBindingMapper.class, HttpApiInventoryStateMapper.class, HttpApiInventoryMemberMapper.class, HttpApiAcceptanceMapper.class,
-                BusinessMethodAssetMapper.class, BusinessMethodRevisionMapper.class, RegistryCredentialMapper.class,
-                CatalogGroupMemberMapper.class,
-                com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class)) configuration.addMapper(type);
+                BusinessMethodAssetMapper.class, BusinessMethodRevisionMapper.class, RegistryCredentialMapper.class)) configuration.addMapper(type);
         var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(datasource); factory.setConfiguration(configuration);
+        factory.setPlugins(new CapabilityMybatisPlusConfiguration().capabilityMybatisPlusInterceptor());
         var session = new SqlSessionTemplate(factory.getObject());
+        instances = session.getMapper(ProjectInstanceMapper.class);
+        syncLogs = session.getMapper(CapabilitySyncLogMapper.class);
         methodAssetMapper = session.getMapper(BusinessMethodAssetMapper.class);
         credentials = session.getMapper(RegistryCredentialMapper.class);
         projects = session.getMapper(ScanProjectMapper.class); tools = session.getMapper(ToolDefinitionMapper.class);
@@ -138,25 +143,17 @@ class CapabilityChangePersistenceTest {
         context.registerBean(BusinessMethodAssetStore.class, () -> new BusinessMethodAssetStore(
                 session.getMapper(BusinessMethodAssetMapper.class), session.getMapper(BusinessMethodRevisionMapper.class),
                 snapshots, differences, policy, json));
-        context.registerBean(CapabilityCatalogGroupingService.class, () -> new CapabilityCatalogGroupingService(
-                session.getMapper(ScanModuleMapper.class), projects, session.getMapper(ScanProjectToolMapper.class),
-                session.getMapper(CatalogGroupMemberMapper.class), session.getMapper(com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class), json));
-        context.registerBean(com.enterprise.ai.capability.catalog.enrichment.CatalogSubjectResolver.class, () ->
-                new com.enterprise.ai.capability.catalog.enrichment.CatalogSubjectResolver(projects,
-                        session.getMapper(ScanProjectToolMapper.class), methodAssetMapper, context.getBean(BusinessMethodAssetStore.class),
-                        session.getMapper(HttpApiAssetMapper.class), session.getMapper(HttpApiSourceBindingMapper.class), httpApiCatalog,
-                        context.getBean(CapabilityCatalogGroupingService.class), json));
         context.registerBean(CapabilityCatalogProjectionStore.class, () -> new CapabilityCatalogProjectionStore(
                 session.getMapper(ScanProjectToolMapper.class), tools, json, policy,
-                context.getBean(BusinessMethodAssetStore.class), context.getBean(CapabilityCatalogGroupingService.class)));
+                context.getBean(BusinessMethodAssetStore.class), new CapabilityMethodRemoval(jdbc, semantics)));
         context.registerBean(RegistryInstanceLifecycleService.class, () -> new RegistryInstanceLifecycleService(
-                session.getMapper(ProjectInstanceMapper.class), json));
+                instances, json));
         context.registerBean(CapabilityReviewEvidenceStore.class, () -> new CapabilityReviewEvidenceStore(
                 snapshots, differences, session.getMapper(CapabilityApplyRecordMapper.class)));
         context.registerBean(HttpApiContractCanonicalizer.class, () -> new HttpApiContractCanonicalizer(json));
         context.registerBean(HttpApiAssetService.class, () -> new HttpApiAssetService(
                 session.getMapper(HttpApiAssetMapper.class), session.getMapper(HttpApiSourceBindingMapper.class),
-                context.getBean(HttpApiContractCanonicalizer.class), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class)));
+                context.getBean(HttpApiContractCanonicalizer.class), projects));
         context.registerBean(HttpApiInventoryStateService.class, () -> new HttpApiInventoryStateService(
                 session.getMapper(HttpApiInventoryStateMapper.class), session.getMapper(HttpApiInventoryMemberMapper.class)));
         context.registerBean(HttpApiInventoryIntakeService.class, () -> new HttpApiInventoryIntakeService(
@@ -165,14 +162,13 @@ class CapabilityChangePersistenceTest {
         context.registerBean(StarterMvcHttpApiIntakeService.class, () -> new StarterMvcHttpApiIntakeService(
                 context.getBean(HttpApiInventoryIntakeService.class), json));
         context.registerBean(CapabilitySourceIntakeService.class, () -> new CapabilitySourceIntakeService(
-                projects, session.getMapper(ScanProjectToolMapper.class), tools, session.getMapper(CapabilitySyncLogMapper.class),
+                session.getMapper(ScanProjectToolMapper.class), tools, session.getMapper(CapabilitySyncLogMapper.class),
                 snapshots, differences, json, policy, lifecycle, context.getBean(CapabilityCatalogProjectionStore.class),
                 context.getBean(CapabilityReviewEvidenceStore.class), context.getBean(StarterMvcHttpApiIntakeService.class),
                 context.getBean(BusinessMethodAssetStore.class)));
         context.refresh();
         projections = context.getBean(CapabilityCatalogProjectionStore.class);
         methodAssets = context.getBean(BusinessMethodAssetStore.class);
-        grouping = context.getBean(CapabilityCatalogGroupingService.class);
         assertTrue(AopUtils.isAopProxy(projections));
         instanceLifecycle = context.getBean(RegistryInstanceLifecycleService.class);
         assertTrue(AopUtils.isAopProxy(instanceLifecycle));
@@ -188,30 +184,162 @@ class CapabilityChangePersistenceTest {
         project.setBaseUrl("http://orders.local"); projects.insert(project);
     }
 
-    @Test void sdkAdmissionCreatesDeclaredModuleAndRepairKeepsUserRenamedGroupAndInvocationMembership() {
+    @Test void changeHistoryFiltersOneMethodWhilePendingSummariesCoverOnlyCurrentProjectSourceItems() throws Exception {
+        var readMore = sdkMethod("readMore", "/orders/more", "orders", "fixture.Orders");
+        var write = new CapabilityRegistration("write", "确认订单", "更新订单", "POST", "http://orders.local",
+                null, "/orders/confirm", null, null, "IRREVERSIBLE", true, List.of(), Map.of("assetType", "BUSINESS_METHOD"));
+        sync("initial", read("/orders", null), readMore);
+        sync("next", read("/orders-v2", null), write);
+        tx.execute(status -> registry.diff("orders", request("diagnostic", write)));
+        var other = new ScanProjectEntity(); other.setName("其他项目"); other.setProjectCode("other");
+        other.setBaseUrl("http://other.local"); projects.insert(other);
+        tx.execute(status -> registry.syncFromProject("other", request("foreign", write), null));
+
+        var summary = registry.listChanges("orders", "PENDING", "", 1, 0, null, true);
+        assertTrue(summary.records().isEmpty());
+        assertEquals(0, summary.size());
+        assertEquals(3, summary.pending());
+        assertEquals(3, summary.total());
+        assertEquals(3, summary.pendingMethods().size());
+        var byName = summary.pendingMethods().stream().collect(java.util.stream.Collectors.toMap(
+                CapabilityRegistryService.PendingMethod::name, item -> item));
+        assertEquals("orders:write", byName.get("write").qualifiedName());
+        assertEquals("确认订单", byName.get("write").title());
+        assertEquals("IRREVERSIBLE", byName.get("write").riskLevel());
+        assertEquals("ADDED", byName.get("write").changeType());
+        assertEquals(List.of("endpointPath"), byName.get("read").fields());
+        assertEquals("READ", byName.get("read").riskLevel());
+        assertEquals("DELETED", byName.get("readMore").changeType());
+        assertEquals("UNKNOWN", byName.get("readMore").riskLevel());
+        var json = new ObjectMapper();
+        String wire = json.writeValueAsString(summary);
+        assertFalse(wire.contains("/orders"));
+        assertFalse(wire.contains("impactJson"));
+        assertFalse(wire.contains("fieldDiffJson"));
+
+        var history = registry.listChanges("orders", "ALL", "", 2, 1, "orders:read", true);
+        assertEquals(2, history.total());
+        assertEquals(1, history.records().size());
+        assertEquals("orders:read", history.records().get(0).qualifiedName());
+        assertEquals("AUTO_APPLIED", history.records().get(0).reviewStatus());
+        assertEquals(summary.pendingMethods(), history.pendingMethods());
+        assertEquals(3, history.pending());
+        assertEquals(0, registry.listChanges("orders", "ALL", "", 1, 10, "other:write", false).total());
+        assertEquals(0, registry.listChanges("orders", "ALL", "", 1, 10, "orders:read%", false).total());
+        assertEquals(1, registry.listChanges("orders", "PENDING", "", 1, 0, "orders:read", true).total());
+
+        review(byName.get("write").id(), "IGNORE");
+        var countOnly = registry.listChanges("orders", "PENDING", "", 1, 0, null, false);
+        assertFalse(json.valueToTree(countOnly).has("pendingMethods"));
+        assertTrue(countOnly.records().isEmpty());
+        assertEquals(0, countOnly.size());
+        assertEquals(2, countOnly.pending());
+        var pageWithoutSummary = registry.listChanges("orders", "PENDING", "", 1, 1, null, false);
+        assertFalse(json.valueToTree(pageWithoutSummary).has("pendingMethods"));
+        assertEquals(1, pageWithoutSummary.records().size());
+        assertEquals(2, pageWithoutSummary.total());
+        assertEquals(2, registry.listChanges("orders", "PENDING", "", 1, 0, null, true).pendingMethods().size());
+
+        review(byName.get("read").id(), "APPLY");
+        var latest = registry.listChanges("orders", "PROCESSED", "", 1, 1, "orders:read", false).records().get(0);
+        var previous = registry.listChanges("orders", "PROCESSED", "", 2, 1, "orders:read", false).records().get(0);
+        assertTrue(latest.rollbackAvailable());
+        assertFalse(previous.rollbackAvailable());
+        assertTrue(json.readTree(latest.impactJson()).path("currentCandidate").asBoolean());
+        assertFalse(json.readTree(previous.impactJson()).path("currentCandidate").asBoolean());
+
+        review(byName.get("readMore").id(), "IGNORE");
+        var snapshot = snapshots.selectById(differences.selectById(byName.get("read").id()).getSnapshotId());
+        assertEquals("RESOLVED", snapshot.getStatus());
+        var started = snapshot.getLastSeenAt().minusSeconds(1);
+        assertEquals(snapshot.getSyncId(), syncLogs.observedSnapshot(snapshot.getProjectId(), "orders",
+                snapshot.getSyncId(), snapshot.getReceived(), started));
+        assertNull(syncLogs.observedSnapshot(snapshot.getProjectId(), "orders", snapshot.getSyncId(),
+                snapshot.getReceived(), snapshot.getLastSeenAt().plusSeconds(1)));
+        assertNull(syncLogs.observedSnapshot(snapshot.getProjectId(), "orders", "diagnostic", 1, started));
+    }
+
+    @Test void processedHistoryOmitsUnchangedMethodsBeforePaginationButKeepsSnapshotEvidence() {
+        var original = read("/orders", null);
+        var count = sdkMethod("count", "/orders/count", "orders", "fixture.Orders");
+        sync("first", original);
+        sync("second", original, count);
+
+        var history = registry.listChanges("orders", "PROCESSED", "", 1, 1, null, false);
+        assertEquals(2, history.total());
+        assertEquals("orders:count", history.records().get(0).qualifiedName());
+        var previous = registry.listChanges("orders", "PROCESSED", "", 2, 1, null, false);
+        assertEquals("AUTO_APPLIED", previous.records().get(0).reviewStatus());
+        assertEquals("orders:read", previous.records().get(0).qualifiedName());
+        assertEquals(1, registry.listChanges("orders", "PROCESSED", "", 1, 0, "orders:read", false).total());
+        var all = registry.listChanges("orders", "ALL", "", 1, 10, "orders:read", false);
+        assertEquals(2, all.total());
+        assertEquals("UNCHANGED", all.records().get(0).reviewStatus());
+    }
+
+    @Test void sdkAdmissionAndResyncKeepSourceEvidenceWithoutAssigningModulesOrChangingHistory() {
         var first = sdkMethod("read", "/orders", "common", "fixture.OrdersService");
         var second = sdkMethod("count", "/orders/count", "common", "fixture.StatisticsService");
         sync("sdk-group-first", first, second);
         Long projectId = projects.selectOne(null).getId();
-        var group = grouping.list(projectId).get(0);
-        assertEquals(1, grouping.list(projectId).size());
-        assertEquals("common", group.getName());
-        assertEquals("common", group.getDisplayName());
-        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM capability_scan_project_tool WHERE module_id=?", Integer.class, group.getId()));
-        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM capability_tool_definition WHERE module_id=?", Integer.class, group.getId()));
-
-        grouping.rename(projectId, group.getId(), "订单业务实验");
-        jdbc.update("UPDATE capability_scan_project_tool SET module_id=NULL");
-        jdbc.update("UPDATE capability_tool_definition SET module_id=NULL");
+        assertEquals(List.of("orders:count", "orders:read"), jdbc.queryForList(
+                "SELECT source_qualified_name FROM capability_scan_project_tool WHERE project_id=? ORDER BY source_qualified_name",
+                String.class, projectId));
         Long revisionCount = jdbc.queryForObject("SELECT count(*) FROM capability_business_method_revision", Long.class);
         sync("sdk-group-repeat", first, second);
-
-        assertEquals(1, grouping.list(projectId).size());
-        assertEquals(group.getId(), grouping.list(projectId).get(0).getId());
-        assertEquals("订单业务实验", grouping.list(projectId).get(0).getDisplayName());
-        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM capability_scan_project_tool WHERE module_id=?", Integer.class, group.getId()));
-        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM capability_tool_definition WHERE module_id=?", Integer.class, group.getId()));
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM capability_tool_definition WHERE project_id=?", Integer.class, projectId));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM capability_module_assignment WHERE project_id=?", Integer.class, projectId));
         assertEquals(revisionCount, jdbc.queryForObject("SELECT count(*) FROM capability_business_method_revision", Long.class));
+    }
+
+    @Test void bulkIntakeBoundsReadsAndKeepsReviewHistory() {
+        int count = Integer.getInteger("reachai.sync.fixtureSize", 32);
+        var methods = java.util.stream.IntStream.range(0, count)
+                .mapToObj(i -> sdkMethod("read" + i, "/orders/" + i, "common", "fixture.OrdersService"))
+                .toArray(CapabilityRegistration[]::new);
+        jdbc.execute("SET QUERY_STATISTICS TRUE");
+        jdbc.execute("SET QUERY_STATISTICS_MAX_ENTRIES 500");
+        assertEquals(count, sync("bulk-first", methods).applied());
+        long initial = selectCount();
+        assertEquals(0, sync("bulk-repeat", methods).applied());
+        long repeated = selectCount();
+        methods[0] = sdkMethod("read0", "/orders/modified", "common", "fixture.OrdersService");
+        var change = sync("bulk-changed", methods);
+        long changed = selectCount();
+        assertEquals(1, change.changed());
+        assertEquals(count - 1, change.unchanged());
+        assertEquals(0, change.applied());
+        assertEquals(2, snapshots.selectCount(null));
+        assertEquals(count, tools.selectCount(null));
+        assertEquals("/orders/0", methodAssets.acceptedDeclaration(methodAssets.find("orders:read0").orElseThrow()).endpointPath());
+        System.out.printf("Intake of %d methods, SELECT counts for admission, replay, change: %d, %d, %d%n",
+                count, initial, repeated - initial, changed - repeated);
+        long budget = 45 + 6L * ((count + 399) / 400);
+        assertTrue(initial > 0 && initial <= budget && repeated - initial <= budget && changed - repeated <= budget,
+                "SELECT counts for admission, replay, change: " + initial + ", " + (repeated - initial) + ", " + (changed - repeated));
+    }
+
+    @Test void competingGlobalInvocationNameRollsBackTheEntireBatch() {
+        var other = new ScanProjectEntity();
+        other.setName("另一个项目");
+        other.setProjectCode("orders_east");
+        other.setBaseUrl("http://other.local");
+        projects.insert(other);
+        tx.execute(status -> registry.syncFromProject("orders_east", request("foreign", read("/other", null)), null));
+        var conflicting = sdkMethod("east.read", "/orders/east", "common", "fixture.OrdersService");
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> sync("conflicting", read("/orders", null), conflicting));
+        assertTrue(failure.getMessage().contains("orders_east_read"));
+        assertEquals(1L, snapshots.selectCount(null));
+        assertEquals(1L, differences.selectCount(null));
+        assertEquals(1L, tools.selectCount(null));
+        assertEquals("orders_east:read", tools.selectOne(null).getQualifiedName());
+        assertTrue(methodAssets.find("orders:read").isEmpty());
+    }
+
+    private long selectCount() {
+        return jdbc.queryForObject("SELECT SUM(execution_count) FROM information_schema.query_statistics "
+                + "WHERE upper(sql_statement) LIKE 'SELECT%'", Long.class);
     }
 
     private CapabilityRegistration sdkMethod(String name, String path, String module, String className) {
@@ -243,20 +371,57 @@ class CapabilityChangePersistenceTest {
                 "expectedAcceptedRevisionId", method.revision().getId().intValue(), "expectedContractHash", method.revision().getInvocationHash(),
                 "expectedExecutionRevision", before, "requireSignedInvocation", true));
         assertEquals("BUSINESS_METHOD_EXECUTION_BINDING_CHANGED", assertThrows(CapabilityInvocationPolicyException.class,
-                () -> execution.execute("orders:read", Map.of("constraints", constraints))).code());
+                () -> execution.execute(CapabilityInvocationRequest.fromRuntime("orders:read", Map.of("constraints", constraints)))).code());
         assertEquals(0, sent.get());
         constraints.put("expectedExecutionRevision", BusinessMethodExecutionRevision.of(method, changed));
-        execution.execute("orders:read", Map.of("constraints", constraints));
+        execution.execute(CapabilityInvocationRequest.fromRuntime("orders:read", Map.of("constraints", constraints)));
         assertEquals(1, sent.get());
         tx.executeWithoutResult(status -> security.updateEmbedPolicy("orders", "binding-app", List.of("https://orders.test"), List.of(), 600));
         long policyRevision = security.findPrimaryActiveCredential("orders").orElseThrow().getRevision();
         assertEquals(changed.getRevision(), policyRevision, "embed policy edits must not invalidate published bindings");
-        execution.execute("orders:read", Map.of("constraints", constraints));
+        execution.execute(CapabilityInvocationRequest.fromRuntime("orders:read", Map.of("constraints", constraints)));
         assertEquals(2, sent.get());
         tx.executeWithoutResult(status -> security.updateEmbedPolicy("orders", "binding-app", List.of("https://orders.test"), List.of(), 600));
         assertEquals(policyRevision, security.findPrimaryActiveCredential("orders").orElseThrow().getRevision());
         assertEquals(1L, methodAssetMapper.selectCount(null));
         assertEquals(asset.getAcceptedRevisionId(), methodAssets.find("orders:read").orElseThrow().getAcceptedRevisionId());
+    }
+
+    @Test void disablingCredentialBlocksPinnedWorkflowEvenWithoutAnImplementationRevisionOrSigningFlag() {
+        sync("read-binding", read("/orders", null));
+        var catalog = new BusinessMethodCatalogService(methodAssetMapper, methodAssets, projects, lifecycle);
+        var method = catalog.find("orders:read").orElseThrow();
+        assertFalse(method.declaration().metadata().containsKey("implementationRevision"));
+        var security = new RegistrySecurityService(credentials, new ObjectMapper());
+        var credential = tx.execute(status -> security.savePrimaryCredential(
+                method.asset().getProjectId(), "orders", "read-app", UUID.randomUUID().toString()));
+        var constraints = Map.of("expectedAssetId", method.asset().getId(),
+                "expectedProjectCode", "orders", "expectedAcceptedRevisionId", method.revision().getId(),
+                "expectedContractHash", method.revision().getInvocationHash(),
+                "expectedExecutionRevision", BusinessMethodExecutionRevision.of(method, credential));
+        var sent = new AtomicInteger();
+        var execution = new CapabilityToolExecutionService(catalog, invocation -> {
+            sent.incrementAndGet();
+            assertTrue(invocation.metadata().get("headers") instanceof Map<?, ?> headers
+                    && headers.containsKey(ReachAiInvocationToken.HEADER_NAME));
+            return Map.of("statusCode", 200, "body", Map.of("success", true));
+        }, security, guard);
+        var service = new CapabilityInvocationApplicationService(new CapabilityInvocationAssetResolver(catalog, httpApiCatalog),
+                new CapabilityInvocationPolicyChain(), new CapabilityInvokerRegistry(List.of(new CatalogHttpCapabilityInvoker(execution))));
+        var request = CapabilityInvocationRequest.fromWire(Map.of("contractVersion", CapabilityInvocationRequest.CONTRACT_VERSION,
+                "invocationId", "read-before", "qualifiedName", "orders:read", "constraints", constraints));
+        assertEquals(CapabilityInvocationStatus.SUCCEEDED, service.invoke(request).status());
+        assertEquals(1, sent.getAndSet(0));
+        tx.executeWithoutResult(status -> security.updateAdministrativePolicy(
+                credential.getId(), List.of(), List.of(), 600, "DISABLED"));
+        assertTrue(security.findPrimaryActiveCredential("orders").isEmpty());
+        var rejected = service.invoke(CapabilityInvocationRequest.fromWire(Map.of(
+                "contractVersion", CapabilityInvocationRequest.CONTRACT_VERSION, "invocationId", "read-after",
+                "qualifiedName", "orders:read", "constraints", constraints)));
+        assertEquals(0, sent.get());
+        assertEquals(CapabilityInvocationStatus.REJECTED, rejected.status());
+        assertEquals("BUSINESS_METHOD_EXECUTION_BINDING_CHANGED", rejected.code());
+        assertFalse(rejected.retryable());
     }
 
     @Test void methodFactsRemainIndependentFromDeletedOrChangedInvocationProjection() {
@@ -313,11 +478,11 @@ class CapabilityChangePersistenceTest {
             captured.set(invocation); return Map.of("statusCode", 200, "body", Map.of("success", true));
         };
         var execution = new CapabilityToolExecutionService(catalog, invoker, registrySecurity, guard);
-        execution.execute("orders:read", Map.of("input", Map.of(), "context", Map.of(), "constraints", Map.of(
+        execution.execute(CapabilityInvocationRequest.fromRuntime("orders:read", Map.of("input", Map.of(), "context", Map.of(), "constraints", Map.of(
                 "consoleCapabilityInvocation", true, "expectedQualifiedName", "orders:read", "expectedProjectCode", "orders",
                 "expectedProjectId", asset.getProjectId(), "expectedContractHash", hash, "requireSignedInvocation", true,
                 "expectedExecutionRevision", com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodExecutionRevision.of(
-                        catalog.find("orders:read").orElseThrow(), credential))));
+                        catalog.find("orders:read").orElseThrow(), credential)))));
         assertEquals("http://orders.local/orders", captured.get().url());
         assertEquals("GET", captured.get().method());
         var descriptor = new com.enterprise.ai.capability.internal.CapabilityToolLookupService(catalog, registrySecurity).getToolDefinition("orders:read");
@@ -348,8 +513,8 @@ class CapabilityChangePersistenceTest {
         assertEquals("DELETED", latest().getChangeType());
         assertEquals("SOURCE_MISSING", sources.selectOne(null).getAvailability());
         review(latest().getId(), "APPLY");
-        assertEquals(first.getId(), methodAssets.find("orders:read").orElseThrow().getId());
-        assertEquals("REMOVED", methodAssets.find("orders:read").orElseThrow().getStatus());
+        assertTrue(methodAssets.find("orders:read").isEmpty());
+        assertNull(methodAssetMapper.selectById(first.getId()));
     }
 
     @Test void methodDisplayChangeKeepsStableIdentityAndBusinessContract() {
@@ -392,23 +557,100 @@ class CapabilityChangePersistenceTest {
         assertEquals("CONTRACT_DRIFT", sources.selectOne(null).getAvailability());
     }
 
-    @Test void methodRemovalAndRollbackPreserveItsStableIdentityAndSourceEvidence() {
-        sync("method-remove-first", typedRead("/orders", "BUSINESS_METHOD"));
-        BusinessMethodAssetEntity first = methodAssets.find("orders:read").orElseThrow();
+    @Test void confirmedRemovalErasesOwnerAndHistoryWhileAReintroducedMethodGetsANewBinding() {
+        var read = typedRead("/orders", "BUSINESS_METHOD");
+        sync("method-remove-first", read);
+        var first = methodAssets.find("orders:read").orElseThrow();
+        var credential = new RegistryCredentialEntity();
+        credential.setAppKey("fixture"); credential.setAppSecret("fixture-secret");
+        credential.setId(1L); credential.setRevision(1L); credential.setStatus("ACTIVE");
+        credential.setProjectId(first.getProjectId()); credential.setProjectCode(first.getProjectCode());
+        var catalog = new BusinessMethodCatalogService(methodAssetMapper, methodAssets, projects, lifecycle);
+        var oldBinding = BusinessMethodExecutionRevision.of(catalog.find("orders:read").orElseThrow(), credential);
+        assertNotNull(oldBinding);
         sync("method-remove-next");
         Long deletedId = latest().getId();
         assertEquals("SOURCE_MISSING", sources.selectOne(null).getAvailability());
-        review(deletedId, "APPLY");
-        BusinessMethodAssetEntity removed = methodAssets.find("orders:read").orElseThrow();
-        assertEquals(first.getId(), removed.getId());
-        assertEquals("REMOVED", removed.getStatus());
-        assertFalse(removed.getEnabled());
-        tx.execute(status -> registry.rollbackDiffItem("orders", deletedId,
-                new CapabilityReviewRequest("ROLLBACK", "tester", "restore removed owner")));
-        BusinessMethodAssetEntity restored = methodAssets.find("orders:read").orElseThrow();
-        assertEquals(first.getAcceptedRevisionId(), restored.getAcceptedRevisionId());
-        assertEquals("ACCEPTED", restored.getStatus());
-        assertEquals("SOURCE_MISSING", sources.selectOne(null).getAvailability(), "rollback does not invent a new source observation");
+        assertTrue(catalog.find("orders:read").isPresent());
+        assertTrue(catalog.readyForProject(projects.selectOne(null)).isEmpty());
+        var ack = (CapabilityDiffItemDTO) review(deletedId, "APPLY");
+        assertEquals("APPLIED", ack.reviewStatus());
+        assertFalse(ack.rollbackAvailable());
+        assertTrue(catalog.find("orders:read").isEmpty());
+        for (String table : List.of("business_method_asset", "business_method_revision", "source_state",
+                "diff_item", "apply_record", "tool_definition", "scan_project_tool")) {
+            assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM capability_" + table, Long.class), table);
+        }
+        assertTrue(registry.listSnapshots("orders").isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> tx.execute(status -> registry.rollbackDiffItem(
+                "orders", deletedId, new CapabilityReviewRequest("ROLLBACK", "tester", "restore removed owner"))));
+        assertTrue(sync("method-remove-next").items().isEmpty());
+        assertTrue(sync("method-remove-again").items().isEmpty());
+        var original = sync("method-remove-first", read);
+        assertEquals(1, original.received());
+        assertTrue(original.items().isEmpty());
+        assertTrue(catalog.find("orders:read").isEmpty());
+        assertEquals("ADDED", sync("method-reenter", read).items().get(0).changeType());
+        var fresh = catalog.find("orders:read").orElseThrow();
+        assertNotEquals(first.getId(), fresh.asset().getId());
+        assertNotEquals(first.getAcceptedRevisionId(), fresh.revision().getId());
+        assertNotEquals(oldBinding, BusinessMethodExecutionRevision.of(fresh, credential));
+        org.mockito.Mockito.verify(semantics).remove(first.getProjectId(), "orders:read");
+    }
+
+    @Test void confirmedRemovalKeepsMixedSnapshotAndOtherModuleReferencesIntact() {
+        var other = sdkMethod("readMore", "/orders/more", "orders", "fixture.Orders");
+        sync("mixed", read("/orders", null), other);
+        var owner = methodAssets.find("orders:read").orElseThrow();
+        Long project = owner.getProjectId();
+        Long asset = owner.getId();
+        jdbc.update("""
+                INSERT INTO capability_module_assignment(project_id,subject_type,subject_id,primary_module_key,manual,revision,updated_at_ms)
+            VALUES (?,'BUSINESS_METHOD',?,'ops',1,1,0), (?,'HTTP_API',?,'ops',1,1,0)
+            """, project, asset, project, asset);
+        jdbc.update("""
+                INSERT INTO capability_module_reference(project_id,subject_type,subject_id,module_key)
+            VALUES (?,'BUSINESS_METHOD',?,'ops'), (?,'HTTP_API',?,'ops')
+            """, project, asset, project, asset);
+        jdbc.update("""
+                INSERT INTO capability_input_default_policy
+                  (project_code,source_kind,source_ref,source_key,contract_hash,environment,revision,fields_json,updated_at)
+                VALUES ('orders','CAPABILITY','orders:read','a','hash','dev',1,'{}',CURRENT_TIMESTAMP),
+                       ('orders','CAPABILITY','orders:readMore','b','hash','dev',1,'{}',CURRENT_TIMESTAMP)
+                """);
+        sync("remove-one", other);
+        review(latest().getId(), "APPLY");
+        assertEquals("HTTP_API", jdbc.queryForObject("SELECT subject_type FROM capability_module_reference", String.class));
+        assertEquals("HTTP_API", jdbc.queryForObject("SELECT subject_type FROM capability_module_assignment", String.class));
+        assertEquals("orders:readMore", jdbc.queryForObject("SELECT source_ref FROM capability_input_default_policy", String.class));
+        var history = registry.listSnapshots("orders");
+        assertEquals(2, history.size());
+        for (var snapshot : history) {
+            assertEquals(1, snapshot.received());
+            assertEquals(0, snapshot.deleted());
+            assertEquals(List.of("orders:readMore"), registry.listDiffItems("orders", snapshot.id())
+                    .stream().map(CapabilityDiffItemDTO::qualifiedName).toList());
+        }
+        assertEquals(0, registry.listChanges("orders", "ALL", "", 1, 10, "orders:read", true).total());
+        assertEquals("/orders/more", methodAssets.acceptedDeclaration(methodAssets.find("orders:readMore")
+                .orElseThrow()).endpointPath());
+        assertEquals(1, sync("repeat", other).items().size());
+        assertEquals(1, sync("mixed", read("/orders", null), other).items().size());
+    }
+
+    @Test void failedRemovalRollsBackAllCatalogChangesAndRetainsThePendingDecision() {
+        sync("first", read("/orders", null));
+        var owner = methodAssets.find("orders:read").orElseThrow();
+        sync("second");
+        Long id = latest().getId();
+        org.mockito.Mockito.doThrow(new IllegalStateException("semantic cleanup failed"))
+                .when(semantics).remove(owner.getProjectId(), "orders:read");
+        assertThrows(IllegalStateException.class, () -> review(id, "APPLY"));
+        assertEquals("PENDING", differences.selectById(id).getReviewStatus());
+        assertEquals("SOURCE_MISSING", sources.selectOne(null).getAvailability());
+        assertEquals(owner.getId(), methodAssets.find("orders:read").orElseThrow().getId());
+        assertNotNull(tool());
+        assertEquals(2L, differences.selectCount(null));
     }
 
     @Test void projectionFailureRollsBackMethodAcceptanceAndSourceSnapshotTogether() {
@@ -441,21 +683,19 @@ class CapabilityChangePersistenceTest {
     }
 
     @Test void registrationCannotOverwriteConcurrentlyCommittedPlatformConfiguration() throws Exception {
-        jdbc.update("UPDATE capability_scan_project SET scan_settings='old-settings', ai_coding_access_key='old-key', ai_coding_access_enabled=TRUE, tool_count=1");
+        jdbc.update("UPDATE capability_scan_project SET ai_coding_access_key='old-key', ai_coding_access_enabled=TRUE");
         var headers = new RegistrySecurityService.RegistrySignatureHeaders("test-key", "1", "n", "sig");
         var writer = Executors.newSingleThreadExecutor();
         try {
             org.mockito.Mockito.when(registrySecurity.verifyRequired("orders", headers)).thenAnswer(call -> {
-                writer.submit(() -> jdbc.update("UPDATE capability_scan_project SET scan_settings='new-settings', ai_coding_access_key='new-key', ai_coding_access_enabled=FALSE, tool_count=9")).get(5, TimeUnit.SECONDS);
+                writer.submit(() -> jdbc.update("UPDATE capability_scan_project SET ai_coding_access_key='new-key', ai_coding_access_enabled=FALSE")).get(5, TimeUnit.SECONDS);
                 return null;
             });
             tx.execute(status -> registry.registerProject(registrationRequest(null), null, headers));
         } finally { writer.shutdownNow(); assertTrue(writer.awaitTermination(5, TimeUnit.SECONDS)); }
         var saved = projects.selectOne(null);
-        assertEquals("new-settings", saved.getScanSettings());
         assertEquals("new-key", saved.getAiCodingAccessKey());
         assertFalse(saved.getAiCodingAccessEnabled());
-        assertEquals(9, saved.getToolCount());
         assertEquals("重新注册订单", saved.getName());
     }
 
@@ -468,7 +708,7 @@ class CapabilityChangePersistenceTest {
 
     private ProjectRegisterRequest registrationRequest(String owner) {
         return new ProjectRegisterRequest("orders", "重新注册订单", "dev", owner, "PRIVATE", "http://orders.local",
-                "", null, null, List.of(), List.of(), 300, Map.of());
+                "", List.of(), List.of(), 300, Map.of());
     }
 
     @Test void sourceIntakeAndReviewEvidenceRequireTheRegistryTransaction() {
@@ -584,7 +824,7 @@ class CapabilityChangePersistenceTest {
         assertThrows(IllegalTransactionStateException.class,
                 () -> projections.acceptBusinessMethod(null, null, null));
         assertThrows(IllegalTransactionStateException.class,
-                () -> projections.applySdkCapabilityCatalogRow(null, null, null, null, null, null));
+                () -> projections.applySdkCapabilityCatalogRow(null, null, null));
         assertThrows(IllegalTransactionStateException.class,
                 () -> projections.markCatalogRowRemoved(null, null));
         assertThrows(IllegalTransactionStateException.class,
@@ -613,7 +853,7 @@ class CapabilityChangePersistenceTest {
         Long currentSnapshot = sources.selectOne(null).getSnapshotId();
         assertEquals(0, sync("alias", read("/orders", null)).applied());
         assertEquals(2, snapshots.selectCount(null));
-        assertEquals(3, snapshots.selectById(originalSnapshot).getReportCount());
+        assertEquals(2, snapshots.selectById(originalSnapshot).getReportCount());
         assertEquals(currentSnapshot, sources.selectOne(null).getSnapshotId());
         assertEquals("CONTRACT_DRIFT", guard.availability(tool()));
         assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM capability_sync_receipt", Integer.class));
@@ -637,7 +877,7 @@ class CapabilityChangePersistenceTest {
         var other = new ScanProjectEntity(); other.setName("另一个项目"); other.setProjectCode("other");
         other.setBaseUrl("http://other.local");
         projects.insert(other);
-        var response = tx.execute(status -> registry.sync("other", request("shared-id", read("/other", null))));
+        var response = tx.execute(status -> registry.syncFromProject("other", request("shared-id", read("/other", null)), null));
         assertEquals("other", response.projectCode());
         assertEquals(2, snapshots.selectCount(null));
         assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM capability_sync_log WHERE sync_id='shared-id'", Integer.class));
@@ -747,12 +987,12 @@ class CapabilityChangePersistenceTest {
                 new BusinessMethodCatalogService(methodAssetMapper, methodAssets, projects, lifecycle), invoker, registrySecurity, guard);
 
         CapabilityInvocationPolicyException credentialGone = assertThrows(CapabilityInvocationPolicyException.class,
-                () -> execution.execute("orders:read", consoleRequest(acceptedHash)));
+                () -> execution.execute(CapabilityInvocationRequest.fromRuntime("orders:read", consoleRequest(acceptedHash))));
         assertEquals("CAPABILITY_PROJECT_CREDENTIAL_REQUIRED", credentialGone.code());
         assertEquals(0, outbound.get());
 
         jdbc.update("UPDATE capability_business_method_asset SET enabled=FALSE");
-        assertThrows(IllegalStateException.class, () -> execution.execute("orders:read", consoleRequest(acceptedHash)));
+        assertThrows(CapabilityInvocationPolicyException.class, () -> execution.execute(CapabilityInvocationRequest.fromRuntime("orders:read", consoleRequest(acceptedHash))));
         assertEquals(0, outbound.get());
 
         jdbc.update("UPDATE capability_business_method_asset SET enabled=TRUE");
@@ -761,13 +1001,13 @@ class CapabilityChangePersistenceTest {
                 () -> guard.validateConsoleAcceptedBusinessMethod(tool(), Map.of("expectedProjectId", tool().getProjectId())));
         assertEquals("CAPABILITY_CONSOLE_BUSINESS_METHOD_REQUIRED", typeChanged.code());
         assertThrows(CapabilityInvocationPolicyException.class,
-                () -> execution.execute("orders:read", consoleRequest(acceptedHash)));
+                () -> execution.execute(CapabilityInvocationRequest.fromRuntime("orders:read", consoleRequest(acceptedHash))));
         assertEquals(0, outbound.get());
         jdbc.update("UPDATE capability_tool_definition SET asset_type = 'BUSINESS_METHOD' WHERE qualified_name = 'orders:read'");
 
         jdbc.update("UPDATE capability_source_state SET accepted_contract_hash = ?", "b".repeat(64));
         CapabilityInvocationPolicyException acceptedHashChanged = assertThrows(CapabilityInvocationPolicyException.class,
-                () -> execution.execute("orders:read", consoleRequest(acceptedHash)));
+                () -> execution.execute(CapabilityInvocationRequest.fromRuntime("orders:read", consoleRequest(acceptedHash))));
         assertEquals("CAPABILITY_CONSOLE_CONTRACT_DRIFT", acceptedHashChanged.code());
         assertEquals(0, outbound.get());
         jdbc.update("UPDATE capability_source_state SET accepted_contract_hash = ?", acceptedHash);
@@ -778,7 +1018,7 @@ class CapabilityChangePersistenceTest {
                 () -> guard.validateConsoleAcceptedBusinessMethod(tool(), Map.of("expectedProjectId", tool().getProjectId())));
         assertEquals("CAPABILITY_CONSOLE_CONTRACT_DRIFT", drift.code());
         assertThrows(CapabilityInvocationPolicyException.class,
-                () -> execution.execute("orders:read", consoleRequest(acceptedHash)));
+                () -> execution.execute(CapabilityInvocationRequest.fromRuntime("orders:read", consoleRequest(acceptedHash))));
         assertEquals(0, outbound.get());
     }
 
@@ -799,7 +1039,7 @@ class CapabilityChangePersistenceTest {
 
         CapabilitySyncResponse historicalReplay = sync("business-method", typedRead("/orders", "BUSINESS_METHOD"));
 
-        assertEquals(0, historicalReplay.applied());
+        assertEquals(1, historicalReplay.applied(), "the receipt reflects the first submission");
         assertEquals("PENDING", differences.selectById(candidateId).getReviewStatus());
         assertProjectionAssetType("CORRUPTED");
         assertEquals(currentCandidate.getSnapshotId(), sources.selectOne(null).getSnapshotId());
@@ -821,9 +1061,9 @@ class CapabilityChangePersistenceTest {
 
         CapabilitySyncResponse historicalReplay = sync("business-method", typedRead("/orders", "BUSINESS_METHOD"));
 
-        assertEquals(0, historicalReplay.applied());
+        assertEquals(1, historicalReplay.applied(), "the receipt reflects the first submission");
         assertEquals(2, snapshots.selectCount(null));
-        assertEquals(2, snapshots.selectById(originalSnapshotId).getReportCount());
+        assertEquals(1, snapshots.selectById(originalSnapshotId).getReportCount());
         assertProjectionAssetType("CORRUPTED");
         assertEquals(currentMetadata, tool().getCapabilityMetadataJson());
         CapabilitySourceStateEntity afterReplay = sources.selectOne(null);
@@ -869,7 +1109,7 @@ class CapabilityChangePersistenceTest {
 
         CapabilitySyncResponse historicalReplay = sync("business-method", typedRead("/orders", "BUSINESS_METHOD"));
 
-        assertEquals(0, historicalReplay.applied());
+        assertEquals(1, historicalReplay.applied(), "the receipt reflects the first submission");
         assertProjectionAssetType("CORRUPTED");
         assertNull(sources.selectOne(null).getSourceContractHash());
         assertEquals(acceptedHash, sources.selectOne(null).getAcceptedContractHash());
@@ -877,7 +1117,7 @@ class CapabilityChangePersistenceTest {
 
     @Test void historicalReceiptCannotRepairRolledBackSource() {
         sync("business-method", typedRead("/orders", "BUSINESS_METHOD"));
-        sync("http-candidate", read("/orders-v2", null));
+        var proposal = sync("http-candidate", read("/orders-v2", null));
         Long httpCandidateId = latest().getId();
         review(httpCandidateId, "APPLY");
         tx.execute(status -> registry.rollbackDiffItem("orders", httpCandidateId,
@@ -889,8 +1129,13 @@ class CapabilityChangePersistenceTest {
         jdbc.update("UPDATE capability_tool_definition SET asset_type = 'CORRUPTED'");
 
         CapabilitySyncResponse historicalReplay = sync("business-method", typedRead("/orders", "BUSINESS_METHOD"));
+        var replay = sync("http-candidate", read("/orders-v2", null));
 
-        assertEquals(0, historicalReplay.applied());
+        assertEquals(1, historicalReplay.applied(), "the receipt reflects the first submission");
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        assertEquals(mapper.valueToTree(proposal), mapper.valueToTree(replay));
+        assertEquals("ROLLED_BACK", differences.selectById(httpCandidateId).getReviewStatus());
+        assertEquals(2, snapshots.selectCount(null));
         assertProjectionAssetType("CORRUPTED");
         assertEquals(restoredMetadata, tool().getCapabilityMetadataJson());
         CapabilitySourceStateEntity afterReplay = sources.selectOne(null);
@@ -987,10 +1232,52 @@ class CapabilityChangePersistenceTest {
         assertEquals("READY", guard.availability(tool()));
     }
 
+    @Test void onlyCapturedEmptySlotsPermitApprovalOfANewMethod() throws Exception {
+        var write = new CapabilityRegistration("newWrite", "新增写入", "write", "POST", "http://orders.local", null,
+                "/write", null, null, "WRITE", true, List.of(), Map.of("assetType", "BUSINESS_METHOD"));
+        sync("propose-write", write);
+        var item = latest();
+        assertEquals("PENDING", item.getReviewStatus());
+        var json = new ObjectMapper();
+        String captured = item.getBeforeStateJson();
+        assertEquals(json.readTree("""
+                {"scanTool":null,"globalTool":null,"businessMethodAsset":null}
+                """), json.readTree(captured));
+        String replaceEvidence = "UPDATE capability_diff_item SET before_state_json=? WHERE id=?";
+        for (String invalid : new String[]{null, "  ", "{", "null", "{}", "{\"scanTool\":null,\"globalTool\":null}"}) {
+            jdbc.update(replaceEvidence, invalid, item.getId());
+            assertThrows(IllegalArgumentException.class, () -> review(item.getId(), "APPLY"));
+            assertEquals("PENDING", differences.selectById(item.getId()).getReviewStatus());
+            assertEquals(0L, methodAssetMapper.selectCount(null));
+            assertEquals(0L, tools.selectCount(null));
+            assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM capability_scan_project_tool", Integer.class));
+            assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM capability_apply_record", Integer.class));
+        }
+        jdbc.update(replaceEvidence, captured, item.getId());
+        review(item.getId(), "APPLY");
+        assertEquals("APPLIED", differences.selectById(item.getId()).getReviewStatus());
+        assertEquals(1L, methodAssetMapper.selectCount(null));
+        assertEquals(1L, tools.selectCount(null));
+    }
+
+    @Test void missingRemovalEvidenceCannotRetireAnAcceptedMethod() {
+        sync("initial", read("/orders", null));
+        sync("removed");
+        var item = latest();
+        assertEquals("DELETED", item.getChangeType());
+        assertNotNull(item.getBeforeStateJson());
+        jdbc.update("UPDATE capability_diff_item SET before_state_json=NULL WHERE id=?", item.getId());
+        assertThrows(IllegalArgumentException.class, () -> review(item.getId(), "APPLY"));
+        assertEquals("PENDING", differences.selectById(item.getId()).getReviewStatus());
+        assertEquals("SOURCE_MISSING", guard.availability(tool()));
+        assertTrue(methodAssets.find("orders:read").isPresent());
+        org.mockito.Mockito.verifyNoInteractions(semantics);
+    }
+
     @Test void retractedUnacceptedAdditionCannotBeAppliedAndDeletedSourceIsBlocked() {
         sync("initial", read("/orders", null)); sync("absent");
         assertEquals("SOURCE_MISSING", guard.availability(tool())); assertTrue(tool().getEnabled());
-        review(latest().getId(), "APPLY"); assertFalse(tool().getEnabled());
+        review(latest().getId(), "APPLY"); assertEquals(0, tools.selectCount(null));
         var write = new CapabilityRegistration("newWrite", "新增写入", "write", "POST", "http://orders.local", null,
                 "/write", null, null, "WRITE", true, List.of(), Map.of("assetType", "BUSINESS_METHOD"));
         sync("write-proposal", write); Long proposed = latest().getId(); sync("withdrawn");
@@ -1086,6 +1373,8 @@ class CapabilityChangePersistenceTest {
         assertTrue(first.httpApis().supported());
         assertEquals(1, first.httpApis().received());
         assertEquals(1, first.httpApis().observed());
+        assertEquals(List.of("mvc-first"), registry.listSnapshots("orders").stream()
+                .map(snapshot -> snapshot.syncId()).toList());
         assertEquals(0L, tools.selectCount(null));
         assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM capability_scan_project_tool", Long.class));
         assertEquals(1L, jdbc.queryForObject("SELECT COUNT(*) FROM capability_http_api_asset", Long.class));
@@ -1118,7 +1407,7 @@ class CapabilityChangePersistenceTest {
         assertEquals(initialToken, jdbc.queryForObject("SELECT inventory_token FROM capability_http_api_inventory_member", String.class));
         tx.execute(status -> registry.diff("orders", request("diagnostic-without-mvc-inventory")));
         CapabilitySyncResponse diagnostic = tx.execute(status -> registry.diff("orders",
-                new CapabilitySyncRequest("diagnostic-with-mvc-inventory", "starter", false, List.of(), List.of(first))));
+                new CapabilitySyncRequest("diagnostic-with-mvc-inventory", "starter", null, List.of(), List.of(first))));
         assertTrue(diagnostic.httpApis().supported());
         assertEquals(0, diagnostic.httpApis().observed());
         assertEquals(initialToken, jdbc.queryForObject("SELECT inventory_token FROM capability_http_api_inventory_state", String.class),
@@ -1188,10 +1477,10 @@ class CapabilityChangePersistenceTest {
     @Test void httpApiWireProtocolKeepsMissingAndExplicitEmptyInventoriesDistinct() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         CapabilitySyncRequest legacy = mapper.readValue(
-                "{\"syncId\":\"legacy-wire\",\"source\":\"starter\",\"apply\":false,\"capabilities\":[]}",
+                "{\"syncId\":\"legacy-wire\",\"source\":\"starter\",\"capabilities\":[]}",
                 CapabilitySyncRequest.class);
         CapabilitySyncRequest supportedEmpty = mapper.readValue(
-                "{\"syncId\":\"empty-wire\",\"source\":\"starter\",\"apply\":false,\"capabilities\":[],\"httpApis\":[]}",
+                "{\"syncId\":\"empty-wire\",\"source\":\"starter\",\"capabilities\":[],\"httpApis\":[]}",
                 CapabilitySyncRequest.class);
 
         assertNull(legacy.httpApis());
@@ -1199,9 +1488,9 @@ class CapabilityChangePersistenceTest {
     }
 
     @Test void newProtocolRejectsHttpApiMetadataInTheBusinessMethodArrayBeforeAnyWrite() {
-        assertThrows(IllegalArgumentException.class, () -> tx.execute(status -> registry.sync("orders",
-                new CapabilitySyncRequest("wrong-array", "starter", false,
-                        List.of(typedRead("/legacy-http", "HTTP_API")), List.of()))));
+        assertThrows(IllegalArgumentException.class, () -> tx.execute(status -> registry.syncFromProject("orders",
+                new CapabilitySyncRequest("wrong-array", "starter", null,
+                        List.of(typedRead("/legacy-http", "HTTP_API")), List.of()), null)));
 
         assertEquals(0L, snapshots.selectCount(null));
         assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM capability_http_api_asset", Long.class));
@@ -1209,14 +1498,14 @@ class CapabilityChangePersistenceTest {
     }
 
     private CapabilitySyncResponse sync(String id, CapabilityRegistration... registrations) {
-        return tx.execute(status -> registry.sync("orders", request(id, registrations)));
+        return tx.execute(status -> registry.syncFromProject("orders", request(id, registrations), null));
     }
     private CapabilitySyncResponse syncHttp(String id, List<HttpApiRegistration> httpApis) {
-        return tx.execute(status -> registry.sync("orders", new CapabilitySyncRequest(id, "starter", false,
-                List.of(), httpApis)));
+        return tx.execute(status -> registry.syncFromProject("orders", new CapabilitySyncRequest(id, "starter", null,
+                List.of(), httpApis), null));
     }
     private CapabilitySyncRequest request(String id, CapabilityRegistration... registrations) {
-        return new CapabilitySyncRequest(id, "sdk", false, List.of(registrations));
+        return new CapabilitySyncRequest(id, "sdk", null, List.of(registrations), null);
     }
     private CapabilityRegistration read(String path, String response) {
         return new CapabilityRegistration("read", "自动订单查询", "查询订单", "GET", "http://orders.local", null,
@@ -1239,12 +1528,12 @@ class CapabilityChangePersistenceTest {
                         new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"),
                         List.of("application/json")), List.of(new HttpApiResponseRegistration("DEFAULT",
                 new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("type", "object"), List.of())),
-                "UNKNOWN", List.of(), List.of(), "READ_ONLY");
+                "UNKNOWN", List.of(), List.of(), "READ_ONLY", List.of());
     }
     private HttpApiRegistration invalidMvcApi(String sourceKey) {
         return new HttpApiRegistration(sourceKey, "mvc:OrdersController#invalid()", "INVALID", null,
                 "/mvc/orders/invalid", List.of(), List.of(), List.of(), List.of(), null, List.of(),
-                "UNKNOWN", List.of(), List.of(), "READ_ONLY");
+                "UNKNOWN", List.of(), List.of(), "READ_ONLY", List.of());
     }
     private Map<String, Object> consoleRequest(String hash) {
         ToolDefinitionEntity current = tool();

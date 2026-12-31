@@ -1,11 +1,11 @@
 package com.enterprise.ai.capability.catalog.scan;
 
+import static com.enterprise.ai.capability.catalog.scan.openapi.OpenApiTestDocuments.scanDocument;
+import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiHttpApiInventoryExtractor.Result;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolEntity;
-import com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetEntity;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetMapper;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetService;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryIntakeService;
@@ -14,7 +14,6 @@ import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryStateMapper;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryStateService;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryMemberEntity;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryMemberMapper;
-import com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetStatus;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiContractCanonicalizer;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiServiceScope;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingEntity;
@@ -22,9 +21,6 @@ import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingStatus;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceKind;
 import com.enterprise.ai.capability.catalog.scan.openapi.HttpApiOperation;
-import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiToolManifestScanner;
-import com.enterprise.ai.capability.catalog.scan.openapi.ProjectMetadata;
-import com.enterprise.ai.capability.catalog.scan.openapi.ToolManifest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,7 +35,6 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -94,7 +89,7 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
         bindings = session.getMapper(HttpApiSourceBindingMapper.class);
         inventories = session.getMapper(HttpApiInventoryStateMapper.class);
         members = session.getMapper(HttpApiInventoryMemberMapper.class);
-        assetService = new HttpApiAssetService(assets, bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+        assetService = new HttpApiAssetService(assets, bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper.class));
         var inventoryIntake = new HttpApiInventoryIntakeService(assetService, bindings,
                 new HttpApiInventoryStateService(inventories, members));
         openApiIntake = new ScannerHttpApiIntakeService(inventoryIntake,
@@ -116,7 +111,7 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
         ScanProjectEntity project = project(41L, "orders", "prod", "/saved-context");
         ScannerHttpApiIntakeService.Plan first = openApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project,
                 List.of(operation("openapi:orders.yaml:get")), true);
-        HttpApiAssetService.ObserveRequest source = first.operations().get(0).request();
+        HttpApiAssetService.ObserveRequest source = first.operations().get(0);
         tx.execute(status -> {
             assetService.observe(new HttpApiAssetService.ObserveRequest(first.scope(), HttpApiSourceKind.STARTER_MVC,
                     "mvc:OrdersController#get", "mvc:OrdersController#get", "starter-r1", source.contract()));
@@ -151,7 +146,7 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
     }
 
     @Test
-    void oldWireAndPartialInventoriesDoNotRemoveAndScopeIsolatedFullRemovalDoes() {
+    void missingInventoryIsRejectedAndPartialInventoryPreservesBindings() {
         ScanProjectEntity prod = project(41L, "orders", "prod", "/saved-context");
         ScanProjectEntity test = project(42L, "orders", "test", "/saved-context");
         ScannerHttpApiIntakeService.Plan prodPlan = openApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, prod,
@@ -176,16 +171,11 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
         assertTrue(partialState.getReason().contains("清单不完整"), "Chinese diagnostic must survive the persistence round trip");
         assertNotEquals(prodToken, partialState.getInventoryToken());
         assertEquals(prodToken, member(prodBindingId).getInventoryToken());
-        ScannerHttpApiIntakeService.Summary legacy = tx.execute(status -> openApiIntake.observe(
-                openApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, prod, null, null)));
+        assertThrows(NullPointerException.class,
+                () -> openApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, prod, null, true));
         assertTrue(partial.supported());
         assertFalse(partial.inventoryComplete());
         assertEquals(0, partial.removed());
-        assertFalse(legacy.supported());
-        HttpApiInventoryStateEntity unsupportedState = inventory(prodPlan.scope());
-        assertFalse(unsupportedState.getSupported());
-        assertFalse(unsupportedState.getComplete());
-        assertTrue(unsupportedState.getReason().contains("未返回 HTTP API 清单"));
         assertEquals(prodToken, member(prodBindingId).getInventoryToken());
         assertEquals(testToken, inventory(testPlan.scope()).getInventoryToken(), "another scope's confirmation stays unchanged");
         assertEquals(HttpApiSourceBindingStatus.DISCOVERED.name(),
@@ -196,7 +186,7 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
                 binding(prodPlan.scope(), HttpApiSourceKind.OPENAPI_SCAN, "openapi:orders.yaml:get").getStatus());
         assertEquals(HttpApiSourceBindingStatus.REMOVED.name(),
                 binding(testPlan.scope(), HttpApiSourceKind.OPENAPI_SCAN, "openapi:orders.yaml:get").getStatus());
-        assertEquals(unsupportedState.getInventoryToken(), inventory(prodPlan.scope()).getInventoryToken());
+        assertEquals(partialState.getInventoryToken(), inventory(prodPlan.scope()).getInventoryToken());
         assertTrue(inventory(testPlan.scope()).getComplete());
     }
 
@@ -222,27 +212,26 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
                     keyA: { type: apiKey, in: header, name: X-A }
                     keyB: { type: apiKey, in: header, name: X-B }
                 """;
-        OpenApiToolManifestScanner scanner = new OpenApiToolManifestScanner();
-        ProjectMetadata metadata = new ProjectMetadata("orders", "https://ignored", "/saved-context");
+        String metadata = "/saved-context";
         Files.writeString(spec, singleScheme);
-        ToolManifest complete = scanner.scan(spec, metadata, null);
-        assertTrue(complete.httpApiInventoryComplete());
-        assertEquals(2, complete.httpApis().size());
-        HttpApiOperation original = complete.httpApis().stream()
+        Result complete = scanDocument(spec, metadata);
+        assertTrue(complete.complete());
+        assertEquals(2, complete.operations().size());
+        HttpApiOperation original = complete.operations().stream()
                 .filter(item -> "/protected".equals(item.endpointPath())).findFirst().orElseThrow();
         ScannerHttpApiIntakeService.Plan initial = openApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project,
-                complete.httpApis().stream().map(this::scannerData).toList(), complete.httpApiInventoryComplete());
+                complete.operations(), complete.complete());
         tx.execute(status -> openApiIntake.observe(initial));
         assertEquals(HttpApiSourceBindingStatus.DISCOVERED.name(),
                 binding(initial.scope(), HttpApiSourceKind.OPENAPI_SCAN, original.sourceKey()).getStatus());
 
         Files.writeString(spec, singleScheme.replace("security: [{ keyA: [] }]",
                 "security: [{ keyA: [], keyB: [] }]"));
-        ToolManifest partial = scanner.scan(spec, metadata, null);
-        assertFalse(partial.httpApiInventoryComplete());
-        assertEquals(List.of("/safe"), partial.httpApis().stream().map(HttpApiOperation::endpointPath).toList());
+        Result partial = scanDocument(spec, metadata);
+        assertFalse(partial.complete());
+        assertEquals(List.of("/safe"), partial.operations().stream().map(HttpApiOperation::endpointPath).toList());
         ScannerHttpApiIntakeService.Plan update = openApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project,
-                partial.httpApis().stream().map(this::scannerData).toList(), partial.httpApiInventoryComplete());
+                partial.operations(), partial.complete());
         ScannerHttpApiIntakeService.Summary result = tx.execute(status -> openApiIntake.observe(update));
         assertEquals(0, result.removed());
         HttpApiSourceBindingEntity retained = binding(initial.scope(), HttpApiSourceKind.OPENAPI_SCAN,
@@ -254,11 +243,11 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
     @Test
     void invalidOpenApiCandidateIsRejectedBeforeAnySourceFactCanPersist() {
         ScanProjectEntity project = project(41L, "orders", "prod", "/saved-context");
-        CapabilityScannerClient.HttpApiData invalid = new CapabilityScannerClient.HttpApiData(
+        HttpApiOperation invalid = new HttpApiOperation(
                 "openapi:orders.yaml:invalid", "contracts/orders.yaml#/paths/~1orders/get", "scan-r1", "GET", "/ignored",
-                "/orders", List.of(), List.of(), List.of(new CapabilityScannerClient.HttpApiMappingConditionData(
+                "/orders", List.of(), List.of(), List.of(new HttpApiOperation.MappingCondition(
                 "HEADER", "Authorization", "EQUALS", "Bearer should-not-be-a-contract-value")), List.of(), null,
-                List.of(), "UNKNOWN", List.of(), List.of(), "READ_ONLY");
+                List.of(), "UNKNOWN", List.of(), List.of(), "READ_ONLY", List.of());
 
         assertThrows(IllegalArgumentException.class, () -> openApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, List.of(invalid), true));
         assertEquals(0L, assets.selectCount(null));
@@ -266,7 +255,7 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
     }
 
     @Test
-    void routeChangeRemovesOnlyPriorOpenApiSourceAndPersistenceFailureRollsBackLegacyRows() {
+    void routeChangeRemovesOnlyPriorOpenApiSourceAndPersistenceFailureRollsBackInventory() {
         ScanProjectEntity project = project(41L, "orders", "prod", "/saved-context");
         ScannerHttpApiIntakeService.Plan initial = openApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project,
                 List.of(operation("openapi:orders.yaml:old", "scan-r1", "/orders/{id}")), true);
@@ -290,11 +279,6 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
                 """);
 
         assertThrows(DataIntegrityViolationException.class, () -> tx.execute(status -> {
-            jdbc.update("""
-                    INSERT INTO capability_scan_project_tool
-                        (project_id, name, title, description, source, enabled)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """, rollbackProject.getId(), "payments_find", "Payments find", "legacy scan row", "scanner", false);
             openApiIntake.observe(failing);
             return null;
         }));
@@ -312,70 +296,18 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
         return project;
     }
 
-    private ToolManifest scanOpenApiParity(Path tempDir, String quantityType) throws IOException {
-        Path spec = tempDir.resolve("contracts/openapi.yaml");
-        Files.createDirectories(spec.getParent());
-        Files.writeString(spec, """
-                openapi: 3.0.3
-                info: { title: Orders, version: '1' }
-                paths:
-                  /schema/orders/{id}:
-                    post:
-                      parameters:
-                        - name: id
-                          in: path
-                          required: true
-                          schema: { type: integer }
-                      requestBody:
-                        required: true
-                        content:
-                          application/json:
-                            schema:
-                              type: object
-                              properties:
-                                quantity: { type: %s }
-                                reference: { type: string }
-                      responses:
-                        default:
-                          content:
-                            application/json:
-                              schema:
-                                type: object
-                                properties:
-                                  id: { type: integer }
-                                  state: { type: string }
-                """.formatted(quantityType));
-        return new OpenApiToolManifestScanner().scan(spec,
-                new ProjectMetadata("orders", "https://ignored", "/saved-context"), null);
-    }
-
-    private CapabilityScannerClient.HttpApiData scannerData(HttpApiOperation operation) {
-        return new CapabilityScannerClient.HttpApiData(operation.sourceKey(), operation.sourceLocation(), operation.sourceRevision(),
-                operation.httpMethod(), operation.contextPath(), operation.endpointPath(), operation.consumes(), operation.produces(),
-                operation.mappingConditions().stream().map(item -> new CapabilityScannerClient.HttpApiMappingConditionData(
-                        item.kind(), item.name(), item.operator(), item.value())).toList(),
-                operation.parameters().stream().map(item -> new CapabilityScannerClient.HttpApiParameterData(item.name(),
-                        item.location(), item.required(), item.schema(), item.contentTypes())).toList(),
-                operation.requestBody() == null ? null : new CapabilityScannerClient.HttpApiRequestBodyData(
-                        operation.requestBody().location(), operation.requestBody().required(), operation.requestBody().schema(),
-                        operation.requestBody().contentTypes()),
-                operation.responses().stream().map(item -> new CapabilityScannerClient.HttpApiResponseData(item.status(),
-                        item.schema(), item.contentTypes())).toList(),
-                operation.authenticationState(), operation.authenticationSchemes(), operation.requiredHeaderNames(), operation.sideEffect());
-    }
-
-    private CapabilityScannerClient.HttpApiData operation(String sourceKey) {
+    private HttpApiOperation operation(String sourceKey) {
         return operation(sourceKey, "scan-r1", "/orders/{id}");
     }
 
-    private CapabilityScannerClient.HttpApiData operation(String sourceKey, String revision, String endpointPath) {
-        return new CapabilityScannerClient.HttpApiData(sourceKey, "contracts/orders.yaml#/paths", revision, "GET", "/ignored",
+    private HttpApiOperation operation(String sourceKey, String revision, String endpointPath) {
+        return new HttpApiOperation(sourceKey, "contracts/orders.yaml#/paths", revision, "GET", "/ignored",
                 endpointPath, List.of("application/json"), List.of("application/json"), List.of(),
-                List.of(new CapabilityScannerClient.HttpApiParameterData("id", "PATH", true,
+                List.of(new HttpApiOperation.Parameter("id", "PATH", true,
                         json.createObjectNode().put("type", "integer"), List.of())), null,
-                List.of(new CapabilityScannerClient.HttpApiResponseData("200",
+                List.of(new HttpApiOperation.Response("200",
                         json.createObjectNode().put("type", "object"), List.of("application/json"))),
-                "UNKNOWN", List.of(), List.of(), "READ_ONLY");
+                "UNKNOWN", List.of(), List.of(), "READ_ONLY", List.of());
     }
 
     private HttpApiSourceBindingEntity binding(HttpApiServiceScope scope, HttpApiSourceKind kind, String sourceKey) {

@@ -69,14 +69,15 @@ class McpPlatformExtendedWorkflowOpsServiceTest {
                     List.of(new PlatformPermissionGrant("*", "GLOBAL", "*"))));
 
     @Test
-    void toolsCatalogExposesAllThirteenToolsWithStandardApprovalNaming() {
-        assertEquals(13, McpPlatformExtendedWorkflowOpsTools.TOOLS.size());
+    void toolsCatalogExposesReadOnlyEvolutionAndPairsApprovedWrites() {
+        assertEquals(15, McpPlatformExtendedWorkflowOpsTools.TOOLS.size());
         Set<String> names = new java.util.LinkedHashSet<>();
         for (McpPlatformToolSupport.Tool tool : McpPlatformExtendedWorkflowOpsTools.TOOLS) {
             names.add(tool.name());
             assertTrue(McpPlatformExtendedWorkflowOpsTools.supports(tool.name()));
-            if ("reachai_flow_evolution_overview".equals(tool.name())) {
+            if (tool.name().startsWith("reachai_flow_evolution_")) {
                 assertTrue(tool.readOnly());
+                assertEquals(PlatformPermissions.AGENT_READ, tool.permission());
             } else {
                 assertFalse(tool.readOnly(), "Mutating tool must set readOnly=false: " + tool.name());
             }
@@ -92,6 +93,41 @@ class McpPlatformExtendedWorkflowOpsServiceTest {
                 assertTrue(names.contains(paired), "Missing paired execute tool for " + name + " -> " + paired);
             }
         }
+    }
+
+    @Test
+    void sopReadsAreHiddenWithoutWorkflowReadWhileExperienceRemainsVisible() {
+        var agentReader = new ConnectionIdentity(77L, "CODEX", new PlatformAuthenticatedSession(
+                actor.session().user(), "session", null, List.of(), List.of(PlatformPermissions.AGENT_READ),
+                List.of(new PlatformPermissionGrant(PlatformPermissions.AGENT_READ, "PROJECT", "erp"))));
+        for (var tool : McpPlatformExtendedWorkflowOpsTools.TOOLS) {
+            if (!tool.name().startsWith("reachai_flow_evolution_")) continue;
+            assertTrue(McpPlatformPermissionPolicy.allowed(actor, tool), tool.name());
+            assertEquals(!tool.name().contains("_sop_"), McpPlatformPermissionPolicy.allowed(agentReader, tool), tool.name());
+        }
+    }
+
+    @Test
+    void flowEvolutionRequiresProjectAndExactSuggestionWindow() {
+        String list = "reachai_flow_evolution_experience_list";
+        assertThrows(McpDomainException.class, () -> McpPlatformExtendedWorkflowOpsTools.dispatch(service, actor, list, Map.of()));
+        McpPlatformExtendedWorkflowOpsTools.dispatch(service, actor, list, Map.of("projectCode", "erp"));
+        verify(port).call(actor.session(), Operation.FLOW_EVOLUTION_EXPERIENCE_LIST, "erp", null, Map.of());
+        var selection = Map.<String,Object>of("agentId", "bot", "workflowId", "wf", "workflowVersionId", 8L,
+                "toolName", "find", "nodeId", "branch", "action", "SKIP", "days", 30);
+        var args = new LinkedHashMap<>(selection);
+        args.put("projectCode", "erp");
+        String preview = "reachai_flow_evolution_sop_preview";
+        McpPlatformExtendedWorkflowOpsTools.dispatch(service, actor, preview, args);
+        McpPlatformExtendedWorkflowOpsTools.dispatch(service, actor, "reachai_flow_evolution_sop_effects", args);
+        verify(port).call(actor.session(), Operation.FLOW_EVOLUTION_SOP_PREVIEW, "erp", null, selection);
+        verify(port).call(actor.session(), Operation.FLOW_EVOLUTION_SOP_EFFECTS, "erp", null, selection);
+        args.put("days", 14);
+        assertThrows(McpDomainException.class, () -> McpPlatformExtendedWorkflowOpsTools.dispatch(service, actor, preview, args));
+        args.put("days", 30);
+        args.remove("workflowVersionId");
+        assertThrows(McpDomainException.class, () -> McpPlatformExtendedWorkflowOpsTools.dispatch(service, actor, preview, args));
+        org.mockito.Mockito.verifyNoMoreInteractions(port, approvals);
     }
 
     @Test
@@ -241,6 +277,33 @@ class McpPlatformExtendedWorkflowOpsServiceTest {
     }
 
     @Test
+    void dayWindowCannotWrapToAnAllowedValue() {
+        for (String tool : List.of("reachai_mcp_usage_activity_request_generate", "reachai_flow_evolution_overview")) {
+            assertThrows(McpDomainException.class, () -> McpPlatformExtendedWorkflowOpsTools.dispatch(service, actor,
+                    tool, Map.of("days", 4_294_967_303L, "projectCode", "erp-core", "invocationId", INV_1)));
+        }
+        org.mockito.Mockito.verifyNoInteractions(port, approvals);
+    }
+
+    @Test
+    void sdkApprovalRefusesConflictingIdentityMissingRevisionAndCorruptExtra() {
+        for (String field : List.of("workflowId", "id", "revision", "extraJson")) {
+            var state = new LinkedHashMap<String, Object>(Map.of("workflowId", "wf", "id", "wf",
+                    "definitionAuthority", "SDK", "revision", "rev", "graphSpecJson", "{}", "extraJson", "{}"));
+            state.put(field, switch (field) {
+                case "revision" -> null;
+                case "extraJson" -> "{\"sdkParamOverrides\":[]}";
+                default -> "other";
+            });
+            doReturn(ResponseEntity.ok(state)).when(port).call(eq(actor.session()),
+                    eq(Operation.WORKFLOW_SDK_PARAM_INSPECT), eq("wf"), any(), any());
+            assertEquals(409, service.requestWorkflowSdkParamUpdate(actor, "wf", "rev", Map.of(), INV_1)
+                    .getStatusCode().value());
+        }
+        org.mockito.Mockito.verifyNoInteractions(approvals);
+    }
+
+    @Test
     void workflowSdkParamOverridesRejectNonSdkWorkflowAndDetectRevisionOrOverrideDrift() {
         // Non-SDK workflow rejected with 400
         stubWorkflowWorkingCopy("wf-studio", "PLATFORM", "rev-1", "{\"nodes\":[]}", null);
@@ -333,32 +396,8 @@ class McpPlatformExtendedWorkflowOpsServiceTest {
     }
 
     @Test
-    void learnedFlowDraftFlowEvolutionOverviewAndEvaluatorSuiteCreateCoverNormalPermissionAndUnknownPaths() {
-        // 6. reachai_agent_learned_flow_draft_create
-        doReturn(ResponseEntity.ok(Map.of("workflowId", "wf-draft-99", "status", "DRAFT")))
-                .when(port).call(actor.session(), Operation.AGENT_LEARNED_FLOW_DRAFT_CREATE,
-                        "agent-sales", null, Map.of("sourceRef", "src-hotspot-1"));
-        ResponseEntity<?> draftRes = McpPlatformExtendedWorkflowOpsTools.dispatch(
-                service, actor, "reachai_agent_learned_flow_draft_create",
-                Map.of("agentId", "agent-sales", "sourceRef", "src-hotspot-1"));
-        assertEquals(200, draftRes.getStatusCode().value());
-
-        // 5xx -> returns 202 UNKNOWN rather than throwing or retrying
-        doReturn(ResponseEntity.status(503).build())
-                .when(port).call(actor.session(), Operation.AGENT_LEARNED_FLOW_DRAFT_CREATE,
-                        "agent-sales", null, Map.of("sourceRef", "src-hotspot-2"));
-        ResponseEntity<?> draftUnknown = service.createAgentLearnedFlowDraft(actor, "agent-sales", "src-hotspot-2");
-        assertEquals(202, draftUnknown.getStatusCode().value());
-        assertEquals("UNKNOWN", ((Map<?, ?>) draftUnknown.getBody()).get("status"));
-
-        // 403 -> propagates ResponseStatusException(FORBIDDEN)
-        doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN, "denied"))
-                .when(port).call(actor.session(), Operation.AGENT_LEARNED_FLOW_DRAFT_CREATE,
-                        "agent-denied", null, Map.of("sourceRef", "src-1"));
-        assertThrows(ResponseStatusException.class, () ->
-                service.createAgentLearnedFlowDraft(actor, "agent-denied", "src-1"));
-
-        // 7. reachai_flow_evolution_overview
+    void flowEvolutionOverviewAndEvaluatorSuiteCreateCoverNormalAndUnknownPaths() {
+        // 6. reachai_flow_evolution_overview
         Map<String, Object> expectedQuery = new LinkedHashMap<>();
         expectedQuery.put("projectCode", "erp-core");
         expectedQuery.put("days", 30);
@@ -372,7 +411,7 @@ class McpPlatformExtendedWorkflowOpsServiceTest {
         assertThrows(IllegalArgumentException.class, () ->
                 service.flowEvolutionOverview(actor, "erp-core", 120, false));
 
-        // 8. reachai_eval_evaluator_suite_create
+        // 7. reachai_eval_evaluator_suite_create
         Map<String, Object> suiteConfig = Map.of(
                 "passThreshold", 0.85,
                 "evaluators", List.of(Map.of("key", "runtime_success", "type", "RUNTIME_SUCCESS", "weight", 1.0)));
@@ -459,6 +498,7 @@ class McpPlatformExtendedWorkflowOpsServiceTest {
                                          String extraJson) {
         Map<String, Object> wc = new LinkedHashMap<>();
         wc.put("id", workflowId);
+        wc.put("workflowId", workflowId);
         wc.put("projectId", 101L);
         wc.put("projectCode", "erp-core");
         wc.put("status", "PUBLISHED");

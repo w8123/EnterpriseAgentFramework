@@ -10,10 +10,10 @@ import { businessLoginStartUrl } from '@/api/platformAuth'
 
 describe('business-system one-click login', () => {
   it('fills the 芋道 OAuth2 paths from the system address', () => {
-    const values = businessSsoPresets.yudao.fill('https://yudao-test.w8123.com/')
-    expect(values.authorizeUrl).toBe('https://yudao-test.w8123.com/sso')
-    expect(values.tokenUrl).toBe('https://yudao-test.w8123.com/admin-api/system/oauth2/token')
-    expect(values.userInfoUrl).toBe('https://yudao-test.w8123.com/admin-api/system/oauth2/user/get')
+    const values = businessSsoPresets.yudao.fill('https://sso.example.com/')
+    expect(values.authorizeUrl).toBe('https://sso.example.com/sso')
+    expect(values.tokenUrl).toBe('https://sso.example.com/admin-api/system/oauth2/token')
+    expect(values.userInfoUrl).toBe('https://sso.example.com/admin-api/system/oauth2/user/get')
     expect(values.userIdPath).toBe('data.id')
     expect(values.projectCode).toBe('yudao-erp')
   })

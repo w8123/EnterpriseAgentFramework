@@ -11,6 +11,11 @@ import java.time.LocalDateTime;
 public class BizIndexVO {
 
     private Long id;
+    private Long projectId;
+    private Boolean sdkWriteEnabled;
+    private Boolean sdkSearchEnabled;
+    private String rerankModelInstanceId;
+    private String status;
     private String projectCode;
     private String tenantId;
     private String indexCode;
@@ -21,8 +26,6 @@ public class BizIndexVO {
     private String embeddingModelInstanceId;
     private Integer dimension;
     private String remark;
-    private Boolean agentReferenceEnabled;
-    private String resolverCapabilityKey;
 
     /** 已索引的记录数（由聚合查询动态填充） */
     private Long recordCount;

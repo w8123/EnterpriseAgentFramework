@@ -10,7 +10,24 @@ function requiredText(raw: string | undefined, label: string, limit: number): st
   return raw.trim();
 }
 
+export interface BusinessDiscovery {
+  sourceVersion: 2;
+  ownerEnabled: boolean;
+  scope?: Record<string, unknown>;
+  systems?: Record<string, unknown>[];
+  writeRequests?: Record<string, unknown>[];
+}
+
+export interface MarketToolReference {
+  connectionId: number;
+  connectionRevision: number;
+  operationId: number;
+  sourceRevision: string;
+}
+
 export interface ReachAgentDefinition {
+  businessDiscovery?: BusinessDiscovery;
+  marketTools?: readonly MarketToolReference[];
   code: string;
   revision: number;
   name: string;
@@ -25,6 +42,8 @@ export interface ReachAgentDefinition {
 }
 
 export class ReachAgent {
+  readonly businessDiscovery?: Readonly<BusinessDiscovery>;
+  readonly marketTools: readonly MarketToolReference[];
   readonly code: string;
   readonly revision: number;
   readonly name: string;
@@ -82,6 +101,24 @@ export class ReachAgent {
       if (!handoffs.includes(ref)) handoffs.push(ref);
     }
     this.handoffAgents = Object.freeze(handoffs);
+    if (def.businessDiscovery !== undefined) {
+      if (def.businessDiscovery?.sourceVersion !== 2 || typeof def.businessDiscovery.ownerEnabled !== 'boolean') {
+        throw new Error('Invalid businessDiscovery sourceVersion or ownerEnabled');
+      }
+      this.businessDiscovery = Object.freeze(structuredClone(def.businessDiscovery));
+    }
+    const tools = def.marketTools ?? [];
+    if (tools.length > 16) throw new Error('At most 16 API Market references');
+    const seen = new Set<number>();
+    this.marketTools = Object.freeze(tools.map((tool) => {
+      if (![tool.connectionId, tool.connectionRevision, tool.operationId].every((v) => Number.isSafeInteger(v) && v > 0)
+          || typeof tool.sourceRevision !== 'string' || !/^[a-f0-9]{64}$/.test(tool.sourceRevision)) {
+        throw new Error('Invalid API Market reference');
+      }
+      if (seen.has(tool.connectionId)) throw new Error('Duplicate API Market connection');
+      seen.add(tool.connectionId);
+      return Object.freeze({ ...tool });
+    }));
     this.middleware = Object.freeze(def.middleware ? { ...def.middleware } : {});
   }
 
@@ -100,6 +137,8 @@ export class ReachAgent {
       workflows: [...this.workflows],
       skills: { ...this.skills },
     };
+    if (this.businessDiscovery) out.businessDiscovery = structuredClone(this.businessDiscovery);
+    if (this.marketTools.length) out.marketTools = this.marketTools.map((tool) => ({ ...tool }));
     if (this.managedExecutor !== undefined) {
       out.managedExecutor = this.managedExecutor;
     }
@@ -245,6 +284,19 @@ export class ReachAgentBuilder {
     return this;
   }
 
+  private discovery?: BusinessDiscovery;
+  private tools: readonly MarketToolReference[] = [];
+
+  businessDiscovery(config: BusinessDiscovery): this {
+    this.discovery = config;
+    return this;
+  }
+
+  marketTools(references: readonly MarketToolReference[]): this {
+    this.tools = references;
+    return this;
+  }
+
   build(): ReachAgent {
     return new ReachAgent({
       code: this.code,
@@ -258,6 +310,8 @@ export class ReachAgentBuilder {
       skills: this.skillMap,
       handoffAgents: this.handoffList,
       middleware: this.middlewareConfig,
+      businessDiscovery: this.discovery,
+      marketTools: this.tools,
     });
   }
 }

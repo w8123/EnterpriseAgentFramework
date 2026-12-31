@@ -163,6 +163,9 @@ class ExecutorCatalogServiceTest {
 
         // Rollback to v1
         assertThat(service.reserved(reserved, "CODEX").pin()).isEqualTo(selectedV1.pin());
+        assertThat(Files.isRegularFile(home.resolve("jobs").resolve(reserved + ".json"))).isTrue();
+        service.release(reserved);
+        assertThat(Files.exists(home.resolve("jobs").resolve(reserved + ".json"))).isFalse();
         Snapshot rolledBack = service.change("ops", request(activatedV2.revision(), "CODEX", "ROLLBACK"));
         Provider rolledBackCodex = provider(rolledBack, "CODEX");
         assertThat(rolledBackCodex.enabled()).isTrue();
@@ -309,6 +312,17 @@ class ExecutorCatalogServiceTest {
                 .filter(v -> v.version().equals(version))
                 .findFirst()
                 .orElseThrow();
+    }
+
+    @Test
+    void doesNotThrowWhenUnsharedAndConfigStoreHasNullConfigFile() {
+        SandboxAdminConfigStore memoryOnlyStore = mock(SandboxAdminConfigStore.class);
+        when(memoryOnlyStore.configFile()).thenReturn(null);
+        when(memoryOnlyStore.currentSnapshot()).thenReturn(envSnapshot);
+
+        ExecutorCatalogService unsharedService = new ExecutorCatalogService(
+                mapper, policy, memoryOnlyStore, workers, "", "disabled");
+        assertThat(unsharedService.snapshot().canImport()).isFalse();
     }
 
     @Test

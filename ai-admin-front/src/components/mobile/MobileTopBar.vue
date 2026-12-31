@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElIcon } from 'element-plus'
 import { SwitchButton } from '@element-plus/icons-vue'
+import WorkBell from '@/components/personal-work/WorkBell.vue'
 import { logoutPlatform } from '@/api/platformAuth'
 import { imClientLabel, type ImClientKind } from '@/utils/mobileShell'
 
@@ -39,6 +40,7 @@ async function handleLogout() {
       <span v-if="imBadge" class="mobile-topbar__badge">{{ imBadge }}</span>
     </div>
     <div class="mobile-topbar__user">
+      <WorkBell mobile />
       <span class="mobile-topbar__name">{{ displayName }}</span>
       <button type="button" class="mobile-topbar__logout" aria-label="退出登录" title="退出登录" @click="handleLogout">
         <el-icon><SwitchButton /></el-icon>

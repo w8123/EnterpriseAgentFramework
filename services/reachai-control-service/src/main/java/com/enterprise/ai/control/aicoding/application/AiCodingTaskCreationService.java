@@ -159,7 +159,7 @@ public class AiCodingTaskCreationService {
         task.setContextSnapshotJson(json.writeJson(contextSnapshot));
         task.setLastMessage(executionMode == ExecutionMode.MANAGED_SANDBOX
                 ? "任务已创建，等待启动隔离执行"
-                : "任务已创建，等待签发交接包");
+                : "任务已创建，等待 AI 工具领取");
         task.setLockVersion(0L);
         task.setCreatedBy(createdBy);
         task.setCreatedAt(now);
@@ -287,21 +287,11 @@ public class AiCodingTaskCreationService {
             throw new IllegalArgumentException(
                     "project does not exist or returned no identity");
         }
-        Long actualId = longValue(project.get("id"));
-        if (actualId == null) {
-            actualId = longValue(project.get("projectId"));
+        Long actualId = CapabilityProjectOnboardingClient.summaryProjectId(project);
+        if (!Objects.equals(actualId, projectId)) {
+            throw new IllegalArgumentException("project lookup returned a different or invalid projectId");
         }
-        String actualCode = stringValue(project.get("projectCode"));
-        if (actualId == null && !StringUtils.hasText(actualCode)) {
-            throw new IllegalArgumentException(
-                    "project lookup returned no projectId or projectCode");
-        }
-        if (actualId != null && !Objects.equals(actualId, projectId)) {
-            throw new IllegalArgumentException(
-                    "project lookup returned a different projectId");
-        }
-        if (StringUtils.hasText(actualCode)
-                && !projectCode.equalsIgnoreCase(actualCode.trim())) {
+        if (!projectCode.equals(project.get("projectCode"))) {
             throw new IllegalArgumentException(
                     "projectId and projectCode do not refer to the same project");
         }
@@ -348,23 +338,4 @@ public class AiCodingTaskCreationService {
     private static String newId(String prefix) {
         return prefix + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
     }
-
-    private static String stringValue(Object value) {
-        return value == null ? null : String.valueOf(value);
-    }
-
-    private static Long longValue(Object value) {
-        if (value instanceof Number number) {
-            return number.longValue();
-        }
-        if (value == null || !StringUtils.hasText(String.valueOf(value))) {
-            return null;
-        }
-        try {
-            return Long.parseLong(String.valueOf(value).trim());
-        } catch (NumberFormatException ex) {
-            return null;
-        }
-    }
-
 }

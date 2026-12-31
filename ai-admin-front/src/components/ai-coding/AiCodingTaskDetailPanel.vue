@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue'
-import { CircleClose, CopyDocument, Refresh } from '@element-plus/icons-vue'
+import { CopyDocument, Refresh } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import AiCodingArtifactEvidence from '@/components/ai-coding/AiCodingArtifactEvidence.vue'
 import AiCodingManagedExecutionPanel from '@/components/ai-coding/AiCodingManagedExecutionPanel.vue'
@@ -18,11 +18,9 @@ const props = withDefaults(defineProps<{
   detail: AiCodingTaskDetail | null
   loading?: boolean
   busy?: boolean
-  variant?: 'drawer' | 'inline'
   handoffEnabled?: boolean
   readOnly?: boolean
 }>(), {
-  variant: 'drawer',
   handoffEnabled: true,
 })
 
@@ -82,17 +80,9 @@ const reissueActionLabel = computed(() =>
     ? '重新生成领取码'
     : '生成领取码',
 )
-const canCancelInline = computed(() =>
+const canCancel = computed(() =>
   Boolean(
-    props.variant === 'inline'
-      && task.value
-      && !aiCodingExecutionIsTerminal(task.value.executionStatus),
-  ),
-)
-const canCancelDrawer = computed(() =>
-  Boolean(
-    props.variant === 'drawer'
-      && task.value
+    task.value
       && !aiCodingExecutionIsTerminal(task.value.executionStatus),
   ),
 )
@@ -100,8 +90,8 @@ const showFooter = computed(() =>
   !props.readOnly && Boolean(
     needsAcceptanceVerification.value
       || acceptanceActionsAvailable.value
-      || canCancelDrawer.value
-      || (props.variant === 'drawer' && canReissue.value),
+      || canCancel.value
+      || canReissue.value,
   ),
 )
 function submitAnswer(questionId: string) {
@@ -200,11 +190,10 @@ function artifactTagType(status: string) {
 <template>
   <div
     class="ai-task-detail-panel"
-    :class="{ 'is-inline': variant === 'inline' }"
     v-loading="loading"
   >
     <article v-if="detail && task" class="ai-task-detail">
-      <header v-if="variant !== 'inline'" class="ai-task-hero">
+      <header class="ai-task-hero">
         <div class="ai-task-hero__copy">
           <div class="ai-task-hero__title">
             <div class="ai-task-hero__heading">
@@ -226,41 +215,6 @@ function artifactTagType(status: string) {
       </header>
 
       <section class="ai-task-summary-block">
-        <header
-          v-if="variant === 'inline'"
-          class="ai-task-summary-toolbar"
-        >
-          <el-tag
-            :type="aiCodingTaskStatusTagType(task)"
-            effect="light"
-            round
-          >
-            {{ aiCodingTaskStatusLabel(task) }}
-          </el-tag>
-          <nav
-            v-if="!readOnly"
-            class="ai-task-inline-actions"
-            aria-label="AI 实施任务操作"
-          >
-            <el-button
-              :icon="Refresh"
-              circle
-              :loading="busy"
-              aria-label="刷新"
-              title="刷新"
-              @click="emit('refresh', task.taskId)"
-            />
-            <el-button
-              v-if="canCancelInline"
-              :icon="CircleClose"
-              circle
-              :disabled="busy"
-              aria-label="取消任务"
-              title="取消任务"
-              @click="requestCancel"
-            />
-          </nav>
-        </header>
         <AiCodingTaskMetadata :task="task" :handoff-enabled="handoffEnabled" />
       </section>
 
@@ -395,7 +349,7 @@ function artifactTagType(status: string) {
 
       <footer v-if="showFooter">
         <el-button
-          v-if="canCancelDrawer"
+          v-if="canCancel"
           text
           :disabled="busy"
           @click="requestCancel"
@@ -413,7 +367,7 @@ function artifactTagType(status: string) {
           重新验证
         </el-button>
         <el-button
-          v-if="variant === 'drawer' && canReissue"
+          v-if="canReissue"
           type="primary"
           :icon="CopyDocument"
           :loading="busy"
@@ -447,52 +401,11 @@ function artifactTagType(status: string) {
   gap: 16px;
 }
 
-.ai-task-detail-panel.is-inline {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.ai-task-detail-panel.is-inline .ai-task-detail {
-  flex: 1;
-  min-height: 0;
-}
-
-/* Inline content sits on the workbench's existing glass surface. */
-.ai-task-detail-panel.is-inline :deep(.ai-task-summary:not(.is-compact) > div),
-.ai-task-detail-panel.is-inline .ai-task-artifacts > article,
-.ai-task-detail-panel.is-inline .ai-readiness-grid > article,
-.ai-task-detail-panel.is-inline .ai-task-questions > article,
-.ai-task-detail-panel.is-inline .ai-task-recovery {
-  background: var(--surface-reading-header);
-}
-
-.ai-task-detail-panel.is-inline .ai-task-panel,
-.ai-task-detail-panel.is-inline .ai-task-empty,
-.ai-task-detail-panel.is-inline .ai-task-events :deep(.ai-task-empty) {
-  background: transparent;
-}
-
-.ai-task-inline-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .ai-task-summary-block {
   display: flex;
   min-width: 0;
   flex-direction: column;
   gap: 10px;
-}
-
-.ai-task-summary-toolbar {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
 }
 
 .ai-task-hero {
@@ -579,56 +492,12 @@ function artifactTagType(status: string) {
   word-break: break-word;
 }
 
-.ai-task-recovery {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 13px 14px;
-  border: 1px solid color-mix(in srgb, var(--brand-active) 20%, var(--border-subtle));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--brand-active) 5%, var(--surface-solid-panel));
-}
-
-.ai-task-recovery > span {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ai-task-recovery strong {
-  color: var(--text-primary);
-  font-size: 0.78rem;
-}
-
-.ai-task-recovery small {
-  color: var(--text-muted);
-  font-size: 0.7rem;
-  line-height: 1.5;
-}
-
-.ai-task-recovery__command {
-  overflow-wrap: anywhere;
-  color: var(--text-secondary);
-  font-size: 0.68rem;
-  line-height: 1.5;
-  user-select: all;
-}
-
 .ai-task-split {
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
   gap: 12px;
   align-items: start;
-}
-
-.ai-task-detail-panel.is-inline .ai-task-split {
-  flex: 1;
-  min-height: 0;
-  align-items: stretch;
 }
 
 .ai-task-panel {
@@ -641,28 +510,6 @@ function artifactTagType(status: string) {
   border-radius: 14px;
   background: color-mix(in srgb, var(--surface-solid-overlay) 88%, transparent);
   box-shadow: 0 10px 24px rgb(var(--brand-primary-rgb) / 0.035);
-}
-
-.ai-task-detail-panel.is-inline .ai-task-split > .ai-task-panel {
-  min-height: 0;
-  height: 100%;
-  overflow: hidden;
-}
-
-.ai-task-detail-panel.is-inline .ai-task-events :deep(.el-timeline),
-.ai-task-detail-panel.is-inline .ai-task-artifacts,
-.ai-task-detail-panel.is-inline .ai-task-empty,
-.ai-task-detail-panel.is-inline .ai-task-events :deep(.ai-task-empty) {
-  min-height: 0;
-  flex: 1;
-  overflow-y: auto;
-}
-
-.ai-task-detail-panel.is-inline .ai-task-empty,
-.ai-task-detail-panel.is-inline .ai-task-events :deep(.ai-task-empty) {
-  display: grid;
-  place-items: center;
-  margin: 0;
 }
 
 .ai-task-panel__heading,
@@ -891,11 +738,6 @@ function artifactTagType(status: string) {
   }
 
   .ai-task-detail > footer {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .ai-task-recovery {
     align-items: stretch;
     flex-direction: column;
   }

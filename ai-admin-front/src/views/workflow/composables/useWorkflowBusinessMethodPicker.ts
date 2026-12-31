@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { getBusinessMethod, getBusinessMethods } from '@/api/businessMethod'
-import type { BusinessMethodInfo } from '@/types/businessMethod'
+import { isBusinessMethodCatalogPage, type BusinessMethodInfo } from '@/types/businessMethod'
 import { isSelectableBusinessMethod } from '@/views/workflow/businessMethodWorkflow'
 
 export type BusinessMethodListStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error'
@@ -78,12 +78,6 @@ export function useWorkflowBusinessMethodPicker(deps: UseWorkflowBusinessMethodP
       && reference === selectedReference.value
   }
 
-  function invalidateListState() {
-    listGeneration += 1
-    listStatus.value = 'idle'
-    listError.value = ''
-  }
-
   function invalidateDetailState(clearSummary = false) {
     detailGeneration += 1
     detailStatus.value = 'idle'
@@ -108,17 +102,18 @@ export function useWorkflowBusinessMethodPicker(deps: UseWorkflowBusinessMethodP
     listStatus.value = 'loading'
     listError.value = ''
     try {
-      const { data } = await getBusinessMethods({
+      const query = {
         projectId: deps.projectId.value!,
         enabled: true,
         current: currentPage.value,
         size: pageSize.value,
         keyword: submittedKeyword.value || undefined,
-      })
+      }
+      const { data } = await getBusinessMethods(query)
       if (!listIsCurrent(generation, requestScope)) return false
-      if (!Array.isArray(data?.records)) throw new Error('Invalid business method list response')
+      if (!isBusinessMethodCatalogPage(data, query)) throw new Error('Invalid business method list response')
       rows.value = data.records
-      total.value = Number.isFinite(Number(data?.total)) ? Number(data?.total) : 0
+      total.value = data.total
       listStatus.value = rows.value.length ? 'ready' : 'empty'
       return true
     } catch (error) {
@@ -177,9 +172,10 @@ export function useWorkflowBusinessMethodPicker(deps: UseWorkflowBusinessMethodP
     return true
   }
 
-  async function loadSelectedDetail(reference: string | null | undefined) {
+  async function loadSelectedDetail(reference: string | null | undefined, savedAssetId?: number | null) {
     const name = String(reference || '').trim()
     const preserveCurrentSummary = selectedReference.value === name && selectedSummary.value?.name === name
+      && (savedAssetId == null || selectedSummary.value.assetId === savedAssetId)
     detailGeneration += 1
     selectedReference.value = name
     if (!name || !hasProjectScope.value) {
@@ -196,8 +192,9 @@ export function useWorkflowBusinessMethodPicker(deps: UseWorkflowBusinessMethodP
     try {
       const { data } = await getBusinessMethod(name)
       if (!detailIsCurrent(generation, requestScope, name)) return null
-      if (!isSelectableBusinessMethod(data, deps.projectId.value)) {
-        if (!preserveCurrentSummary) selectedSummary.value = null
+      if (!isSelectableBusinessMethod(data, deps.projectId.value) || data.name !== name
+        || data.projectCode !== deps.projectCode.value || (savedAssetId != null && data.assetId !== savedAssetId)) {
+        if (!preserveCurrentSummary || data?.status === 'REMOVED') selectedSummary.value = null
         detailStatus.value = 'inconsistent'
         detailError.value = '返回的业务方法不满足当前项目、已接纳、启用或来源可用条件，不能作为选择结果。'
         return null
@@ -208,23 +205,16 @@ export function useWorkflowBusinessMethodPicker(deps: UseWorkflowBusinessMethodP
     } catch (error) {
       if (!detailIsCurrent(generation, requestScope, name)) return null
       const status = errorStatus(error)
-      // A generic Tool ref is routinely absent from the business-method
-      // endpoint. Keep that normal 404 silent unless a same-reference business
-      // candidate is already visible in this editing session.
-      if (!preserveCurrentSummary && status === 404) {
+      if (!preserveCurrentSummary && savedAssetId == null && status === 404) {
         detailStatus.value = 'idle'
         detailError.value = ''
         return null
       }
-      if (!preserveCurrentSummary) selectedSummary.value = null
+      if (!preserveCurrentSummary || status === 404) selectedSummary.value = null
       detailStatus.value = status === 404 ? 'missing' : 'error'
       detailError.value = detailErrorMessage(error)
       return null
     }
-  }
-
-  function retrySelectedDetail() {
-    void loadSelectedDetail(selectedReference.value)
   }
 
   watch(dialogOpen, (open) => {
@@ -286,8 +276,6 @@ export function useWorkflowBusinessMethodPicker(deps: UseWorkflowBusinessMethodP
     retryList,
     adoptCandidate,
     loadSelectedDetail,
-    retrySelectedDetail,
-    invalidateListState,
     invalidateDetailState,
   }
 }

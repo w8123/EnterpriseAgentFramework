@@ -9,7 +9,7 @@ import java.util.List;
  * <ul>
  *   <li>{@code fixed_length} — 固定长度滑动窗口</li>
  *   <li>{@code paragraph} — 按段落自然分割</li>
- *   <li>{@code semantic} — 语义感知切分（预留）</li>
+ *   <li>{@code semantic} — 语义感知切分</li>
  * </ul>
  * 扩展方式：实现此接口并注册到 {@link ChunkStrategyFactory}。</p>
  */

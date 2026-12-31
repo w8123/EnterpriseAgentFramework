@@ -2,6 +2,7 @@ package com.enterprise.ai.personalmemory;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
+import com.enterprise.ai.common.internalauth.InternalTransportSecurityPolicy;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -9,7 +10,6 @@ import org.springframework.util.StringUtils;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.Locale;
 
 /** Hides raw runtime user identifiers from the Knowledge search projection. */
@@ -43,36 +43,13 @@ public class PersonalMemoryIndexIdentity {
         }
     }
 
-    public PersonalMemoryIndexIdentity(String hmacSecret) {
-        this(hmacSecret, "", null);
-    }
-
-    public String hash(String tenantId, String runtimeUserId) {
+    public String hash(String tenantId, String runtimeUserId, String ownerDomain) {
         if (!StringUtils.hasText(hmacSecret)) {
             throw new IllegalStateException("REACHAI_PERSONAL_MEMORY_INDEX_IDENTITY_SECRET is required");
         }
-        if (!StringUtils.hasText(tenantId) || !StringUtils.hasText(runtimeUserId)) {
-            throw new IllegalArgumentException("tenantId and runtimeUserId are required");
-        }
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(hmacSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] bytes = mac.doFinal((tenantId.trim().toLowerCase() + "\n" + runtimeUserId.trim())
-                    .getBytes(StandardCharsets.UTF_8));
-            StringBuilder result = new StringBuilder(64);
-            for (byte item : bytes) result.append(String.format("%02x", item));
-            return result.toString();
-        } catch (Exception ex) {
-            throw new IllegalStateException("personal memory index identity hashing failed", ex);
-        }
-    }
-
-    /** Versioned cryptographic domain separation preserves legacy hashes without sharing their namespace. */
-    public String hash(String tenantId, String runtimeUserId, String ownerDomain) {
-        if (!StringUtils.hasText(ownerDomain) || "LEGACY".equals(ownerDomain)) return hash(tenantId, runtimeUserId);
-        if (!ownerDomain.matches("BUSINESS:[a-z0-9._:-]{1,96}")
-                || !StringUtils.hasText(tenantId) || !StringUtils.hasText(runtimeUserId)
-                || !StringUtils.hasText(hmacSecret)) throw new IllegalArgumentException("invalid scoped memory identity");
+        if (!StringUtils.hasText(ownerDomain)
+                || !("PLATFORM".equals(ownerDomain) || ownerDomain.matches("BUSINESS:[a-z0-9._:-]{1,96}"))
+                || !StringUtils.hasText(tenantId) || !StringUtils.hasText(runtimeUserId)) throw new IllegalArgumentException("invalid scoped memory identity");
         try {
             Mac derivation = Mac.getInstance("HmacSHA256");
             derivation.init(new SecretKeySpec(hmacSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
@@ -91,8 +68,7 @@ public class PersonalMemoryIndexIdentity {
     private static String frame(String value) { return value.length() + ":" + value; }
 
     private static boolean isProduction(Environment environment) {
-        return environment != null && Arrays.stream(environment.getActiveProfiles())
-                .map(profile -> profile.trim().toLowerCase(Locale.ROOT))
-                .anyMatch(profile -> "prod".equals(profile) || "production".equals(profile));
+        return environment != null && (InternalTransportSecurityPolicy.isProduction(environment.getActiveProfiles())
+                || InternalTransportSecurityPolicy.isProduction(environment.getDefaultProfiles()));
     }
 }

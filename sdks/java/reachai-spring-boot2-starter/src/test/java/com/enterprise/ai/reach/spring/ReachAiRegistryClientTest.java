@@ -3,6 +3,8 @@ package com.enterprise.ai.reach.spring;
 import com.enterprise.ai.reach.sdk.annotation.ReachCapability;
 import com.enterprise.ai.reach.sdk.annotation.ReachParam;
 import com.enterprise.ai.reach.sdk.capability.ReachCapabilityDescriptor;
+import com.enterprise.ai.reach.sdk.capability.ReachHttpApiDescriptor;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -16,9 +18,11 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -28,6 +32,116 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ReachAiRegistryClientTest {
+
+    private ReachAiRegistryProperties projectProperties(String serviceCode) {
+        ReachAiRegistryProperties properties = new ReachAiRegistryProperties();
+        properties.getRegistry().setUrl("https://reachai.example.com");
+        properties.getRegistry().setAppKey("demo-key");
+        properties.getRegistry().setAppSecret("demo-secret");
+        properties.getProject().setCode("demo");
+        properties.getProject().setBaseUrl("https://biz.example.com");
+        properties.getProject().setContextPath("/quality");
+        properties.getProject().setServiceCode(serviceCode);
+        return properties;
+    }
+
+    @Test
+    void omittedAndBlankServiceCodesUseSingleServiceInventory() throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        for (String code : Arrays.asList(null, " \t ")) {
+            RecordingTransport transport = new RecordingTransport();
+            ReachHttpApiDescriptor api = new ReachHttpApiDescriptor();
+            api.setSourceKey("mvc:abc");
+            var scanner = new ReachCapabilityBeanScanner(new Object[0]) {
+                @Override public ScanResult scanResult() {
+                    return new ScanResult(List.of(), List.of(api));
+                }
+            };
+            ReachAiRegistryClient client = new ReachAiRegistryClient(projectProperties(code), scanner, transport);
+            client.registerAndSync();
+            client.scanAndSyncCapabilities();
+
+            Map<?, ?> register = transport.requests.get(0).body;
+            Map<?, ?> heartbeat = transport.requests.get(1).body;
+            Map<?, ?> sync = transport.requests.get(2).body;
+            String expectedRegister = """
+                    {"projectCode":"demo","name":"demo","environment":"default","owner":"","visibility":"PRIVATE",\
+                    "baseUrl":"https://biz.example.com","contextPath":"/quality"}""";
+            String expectedHeartbeat = """
+                    {"instanceId":"%s","baseUrl":"https://biz.example.com","host":"%s","sdkVersion":"%s",\
+                    "metadata":{"runtimePlacement":"CAPABILITY_HOST","sdkLanguage":"java","runtimeTypes":["SPRING_BOOT2_CAPABILITY_HOST"],\
+                    "supportsGraph":false,"supportsTools":true,"supportsWorkflow":false}}"""
+                    .formatted(heartbeat.get("instanceId"), heartbeat.get("host"), heartbeat.get("sdkVersion"));
+            String expectedSync = """
+                    {"syncId":"%s","source":"SDK","capabilities":[],"httpApis":[{"sourceKey":"mvc:abc",\
+                    "sourceLocation":null,"businessGroups":[],"httpMethod":null,"contextPath":"/quality","endpointPath":null,\
+                    "consumes":[],"produces":[],"mappingConditions":[],"parameters":[],"requestBody":null,"responses":[],\
+                    "authenticationState":"UNKNOWN","authenticationSchemes":[],"requiredHeaderNames":[],"sideEffect":null}]}"""
+                    .formatted(sync.get("syncId"));
+            assertArrayEquals(expectedRegister.getBytes(StandardCharsets.UTF_8), json.writeValueAsBytes(register));
+            assertArrayEquals(expectedHeartbeat.getBytes(StandardCharsets.UTF_8), json.writeValueAsBytes(heartbeat));
+            assertArrayEquals(expectedSync.getBytes(StandardCharsets.UTF_8), json.writeValueAsBytes(sync));
+            assertTrue(heartbeat.get("instanceId").toString().matches("[^:]+:[0-9a-f-]{36}"));
+        }
+    }
+
+    @Test
+    void serviceCodePartitionsRegistrationHeartbeatAndMvcWithoutChangingMethodFingerprints() throws Exception {
+        RecordingTransport transport = new RecordingTransport();
+        ReachCapabilityBeanScanner scanner = new ReachCapabilityBeanScanner(new Object[]{new AnnotatedController()});
+        ReachAiRegistryClient client = new ReachAiRegistryClient(projectProperties(" Quality-Service "), scanner, transport);
+        client.registerAndSync();
+        client.scanAndSyncCapabilitiesFromPlatformCallback();
+        assertEquals(Map.of("serviceCode", "quality-service"), transport.requests.get(0).body.get("metadata"));
+        Map<?, ?> heartbeat = transport.requests.get(1).body;
+        String instanceId = heartbeat.get("instanceId").toString();
+        assertTrue(instanceId.matches("quality-service:.+:[0-9a-f-]{36}"));
+        assertTrue(instanceId.length() <= 128);
+        Map<?, ?> metadata = (Map<?, ?>) heartbeat.get("metadata");
+        assertEquals("quality-service", metadata.get("serviceCode"));
+        assertEquals("java", metadata.get("sdkLanguage"));
+        assertEquals("/quality", metadata.get("contextPath"));
+        Map<?, ?> sync = transport.requests.get(2).body;
+        assertEquals("quality-service", sync.get("serviceCode"));
+        Map<?, ?> api = findHttpApi((List<?>) sync.get("httpApis"), "/users/current");
+        assertTrue(api.get("sourceKey").toString().matches("mvc@quality-service:[a-f0-9]{64}"));
+
+        ReachAiRegistryClient legacy = new ReachAiRegistryClient(projectProperties(null), scanner, new RecordingTransport());
+        ObjectMapper json = new ObjectMapper();
+        assertArrayEquals(json.writeValueAsBytes(legacy.capabilityRegistrations(scanner.scan())),
+                json.writeValueAsBytes(sync.get("capabilities")));
+        assertFalse(((Map<?, ?>) findCapability((List<?>) sync.get("capabilities"), "team.current-user")
+                .get("metadata")).containsKey("serviceCode"));
+    }
+
+    @Test
+    void configuredInstanceIdWinsAndMvcKeysArePartitionedOnce() {
+        ReachAiRegistryProperties properties = projectProperties("svc_1");
+        properties.getProject().setInstanceId(" custom-id ");
+        properties.getProject().setContextPath(null);
+        ReachAiRegistryClient client = new ReachAiRegistryClient(properties, null, new RecordingTransport());
+        assertEquals("custom-id", client.heartbeatBody().get("instanceId"));
+        assertEquals("", ((Map<?, ?>) client.heartbeatBody().get("metadata")).get("contextPath"));
+        ReachHttpApiDescriptor api = new ReachHttpApiDescriptor();
+        assertThrows(IllegalStateException.class, () -> client.httpApiRegistrations(List.of(api)));
+        for (String key : List.of("abc", "mvc:abc", "mvc@svc_1:abc")) {
+            api.setSourceKey(key);
+            assertEquals("mvc@svc_1:abc", client.httpApiRegistrations(List.of(api)).get(0).get("sourceKey"));
+        }
+    }
+
+    @Test
+    void invalidServiceCodesBlockRegistration() {
+        for (String code : List.of("bad/code", "-bad", "a".repeat(65))) {
+            RecordingTransport transport = new RecordingTransport();
+            ReachAiRegistryClient client = new ReachAiRegistryClient(projectProperties(code), null, transport);
+            assertFalse(client.isConfigured());
+            assertEquals(List.of("reachai.project.service-code must match [a-z0-9][a-z0-9._-]{0,63}"),
+                    client.configurationProblems());
+            client.registerAndSync();
+            assertTrue(transport.requests.isEmpty());
+        }
+    }
 
     @Test
     void duplicateCapabilitiesDoNotSendAnAmbiguousOrPartialInventory() {
@@ -72,6 +186,8 @@ class ReachAiRegistryClientTest {
         assertEquals("POST", register.method);
         assertEquals("https://reachai.example.com/api/registry/projects/register", register.url);
         assertEquals("demo-key", register.headers.get("X-ReachAI-App-Key"));
+        assertFalse(register.body.containsKey("appKey"));
+        assertFalse(register.body.containsKey("appSecret"));
         assertNotNull(register.headers.get("X-ReachAI-Timestamp"));
         assertNotNull(register.headers.get("X-ReachAI-Nonce"));
         assertNotNull(register.headers.get("X-ReachAI-Signature"));
@@ -130,6 +246,7 @@ class ReachAiRegistryClientTest {
         RecordingTransport.Request registration = transport.requests.get(0);
         assertEquals("ren_once", registration.headers.get(ReachAiRegistryClient.ENROLLMENT_TOKEN_HEADER));
         assertEquals(1, registration.headers.size());
+        assertFalse(registration.body.containsKey("appKey"));
         assertFalse(registration.body.containsKey("appSecret"));
         RecordingTransport.Request heartbeat = transport.requests.get(1);
         assertEquals("rak_generated", heartbeat.headers.get("X-ReachAI-App-Key"));
@@ -175,6 +292,40 @@ class ReachAiRegistryClientTest {
     }
 
     @Test
+    void disabledAndMissingScannersDoNotSendAnEmptyInventory() {
+        ReachAiRegistryProperties properties = projectProperties("quality");
+        RecordingTransport transport = new RecordingTransport();
+        properties.getCapability().setScanBeans(false);
+        ReachAiRegistryClient client = new ReachAiRegistryClient(properties,
+                new ReachCapabilityBeanScanner(null, properties), transport);
+        assertThrows(ReachAiRegistryClient.ScanDisabledException.class, client::scanAndSyncCapabilities);
+        assertThrows(ReachAiRegistryClient.ScanDisabledException.class, client::scanAndSyncCapabilitiesFromPlatformCallback);
+        properties.getCapability().setScanBeans(true);
+        ReachAiRegistryClient missing = new ReachAiRegistryClient(properties, null, transport);
+        assertThrows(ReachAiRegistryClient.ScanDisabledException.class, missing::scanAndSyncCapabilities);
+        assertTrue(transport.requests.isEmpty());
+        ReachAiRegistryClient empty = new ReachAiRegistryClient(properties,
+                new ReachCapabilityBeanScanner(new Object[0]), transport);
+        empty.scanAndSyncCapabilitiesFromPlatformCallback();
+        assertEquals(1, transport.requests.size());
+        assertEquals(List.of(), transport.requests.get(0).body.get("capabilities"));
+        assertEquals(List.of(), transport.requests.get(0).body.get("httpApis"));
+    }
+
+    @Test
+    void incompleteScannerOutputNeverWithdrawsExistingMethods() {
+        var transport = new RecordingTransport();
+        var scanner = new ReachCapabilityBeanScanner(new Object[0]) {
+            @Override public ScanResult scanResult() {
+                return new ScanResult(List.of(new ReachCapabilityDescriptor()), List.of());
+            }
+        };
+        var client = new ReachAiRegistryClient(projectProperties("quality"), scanner, transport);
+        assertThrows(IllegalStateException.class, client::scanAndSyncCapabilitiesFromPlatformCallback);
+        assertTrue(transport.requests.isEmpty());
+    }
+
+    @Test
     void scanAndSyncCapabilitiesScansBeansAndPostsToRegistry() {
         ReachAiRegistryProperties properties = new ReachAiRegistryProperties();
         properties.getRegistry().setUrl("https://reachai.example.com");
@@ -197,12 +348,15 @@ class ReachAiRegistryClientTest {
         assertEquals("POST", sync.method);
         assertEquals("https://reachai.example.com/api/registry/projects/demo/capabilities/sync", sync.url);
         assertEquals("SDK", sync.body.get("source"));
-        assertEquals(Boolean.FALSE, sync.body.get("apply"));
+        assertFalse(sync.body.containsKey("apply"));
         List<?> capabilities = (List<?>) sync.body.get("capabilities");
         assertEquals(1, capabilities.size());
         assertEquals(Collections.emptyList(), sync.body.get("httpApis"));
         Map<?, ?> metadata = (Map<?, ?>) ((Map<?, ?>) capabilities.get(0)).get("metadata");
-        assertFalse(metadata.containsKey("assetType"));
+        assertEquals("BUSINESS_METHOD", metadata.get("assetType"));
+        assertEquals(Boolean.TRUE, metadata.get("declared"));
+        assertEquals("ReachCapability", metadata.get("source"));
+        assertEquals("/reachai/capabilities/contract.query/invoke", ((Map<?, ?>) capabilities.get(0)).get("endpointPath"));
     }
 
     @Test
@@ -404,9 +558,6 @@ class ReachAiRegistryClientTest {
             ReachCapabilityDescriptor descriptor = new ReachCapabilityDescriptor();
             descriptor.setName("contract.query");
             descriptor.setTitle("Query contract");
-            descriptor.setHttpMethod("POST");
-            descriptor.setEndpointPath("/reachai/capabilities/contract.query/invoke");
-            descriptor.setRequestBodyType("java.util.Map");
             descriptor.setReturnType("java.lang.String");
             return new ScanResult(Collections.singletonList(descriptor), Collections.emptyList());
         }
@@ -436,12 +587,70 @@ class ReachAiRegistryClientTest {
         }
     }
 
+    static String receipt(String project, int methods, int http) {
+        return "{\"projectId\":42,\"projectCode\":\"" + project + "\",\"syncId\":\"older-snapshot\","
+                + "\"received\":" + methods + ",\"httpApis\":{\"supported\":true,\"received\":" + http
+                + ",\"observed\":" + http + "}}";
+    }
+
+    @Test
+    void verifiesSnapshotIdentityAndBothInventoryCountsIncludingExplicitEmptyHttpOnEveryPath() {
+        String valid = receipt("demo", 1, 0);
+        for (String invalid : Arrays.asList(null, "", "{}", "not-json-private", valid + " {}",
+                receipt("other", 1, 0), receipt("demo", 0, 0), receipt("demo", 1, 1),
+                valid.replace("older-snapshot", " "), valid.replace("older-snapshot", "a".repeat(65)),
+                valid.replace("42", "0"), valid.replace("42", "1.5"),
+                valid.replace("\"received\":1", "\"received\":\"1\""),
+                valid.replace("\"received\":1", "\"received\":4294967297"),
+                valid.replace("\"observed\":0", "\"observed\":1"),
+                valid.replace("\"supported\":true", "\"supported\":false"),
+                valid.replace("\"projectId\"", "\"received\":0,\"projectId\""),
+                valid.replace("\"projectId\"", "\"code\":200,\"projectId\""),
+                valid.replace("\"projectId\"", "\"success\":false,\"projectId\""))) {
+            var client = new ReachAiRegistryClient(projectProperties("quality"), new CountingScanner(),
+                    (method, url, headers, body) -> invalid);
+            var failure = assertThrows(IllegalStateException.class, client::scanAndSyncCapabilities);
+            assertTrue(failure.getCause() instanceof java.net.ProtocolException);
+            assertFalse(failure.getMessage().contains("private"));
+            assertThrows(IllegalStateException.class, client::scanAndSyncCapabilitiesFromPlatformCallback);
+        }
+        var client = new ReachAiRegistryClient(projectProperties(null), new CountingScanner(),
+                (method, url, headers, body) -> valid);
+        assertEquals(valid, client.scanAndSyncCapabilities().getRegistryResponse());
+    }
+
+    @Test
+    void startupRetriesUnconfirmedReceiptsWithHeartbeatBackoffUntilAValidReceiptArrives() {
+        var properties = projectProperties("quality");
+        properties.getCapability().setScanBeans(true);
+        properties.getCapability().setSyncOnStartup(true);
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var registry = new ReachAiRegistryClient(properties, new CountingScanner(),
+                (method, url, headers, body) -> attempts.incrementAndGet() < 3 ? "{}" : receipt("demo", 1, 0));
+        var jobs = new ReachAiDefinitionRegistration(properties, null);
+        jobs.start(Collections.emptyList(), Collections.emptyList(), registry);
+        jobs.afterHeartbeat();
+        jobs.afterHeartbeat();
+        assertEquals(2, attempts.get());
+        jobs.afterHeartbeat();
+        assertEquals(2, attempts.get(), "second failure skips the next heartbeat");
+        jobs.afterHeartbeat();
+        assertEquals(3, attempts.get());
+        for (int i = 0; i < 8; i++) jobs.afterHeartbeat();
+        assertEquals(3, attempts.get(), "verified receipt removes the startup job");
+    }
+
     static class RecordingTransport implements ReachAiRegistryTransport {
         protected final List<Request> requests = new ArrayList<Request>();
 
         @Override
         public String exchange(String method, String url, Map<String, String> headers, Object body) {
             requests.add(new Request(method, url, headers, body));
+            if (url.endsWith("/capabilities/sync")) {
+                var request = (Map<?, ?>) body;
+                return receipt("demo", ((List<?>) request.get("capabilities")).size(),
+                        ((List<?>) request.get("httpApis")).size());
+            }
             return "{}";
         }
 

@@ -1,25 +1,26 @@
 import type { AiPromptScenario } from '../aiPromptScenarios'
-import { PLATFORM_PREAMBLE } from '../promptHelpers'
 
 const scenario: AiPromptScenario = {
   key: 'run-diagnose',
-  title: '分析最近失败的运行',
-  category: 'doctor',
-  audience: ['developer', 'manager', 'admin'],
-  connection: 'platform',
-  summary: '让 AI 按失败原因归类最近的运行，并找出最该先修的问题。',
-  order: 20,
+  title: '用一句话排查运行异常',
   variables: [
-    { name: 'projectCode', label: '项目编码' },
-    { name: 'traceId', label: '运行轨迹（可选）' },
+    { name: 'projectCode', label: '项目编码', defaultValue: '当前项目' },
+    { name: 'traceId', label: '运行轨迹', defaultValue: '最近一条异常轨迹' },
   ],
-  template: `${PLATFORM_PREAMBLE}
-
-请先读取 reachai_guide（topic="run-diagnose"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
-
-任务：分析最近失败的运行
-上下文：projectCode="{{projectCode}}"，traceId="{{traceId}}"
-我的需求：<请在这里补充真实需求>`,
+  examples: [
+    {
+      title: '归类近期失败的运行原因',
+      description: '帮我分析 {{projectCode}} 最近失败的运行记录，按错误原因归类并找出最该先修的问题。',
+    },
+    {
+      title: '定位单条轨迹的报错节点',
+      description: '帮我排查「{{traceId}}」为什么执行失败，定位出错节点、入参和上游报错。',
+    },
+    {
+      title: '对比修复前后的两次运行',
+      description: '帮我对比最近两次运行的节点耗时和输出差异，看看修复后是否恢复正常。',
+    },
+  ],
 }
 
 export default scenario

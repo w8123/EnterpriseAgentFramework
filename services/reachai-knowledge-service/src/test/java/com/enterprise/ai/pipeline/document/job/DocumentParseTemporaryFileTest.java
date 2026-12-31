@@ -111,7 +111,7 @@ class DocumentParseTemporaryFileTest {
         when(jobs.lockValidParsing(anyString(),anyString())).thenReturn(job);
         when(jobs.finalizeParsing(anyString(),anyString(),anyString(),anyString(),anyString(),any())).thenAnswer(call->{job.setStatus("PARSED");return 1;});
         when(jobs.failParsing(anyString(),anyString(),anyString(),any(),anyString(),anyString())).thenAnswer(call->{job.setStatus(call.getArgument(2));return 1;});
-        var uploaded=new AtomicBoolean();var retained=new AtomicBoolean();
+        var uploaded=new AtomicBoolean();var retained=new AtomicBoolean();var retired=new AtomicBoolean();
         var store=new DocumentArtifactStore() {
             @Override public void put(String key,InputStream content,long length,String type) {
                 uploaded.set(true);assertTrue(length>0);assertEquals("application/json",type);
@@ -133,13 +133,14 @@ class DocumentParseTemporaryFileTest {
             }
             @Override public InputStream open(String key){return new ByteArrayInputStream(new byte[4]);}
             @Override public void retain(String key){retained.set(true);}
-            @Override public void retire(String key){}
+            @Override public void retire(String key){retired.set(true);}
         };
         var router=mock(DocumentParseRouter.class);when(router.parse(any())).thenReturn(DocumentParseResult.builder()
                 .providerType(DocumentProviderType.JAVA_FAST).providerVersion("fixture").format(DocumentFormat.TXT).normalizedText("正文").build());
         var worker=new DocumentImportJobWorker(jobs,store,router,mock(PipelineImportService.class),mock(com.enterprise.ai.vector.VectorService.class),
                 mapper,new DocumentImportJobProperties(),ArtifactLifecycleTestSupport.transactions());
         worker.process(job.getJobId());
+        assertFalse(retired.get(), "Only a successful upload that lost publication can be retired by the worker");
         assertEquals(defaultClose,mapper.getFactory().isEnabled(JsonGenerator.Feature.AUTO_CLOSE_TARGET),"Shared mapper configuration must remain unchanged");
         if(mode.equals("serialization-error")){assertEquals("FAILED",job.getStatus());assertFalse(uploaded.get());assertFalse(retained.get());}
         else if(mode.equals("upload-error")){assertEquals("RETRY_WAIT",job.getStatus());assertTrue(uploaded.get());assertFalse(retained.get());}

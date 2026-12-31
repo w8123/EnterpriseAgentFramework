@@ -9,7 +9,7 @@ Vue 3（Vite 或 Webpack 构建）。Vue 2 请用「script 标签接入」那篇
 ## 准备
 
 1. 后端已接好 ReachAI SDK，并提供**嵌入换票接口**：Java Starter 默认 `POST /reachai/embed/token`（经网关时常见为 `/api/reachai/embed-token`），C# / Python / Node / Go SDK 默认 `POST /reachai/embed/token`。这个接口必须处在业务系统正常登录保护之下，浏览器只拿短期 Embed Token，**不持有项目密钥**。
-2. 在 ReachAI 里有一个已发布的智能体，并在它的「嵌入配置」里把业务系统前端的来源（协议 + 域名 + 端口，例如 `https://erp.example.com`）加入允许来源。记下智能体的 Agent ID（keySlug）。
+2. 选定已发布的智能体，用 `reachai_embed_readiness` 传入 `projectCode`、`agentId` 和实际前端 `origin`（协议、域名、端口，例如 `https://erp.example.com`）。凭据或白名单有误时到「Agent → 嵌入」核对授权。换票与初始化使用同一获准标识，不能随意互换 Agent ID 和 keySlug。
 3. 取得浏览器 SDK `@reachai/embed-chat`：读取项目接入清单（onboarding manifest）的 `sdkArtifacts`，用 reachai-onboarding Skill 里的 `scripts/install-embed-chat.mjs` 安装到业务仓库的 `vendor/reachai/`，它会校验 SHA-256。不要猜 npm 源，也不要从 ReachAI 的其他路径下载。
 
 ReachAI 地址：`{{reachaiUrl}}`（如果和你连接 MCP 用的地址不同，以 MCP 地址为准）。项目编码：`{{projectCode}}`。
@@ -66,7 +66,7 @@ onBeforeUnmount(() => chat?.destroy())
 ```
 
 2. 退出登录的逻辑里先调用 `chat.destroy()` 再跳转。
-3. 需要让 AI 操作当前页面时，用 `createEafPageBridge()` 注册页面动作，把 `bridge` 和 `page: { pageKey }` 传给 `createEafChat`；页面动作的约定见业务页面工作台。
+3. 需要页面桥时使用 `createEafPageBridge()`，把 `bridge` 和 `page: { pageKey }` 传给 `createEafChat`。仅在另行委托业务资源接入时，按 `page-workbench` 指南为具体页面注册动作。
 
 ## 自检
 
@@ -79,7 +79,7 @@ onBeforeUnmount(() => chat?.destroy())
 ## 常见问题
 
 - **400（换票接口报错）**：确认请求体已传 `agentId`（Java Starter 校验必填）以及 `pageInstanceId`、`route`、`origin`；本地开发如用 Vite，请在 `vite.config` 中为 `/reachai` 配置反向代理到业务后端。
-- **403**：来源不在智能体允许来源里，或这个账号没有该智能体 / 页面的权限。
+- **403**：来源不在该项目凭据允许的来源里，或这个账号没有该智能体 / 页面的权限。
 - **401**：换票接口没带上业务登录态（检查 `credentials: 'include'`、Cookie 域、自定义登录头或 CSRF 头）。
 - **没有样式、悬浮球变形或布局错乱**：确认引入同一版本的 `style.css` 且打包保留其图片资源；若项目启用了 `postcss-pxtorem` / `postcss-px-to-viewport`，需在配置中排除 `.eaf-chat` / `.eaf-aitool` / `.reachai-` 选择器（例如 `selectorBlackList: [/^\.eaf-/, /^\.reachai-/]`），避免 SDK 像素单位被等比缩放变形。
 - **pageInstanceId 不一致**：不要自己生成，SDK、换票接口、会话和 Page Bridge 必须用同一个。

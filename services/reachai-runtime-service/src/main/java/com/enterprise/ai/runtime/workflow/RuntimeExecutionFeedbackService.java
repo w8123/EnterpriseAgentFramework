@@ -3,13 +3,10 @@ package com.enterprise.ai.runtime.workflow;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService.ExecutionException;
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService.ExecutionView;
-import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -17,8 +14,6 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -26,7 +21,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionSupport.requireExecutionId;
 import static com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionSupport.requireProjectCode;
@@ -39,33 +33,21 @@ import static com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecution
 @Service
 public class RuntimeExecutionFeedbackService {
 
-    private static final Logger log = LoggerFactory.getLogger(RuntimeExecutionFeedbackService.class);
-    private static final int MAX_MEMORY_EXECUTIONS = 1_000;
-    private static final int MAX_FEEDBACK_PER_EXECUTION = 128;
     private static final int MAX_CLIENT_SPANS_PER_CALL = 64;
+    private static final long NANOS_PER_MILLI = 1_000_000L;
     private static final Set<String> ALLOWED_SOURCES = Set.of("SDK", "END_USER", "CI_EVAL", "HUMAN_REVIEW");
 
     private final RuntimeExecutionFeedbackMapper mapper;
     private final RuntimeProjectWorkflowExecutionStore executionStore;
     private final RuntimeWorkflowOtelTraceExporter otelTraceExporter;
     private final ObjectMapper objectMapper;
-    private final AtomicBoolean dbFallbackWarned = new AtomicBoolean(false);
 
-    private final Map<String, List<RuntimeExecutionFeedbackEntity>> memoryByExecution =
-            Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, List<RuntimeExecutionFeedbackEntity>> eldest) {
-                    return size() > MAX_MEMORY_EXECUTIONS;
-                }
-            });
-
-    @Autowired
     public RuntimeExecutionFeedbackService(
-            @Autowired(required = false) RuntimeExecutionFeedbackMapper mapper,
+            RuntimeExecutionFeedbackMapper mapper,
             RuntimeProjectWorkflowExecutionStore executionStore,
             RuntimeWorkflowOtelTraceExporter otelTraceExporter,
             ObjectMapper objectMapper) {
-        this.mapper = mapper;
+        this.mapper = Objects.requireNonNull(mapper, "RuntimeExecutionFeedbackMapper is required");
         this.executionStore = executionStore;
         this.otelTraceExporter = otelTraceExporter;
         this.objectMapper = objectMapper;
@@ -99,26 +81,21 @@ public class RuntimeExecutionFeedbackService {
             String createdAt) {
     }
 
-    @JsonIgnoreProperties(ignoreUnknown = true)
+    // SDK tracers also send durationMs. Derive it from the two timestamps below.
+    @JsonIgnoreProperties("durationMs")
     public record ClientSpanInput(
             String spanId,
             String parentSpanId,
             String name,
             String kind,
-            @JsonAlias({"startEpochMs"}) Long startTimeEpochMs,
-            @JsonAlias({"endEpochMs"}) Long endTimeEpochMs,
+            Long startTimeEpochMs,
+            Long endTimeEpochMs,
             String status,
             Map<String, Object> attributes,
-            @JsonAlias({"error", "errorMessage"}) String error) {
-        public ClientSpanInput(String spanId,
-                               String parentSpanId,
-                               String name,
-                               String kind,
-                               Long startTimeEpochMs,
-                               Long endTimeEpochMs,
-                               String status,
-                               Map<String, Object> attributes) {
-            this(spanId, parentSpanId, name, kind, startTimeEpochMs, endTimeEpochMs, status, attributes, null);
+            String error) {
+        @JsonAnySetter
+        public void rejectUnknownField(String field, Object value) {
+            throw new IllegalArgumentException("Unsupported client span field: " + field);
         }
     }
 
@@ -156,9 +133,7 @@ public class RuntimeExecutionFeedbackService {
                     "source must be one of SDK, END_USER, CI_EVAL, HUMAN_REVIEW");
         }
 
-        ExecutionView exec = executionStore.findById(proj, execId)
-                .orElseThrow(() -> new ExecutionException(404, "WORKFLOW_EXECUTION_NOT_FOUND",
-                        "Workflow execution not found: " + execId));
+        ExecutionView exec = executionStore.requireFeedbackTarget(proj, execId).view();
 
         String feedbackId = "wffb_" + UUID.randomUUID().toString().replace("-", "");
         RuntimeExecutionFeedbackEntity entity = new RuntimeExecutionFeedbackEntity();
@@ -177,16 +152,18 @@ public class RuntimeExecutionFeedbackService {
         entity.setActorId(trimTo(request.actorId(), 128));
         entity.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
 
-        saveEntity(entity);
+        try {
+            if (mapper.insert(entity) != 1) throw feedbackUnavailable();
+        } catch (DataAccessException ex) {
+            throw feedbackUnavailable();
+        }
         return toView(entity);
     }
 
     public Map<String, Object> listFeedback(String projectCode, String executionId) {
         String proj = requireProjectCode(projectCode);
         String execId = requireExecutionId(executionId);
-        executionStore.findById(proj, execId)
-                .orElseThrow(() -> new ExecutionException(404, "WORKFLOW_EXECUTION_NOT_FOUND",
-                        "Workflow execution not found: " + execId));
+        executionStore.requireFeedbackTarget(proj, execId);
         List<FeedbackView> items = loadEntities(proj, execId).stream().map(this::toView).toList();
         Map<String, List<Double>> scoresByKey = new LinkedHashMap<>();
         for (FeedbackView item : items) {
@@ -223,11 +200,21 @@ public class RuntimeExecutionFeedbackService {
             throw new ExecutionException(400, "CLIENT_SPANS_LIMIT_EXCEEDED",
                     "At most " + MAX_CLIENT_SPANS_PER_CALL + " client spans may be appended per call");
         }
-        ExecutionView exec = executionStore.findById(proj, execId)
-                .orElseThrow(() -> new ExecutionException(404, "WORKFLOW_EXECUTION_NOT_FOUND",
-                        "Workflow execution not found: " + execId));
+        for (ClientSpanInput span : request.spans()) {
+            if (span == null || !StringUtils.hasText(span.name())) {
+                throw new ExecutionException(400, "CLIENT_SPAN_NAME_REQUIRED", "Each span requires a name");
+            }
+            if (span.startTimeEpochMs() == null || span.startTimeEpochMs() <= 0
+                    || span.endTimeEpochMs() == null || span.endTimeEpochMs() < span.startTimeEpochMs()
+                    || span.endTimeEpochMs() > Long.MAX_VALUE / NANOS_PER_MILLI) {
+                throw new ExecutionException(400, "CLIENT_SPAN_TIME_INVALID",
+                        "Each span requires valid startTimeEpochMs and endTimeEpochMs in chronological order");
+            }
+        }
+        var target = executionStore.requireFeedbackTarget(proj, execId);
+        ExecutionView exec = target.view();
 
-        Map<String, Object> otlp = new LinkedHashMap<>(executionStore.findOtelTrace(proj, execId)
+        Map<String, Object> otlp = new LinkedHashMap<>(executionStore.traceForAppend(target)
                 .orElseGet(() -> otelTraceExporter.buildOtlpTrace(exec, null)));
         List<Map<String, Object>> clientSpans = otlp.get("clientSpans") instanceof List<?> existing
                 ? new ArrayList<>((List<Map<String, Object>>) existing)
@@ -235,9 +222,6 @@ public class RuntimeExecutionFeedbackService {
 
         int appended = 0;
         for (ClientSpanInput span : request.spans()) {
-            if (span == null || !StringUtils.hasText(span.name())) {
-                continue;
-            }
             if (clientSpans.size() >= 256) {
                 break;
             }
@@ -251,11 +235,10 @@ public class RuntimeExecutionFeedbackService {
             }
             normalized.put("name", trimTo(span.name(), 128));
             normalized.put("kind", StringUtils.hasText(span.kind()) ? trimTo(span.kind(), 32) : "CLIENT");
-            long nowMs = System.currentTimeMillis();
-            long startMs = span.startTimeEpochMs() != null && span.startTimeEpochMs() > 0 ? span.startTimeEpochMs() : nowMs;
-            long endMs = span.endTimeEpochMs() != null && span.endTimeEpochMs() >= startMs ? span.endTimeEpochMs() : startMs;
-            normalized.put("startTimeUnixNano", String.valueOf(startMs * 1_000_000L));
-            normalized.put("endTimeUnixNano", String.valueOf(endMs * 1_000_000L));
+            long startMs = span.startTimeEpochMs();
+            long endMs = span.endTimeEpochMs();
+            normalized.put("startTimeUnixNano", String.valueOf(startMs * NANOS_PER_MILLI));
+            normalized.put("endTimeUnixNano", String.valueOf(endMs * NANOS_PER_MILLI));
             normalized.put("durationMs", endMs - startMs);
             normalized.put("status", StringUtils.hasText(span.status()) ? trimTo(span.status(), 32) : "OK");
             Map<String, Object> safeAttrs = new LinkedHashMap<>();
@@ -277,8 +260,10 @@ public class RuntimeExecutionFeedbackService {
             clientSpans.add(normalized);
             appended++;
         }
-        otlp.put("clientSpans", clientSpans);
-        executionStore.save(projectId, proj, exec, null, otelTraceExporter.serializeOtlpTrace(otlp));
+        if (appended > 0) {
+            otlp.put("clientSpans", clientSpans);
+            executionStore.updateTrace(proj, execId, otelTraceExporter.serializeOtlpTrace(otlp));
+        }
         return Map.of(
                 "executionId", execId,
                 "traceId", exec.traceId(),
@@ -286,58 +271,21 @@ public class RuntimeExecutionFeedbackService {
                 "totalClientSpans", clientSpans.size());
     }
 
-    private void saveEntity(RuntimeExecutionFeedbackEntity entity) {
-        if (mapper != null) {
-            try {
-                mapper.insert(entity);
-                rememberInMemory(entity);
-                return;
-            } catch (DataAccessException ex) {
-                if (dbFallbackWarned.compareAndSet(false, true)) {
-                    log.warn("runtime_execution_feedback DB write unavailable ({}), falling back to in-memory store",
-                            ex.getClass().getSimpleName());
-                }
-            }
-        }
-        rememberInMemory(entity);
+    private static ExecutionException feedbackUnavailable() {
+        return new ExecutionException(503, "WORKFLOW_FEEDBACK_STORE_UNAVAILABLE",
+                "Cannot confirm stored feedback. Check the execution feedback before retrying.");
     }
 
     private List<RuntimeExecutionFeedbackEntity> loadEntities(String projectCode, String executionId) {
-        if (mapper != null) {
-            try {
-                List<RuntimeExecutionFeedbackEntity> rows = mapper.selectList(
-                        Wrappers.<RuntimeExecutionFeedbackEntity>lambdaQuery()
-                                .eq(RuntimeExecutionFeedbackEntity::getProjectCode, projectCode)
-                                .eq(RuntimeExecutionFeedbackEntity::getExecutionId, executionId)
-                                .orderByAsc(RuntimeExecutionFeedbackEntity::getCreatedAt));
-                if (rows != null && !rows.isEmpty()) {
-                    return rows;
-                }
-            } catch (DataAccessException ex) {
-                if (dbFallbackWarned.compareAndSet(false, true)) {
-                    log.warn("runtime_execution_feedback DB read unavailable ({}), falling back to in-memory store",
-                            ex.getClass().getSimpleName());
-                }
-            }
-        }
-        List<RuntimeExecutionFeedbackEntity> list = memoryByExecution.get(executionId);
-        if (list == null) return List.of();
-        synchronized (list) {
-            return list.stream()
-                    .filter(e -> Objects.equals(projectCode, e.getProjectCode()))
-                    .sorted(Comparator.comparing(RuntimeExecutionFeedbackEntity::getCreatedAt))
-                    .toList();
-        }
-    }
-
-    private void rememberInMemory(RuntimeExecutionFeedbackEntity entity) {
-        List<RuntimeExecutionFeedbackEntity> list = memoryByExecution.computeIfAbsent(
-                entity.getExecutionId(), k -> Collections.synchronizedList(new ArrayList<>()));
-        synchronized (list) {
-            if (list.size() >= MAX_FEEDBACK_PER_EXECUTION) {
-                list.remove(0);
-            }
-            list.add(entity);
+        try {
+            var rows = mapper.selectList(Wrappers.<RuntimeExecutionFeedbackEntity>lambdaQuery()
+                    .eq(RuntimeExecutionFeedbackEntity::getProjectCode, projectCode)
+                    .eq(RuntimeExecutionFeedbackEntity::getExecutionId, executionId)
+                    .orderByAsc(RuntimeExecutionFeedbackEntity::getCreatedAt));
+            if (rows == null) throw feedbackUnavailable();
+            return rows;
+        } catch (DataAccessException ex) {
+            throw feedbackUnavailable();
         }
     }
 

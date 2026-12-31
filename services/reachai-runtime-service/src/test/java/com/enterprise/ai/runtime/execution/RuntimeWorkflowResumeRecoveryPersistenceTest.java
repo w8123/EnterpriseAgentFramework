@@ -71,7 +71,9 @@ class RuntimeWorkflowResumeRecoveryPersistenceTest {
                 mock(RuntimeSupervisorApprovalService.class)));
         executor = mock(RuntimeGraphSpecExecutor.class);
         when(executor.executeFromCheckpoint(any(), any(), any(), anyInt(), any(), any())).thenReturn(done());
-        resume = transactional(new RuntimeInteractionResumeService(waits, executor, json, expiry));
+        var resumes = new RuntimeInteractionResumeService(waits, executor, json, expiry);
+        resumes.setSupervisorPlanValidator(mock(RuntimeInteractionResumeService.SupervisorPlanValidator.class));
+        resume = transactional(resumes);
         waits.createWaitingSession(new RuntimeWorkflowInteractionSessionService.CreateRequest(ID, "WORKFLOW",
                 "run-a", "trace-a", "wf-a", 23L, GRAPH, "form", "COLLECT_INPUT", Map.of(),
                 Map.of("component", "form"), Map.of("agentId", "agent-a", "agentConfigVersionId", 11),
@@ -355,7 +357,7 @@ class RuntimeWorkflowResumeRecoveryPersistenceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"SUPERVISOR_POLICY", "MANAGED_EXECUTOR", "OTHER"})
+    @ValueSource(strings = {"SUPERVISOR_POLICY", "MANAGED_EXECUTOR", "DEBUG", "OTHER"})
     void anotherProtocolCannotBeClaimedOrExpiredAsAWorkflow(String source) {
         db.jdbc().update("UPDATE runtime_interaction_session SET source_type = ? WHERE id = ?", source, ID);
         assertFalse(waits.claimResume(row(), "attempt-a", Map.of("action", "submit", "values", Map.of()), "user-a"));
@@ -371,7 +373,7 @@ class RuntimeWorkflowResumeRecoveryPersistenceTest {
         claim();
         db.jdbc().update("UPDATE runtime_interaction_session SET resume_deadline_at = DATEADD('SECOND', -100, CURRENT_TIMESTAMP) WHERE id = ?", ID);
         for (int i = 0; i < 510; i++) {
-            db.jdbc().update("INSERT INTO runtime_interaction_session (id, node_id, interaction_type, expires_at) VALUES (?, 'form', 'COLLECT_INPUT', DATEADD('SECOND', -50, CURRENT_TIMESTAMP))", "queued_" + i);
+            db.jdbc().update("INSERT INTO runtime_interaction_session (id, node_id, interaction_type, checkpoint_schema_version, execution_engine_version, expires_at) VALUES (?, 'form', 'COLLECT_INPUT', 1, 'RUNTIME_KERNEL_V2', DATEADD('SECOND', -50, CURRENT_TIMESTAMP))", "queued_" + i);
         }
         assertEquals(List.of(ID), expiry.findExpiredCandidates(LocalDateTime.now(), 0).stream()
                 .map(RuntimeInteractionSessionEntity::getId).toList());
@@ -382,7 +384,7 @@ class RuntimeWorkflowResumeRecoveryPersistenceTest {
     void oneFailedReconciliationDoesNotPreventTheSchedulerFromClosingOtherCandidates() {
         claim();
         elapseDeadline();
-        db.jdbc().update("INSERT INTO runtime_interaction_session (id, node_id, interaction_type, expires_at) VALUES ('other_wait', 'form', 'COLLECT_INPUT', DATEADD('SECOND', -1, CURRENT_TIMESTAMP))");
+        db.jdbc().update("INSERT INTO runtime_interaction_session (id, node_id, interaction_type, checkpoint_schema_version, execution_engine_version, expires_at) VALUES ('other_wait', 'form', 'COLLECT_INPUT', 1, 'RUNTIME_KERNEL_V2', DATEADD('SECOND', -1, CURRENT_TIMESTAMP))");
         doAnswer(call -> {
             RuntimeInteractionEventEntity event = call.getArgument(0);
             if (ID.equals(event.getSessionId()) && "EXPIRED".equals(event.getEventType())) {

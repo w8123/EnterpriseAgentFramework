@@ -80,8 +80,8 @@ public class ManagedExecutionService {
         String modelRef = optionalIdentifier(request.modelRef(), "modelRef", 128);
         String acceptanceProfile = identifier(
                 defaultText(request.acceptanceProfile(), "PROJECT_DEFAULT"), "acceptanceProfile", 128);
-        int maxWallTime = bounded(request.maxWallTimeSeconds(), 1_800, 60, 14_400, "maxWallTimeSeconds");
-        int approvalTimeout = bounded(request.approvalTimeoutSeconds(), 600, 30, 1_800,
+        int maxWallTime = bounded(request.maxWallTimeSeconds(), 1_800, 60, ManagedExecutionTiming.MAX_ACTIVE_SECONDS, "maxWallTimeSeconds");
+        int approvalTimeout = bounded(request.approvalTimeoutSeconds(), ManagedExecutionTiming.DEFAULT_APPROVAL_SECONDS, 30, 1_800,
                 "approvalTimeoutSeconds");
         ManagedExecutionEntity replay = findBySource(
                 trustedTenantId, projectCode, sourceType, sourceRef);
@@ -186,11 +186,12 @@ public class ManagedExecutionService {
                 || !acceptanceProfile.equals(existing.getAcceptanceProfile())
                 || !objectiveSha256.equals(existing.getObjectiveSha256())
                 || maxWallTime != existing.getMaxWallTimeSeconds()
-                || approvalTimeout != existing.getApprovalTimeoutSeconds()) {
+                || !java.util.Objects.equals(existing.getApprovalTimeoutSeconds(), approvalTimeout)) {
             throw conflict("MANAGED_EXECUTION_IDEMPOTENCY_CONFLICT",
                     "Managed Execution sourceRef was already used with a different request");
         }
     }
+
 
     @Transactional
     public ProvisioningReservation reserveProvisioning() {
@@ -202,8 +203,8 @@ public class ManagedExecutionService {
         if (candidate == null || !ManagedExecutionStatus.QUEUED.name().equals(candidate.getStatus())) return null;
         String workerToken = tokenService.generate();
         String tokenDigest = tokenService.digest(workerToken);
-        long minimumTtl = (long) candidate.getMaxWallTimeSeconds()
-                + candidate.getApprovalTimeoutSeconds() + 300L;
+        long minimumTtl = ManagedExecutionTiming.lifetimeSeconds(
+                candidate.getExecutorProvider(), candidate.getMaxWallTimeSeconds(), 300);
         LocalDateTime expiresAt = now.plusSeconds(Math.max(properties.workerTokenTtlSeconds(), minimumTtl));
         if (executionMapper.issueWorkerToken(id, tokenDigest, expiresAt, now) != 1) return null;
         candidate.setWorkerTokenDigest(tokenDigest);
@@ -366,8 +367,10 @@ public class ManagedExecutionService {
         ManagedExecutionEntity entity = authenticateWorker(executionId, workerToken);
         String tokenDigest = tokenService.digest(workerToken);
         ManagedExecutionStatus status = ManagedExecutionStatus.parse(entity.getStatus());
-        if (trustedWorkerId.equals(entity.getLeaseOwner())
-                && (status == ManagedExecutionStatus.PROVISIONING || status == ManagedExecutionStatus.RUNNING)) {
+        // A lost claim response may be retried only before the worker starts reporting work.
+        if (status == ManagedExecutionStatus.PROVISIONING && trustedWorkerId.equals(entity.getLeaseOwner())
+                && (entity.getLastEventSequence() == null || entity.getLastEventSequence() == 0)
+                && entity.getLeaseExpiresAt() != null && entity.getLeaseExpiresAt().isAfter(LocalDateTime.now())) {
             return toClaim(entity);
         }
         if (status != ManagedExecutionStatus.QUEUED) {
@@ -422,10 +425,20 @@ public class ManagedExecutionService {
             if (sanitized.sequence() != lastSequence + 1) {
                 throw conflict("MANAGED_EVENT_SEQUENCE_GAP", "Managed execution event sequence contains a gap");
             }
-            ManagedExecutionStatus nextStatus = transitionForEvent(currentStatus, sanitized);
+            boolean requested = "APPROVAL_REQUESTED".equals(sanitized.type())
+                    && currentStatus != ManagedExecutionStatus.CANCELLING && !currentStatus.terminal()
+                    && approvalService.eligible(entity, sanitized);
+            boolean resolved = "APPROVAL_RESOLVED".equals(sanitized.type())
+                    && approvalService.matchesPending(entity, sanitized);
+            if (requested && currentStatus != ManagedExecutionStatus.RUNNING
+                    && currentStatus != ManagedExecutionStatus.WAITING_APPROVAL) {
+                throw conflict("MANAGED_APPROVAL_NOT_PENDING", "Approval requires a running execution");
+            }
+            ManagedExecutionStatus nextStatus = requested ? ManagedExecutionStatus.WAITING_APPROVAL
+                    : resolved ? ManagedExecutionStatus.RUNNING : transitionForEvent(currentStatus, sanitized);
             LocalDateTime leaseExpiresAt = now.plusSeconds(properties.workerLeaseSeconds());
             if (executionMapper.advanceEvent(executionId, tokenDigest, workerId, lastSequence,
-                    sanitized.sequence(), nextStatus.name(), now, leaseExpiresAt) != 1) {
+                    sanitized.sequence(), currentStatus.name(), nextStatus.name(), now, leaseExpiresAt) != 1) {
                 throw conflict("MANAGED_EVENT_SEQUENCE_CONFLICT",
                         "Managed execution event sequence changed concurrently");
             }
@@ -433,10 +446,11 @@ public class ManagedExecutionService {
             entity.setStatus(nextStatus.name());
             ManagedExecutionApprovalService.ApprovalOpened opened = null;
             ManagedExecutionApprovalService.ApprovalClosed closed = null;
-            if ("APPROVAL_REQUESTED".equals(sanitized.type())) {
+            if (requested) {
                 opened = approvalService.onRequested(entity, sanitized);
-            } else if ("APPROVAL_RESOLVED".equals(sanitized.type())) {
+            } else if (resolved) {
                 closed = approvalService.onResolved(entity, sanitized);
+                if (closed == null) throw conflict("MANAGED_APPROVAL_NOT_PENDING", "Approval changed before acknowledgement");
             }
             if (nextStatus != currentStatus) {
                 appendOutbox(entity, "MANAGED_EXECUTION_STATUS_CHANGED",
@@ -463,7 +477,8 @@ public class ManagedExecutionService {
             entity.setLastEventSequence(lastSequence);
             entity.setLeaseExpiresAt(leaseExpiresAt);
         }
-        return toWorkerMutation(entity);
+        return toWorkerMutation(entity, currentStatus == ManagedExecutionStatus.WAITING_APPROVAL
+                ? approvalService.remainingMillis(entity) : null);
     }
 
     public WorkerCommandBatchView commands(String executionId,
@@ -541,7 +556,7 @@ public class ManagedExecutionService {
         if ("SUCCEEDED".equals(outcome)) {
             if (current != ManagedExecutionStatus.FINALIZING) {
                 throw conflict("MANAGED_EXECUTION_NOT_FINALIZING",
-                        "Successful worker completion requires a completed Codex turn");
+                        "Successful worker completion requires a completed executor turn");
             }
             persistArtifacts(entity, request.artifacts(), now);
             nextStatus = ManagedExecutionStatus.FINALIZING.name();
@@ -578,37 +593,6 @@ public class ManagedExecutionService {
         ManagedExecutionEntity succeeded = requiredExecution(entity.getExecutionId());
         appendOutbox(succeeded, "MANAGED_EXECUTION_SUCCEEDED", Map.of("status", succeeded.getStatus()), now);
         return toWorkerMutation(succeeded);
-    }
-
-    @Transactional
-    public ExecutionView confirmArtifact(String executionId,
-                                         String artifactId,
-                                         String sha256,
-                                         String validationStatus,
-                                         String scanStatus,
-                                         String rejectionCode) {
-        String validation = enumValue(validationStatus, Set.of("VERIFIED", "REJECTED"), "validationStatus");
-        String scan = enumValue(scanStatus, Set.of("CLEAN", "REJECTED", "NOT_REQUIRED"), "scanStatus");
-        LocalDateTime now = LocalDateTime.now();
-        if (artifactMapper.confirm(identifier(executionId, "executionId", 128),
-                identifier(artifactId, "artifactId", 128), digest(sha256, "sha256"),
-                validation, scan, optionalIdentifier(rejectionCode, "rejectionCode", 128), now) != 1) {
-            throw new ManagedExecutionException(404, "MANAGED_ARTIFACT_NOT_FOUND",
-                    "Managed execution artifact was not found");
-        }
-        ManagedExecutionEntity entity = requiredExecution(executionId);
-        if ("REJECTED".equals(validation) || "REJECTED".equals(scan)) {
-            if (executionMapper.markArtifactRejected(executionId, now) == 1) {
-                entity = requiredExecution(executionId);
-                appendOutbox(entity, "MANAGED_EXECUTION_FAILED", Map.of("status", entity.getStatus()), now);
-            }
-            return toView(entity);
-        }
-        if (artifactsReady(executionId) && executionMapper.markArtifactsVerified(executionId, now) == 1) {
-            entity = requiredExecution(executionId);
-            appendOutbox(entity, "MANAGED_EXECUTION_SUCCEEDED", Map.of("status", entity.getStatus()), now);
-        }
-        return toView(entity);
     }
 
     @Transactional
@@ -746,11 +730,12 @@ public class ManagedExecutionService {
                     ? ManagedExecutionStatus.CANCELLED : current;
         }
         if (current.terminal()) return current;
+        if (current == ManagedExecutionStatus.WAITING_APPROVAL
+                && "TURN_COMPLETED".equals(event.type()) && "SUCCEEDED".equals(event.phase())) {
+            throw conflict("MANAGED_APPROVAL_PENDING", "A pending approval must be resolved before success");
+        }
         return switch (event.type()) {
             case "TURN_STARTED" -> current == ManagedExecutionStatus.PROVISIONING
-                    ? ManagedExecutionStatus.RUNNING : current;
-            case "APPROVAL_REQUESTED" -> ManagedExecutionStatus.WAITING_APPROVAL;
-            case "APPROVAL_RESOLVED" -> current == ManagedExecutionStatus.WAITING_APPROVAL
                     ? ManagedExecutionStatus.RUNNING : current;
             case "APP_SERVER_ERROR" -> ManagedExecutionStatus.FAILED;
             case "TURN_COMPLETED" -> switch (event.phase()) {
@@ -793,16 +778,21 @@ public class ManagedExecutionService {
                 entity.getAcceptanceProfile(),
                 entity.getMaxWallTimeSeconds() * 1_000,
                 entity.getApprovalTimeoutSeconds() * 1_000,
+                ManagedExecutionTiming.waitBudgetSeconds(entity.getExecutorProvider()) * 1_000,
                 entity.getLeaseExpiresAt());
     }
 
     private WorkerMutationView toWorkerMutation(ManagedExecutionEntity entity) {
+        return toWorkerMutation(entity, null);
+    }
+
+    private WorkerMutationView toWorkerMutation(ManagedExecutionEntity entity, Long approvalRemainingMs) {
         return new WorkerMutationView(
                 entity.getExecutionId(),
                 entity.getStatus(),
                 entity.getLastEventSequence() == null ? 0 : entity.getLastEventSequence(),
                 entity.getCancelRequestedAt() != null || ManagedExecutionStatus.CANCELLING.name().equals(entity.getStatus()),
-                entity.getLeaseExpiresAt());
+                entity.getLeaseExpiresAt(), approvalRemainingMs);
     }
 
     private ExecutionView toView(ManagedExecutionEntity entity) {
@@ -899,6 +889,11 @@ public class ManagedExecutionService {
         body.put("projectCode", execution.getProjectCode());
         body.put("sourceType", execution.getSourceType());
         body.put("sourceRef", execution.getSourceRef());
+        if ("AGENT_DELEGATION".equals(execution.getSourceType()) && execution.getRequestedByUserId() != null) {
+            // Link only to a matching authenticated assistant turn. Do not publish the employee account.
+            body.put("requesterProof", sha256(execution.getSourceRef() + "\n" + execution.getRequestedByUserId()));
+            body.put("changedAt", now.toString());
+        }
         body.putAll(payload);
         try {
             outbox.setPayloadJson(objectMapper.writeValueAsString(body));

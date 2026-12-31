@@ -7,7 +7,6 @@ import { listWorkflowAgentReferences } from '@/api/agentWorkflowFreshness'
 
 vi.mock('@/api/workflow', () => ({
   listWorkflowVersions: vi.fn(),
-  getWorkflow: vi.fn(),
   rollbackWorkflowVersion: vi.fn(),
 }))
 
@@ -73,7 +72,7 @@ describe('WorkflowStudioVersionsDialog', () => {
     } as any)
   })
 
-  it('renders agent cards with link to agent edit detail page', async () => {
+  async function mountDialog() {
     wrapper = mount(WorkflowStudioVersionsDialog, {
       props: {
         modelValue: true,
@@ -96,9 +95,33 @@ describe('WorkflowStudioVersionsDialog', () => {
     })
 
     await flushPromises()
+    return wrapper
+  }
 
+  it('shows one named graph field when only a conversation variable default differs between releases', async () => {
+    const graph = (defaultValue: number) => JSON.stringify({
+      schemaVersion: 2, entryNodeId: 'reply', exitNodeIds: ['reply'], edges: [],
+      nodes: [{ id: 'reply', type: 'ANSWER', config: { template: '{{ conversation.turnCount }}' } }],
+      conversationVariables: [{ name: 'turnCount', type: 'integer', defaultValue }],
+    })
+    vi.mocked(listWorkflowVersions).mockResolvedValueOnce({ data: [
+      { ...mockVersions[0], graphSpecSnapshotJson: graph(1) },
+      { ...mockVersions[0], id: 100, version: '0.9.0', status: 'RETIRED', graphSpecSnapshotJson: graph(0) },
+    ] } as Awaited<ReturnType<typeof listWorkflowVersions>>)
+    const dialog = await mountDialog()
+    expect(dialog.get('.diff-title-left .section-badge').text()).toBe('1 处变更')
+    const card = dialog.get('.version-diff-card')
+    expect(card.get('.diff-summary-pills').text()).toBe('1 项图级配置')
+    expect(card.findAll('.diff-row')).toHaveLength(1)
+    expect(card.get('.diff-row').text()).toContain('会话变量')
+    expect(card.text()).not.toContain('conversationVariables')
+    expect(card.text()).not.toContain('turnCount')
+  })
+
+  it('renders agent cards with link to agent edit detail page', async () => {
+    const dialog = await mountDialog()
     // 验证弹窗是否渲染出 Agent 卡片
-    const agentCard = wrapper.find('.agent-card')
+    const agentCard = dialog.find('.agent-card')
     expect(agentCard.exists()).toBe(true)
 
     // 验证 Agent 链接属性指向指定的 Agent 详情编辑页面，且为新标签页打开

@@ -1,6 +1,6 @@
 # Java SDK Access
 
-Use this reference after reading the onboarding manifest. For exact public
+Use this reference after reading the bound task context or an independently supplied onboarding manifest. For exact public
 annotation members and Embed Token client constructors, first read
 `references/java-sdk-api-reference.md`.
 
@@ -16,8 +16,8 @@ Do not default every platform API to `data.` or to top-level fields. See `refere
 
 ## Module Placement
 
-- Add `reachai-spring-boot2-starter` to the runnable Spring Boot application module.
-- Add `reachai-capability-sdk` to every module that declares `@ReachCapability`, `@ReachParam`, or response DTO fields annotated with `@ReachOutput`.
+- Add `reachai-spring-boot2-starter` to each runnable Spring Boot application module.
+- Add `reachai-capability-sdk` to every module that declares `@ReachCapability` or `@ReachParam`.
 - In a single-module service, both dependencies usually go into the root `pom.xml`.
 - In a multi-module service, do not add the starter to pure API, DTO, or library modules.
 - `reachai-spring-boot2-starter` includes Spring Boot 2 `spring.factories` and Spring Boot 3 `AutoConfiguration.imports` metadata. Its bytecode is Java 8-compatible; the business application manages its Spring dependency versions. Verify compatibility with the target application's build and run Boot 3 on the Java version required by that Boot release.
@@ -113,28 +113,45 @@ using the two declared SHA-256 values.
 
 ## Spring Configuration
 
-Add `reachai.registry`, `reachai.project`, and `reachai.capability` configuration to the active service configuration. Keep the app secret as an environment variable.
+Configure `reachai.registry`, `reachai.project` and `reachai.capability` in each active service profile. Keep credentials in a protected store or environment variables.
 
-The starter registers the project and sends instance heartbeats. With `ANNOTATED_ONLY`, it also reports annotated method contracts after registration. The signed two-hop callback can be verified separately. An active `PROJECT_ONBOARDING` task uses `reachai_ai_coding_task_verify` with its taskId and `verificationKey=SDK_SYNC`. Console users trigger SDK sync from the project's **业务能力 → 接入与变更** or from a missing method in 代码 Agent 接入.
+The starter registers the project and sends instance heartbeats. Use `reachai.capability.sync-on-startup: false` for a new system because `ANNOTATED_ONLY` otherwise reports methods after registration. A `PROJECT_ONBOARDING` task does not sync or verify an inventory. Preserve existing project settings when upgrading.
 
 `reachai.project.base-url` is the business-system address as seen from the ReachAI server. It is not merely a browser URL or a local developer convenience. Do not keep `localhost`, `127.0.0.1`, or `::1` when ReachAI and the business service run on different machines, containers, or network namespaces.
 
-## Explicit SDK Sync Boundary
+## One project with multiple Spring Boot services
 
-ReachAI syncs business-owned methods and HTTP APIs within the configured packages. Exclude framework and infrastructure controllers from both task-scoped `SDK_SYNC` verification and console SDK sync.
+Use protocol v1 service partitions when independent services (e.g. `common`, `hr`, `quality`, `safety`) share one portal, embedded copilot, MCP entry point and business glossary. For a single service, omit `reachai.project.service-code` or leave it empty to preserve the original registration, heartbeat and sync request bytes.
+
+1. Set the same `reachai.project.code` (`projectCode`) on every service. For a new project, let only the first service consume the one-time `reachai.registry.enrollment-token`. Store the issued credentials securely and remove the token. Supply the same project `appKey` and `appSecret` to all services through a protected store or the `REACHAI_REGISTRY_APP_KEY` and `REACHAI_REGISTRY_APP_SECRET` environment variables.
+2. Set `reachai.project.service-code` on every participating service. Use a stable, unique value such as `quality-service` matching `[a-z0-9][a-z0-9._-]{0,63}` after trimming and lowercasing. Replicas share that code and have distinct `instanceId` values.
+3. Set each service’s `reachai.project.base-url` and `reachai.project.context-path` so ReachAI can reach that Starter. For a shared gateway, route each prefix to its own service. For example, `https://gateway.example.com` and `/quality` yield `https://gateway.example.com/quality/reachai/registry/capabilities/sync`.
+
+| Starter request | Partition fields and effect |
+| --- | --- |
+| `POST /api/registry/projects/register` | On signed re-registration, `metadata.serviceCode` preserves the project’s nonblank `name` and its existing primary `baseUrl` / `contextPath` pair. |
+| `POST /api/registry/projects/{projectCode}/instances/heartbeat` | The instance reports `baseUrl`, `metadata.serviceCode` and `metadata.contextPath`. An empty path selects the root. |
+| `POST /api/registry/projects/{projectCode}/capabilities/sync` | Top-level `serviceCode` scopes the full service inventory. `STARTER_MVC` uses `mvc@<serviceCode>:` as the HTTP API `sourceKey` prefix. Business-method metadata stays unchanged. |
+
+Capability detects repeated snapshots, supersedes pending candidates and identifies missing or deleted methods only within the reporting partition. For `STARTER_MVC`, omitting `httpApis` leaves only that service’s bindings unconfirmed. An empty array removes only its bindings. `@ReachCapability` names remain unique across the whole project. The registry rejects active duplicates across services.
+
+## Explicit SDK Sync Boundary (business resource requests only)
+
+ReachAI syncs business-owned methods and HTTP APIs within the configured packages. Exclude framework and infrastructure controllers from both authorized MCP and console SDK sync.
 
 Before writing optional `reachai.capability` scan boundary configuration:
 - Identify the runnable application's real business package from the `@SpringBootApplication` class, business controller/service packages, and Maven module names.
 - If the application class sits in a broad platform root package, do not use that root as the scan package. Choose narrower business packages instead.
 - Prefer `reachai.capability.scan-mode: ANNOTATED_ONLY` for a curated capability surface. It registers only methods explicitly marked with `@ReachCapability`.
-- Use `reachai.capability.scan-mode: ALL_CONTROLLERS` only when the user explicitly wants unannotated Spring MVC endpoints inferred as capabilities. `ALL_CONTROLLERS` remains the starter default for backward compatibility.
+- Use `reachai.capability.scan-mode: ALL_CONTROLLERS` only for broader Spring MVC discovery. Unannotated endpoints enter the `STARTER_MVC` HTTP API inventory. `ALL_CONTROLLERS` remains the Starter default for backward compatibility.
 - Configure `reachai.capability.scan-packages` with business-owned packages only.
 - Configure `reachai.capability.exclude-packages` for framework, platform, starter, generated, and third-party packages.
 - If the business package cannot be determined confidently, stop and ask the user to choose from the candidate packages.
-- Use `reachai.capability.sync-on-startup: false` for manual discovery. An onboarding task uses `reachai_ai_coding_task_verify` for its declared `SDK_SYNC` verification.
+- Use `reachai.capability.sync-on-startup: false` for manual discovery. Use `reachai_business_system_sdk_sync_scan` with projectId or 业务资源管理 → 业务能力 → 同步 SDK only for an authorized resource batch.
 
 Prepare the inbound callback before explicit sync:
-- ReachAI sends `POST {baseUrl}{contextPath}/reachai/registry/capabilities/sync` from the platform server to the online business-system instance.
+- For each distinct `serviceCode`, ReachAI sends `POST /reachai/registry/capabilities/sync` to the freshest online instance using its `baseUrl` and `metadata.contextPath`. Only a missing path falls back to the project context path.
+- Verify the project, instance and reported counts for every online service. With multiple targets, the platform aggregates verified receipts in `businessResponse.services` and returns `serviceCount`, `capabilityCount` and `httpApiCount` in `businessResponse`. A single target retains its original response shape.
 - If `baseUrl` points to a gateway or ingress, route `/reachai/registry/**` to the service that contains `reachai-spring-boot2-starter`.
 - Preserve `X-ReachAI-App-Key`, `X-ReachAI-Timestamp`, `X-ReachAI-Nonce`, and `X-ReachAI-Signature` through every proxy layer.
 - Exclude this POST path from normal business-login/JWT authentication and CSRF. Apply the repository's actual Spring Security, Sa-Token, Shiro, or custom-interceptor pattern rather than pasting an unrelated framework example.
@@ -147,6 +164,7 @@ Recommended examples:
 reachai:
   capability:
     scan-beans: true
+    sync-on-startup: false
     scan-mode: ANNOTATED_ONLY
     scan-packages:
       - com.company.order
@@ -162,9 +180,27 @@ reachai:
 
 Do not set `scan-packages` to generic roots such as `com`, `com.company`, or a platform framework root unless the user explicitly confirms that all controllers under that root are business APIs.
 
+## Zero-Intrusion Spring MVC HTTP APIs (Large Legacy Inventories)
+
+Use the governed `STARTER_MVC` pipeline for an explicitly requested HTTP API inventory. The project onboarding workbench checks operations against accepted business methods. Confirm the intended source before changing an existing integration.
+
+1. **Scoped MVC discovery (`ALL_CONTROLLERS`)**:
+   - Set `reachai.capability.scan-mode: ALL_CONTROLLERS` with explicit `scan-packages` and `exclude-packages`.
+   - Unannotated Spring MVC endpoints are reported into `STARTER_MVC` (`capability_http_api_asset`), partitioned as `mvc@<serviceCode>:<METHOD>:<routeTemplate>` in multi-service projects so Runtime/Capability automatically routes each call to the matching online `serviceCode` instance.
+2. **Declarative read-only `POST` classification (fail-closed by default)**:
+   - By default only `GET` and `HEAD` endpoints are classified as `READ`; all `POST` / `PUT` / `PATCH` / `DELETE` endpoints default to `WRITE` or `IRREVERSIBLE`.
+   - Only after verifying from source (`Controller → Service → Mapper/SQL`) that specific `POST` query conventions have zero write side effects, configure Ant path patterns in `reachai.capability.read-only-post-path-patterns` (for example `/api/**/query*`, `/api/**/list*`, `/api/**/page*`). Unmatched `POST` routes remain `WRITE`.
+3. **Route-bound `X-ReachAI-Invocation-Token` verification & identity bridge**:
+   - `reachai.capability.bridge-mvc-invocation-token` defaults to `true`. Starter registers `ReachAiMvcInvocationInterceptor`, which verifies `X-ReachAI-Invocation-Token` against the exact HTTP method, request URI, project credentials, timestamp/nonce replay window, and employee identity claims (`ReachCapabilityInvocationVerifier.verifyHttpApi`), then populates `ReachAiInvocationContextHolder` and `ReachAiSecurityContextBridge` for the duration of the request.
+   - If a Spring Security / Shiro / Sa-Token / custom servlet filter authenticates requests before Spring MVC interceptors run, check `X-ReachAI-Invocation-Token` in that filter via `ReachCapabilityInvocationVerifier.verifyHttpApi(request.getMethod(), request.getRequestURI(), token)` and bridge the verified employee principal; never whitelist business endpoints anonymously.
+4. **Governed acceptance, business semantics & MCP publication at scale**:
+   - After authorized SDK sync, use `reachai_http_apis_batch_accept` only for authorized and verified reads. Pass explicit `apiIds` for the selected scope and `readOnlyOnly: true`. For a separately authorized individual acceptance use `reachai_http_api_get` and pass the reviewed `expectedSourceSetRevision` to `reachai_http_api_accept`.
+   - Register `assetKind: "HTTP_API"` semantic cards and glossary terms with `reachai_project_semantics_upsert` so hybrid retrieval (`BM25 + vector + rerank`), parameter hints (`codeMap`, `termKey`), and `_semanticContext` work across large inventories.
+   - Add accepted `HTTP_API` items directly to an MCP publication draft via `reachai_mcp_publication_add_items_batch` (`sourceKind: "HTTP_API"`, `sourceRef: "<qualifiedName>"`), run `reachai_mcp_publication_precheck`, and when authorized request `PUBLISH` via `reachai_mcp_publication_request_change`. Follow `references/platform-apis.md` for approval and execution. When an explicit HTTP API connection override or project default is configured in Runtime, Runtime calls through that governed connection; when unconfigured and backed by a confirmed `STARTER_MVC` source, Runtime dispatches through Capability to the online Starter instance with a route-bound invocation token (if an explicit connection is configured but `BLOCKED`, Runtime fails closed instead of falling back).
+
 ## Optional Capability Metadata Preparation
 
-Prepare capability declarations within the user's requested scope. A successful signed snapshot is required for task-level `SDK_CALLBACK_READY`; review accepted contracts in the business method/API owners before use. Tool definitions are derived projections, not a separate asset to publish manually.
+Prepare capability declarations within the user's requested scope. A successful signed snapshot is required for the `SDK_CALLBACK_READY` resource diagnostic; review accepted contracts in the business method/API owners before use. Tool definitions are derived projections, not a separate asset to publish manually.
 
 Start with low-risk read-only methods:
 - Query by id/code/name.
@@ -184,30 +220,32 @@ Always provide explicit `@ReachParam(name = "...")` for simple parameters, espec
 
 For request DTOs, annotate important fields with `@ReachParam` so generated parameter metadata is useful for agents.
 
-Use `@ReachOutput` only on response DTO fields that should be visible to later workflow nodes or agent reasoning. Do not put `@ReachOutput` on controller or service methods.
+Use a dedicated response DTO. Include only approved fields and remove sensitive values before returning data to ReachAI.
 
 ## Self-Check Readiness Levels
 
 The SDK access check may return both detailed `checks` and summarized `readiness` levels:
 
 - `CODE_READY`: ReachAI has observed a business instance register through Starter and the project access configuration is enabled.
-- `RUNTIME_READY`: the business service has started with `REACHAI_REGISTRY_APP_SECRET` and SDK heartbeat is online.
-- `SDK_CALLBACK_READY`: ReachAI has completed a signed SDK callback and received the resulting capability snapshot.
+- `RUNTIME_READY` requires a fresh online heartbeat from a service using the project credentials.
+- `SDK_CALLBACK_READY` requires verified callback evidence for every online service target. Compare the online services with the expected deployment list to identify absent services.
 
-These platform SDK checks do not replace conversation or browser acceptance. The current AI Coding task exposes a separate `E2E_READY` gate, which passes only after ReachAI observes an authorized Embed SDK/doctor session, user message and assistant reply created after that task started. Doctor automation must use business-supplied test Authorization/Cookie from environment variables; it never mints a mock business identity. Client-reported booleans, screenshots and a successful SDK callback cannot replace server-side evidence, and protocol PASS does not prove launcher visibility.
+These platform SDK checks do not replace conversation or browser acceptance. For tasks with `embedChat=true`, the platform enforces a separate `E2E_READY` gate, which passes only after ReachAI observes an authorized Embed SDK/doctor session, user message and assistant reply created after that task started. Doctor automation must use business-supplied test Authorization/Cookie from environment variables; it never mints a mock business identity. Client-reported booleans, screenshots and a successful SDK callback cannot replace server-side evidence, and protocol PASS does not prove launcher visibility.
 
 ## Gateway Route And Token Broker
 
-SDK onboarding is not complete if the business gateway is untouched and the business front end has no safe token path.
+Only apply the following embed instructions when chat is requested. Verify a safe token path in the business gateway before reporting chat integration.
 
-Before changing gateway or front-end code, read the manifest's `embed` section:
+In a platform MCP task, read `domainContext.implementationGuidance.projectCopilotKeySlug` and check the provisioned Agent before browser verification. Use the `agent-config` and `workflow-draft` guides for separately requested changes. Never obtain a project key to bypass task scope.
+
+The following provisioning and publishing steps apply only to independently authorized project-key integrations. Check the manifest's `embed` section before editing.
 - Call `agentProvisioning.provisionAgentUrl` from the AI coding tool, local shell, or server-side integration step when present. It reuses the project page copilot's ACTIVE config or initializes defaults when no config exists. An unpublished draft without an ACTIVE config returns 409 and requires review through Agent AI Coding; do not overwrite it or retry blindly. Save and publication are separate steps, so read current state after an unconfirmed result. It does not create a placeholder Workflow.
 - Before Workflow attachment, read the target Agent context and send its `baseRevision` with an explicit `agentId` or `agentKeySlug`. A conflict requires reviewing changes before a new request; read Agent context again after success.
 - Use the response `agent.keySlug` as the front-end `agentId`. Store only that key slug in business front-end configuration after provisioning succeeds.
 - Create only business-meaningful Workflows. Use Workflow AI Coding to save a valid draft, call `POST /api/workflows/{workflowId}/ai-coding/publish` with `X-ReachAI-AiCoding-Key`, then add the published Workflow through `agentSupervisor.endpoints.workflowToolAttachUrlTemplate` so a new ACTIVE Agent config contains it.
 - Do not call `agentProvisioning.provisionAgentUrl` from browser runtime code, and never put `aiCodingKey` in browser configuration or bundles.
 - If provisioning is unavailable, prefer `agentProvisioning.defaultKeySlug`, then `agentSupervisor.globalAgentKeySlug`, then `embed.defaultAgentKeySlug`.
-- Use `embed.defaultAgentId` only when no key slug is available.
+- Confirm the actual key slug before browser setup. A suggested slug cannot establish that the Agent is active.
 - Treat `embed.allowedAgents` as the platform-approved list. Do not invent a new `agentId` in the business repo.
 - Do not ask the business user to manually create, choose, or configure the page copilot Agent during SDK onboarding.
 
@@ -339,7 +377,7 @@ The broker must:
 - Map the current user to ReachAI `principal`, with `principal.externalUserId` required.
 - Use the project `appKey/appSecret` server-side to sign a call to ReachAI `POST /api/embed/token/exchange`.
 - Forward `pageKey`, `pageInstanceId`, `route`, and `origin` into the token exchange body.
-- Parse the wrapped ReachAI `ApiResult` response and read `data.token` / `data.expiresIn`; a fallback for top-level `token` / `expiresIn` is fine, but do not only read top-level fields.
+- Check the ReachAI `ApiResult` status and read `data.token` and `data.expiresIn` from the successful exchange.
 - Add a mock test or local assertion for `{"code":200,"message":"success","data":{"token":"jwt","expiresIn":600}}` and verify the broker returns that token to the browser.
 - Cache only short-lived embed tokens when appropriate.
 - Return only the issued embed token and expiry metadata to the browser.
@@ -348,26 +386,26 @@ Never place `appSecret`, registry signatures, or project-level private keys in b
 Never use the business login token as the chat session token. The business login token is only for calling the broker; `/api/reachai/embed/**`, `/api/embed/chat/sessions`, and message APIs must receive the broker-returned ReachAI embed token.
 Chat message calls must use `POST /api/embed/chat/sessions/{sessionId}/messages` or the `/messages/stream` variant with body `{ "message": "..." }`.
 Do not send ReachAI chat requests as { "content": "..." }, { "text": "..." }, or { "question": "..." }; map any business UI field to `message` at the ReachAI API boundary.
-Chat responses are wrapped ApiResult objects. Top-level `code`/`message` describe transport status only; never render top-level `message: "success"` as the assistant reply. Render `data.answer` first, with old-shape fallback only under `data.reply`, `data.message`, or `data.content`.
-Treat `data.metadata.pageActionQueue` as the preferred UI/Page Action queue. Treat `data.uiRequest` and `data.uiRequest.extension.pageActionRequest` as compatible single-action instructions. Execute them through the current page bridge and report each request id back to `/api/embed/chat/sessions/{sessionId}/page-actions/{requestId}/result`; do not only render `data.answer`.
+Chat responses are wrapped ApiResult objects. Top-level `code`/`message` describe transport status only; never render top-level `message: "success"` as the assistant reply. Render the assistant text from `data.answer`.
+Let the Embed SDK handle `data.metadata.pageActionQueue`. It obtains any required confirmation and claims the request before invoking the registered page bridge. It then posts the receipt to `/api/embed/chat/sessions/{sessionId}/page-actions/{requestId}/result`. Never execute the same request separately.
 
 Page Action result posted to Embed API: use the public `status`, optional short
 `message`, `data`, and string `error` boundary. `NO_DATA`,
 `PRECONDITION_FAILED`, and `USER_CANCELLED` are completed business-terminal
 outcomes, not bridge failures; return a short user-facing `message` with them.
 Only `FAILED`, `ACTION_NOT_FOUND`, `FORBIDDEN`, and `TIMEOUT` represent a
-technical failure. Legacy `WARN`, `ERROR`, and `CANCELLED` are accepted but
-normalized by ReachAI; new integrations must use the public values in
-`references/page-action-result.schema.json`.
+technical failure. Each receipt must include a status from
+`references/page-action-result.schema.json`. See
+`references/page-action-contract.md` for business data and error handling.
 
 ## Front-End Embed Integration
 
 Add the ReachAI chat/embed entry in the real business front end when that front end is in scope. Do not stop at backend annotations if a UI module is present.
 
-Use a token provider that calls the business gateway token broker. Before adding runtime front-end code, call Agent provisioning from the AI coding tool, local shell, or server-side integration step; use `agent.keySlug` from the bare JSON response (not `data.agent.keySlug`) as browser configuration:
+Use a token provider that calls the business gateway token broker. Configure the task’s `projectCopilotKeySlug` or the verified `agent.keySlug` from a separate manifest flow.
 
 ```ts
-// Set this from the provisioning response's top-level agent.keySlug.
+// Use the verified project copilot key slug.
 // Do not call the provisioning API from browser runtime code or expose aiCodingKey.
 const provisionedAgentKeySlug = '<provisioned-agent-key-slug>'
 
@@ -448,8 +486,8 @@ When caching embed tokens in the front end:
 
 ## Task Progress and Final Report
 
-For a PROJECT_ONBOARDING task, use `reachai_ai_coding_task_context` before editing and follow `protocolGuide.eventStateRules`. Report STARTED and truthful PROGRESS with `reachai_ai_coding_task_event`. A PROGRESS event while WAITING_USER preserves that status and all open questions. Use `reachai_ai_coding_task_ask` for blocking ambiguity, read answers with `reachai_ai_coding_task_questions`, and write RESUMED only after all answers have been read.
+For a PROJECT_ONBOARDING task, follow `references/platform-apis.md` for task lifecycle and approvals. Read the current task context before editing.
 
-The final onboarding artifact must contain the six canonical step keys `PROJECT`, `STARTER`, `GATEWAY`, `BUSINESS_API`, `EMBED_TOKEN`, and `FINAL_CHECK`. Each step records a final `PASS`, `WARN`, `FAIL`, or `SKIPPED` status, changed files, and observed evidence. Use `WARN` or `NOT_RUN` rather than inferring runtime, platform, or browser success.
+Use the five system report steps described in `references/platform-apis.md`. Each step records a final `PASS`, `WARN`, `FAIL`, or `SKIPPED` status, changed files, and observed evidence. Use `WARN` or `NOT_RUN` rather than inferring runtime, platform, or browser success.
 
 Follow the contract key, version, and JSON Schema returned by `reachai_ai_coding_task_context`. Submit through `reachai_ai_coding_task_artifact`. Reuse the same artifact key and identical content when retrying a network failure; changing content under an existing key is a conflict.

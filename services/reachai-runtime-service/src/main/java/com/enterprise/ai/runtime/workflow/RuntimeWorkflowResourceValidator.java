@@ -38,13 +38,6 @@ final class RuntimeWorkflowResourceValidator {
         if (!WorkflowSemanticValues.KIND_PAGE_ASSISTANT.equals(workflow.getWorkflowKind())) {
             return Set.of();
         }
-        if (resourceBindingService == null) {
-            report.error(
-                    "PAGE_RESOURCE_BINDING_UNAVAILABLE",
-                    null,
-                    "PAGE_ASSISTANT release validation cannot read Workflow resource bindings");
-            return Set.of();
-        }
         List<RuntimeWorkflowResourceBindingService.BindingView> bindings =
                 resourceBindingService.list(workflow.getId());
         long targetPages = bindings.stream()
@@ -126,15 +119,14 @@ final class RuntimeWorkflowResourceValidator {
                     "PAGE_ACTION catalog entry is not ACTIVE: " + projectCode + "/" + pageKey + "/" + actionKey);
         }
         Map<String, Object> inputSchema = mapValue(action.inputSchema());
-        Map<String, Object> args = mapValue(config.get("args"));
-        Map<String, Object> inputMapping = mapValue(config.get("inputMapping"));
+        Map<String, Object> args = node.actionInputs();
         Object requiredValue = inputSchema.get("required");
         if (requiredValue instanceof Iterable<?> requiredFields) {
             List<String> missing = new ArrayList<>();
             for (Object requiredField : requiredFields) {
                 String field = text(requiredField);
-                if (StringUtils.hasText(field) && !args.containsKey(field)
-                        && !(inputMapping.get(field) instanceof String expression && StringUtils.hasText(expression))) {
+                if (StringUtils.hasText(field) && (args.get(field) == null
+                        || args.get(field) instanceof String expression && expression.isBlank())) {
                     missing.add(field);
                 }
             }

@@ -1,6 +1,6 @@
 {
   "name": "@reachai/node-sdk",
-  "version": "1.1.1",
+  "version": "2.0.1",
   "description": "ReachAI business integration for Node.js and Express",
   "license": "MIT",
   "type": "commonjs",
@@ -15,14 +15,13 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/protocol.test.cjs test/integration.test.cjs test/workflow.test.cjs test/resources-and-runner.test.cjs test/p1-developer-platform.test.cjs"
+    "build": "tsc -p tsconfig.json && node build-html.mjs",
+    "test": "npm run build && node --test"
   },
   "dependencies": {
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
-    "express-rate-limit": "8.7.6",
-    "htmlparser2": "10.1.0"
+    "express-rate-limit": "8.7.6"
   },
   "peerDependencies": {
     "@types/express": ">=4.17.21 <6",
@@ -36,7 +35,9 @@
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^20.17.0",
+    "esbuild": "0.25.12",
     "express": "^4.21.2",
+    "parse5": "8.1.1",
     "typescript": "^5.7.3"
   }
 }

@@ -18,6 +18,18 @@ const props = defineProps<{
 const loading = ref(false)
 const saving = ref(false)
 const saved = ref(false)
+const binding = ref<{ code: string; id: number | null }>()
+let generation = 0
+const selectedProjectId = computed(() => {
+  if (!binding.value) return
+  const code = form.projectCode.trim()
+  const matches = projects.value.filter(project => project.code === code)
+  if (!code || matches.length > 1) return
+  const savedId = binding.value.code === code ? binding.value.id : null
+  const id = matches[0]?.id ?? savedId
+  if (savedId != null && id !== savedId) return
+  return id && Number.isSafeInteger(id) && id > 0 ? id : undefined
+})
 const hiddenToolCount = ref(0)
 const toolCount = ref(0)
 const projects = ref<Array<{ id: number; code: string; name: string }>>([])
@@ -35,9 +47,17 @@ function extractErrorMessage(error: unknown): string {
 }
 
 async function load() {
+  const turn = ++generation
+  binding.value = undefined
+  saved.value = false
+  Object.assign(form, { enabled: false, projectCode: '', displayName: '', writeApprovalRequired: true })
+  hiddenToolCount.value = toolCount.value = 0
   loading.value = true
   try {
     const { data } = await getMcpEmployeeAccess(props.publicationId)
+    if (turn !== generation) return
+    if (data.publicationId !== props.publicationId) throw new Error('服务不一致')
+    binding.value = { code: data.projectCode ?? '', id: data.projectId }
     form.enabled = Boolean(data?.enabled)
     form.projectCode = data?.projectCode ?? ''
     form.displayName = data?.displayName ?? ''
@@ -46,9 +66,9 @@ async function load() {
     hiddenToolCount.value = Number(data?.hiddenToolCount ?? 0)
     toolCount.value = Number(data?.toolCount ?? 0)
   } catch (error) {
-    ElMessage.error(`员工使用设置加载失败：${extractErrorMessage(error)}`)
+    if (turn === generation) ElMessage.error(`员工使用设置加载失败：${extractErrorMessage(error)}`)
   } finally {
-    loading.value = false
+    if (turn === generation) loading.value = false
   }
 }
 
@@ -59,7 +79,7 @@ async function loadProjects() {
       .filter((project) => project.projectCode)
       .map((project) => ({ id: project.id, code: String(project.projectCode), name: project.name }))
   } catch {
-    // The code can still be typed in by hand.
+    // Existing bindings retain their verified project ID when the directory is unavailable.
     projects.value = []
   }
 }
@@ -71,8 +91,11 @@ function pickProject(code: string) {
 }
 
 async function save() {
-  if (!form.projectCode.trim()) {
-    ElMessage.warning('请选择业务系统')
+  const id = selectedProjectId.value
+  const turn = generation
+  if (!canManage.value || saving.value || loading.value) return
+  if (!id) {
+    ElMessage.warning('无法核对业务系统编号，请刷新项目目录后重试')
     return
   }
   saving.value = true
@@ -80,12 +103,17 @@ async function save() {
     const projectCode = form.projectCode.trim()
     const { data } = await saveMcpEmployeeAccess(props.publicationId, {
       // 调用权限里指定了项目的规则按项目 id 匹配，所以要一起保存。
-      projectId: projects.value.find((project) => project.code === projectCode)?.id,
+      projectId: id,
       projectCode,
       displayName: form.displayName.trim() || undefined,
       enabled: form.enabled,
       writeApprovalRequired: form.writeApprovalRequired,
     })
+    if (turn !== generation) return
+    if (data.publicationId !== props.publicationId || data.projectId !== id || data.projectCode !== projectCode) {
+      throw new Error('服务或业务系统不一致，请刷新后核对')
+    }
+    binding.value = { code: projectCode, id }
     form.enabled = data.enabled
     form.projectCode = data.projectCode ?? ''
     form.displayName = data.displayName ?? ''
@@ -93,7 +121,7 @@ async function save() {
     saved.value = true
     ElMessage.success(data.enabled ? '已开通，员工现在可以在对话面板里接入自己的 AI 工具' : '已保存，员工暂不可用')
   } catch (error) {
-    ElMessage.error(`保存失败：${extractErrorMessage(error)}`)
+    if (turn === generation) ElMessage.error(`保存失败：${extractErrorMessage(error)}`)
   } finally {
     saving.value = false
   }
@@ -125,7 +153,7 @@ onMounted(() => {
       :title="`当前发布版本里有 ${hiddenToolCount} / ${toolCount} 个能力对员工和业务系统内的助手不可见。这是旧版本发布缺少风险标记造成的，请重新发布一次服务。`"
     />
 
-    <el-form label-position="top" class="employee-access__form" :disabled="!canManage">
+    <el-form label-position="top" class="employee-access__form" :disabled="!canManage || loading || saving || !binding">
       <el-form-item label="员工可用">
         <el-switch v-model="form.enabled" active-text="开通" inactive-text="关闭" />
       </el-form-item>
@@ -133,8 +161,6 @@ onMounted(() => {
         <el-select
           v-model="form.projectCode"
           filterable
-          allow-create
-          default-first-option
           placeholder="选择接入的业务系统"
           aria-label="业务系统"
           @change="pickProject"
@@ -153,7 +179,7 @@ onMounted(() => {
     </el-form>
 
     <div class="employee-access__actions">
-      <LiquidGlassButton v-if="canManage" type="primary" :loading="saving" @click="save">保存</LiquidGlassButton>
+      <LiquidGlassButton v-if="canManage" type="primary" :loading="saving" :disabled="!selectedProjectId || loading" @click="save">保存</LiquidGlassButton>
       <router-link v-if="saved" class="employee-access__link" to="/mcp-hub/employee-connections">查看员工连接</router-link>
       <router-link v-if="saved && form.writeApprovalRequired" class="employee-access__link" to="/mcp-hub/write-approvals">写操作审批</router-link>
     </div>

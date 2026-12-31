@@ -11,8 +11,7 @@ public class ReachAgentGraph {
     private final String description;
     private final String executionEngine;
     private final String modelInstanceId;
-    private final String systemPrompt;
-    private final String visibility;
+    private final Long sourceRevision;
     private final ReachGraphSpec graphSpec;
     private final Map<String, Object> metadata;
 
@@ -21,8 +20,7 @@ public class ReachAgentGraph {
                            String description,
                            String executionEngine,
                            String modelInstanceId,
-                           String systemPrompt,
-                           String visibility,
+                           long sourceRevision,
                            ReachGraphSpec graphSpec,
                            Map<String, Object> metadata) {
         this.code = code;
@@ -30,8 +28,8 @@ public class ReachAgentGraph {
         this.description = description;
         this.executionEngine = executionEngine;
         this.modelInstanceId = modelInstanceId;
-        this.systemPrompt = systemPrompt;
-        this.visibility = visibility;
+        if (sourceRevision <= 0) throw new IllegalArgumentException("source revision must be positive");
+        this.sourceRevision = sourceRevision;
         this.graphSpec = graphSpec;
         this.metadata = metadata == null
                 ? Collections.<String, Object>emptyMap()
@@ -58,13 +56,7 @@ public class ReachAgentGraph {
         return modelInstanceId;
     }
 
-    public String getSystemPrompt() {
-        return systemPrompt;
-    }
-
-    public String getVisibility() {
-        return visibility;
-    }
+    public Long getSourceRevision() { return sourceRevision; }
 
     public ReachGraphSpec getGraphSpec() {
         return graphSpec;

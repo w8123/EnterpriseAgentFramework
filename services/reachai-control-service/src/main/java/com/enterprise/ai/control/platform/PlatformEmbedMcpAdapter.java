@@ -60,7 +60,7 @@ class PlatformEmbedMcpAdapter implements McpPlatformEmbedPort {
             case SESSIONS -> catalog.listSessions(text(query, "appId"), text(query, "agentId"), text(query, "externalUserId"), text(query, "status"), limit);
             case PAGE_ACTION_EVENTS -> catalog.listPageActionEvents(text(query, "sessionId"), text(query, "appId"), text(query, "agentId"),
                     text(query, "status"), limit);
-            case PAGES -> catalog.listPages(text(query, "projectCode"), limit);
+            case PAGES -> catalog.listPages(text(query, "projectCode"), limit, text(query, "pageKey"));
             case PAGE_ACTIONS -> catalog.listPageActions(text(query, "projectCode"), text(query, "pageKey"), text(query, "status"), limit);
             case READINESS -> policies.readiness(text(query, "projectCode"), text(query, "agentId"), text(query, "origin"));
             case CREDENTIAL_POLICIES -> policies.listPolicies(text(query, "projectCode"), text(query, "status"), limit);

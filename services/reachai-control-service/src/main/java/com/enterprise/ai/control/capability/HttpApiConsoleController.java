@@ -54,10 +54,9 @@ public class HttpApiConsoleController {
         if (projectId == null || projectId <= 0 || current <= 0 || size <= 0 || size > 100) {
             return error(HttpStatus.BAD_REQUEST, "HTTP_API_LIST_INVALID", "项目或分页条件无效");
         }
-        Long groupId = CatalogGroupQuery.parse(request, projectId);
-        boolean ungrouped = CatalogGroupQuery.ungrouped(request, projectId);
+        CatalogReadAuthorization.rejectRetiredFilters(request);
         ResponseEntity<Object> raw = capability.listHttpApis(projectId, environment, keyword, method, sourceStatus,
-                current, size, actor(session), groupId, ungrouped, CatalogReadAuthorization.body(session, projectId));
+                current, size, actor(session), CatalogReadAuthorization.body(session, projectId));
         ResponseEntity<Object> page = CatalogReadAuthorization.verifyResponse(request, projectId, raw, authorization);
         if (!page.getStatusCode().is2xxSuccessful()) return page;
         return validatedCatalog(page, projectId, CatalogReadAuthorization.projectCode(raw));
@@ -85,6 +84,37 @@ public class HttpApiConsoleController {
         if (resolved.failure() != null) return resolved.failure();
         authorizeProject(request, PlatformPermissions.PLATFORM_WRITE, resolved.owner());
         return forward(capability.acceptHttpApi(id, revision, actor(session)));
+    }
+
+    @PostMapping("/api/apis/batch-accept")
+    public ResponseEntity<Object> batchAccept(HttpServletRequest request,
+                                              @RequestBody(required = false) Map<String, Object> body) {
+        PlatformAuthenticatedSession session = authorization.requirePermission(request, PlatformPermissions.PLATFORM_WRITE);
+        if (body == null || !Set.of("projectId", "environment", "method", "keyword", "apiIds", "readOnlyOnly", "limit")
+                .containsAll(body.keySet())) {
+            return error(HttpStatus.BAD_REQUEST, "HTTP_API_BATCH_ACCEPT_INVALID", "批量接纳请求格式无效");
+        }
+        Long projectId = batchProjectId(body);
+        if (projectId == null) {
+            return error(HttpStatus.BAD_REQUEST, "HTTP_API_BATCH_ACCEPT_INVALID", "项目编号无效");
+        }
+        ResponseEntity<Object> projectResp = capability.getProjectById(projectId, actor(session));
+        if (projectResp == null || projectResp.getStatusCode().value() == 404) {
+            return ResponseEntity.notFound().build();
+        }
+        if (!projectResp.getStatusCode().is2xxSuccessful() || !(projectResp.getBody() instanceof Map<?, ?> proj)
+                || proj.containsKey("id") || !projectId.equals(batchProjectId(proj))
+                || text(proj.get("projectCode")) == null) {
+            return error(HttpStatus.SERVICE_UNAVAILABLE, "HTTP_API_OWNER_UNAVAILABLE", "项目归属暂不可用");
+        }
+        String projectCode = text(proj.get("projectCode"));
+        authorization.requireResourcePermission(request, PlatformPermissions.PLATFORM_WRITE, PROJECT, null, projectCode);
+        return forward(capability.batchAcceptHttpApis(body, actor(session)));
+    }
+
+    private Long batchProjectId(Map<?, ?> source) {
+        Object value = source.get("projectId");
+        return value instanceof Integer || value instanceof Long ? positive(value) : null;
     }
 
     @GetMapping("/api/apis/{id}/connection")

@@ -328,18 +328,12 @@ public class BusinessUserSyncService {
 
     /** Identity a business system has already verified for its logged-in user. */
     public record AttestedBusinessUser(String tenantId, String appId, String externalUserId,
-                                       String globalUserId, String userName, List<String> roles) {
+                                       String userName, List<String> roles) {
     }
 
     public record SyncedBusinessUser(Long businessUserId, String tenantId, String globalUserId,
                                      String displayName, String appId, String externalUserId,
                                      String externalUserName, List<String> roles, boolean newlyCreated) {
-        public SyncedBusinessUser(Long businessUserId, String tenantId, String globalUserId,
-                                  String displayName, String appId, String externalUserId,
-                                  String externalUserName, List<String> roles) {
-            this(businessUserId, tenantId, globalUserId, displayName, appId, externalUserId,
-                    externalUserName, roles, true);
-        }
     }
 
     public record BusinessSystemAccount(String appId, String externalUserId, String userName, List<String> roles) {

@@ -115,9 +115,10 @@ public class KnowledgeSettingsService {
         var result = new LinkedHashMap<String, Object>();
         String scope = normalizedScopeOf(base);
         String project = normalizedProjectOf(base);
-        if (!Set.of("PROJECT", "WORKSPACE", "SHARED").contains(scope) || ("PROJECT".equals(scope) && project == null)) {
+        if (!Set.of("PROJECT", "WORKSPACE", "SHARED", "RESOURCE").contains(scope) || ("PROJECT".equals(scope) && project == null)) {
             throw changed();
         }
+        if ("RESOURCE".equals(scope)) result.put("id", base.getId());
         result.put("scope", scope);
         result.put("workspaceId", base.getWorkspaceId() == null || base.getWorkspaceId().isBlank()
                 ? "default" : base.getWorkspaceId().trim());
@@ -235,7 +236,7 @@ public class KnowledgeSettingsService {
             case "name" -> text(value, 128, false);
             case "description" -> text(value, 512, true);
             case "rerankModelInstanceId" -> text(value, 64, true);
-            case "scope" -> choice(value, Set.of("SHARED", "WORKSPACE", "PROJECT"));
+            case "scope" -> choice(value, Set.of("SHARED", "WORKSPACE", "PROJECT", "RESOURCE"));
             case "projectCode" -> {
                 String normalized = (String) text(value, 96, true);
                 if (normalized != null && !normalized.isBlank() && !normalized.trim().matches("[A-Za-z0-9._:-]{1,96}")) {

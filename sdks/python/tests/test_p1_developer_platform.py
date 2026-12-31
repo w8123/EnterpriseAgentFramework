@@ -66,6 +66,59 @@ def test_graph_and_agent_p1_dsl_fields() -> None:
     assert payload["middleware"]["beforeModelCapability"] == "orders.guard.before"
 
 
+def test_variable_assign_separates_snapshot_ordered_and_invalid_inputs() -> None:
+    runner = LocalGraphRunner()
+    increment = {"target": "var.n", "operator": "increment", "value": 2}
+    graph = (
+        ReachGraph("py-assignment")
+        .variable_assign("seed", {"var.n": 10})
+        .variable_assign("step", operations=[increment])
+        .answer("done", "{{ var.n }}|{{ var.previous }}")
+        .edge("seed", "step").edge("step", "done").exits("done").to_dict()
+    )
+    step = graph["nodes"][1]
+    assert step["config"] == {"operations": [increment]}
+    assert runner.run_sync(graph).answer == "12|"
+
+    step["config"] = {"assignments": {"var.n": 2, "var.previous": "var.n"}, "operations": []}
+    assert runner.run_sync(graph).answer == "2|10"
+
+    step["config"] = {"assignments": {}, "operations": [
+        increment,
+        {"target": "conversation.profile.count", "operator": "set", "value": "var.n"},
+        {"target": "var.previous", "operator": "set", "value": "conversation.profile.count"},
+        {"target": "var.tags", "operator": "append", "value": "old"},
+        {"target": "var.tags", "operator": "clear"},
+        {"target": "var.tags", "operator": "append", "value": "new"},
+    ]}
+    ordered = runner.run_sync(graph)
+    assert ordered.answer == "12|12"
+    assert ordered.node_outputs["step"]["tags"] == ["new"]
+
+    with pytest.raises(ValueError, match="assignments.*operations"):
+        ReachGraph("bad").variable_assign("bad", {"n": 2}, [increment])
+    with pytest.raises(ValueError, match="assignments.*operations"):
+        ReachGraph("bad").variable_assign("bad", {"n": 2}).config("operations", [increment]).to_dict()
+    for invalid in (
+        {"assignments": {"var.n": 2}, "operations": [increment]},
+        {"assignments": {"other": 2}, "operations": [increment]},
+        {"assignments": [], "operations": [increment]},
+        {"operations": [increment, {}]},
+        *({"operations": [{**increment, "operator": operator}]} for operator in ("overwrite", "add", "subtract")),
+        {"operations": [{"target": "n", "operator": "typo"}]},
+        {"assignments": {"n": 1, "var.n": 2}}, {},
+    ):
+        step["config"] = invalid
+        failure = runner.run_sync(graph)
+        assert not failure.success
+        assert failure.code == "LOCAL_GRAPH_INVALID"
+        assert not failure.visited_node_ids
+    step["config"] = {"operations": [increment, {"target": "var.n", "operator": "divide", "value": 0}]}
+    failed = runner.run_sync(graph)
+    assert not failed.success
+    assert "Division by zero" in failed.error_message
+
+
 def test_local_runner_cyclic_dynamic_map_reducers_and_time_travel() -> None:
     cyclic = (
         ReachGraph("py-cyclic")
@@ -90,8 +143,10 @@ def test_local_runner_cyclic_dynamic_map_reducers_and_time_travel() -> None:
         .dynamic_parallel("fan", "params.scores", item_alias="item", index_alias="idx", join_node_id="join")
         .variable_assign(
             "worker",
-            assignments={"var.scoreSum": "var.item"},
-            operations=[{"target": "var.tags", "operator": "append", "value": "i{{ var.idx }}={{ var.item }}"}],
+            operations=[
+                {"target": "var.scoreSum", "operator": "set", "value": "var.item"},
+                {"target": "var.tags", "operator": "append", "value": "i{{ var.idx }}={{ var.item }}"},
+            ],
         )
         .answer("join", "SUM={{ var.scoreSum }};TAGS={{ var.tags }}")
         .edge("fan", "worker")
@@ -135,17 +190,17 @@ async def test_client_checkpoints_prompts_fallback_eval_and_tracer() -> None:
         seen.append((request.method, request.url.path, body))
         p = request.url.path
         if p.endswith("/checkpoints"):
-            return httpx.Response(200, json={"code": 200, "data": {"items": [{"id": "cp_1", "stepIndex": 1, "nodeId": "n1"}]}})
+            return httpx.Response(200, json={"code": 200, "data": {"items": [{"checkpointId": "cp_1", "stepIndex": 1, "nodeId": "n1"}]}})
         if p.endswith("/checkpoints/cp_1"):
-            return httpx.Response(200, json={"code": 200, "data": {"id": "cp_1", "stepIndex": 1, "context": {"var": {"x": 1}}}})
+            return httpx.Response(200, json={"code": 200, "data": {"checkpointId": "cp_1", "stepIndex": 1, "variables": {"x": 1}}})
         if p.endswith("/state"):
-            return httpx.Response(200, json={"code": 200, "data": {"checkpoint": {"id": "cp_2"}, "forkedExecution": {"executionId": "exec_fork", "status": "COMPLETED", "success": True, "answer": "ok"}}})
+            return httpx.Response(200, json={"code": 200, "data": {"checkpoint": {"checkpointId": "cp_2"}, "forkedExecution": {"executionId": "exec_fork", "status": "COMPLETED", "success": True, "answer": "ok"}}})
         if p.endswith("/recover"):
             return httpx.Response(200, json={"code": 200, "data": {"executionId": "exec_1", "status": "COMPLETED", "success": True, "answer": "recovered"}})
         if p.endswith("/feedback") and request.method == "POST":
-            return httpx.Response(200, json={"code": 200, "data": {"id": "fb_1", "key": body["key"], "score": body.get("score")}})
+            return httpx.Response(200, json={"code": 200, "data": {"feedbackId": "fb_1", "key": body["key"], "score": body.get("score")}})
         if p.endswith("/feedback") and request.method == "GET":
-            return httpx.Response(200, json={"code": 200, "data": {"items": [{"id": "fb_1", "key": "ci_eval"}]}})
+            return httpx.Response(200, json={"code": 200, "data": {"items": [{"feedbackId": "fb_1", "key": "ci_eval"}]}})
         if p.endswith("/spans"):
             return httpx.Response(200, json={"code": 200, "data": {"accepted": len(body.get("spans", []))}})
         if p.endswith("/prompts/get"):
@@ -187,7 +242,7 @@ async def test_client_checkpoints_prompts_fallback_eval_and_tracer() -> None:
                         },
                     },
                 )
-            return httpx.Response(200, json={"code": 200, "data": {"promptKey": "order_reply", "versionNo": 2, "label": "production", "modelAlias": "primary_llm", "systemPrompt": "Sys", "userPrompt": "Hi Alice", "digest": "dig_legacy"}})
+            return httpx.Response(200, json={"code": 200, "data": {"promptKey": "order_reply", "version": 2, "resolvedLabel": "production", "modelAlias": "primary_llm", "systemPrompt": "Sys", "userPrompt": "Hi Alice", "messages": [{"role": "system", "content": "Sys"}, {"role": "user", "content": "Hi Alice"}], "contentDigest": "dig_2"}})
         if p.endswith("/model/chat"):
             return httpx.Response(200, json={"code": 200, "data": {"content": "ok", "model": "backup"}})
         if p.endswith("/model/embed"):
@@ -205,25 +260,26 @@ async def test_client_checkpoints_prompts_fallback_eval_and_tracer() -> None:
         assert seen[0][2]["interruptBefore"] == ["n2"]
 
         cps = await client.workflows.list_checkpoints("exec_1")
-        assert len(cps) == 1 and cps[0]["id"] == "cp_1"
+        assert len(cps) == 1 and cps[0]["checkpointId"] == "cp_1"
         cp_detail = await client.workflows.get_checkpoint("exec_1", "cp_1")
-        assert cp_detail["id"] == "cp_1"
+        assert cp_detail["checkpointId"] == "cp_1"
 
         patched = await client.workflows.update_state("exec_1", checkpoint_id="cp_1", values={"x": 9}, fork_and_run=True)
+        assert patched["checkpoint"]["checkpointId"] == "cp_2"
         assert patched["forked_execution"].execution_id == "exec_fork"
 
         rec = await client.workflows.recover("exec_1", checkpoint_id="cp_1")
         assert rec.answer == "recovered"
 
         tpl = await client.get_prompt("order_reply", label="production")
-        assert tpl.version == 2 and tpl.version_no == 2
-        assert tpl.resolved_label == "production" and tpl.label == "production"
-        assert tpl.system_template == "Sys" and tpl.system_prompt == "Sys"
-        assert tpl.user_template == "Hi {{name}}" and tpl.user_prompt == "Hi {{name}}"
-        assert tpl.content_digest == "dig_1" and tpl.digest == "dig_1"
+        assert tpl.version == 2 and not hasattr(tpl, "version_no")
+        assert tpl.resolved_label == "production" and not hasattr(tpl, "label")
+        assert tpl.system_template == "Sys" and not hasattr(tpl, "system_prompt")
+        assert tpl.user_template == "Hi {{name}}" and not hasattr(tpl, "user_prompt")
+        assert tpl.content_digest == "dig_1" and not hasattr(tpl, "digest")
 
         rendered = await client.render_prompt("order_reply", {"name": "Alice"}, label="production")
-        assert rendered.version == 2 and rendered.content_digest == "dig_legacy"
+        assert rendered.version == 2 and rendered.content_digest == "dig_2"
         msgs = rendered.to_chat_messages()
         assert len(msgs) == 2 and msgs[1].content == "Hi Alice"
 
@@ -231,7 +287,7 @@ async def test_client_checkpoints_prompts_fallback_eval_and_tracer() -> None:
         multi_msgs = multi_rendered.to_chat_messages()
         assert len(multi_msgs) == 4
         assert multi_msgs[2].role == "assistant" and multi_msgs[3].content == "Hi Multi"
-        assert multi_rendered.resolved_label == "canary" and multi_rendered.label == "canary"
+        assert multi_rendered.resolved_label == "canary" and not hasattr(multi_rendered, "label")
 
         await client.chat("primary_llm", msgs, ChatOptions(fallback_aliases=["backup_llm"]))
         await client.embed("emb_1", ["hi"], fallback_aliases=["emb_2"])
@@ -251,7 +307,8 @@ async def test_client_checkpoints_prompts_fallback_eval_and_tracer() -> None:
             workflows=client.workflows,
         )
         report.assert_pass_rate_at_least(1.0)
-        assert len(await client.workflows.list_feedback("exec_1")) == 1
+        feedback = await client.workflows.list_feedback("exec_1")
+        assert len(feedback) == 1 and feedback[0]["feedbackId"] == "fb_1"
 
         # Tracer + @reach_traceable + flush
         tracer = ReachTracer()

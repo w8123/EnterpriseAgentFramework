@@ -107,4 +107,196 @@ public interface RuntimeRunMapper extends BaseMapper<RuntimeRunEntity> {
     record UsageRun(String traceId, String sessionId, String projectCode, String agentName,
                     String status, String errorCode, LocalDateTime startedAt) {}
 
+    @Select("""
+            <script>
+            SELECT COUNT(*) AS totalRuns,
+                   COALESCE(SUM(CASE WHEN r.run_type = 'AGENT' THEN 1 ELSE 0 END), 0) AS agentRuns,
+                   COALESCE(SUM(CASE WHEN r.run_type = 'WORKFLOW' THEN 1 ELSE 0 END), 0) AS workflowRuns,
+                   COALESCE(SUM(CASE WHEN r.status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completedRuns,
+                   COALESCE(SUM(CASE WHEN r.status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedRuns,
+                   COALESCE(SUM(CASE WHEN r.status = 'TIMED_OUT' THEN 1 ELSE 0 END), 0) AS timedOutRuns,
+                   COALESCE(SUM(CASE WHEN r.status = 'CANCELLED' THEN 1 ELSE 0 END), 0) AS cancelledRuns,
+                   COALESCE(SUM(CASE WHEN r.status = 'RUNNING' THEN 1 ELSE 0 END), 0) AS runningRuns,
+                   COALESCE(SUM(CASE WHEN r.status = 'SUSPENDED' THEN 1 ELSE 0 END), 0) AS windowSuspendedRuns,
+                   COALESCE(SUM(CASE WHEN r.guard_deny_count &gt; 0 THEN r.guard_deny_count ELSE 0 END), 0) AS guardDeniedCount,
+                   COUNT(DISTINCT CASE WHEN r.user_id IS NOT NULL AND TRIM(r.user_id) &lt;&gt; '' THEN TRIM(r.user_id) END) AS distinctUsers,
+                   COALESCE(SUM(CASE WHEN r.user_id IS NOT NULL AND TRIM(r.user_id) &lt;&gt; '' THEN 1 ELSE 0 END), 0) AS identifiedRuns,
+                   COALESCE(SUM(CASE WHEN r.token_cost &gt; 0 THEN r.token_cost ELSE 0 END), 0) AS recordedTokens,
+                   COALESCE(SUM(CASE WHEN r.token_cost &gt; 0 THEN 1 ELSE 0 END), 0) AS recordedTokenRuns
+            FROM runtime_run r
+            WHERE r.trace_id IS NOT NULL
+              AND r.started_at &gt;= #{since}
+              AND r.started_at &lt;= #{until}
+              <if test="projectCodes != null and !projectCodes.isEmpty()">
+                AND r.project_code IN
+                <foreach collection="projectCodes" item="code" open="(" separator="," close=")">#{code}</foreach>
+              </if>
+            </script>
+            """)
+    OverviewTotalsRow selectOverviewTotals(@Param("since") LocalDateTime since,
+                                           @Param("until") LocalDateTime until,
+                                           @Param("projectCodes") List<String> projectCodes);
+
+    @Select("""
+            <script>
+            SELECT COUNT(*)
+            FROM runtime_run r
+            WHERE r.trace_id IS NOT NULL
+              AND r.status = 'SUSPENDED'
+              <if test="projectCodes != null and !projectCodes.isEmpty()">
+                AND r.project_code IN
+                <foreach collection="projectCodes" item="code" open="(" separator="," close=")">#{code}</foreach>
+              </if>
+            </script>
+            """)
+    Long selectActiveSuspendedCount(@Param("projectCodes") List<String> projectCodes);
+
+    @Select("""
+            <script>
+            SELECT EXTRACT(YEAR FROM r.started_at) AS bucketYear,
+                   EXTRACT(MONTH FROM r.started_at) AS bucketMonth,
+                   EXTRACT(DAY FROM r.started_at) AS bucketDay,
+                   <choose>
+                     <when test="hourly">EXTRACT(HOUR FROM r.started_at)</when>
+                     <otherwise>0</otherwise>
+                   </choose> AS bucketHour,
+                   COUNT(*) AS runs,
+                   COALESCE(SUM(CASE WHEN r.token_cost &gt; 0 THEN r.token_cost ELSE 0 END), 0) AS tokens,
+                   COUNT(DISTINCT CASE WHEN r.user_id IS NOT NULL AND TRIM(r.user_id) &lt;&gt; '' THEN TRIM(r.user_id) END) AS users,
+                   COALESCE(SUM(CASE WHEN r.status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed,
+                   COALESCE(SUM(CASE WHEN r.status IN ('COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS terminal
+            FROM runtime_run r
+            WHERE r.trace_id IS NOT NULL
+              AND r.started_at &gt;= #{since}
+              AND r.started_at &lt;= #{until}
+              <if test="projectCodes != null and !projectCodes.isEmpty()">
+                AND r.project_code IN
+                <foreach collection="projectCodes" item="code" open="(" separator="," close=")">#{code}</foreach>
+              </if>
+            GROUP BY EXTRACT(YEAR FROM r.started_at),
+                     EXTRACT(MONTH FROM r.started_at),
+                     EXTRACT(DAY FROM r.started_at)
+                     <if test="hourly">, EXTRACT(HOUR FROM r.started_at)</if>
+            </script>
+            """)
+    List<OverviewBucketRow> selectOverviewTrendBuckets(@Param("since") LocalDateTime since,
+                                                       @Param("until") LocalDateTime until,
+                                                       @Param("projectCodes") List<String> projectCodes,
+                                                       @Param("hourly") boolean hourly);
+
+    @Select("""
+            <script>
+            SELECT t.agent_id AS agentKey,
+                   t.agent_id AS agentId,
+                   MAX(t.agent_key_slug) AS agentKeySlug,
+                   MAX(t.agent_name) AS agentName,
+                   t.project_code AS projectCode,
+                   COUNT(*) AS runs,
+                   COALESCE(SUM(CASE WHEN t.status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed,
+                   COALESCE(SUM(CASE WHEN t.status IN ('COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS terminal
+            FROM (
+                SELECT NULLIF(TRIM(r.agent_id), '') AS agent_id,
+                     NULLIF(TRIM(r.agent_key_slug), '') AS agent_key_slug,
+                     NULLIF(TRIM(r.agent_name), '') AS agent_name,
+                     NULLIF(TRIM(r.project_code), '') AS project_code,
+                     r.status AS status
+              FROM runtime_run r
+              WHERE r.trace_id IS NOT NULL
+                AND r.started_at &gt;= #{since}
+                AND r.started_at &lt;= #{until}
+                <if test="projectCodes != null and !projectCodes.isEmpty()">
+                  AND r.project_code IN
+                  <foreach collection="projectCodes" item="code" open="(" separator="," close=")">#{code}</foreach>
+                </if>
+            ) t
+            WHERE t.agent_id IS NOT NULL
+            GROUP BY t.project_code, t.agent_id
+            ORDER BY runs DESC, completed DESC, agentKey ASC, projectCode ASC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<OverviewAgentRow> selectOverviewTopAgents(@Param("since") LocalDateTime since,
+                                                   @Param("until") LocalDateTime until,
+                                                   @Param("projectCodes") List<String> projectCodes,
+                                                   @Param("limit") int limit);
+
+    @Select("""
+            <script>
+            SELECT TRIM(r.project_code) AS projectCode,
+                   COUNT(*) AS runs,
+                   COUNT(DISTINCT CASE WHEN r.user_id IS NOT NULL AND TRIM(r.user_id) &lt;&gt; '' THEN TRIM(r.user_id) END) AS users,
+                   COALESCE(SUM(CASE WHEN r.token_cost &gt; 0 THEN r.token_cost ELSE 0 END), 0) AS tokens,
+                   COALESCE(SUM(CASE WHEN r.token_cost &gt; 0 THEN 1 ELSE 0 END), 0) AS recordedTokenRuns,
+                   COALESCE(SUM(CASE WHEN r.status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed,
+                   COALESCE(SUM(CASE WHEN r.status IN ('COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS terminal
+            FROM runtime_run r
+            WHERE r.trace_id IS NOT NULL
+              AND r.started_at &gt;= #{since}
+              AND r.started_at &lt;= #{until}
+              AND r.project_code IS NOT NULL
+              AND TRIM(r.project_code) &lt;&gt; ''
+              <if test="projectCodes != null and !projectCodes.isEmpty()">
+                AND r.project_code IN
+                <foreach collection="projectCodes" item="code" open="(" separator="," close=")">#{code}</foreach>
+              </if>
+            GROUP BY TRIM(r.project_code)
+            ORDER BY runs DESC, projectCode ASC
+            </script>
+            """)
+    List<OverviewProjectRow> selectOverviewProjects(@Param("since") LocalDateTime since,
+                                                    @Param("until") LocalDateTime until,
+                                                    @Param("projectCodes") List<String> projectCodes);
+
+    @Select("""
+            <script>
+            SELECT TRIM(r.project_code) AS projectCode,
+                   EXTRACT(YEAR FROM r.started_at) AS bucketYear,
+                   EXTRACT(MONTH FROM r.started_at) AS bucketMonth,
+                   EXTRACT(DAY FROM r.started_at) AS bucketDay,
+                   <choose>
+                     <when test="hourly">EXTRACT(HOUR FROM r.started_at)</when>
+                     <otherwise>0</otherwise>
+                   </choose> AS bucketHour,
+                   COUNT(*) AS runs
+            FROM runtime_run r
+            WHERE r.trace_id IS NOT NULL
+              AND r.started_at &gt;= #{since}
+              AND r.started_at &lt;= #{until}
+              AND r.project_code IS NOT NULL
+              AND TRIM(r.project_code) &lt;&gt; ''
+              <if test="projectCodes != null and !projectCodes.isEmpty()">
+                AND r.project_code IN
+                <foreach collection="projectCodes" item="code" open="(" separator="," close=")">#{code}</foreach>
+              </if>
+            GROUP BY TRIM(r.project_code),
+                     EXTRACT(YEAR FROM r.started_at),
+                     EXTRACT(MONTH FROM r.started_at),
+                     EXTRACT(DAY FROM r.started_at)
+                     <if test="hourly">, EXTRACT(HOUR FROM r.started_at)</if>
+            </script>
+            """)
+    List<OverviewProjectBucketRow> selectOverviewProjectBuckets(@Param("since") LocalDateTime since,
+                                                                @Param("until") LocalDateTime until,
+                                                                @Param("projectCodes") List<String> projectCodes,
+                                                                @Param("hourly") boolean hourly);
+
+    record OverviewTotalsRow(long totalRuns, long agentRuns, long workflowRuns,
+                             long completedRuns, long failedRuns, long timedOutRuns,
+                             long cancelledRuns, long runningRuns, long windowSuspendedRuns,
+                             long guardDeniedCount, long distinctUsers, long identifiedRuns,
+                             long recordedTokens, long recordedTokenRuns) {}
+
+    record OverviewBucketRow(int bucketYear, int bucketMonth, int bucketDay, int bucketHour,
+                             long runs, long tokens, long users, long completed, long terminal) {}
+
+    record OverviewAgentRow(String agentKey, String agentId, String agentKeySlug,
+                            String agentName, String projectCode,
+                            long runs, long completed, long terminal) {}
+
+    record OverviewProjectRow(String projectCode, long runs, long users, long tokens,
+                              long recordedTokenRuns, long completed, long terminal) {}
+
+    record OverviewProjectBucketRow(String projectCode, int bucketYear, int bucketMonth,
+                                    int bucketDay, int bucketHour, long runs) {}
+
 }

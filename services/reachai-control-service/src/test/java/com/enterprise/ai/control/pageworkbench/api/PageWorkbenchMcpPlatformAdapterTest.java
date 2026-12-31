@@ -45,10 +45,32 @@ class PageWorkbenchMcpPlatformAdapterTest {
     }
 
     @Test
+    void manualRegistrationUsesTheDelegatedProjectAndRetainsUnlistedActions() {
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest("POST", "/mcp/platform")));
+        var writeOnly = new PlatformAuthenticatedSession(new PlatformPrincipal(7L, "builder", "Builder"),
+                "s", LocalDateTime.now().plusHours(1), List.of(), List.of("platform:write"),
+                List.of(new PlatformPermissionGrant("platform:write", "PROJECT", "orders")));
+        var payload = Map.<String, Object>of("projectId", 7L, "pageKey", "order", "name", "订单", "expectedPageId", 13L);
+        assertThrows(ResponseStatusException.class, () -> adapter.write(writeOnly, "orders", Write.CREATE_PAGE, null, payload));
+        verifyNoInteractions(workbench);
+        adapter.write(actor, "orders", Write.CREATE_PAGE, null, payload);
+        verify(workbench).createPage(any(), eq("orders"), argThat(command -> command.retainUnlistedActions()
+                && Long.valueOf(13L).equals(command.expectedPageId()) && command.primaryModuleKey() == null));
+    }
+
+    @Test
     void findingReviewerIsTheCurrentAccount() {
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest("POST", "/mcp/platform")));
+        doAnswer(call -> {
+            jakarta.servlet.http.HttpServletRequest request = call.getArgument(0);
+            var session = (PlatformAuthenticatedSession) request.getAttribute(
+                    com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
+            org.junit.jupiter.api.Assertions.assertEquals("builder", session.user().getUsername());
+            return null;
+        }).when(workbench).updateFindingStatus(any(), eq("orders"), eq(5L), any());
         adapter.write(actor, "orders", Write.FINDING_STATUS, 5L, Map.of("status", "KEPT", "reviewedBy", "someone-else"));
-        verify(workbench).updateFindingStatus("orders", 5L, new PageWorkbenchConsoleController.FindingStatusRequest("KEPT", "builder"));
+        verify(workbench).updateFindingStatus(any(), eq("orders"), eq(5L),
+                eq(new PageWorkbenchConsoleController.FindingStatusRequest("KEPT")));
 
         adapter.write(actor, "orders", Write.INSTANCE_STATUS, null, Map.of("instanceId", "i-1", "status", "DISABLED"));
         verify(instances).change(any(), eq("orders"), eq("status"), eq(Map.of("instanceId", "i-1", "status", "DISABLED")));

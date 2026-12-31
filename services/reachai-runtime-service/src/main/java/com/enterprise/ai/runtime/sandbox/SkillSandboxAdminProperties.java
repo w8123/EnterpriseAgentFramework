@@ -86,11 +86,5 @@ public class SkillSandboxAdminProperties {
 
         public ConfiguredWorker() {
         }
-
-        public ConfiguredWorker(String url, String sharedSecret, String allowedRuntimes) {
-            this.url = url;
-            this.sharedSecret = sharedSecret;
-            this.allowedRuntimes = allowedRuntimes;
-        }
     }
 }

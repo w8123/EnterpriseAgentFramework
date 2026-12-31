@@ -1,62 +1,89 @@
-/** 业务索引实体 */
-export interface BizIndex {
-  id: number
-  projectCode?: string | null
-  tenantId?: string | null
+export type IndexStatus = 'PENDING' | 'ACTIVE' | 'REBUILDING' | 'FAILED'
+export type FieldType = 'string' | 'number' | 'date' | 'boolean'
+
+export interface IndexField {
+  name: string
+  label: string
+  type: FieldType
+  required: boolean
+  semantic: boolean
+  keyword: boolean
+  filterable: boolean
+  weight: number
+}
+
+export interface BizIndexForm {
+  projectCode: string
+  tenantId?: string
   indexCode: string
   indexName: string
   sourceSystem: string
   textTemplate: string
   fieldSchema: string
   embeddingModelInstanceId: string
-  dimension: number
-  remark: string
-  agentReferenceEnabled?: boolean
-  resolverCapabilityKey?: string | null
+  rerankModelInstanceId?: string | null
+  sdkWriteEnabled: boolean
+  sdkSearchEnabled: boolean
+  remark?: string
+}
+
+export interface BizIndex extends Omit<BizIndexForm, 'projectCode' | 'tenantId'> {
+  id: number
+  projectId?: number
+  projectCode?: string | null
+  tenantId?: string | null
+  status: IndexStatus
+  dimension?: number
   recordCount: number
   createTime: string
   updateTime: string
 }
 
-/** 业务索引创建/编辑表单 */
-export interface BizIndexForm {
-  projectCode?: string
-  indexCode: string
-  indexName: string
-  sourceSystem: string
-  textTemplate: string
-  fieldSchema: string
-  embeddingModelInstanceId?: string
-  dimension?: number
-  remark?: string
-}
-
-/** 索引统计 */
 export interface BizIndexStats {
+  status: IndexStatus
+  rebuildReadyCount: number
+  rebuildFailedCount: number
   indexCode: string
   indexName: string
   recordCount: number
   totalVectorCount: number
+  readyCount: number
+  pendingCount: number
+  failedCount: number
+  deletedCount: number
+  lastSyncAt: string | null
+  searchCount: number
+  avgCostMs: number | null
 }
 
-/** 搜索请求 */
+export interface BizIndexFailure {
+  bizId: string
+  revision: number
+  message: string
+}
+
+export type SearchMode = 'HYBRID' | 'EXACT' | 'KEYWORD' | 'VECTOR'
+export type FilterOperator = 'EQ' | 'IN' | 'GTE' | 'LTE' | 'GT' | 'LT'
+export type FilterValue = string | number | boolean
+
 export interface BizSearchRequest {
-  query: string
-  topK?: number
+  query?: string
+  similarBizId?: string
+  topK: number
+  mode: SearchMode
   scoreThreshold?: number
-  filters?: Record<string, string[]>
+  conditions?: Array<{ field: string; op: FilterOperator; value: FilterValue | FilterValue[] }>
 }
 
-/** 搜索结果条目 */
 export interface BizSearchItem {
   bizId: string
+  sourceVersion?: string
   bizType: string | null
   score: number
   matchContent: string
-  metadata: Record<string, unknown> | null
+  matchSource: string
 }
 
-/** 搜索响应 */
 export interface BizSearchResponse {
   results: BizSearchItem[]
   total: number

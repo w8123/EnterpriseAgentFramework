@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import ProjectMembers from './ProjectMembers.vue'
 import ProjectGrantDialog from './personnel/ProjectGrantDialog.vue'
 import ProjectRuleDialog from './personnel/ProjectRuleDialog.vue'
@@ -71,9 +72,9 @@ function createDetailFixture(overrides: Partial<ProjectMembersDetail> = {}): Pro
       { id: 32, name: '交付协作团队', kind: 'TEAM', parentId: null },
     ],
     roles: [
-      { code: PROJECT_ADMIN_ROLE_CODE, name: '项目管理员' },
-      { code: 'DEVELOPER', name: '开发人员' },
-      { code: 'OPERATOR', name: '运营人员' },
+      ...(overrides.platformAdmin ? [{ code: PROJECT_ADMIN_ROLE_CODE, name: '项目管理员' }] : []),
+      { code: 'PROJECT_EDITOR', name: '项目编辑者' },
+      { code: 'PROJECT_VIEWER', name: '项目观察者' },
     ],
     rules: [
       {
@@ -83,7 +84,7 @@ function createDetailFixture(overrides: Partial<ProjectMembersDetail> = {}): Pro
         positionId: 21,
         teamId: 31,
         includeChildren: true,
-        roleCode: 'DEVELOPER',
+        roleCode: 'PROJECT_EDITOR',
         expiresAt: '2027-12-31T23:59:59',
         enabled: true,
         matchedIds: [1],
@@ -95,15 +96,15 @@ function createDetailFixture(overrides: Partial<ProjectMembersDetail> = {}): Pro
         suspended: false,
         grants: [
           {
-            roleCode: 'DEVELOPER',
-            roleName: '开发人员',
+            roleCode: 'PROJECT_EDITOR',
+            roleName: '项目编辑者',
             source: '研发部自动授权',
             editable: false,
             expiresAt: '2027-12-31T23:59:59',
           },
           {
-            roleCode: 'OPERATOR',
-            roleName: '运营人员',
+            roleCode: 'PROJECT_VIEWER',
+            roleName: '项目观察者',
             source: 'DIRECT',
             editable: true,
             expiresAt: '2027-06-01T18:00:00',
@@ -130,11 +131,15 @@ function createDetailFixture(overrides: Partial<ProjectMembersDetail> = {}): Pro
 
 let wrapper: ReturnType<typeof mount> | undefined
 
-function mountPage() {
+function memberRouter() {
+  return createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: ProjectMembers }] })
+}
+
+function mountPage(router = memberRouter()) {
   wrapper = mount(ProjectMembers, {
     attachTo: document.body,
     global: {
-      plugins: [ElementPlus],
+      plugins: [ElementPlus, router],
       stubs: {
         LiquidGlassLayer: true,
       },
@@ -208,6 +213,50 @@ describe('ProjectMembers independent view', () => {
     expect(text).not.toContain('租户')
   })
 
+  it('follows a valid deep link, rechecks query changes and refuses a revoked project', async () => {
+    const router = memberRouter()
+    await router.push('/?projectCode=crm')
+    let projects = sampleProjects
+    httpMocks.get.mockImplementation(async (url: string) =>
+      ({ data: url === '/api/platform/project-members' ? projects : createDetailFixture() }))
+    mountPage(router)
+    await flushPromises()
+    expect(httpMocks.get.mock.calls[1][1].params.projectCode).toBe('crm')
+    await router.push('/?projectCode=erp')
+    await flushPromises()
+    expect(httpMocks.get.mock.calls[2][1].params.projectCode).toBe('erp')
+    findBodyButton('添加成员')!.click()
+    await flushPromises()
+    projects = [sampleProjects[1]]
+    ;(document.querySelector('button[aria-label="刷新项目成员"]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(wrapper!.text()).toContain('请重新选择项目')
+    expect(wrapper!.findComponent(ProjectGrantDialog).props('modelValue')).toBe(false)
+    expect(httpMocks.get).toHaveBeenCalledTimes(4)
+    expect(httpMocks.post).not.toHaveBeenCalled()
+  })
+
+  it.each(['7', '', 'erp&projectCode=crm'])('never defaults an invalid project request %s', async code => {
+    const router = memberRouter()
+    await router.push('/?projectCode=' + code)
+    httpMocks.get.mockResolvedValueOnce({ data: sampleProjects })
+    mountPage(router)
+    await flushPromises()
+    expect(wrapper!.text()).toContain('请重新选择项目')
+    expect(httpMocks.get).toHaveBeenCalledTimes(1)
+    expect(httpMocks.post).not.toHaveBeenCalled()
+  })
+
+  it('does not recalculate persisted rules without a server match list', async () => {
+    const detail = createDetailFixture()
+    Reflect.deleteProperty(detail.rules[0], 'matchedIds')
+    httpMocks.get.mockResolvedValueOnce({ data: sampleProjects }).mockResolvedValueOnce({ data: detail })
+    mountPage()
+    await flushPromises()
+    expect(wrapper!.text()).toContain('缺少匹配名单')
+    expect(wrapper!.text()).not.toContain('张明远')
+  })
+
   it('discards stale detail response and closes pending dialog when switching project', async () => {
     let resolveErp!: (value: { data: ProjectMembersDetail }) => void
     const pendingErp = new Promise<{ data: ProjectMembersDetail }>((resolve) => {
@@ -221,8 +270,8 @@ describe('ProjectMembers independent view', () => {
           suspended: false,
           grants: [
             {
-              roleCode: 'OPERATOR',
-              roleName: '运营人员',
+              roleCode: 'PROJECT_VIEWER',
+              roleName: '项目观察者',
               source: 'DIRECT',
               editable: true,
               expiresAt: null,
@@ -298,15 +347,20 @@ describe('ProjectMembers independent view', () => {
     await flushPromises()
 
     expect(httpMocks.post).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain(`仅平台管理员可以授予 ${PROJECT_ADMIN_ROLE_CODE}`)
+    expect(document.body.textContent).toContain(`当前人员无权直接授予 ${PROJECT_ADMIN_ROLE_CODE}`)
 
-    // 改为合法可授予角色 DEVELOPER 并设置过期时间
-    selects[1].vm.$emit('update:modelValue', 'DEVELOPER')
+    // 改为合法可授予角色 PROJECT_EDITOR 并设置过期时间
+    selects[1].vm.$emit('update:modelValue', 'PROJECT_EDITOR')
     const datePicker = grantDialog.findComponent({ name: 'ElDatePicker' })
     datePicker.vm.$emit('update:modelValue', '2027-09-01 18:30')
     await flushPromises()
     await fillInputByAriaLabel('变更原因', '新功能联合开发')
-
+    findBodyButton('确认添加')!.click()
+    await flushPromises()
+    expect(httpMocks.post).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('授权期限无效')
+    datePicker.vm.$emit('update:modelValue', '2027-09-01T18:30:00')
+    await flushPromises()
     currentDetail = createDetailFixture({ platformAdmin: true, revision: 'rev-2' })
     findBodyButton('确认添加')!.click()
     await flushPromises()
@@ -319,7 +373,7 @@ describe('ProjectMembers independent view', () => {
         reason: '新功能联合开发',
         action: 'ADD',
         userId: 3,
-        roleCode: 'DEVELOPER',
+        roleCode: 'PROJECT_EDITOR',
         expiresAt: '2027-09-01T18:30:00',
       },
       undefined,
@@ -372,9 +426,9 @@ describe('ProjectMembers independent view', () => {
     await flushPromises()
 
     // 规则生成的非 editable 授权不渲染快捷移除按钮，仅可编辑直接授权渲染移除按钮
-    expect(document.querySelector('button[aria-label="移除 张明远 的直接角色 开发人员"]')).toBeNull()
+    expect(document.querySelector('button[aria-label="移除 张明远 的直接角色 项目编辑者"]')).toBeNull()
     const quickRemoveBtn = document.querySelector(
-      'button[aria-label="移除 张明远 的直接角色 运营人员"]',
+      'button[aria-label="移除 张明远 的直接角色 项目观察者"]',
     ) as HTMLButtonElement
     expect(quickRemoveBtn).not.toBeNull()
 
@@ -394,7 +448,7 @@ describe('ProjectMembers independent view', () => {
         reason: '运营职责移交完成',
         action: 'REMOVE',
         userId: 1,
-        roleCode: 'OPERATOR',
+        roleCode: 'PROJECT_VIEWER',
       },
       undefined,
     )
@@ -458,7 +512,7 @@ describe('ProjectMembers independent view', () => {
         reason: '调整直接授权角色',
         action: 'REMOVE',
         userId: 1,
-        roleCode: 'OPERATOR',
+        roleCode: 'PROJECT_VIEWER',
       },
       undefined,
     )
@@ -467,7 +521,10 @@ describe('ProjectMembers independent view', () => {
   it('previews matched people, creates rule without id, edits rule with id, and toggles rule status', async () => {
     httpMocks.get.mockImplementation((url: string) => {
       if (url === '/api/platform/project-members') return Promise.resolve({ data: sampleProjects })
-      return Promise.resolve({ data: createDetailFixture({ revision: 'rev-20' }) })
+      return Promise.resolve({ data: createDetailFixture({
+        revision: 'rev-20', platformAdmin: true,
+        roles: [...createDetailFixture().roles, { code: 'DEVELOPER', name: '开发人员' }, { code: 'MANAGER', name: '管理人员' }],
+      }) })
     })
 
     mountPage()
@@ -499,7 +556,9 @@ describe('ProjectMembers independent view', () => {
 
     // ElSelect 顺序：[0]=授予项目角色, [1]=组织, [2]=岗位, [3]=团队
     const ruleSelects = ruleDialog.findAllComponents({ name: 'ElSelect' })
-    ruleSelects[0].vm.$emit('update:modelValue', 'OPERATOR')
+    expect(ruleSelects[0].findAllComponents({ name: 'ElOption' }).map(option => option.props('value')))
+      .toEqual(['PROJECT_EDITOR', 'PROJECT_VIEWER'])
+    ruleSelects[0].vm.$emit('update:modelValue', 'PROJECT_VIEWER')
     ruleSelects[1].vm.$emit('update:modelValue', 10) // 技术中心（默认含下级 11）
     ruleSelects[2].vm.$emit('update:modelValue', 21) // 开发工程师（同一条任职匹配 id=1 和 id=2）
     await flushPromises()
@@ -528,7 +587,7 @@ describe('ProjectMembers independent view', () => {
       positionId: 21,
       teamId: 31,
       includeChildren: true,
-      roleCode: 'OPERATOR',
+      roleCode: 'PROJECT_VIEWER',
       expiresAt: '2027-10-01T12:00:00',
       enabled: true,
     })

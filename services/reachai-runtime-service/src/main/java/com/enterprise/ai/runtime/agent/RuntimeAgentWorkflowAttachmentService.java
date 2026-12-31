@@ -57,7 +57,7 @@ public class RuntimeAgentWorkflowAttachmentService {
                 throw new Failure("AGENT_DRAFT_CHANGED", "Agent changed; read and review its context before attaching a Workflow", HttpStatus.CONFLICT);
         }
         String model = resolveModelInstanceId(agent, request.modelInstanceId());
-        AgentConfigDraftRequest initial = agent.getKeySlug().equals(pageCopilotKeySlug(project.projectCode()))
+        AgentConfigDraftRequest initial = project.projectCode() != null && agent.getKeySlug().equals(pageCopilotKeySlug(project.projectCode()))
                 ? new AgentConfigDraftRequest(DEFAULT_PAGE_COPILOT_SYSTEM_PROMPT, model,
                         null, null, null, null, null, null, null, null, null,
                         writeJson(Map.of("source", "ai-coding-attach", "purpose", "page-copilot",
@@ -175,7 +175,7 @@ public class RuntimeAgentWorkflowAttachmentService {
     }
 
     private void validateAgentProject(RuntimeAgentEntity agent, ProjectRef project) {
-        if (agent.getProjectId() != null && !Objects.equals(agent.getProjectId(), project.projectId())) {
+        if (!Objects.equals(agent.getProjectId(), project.projectId()) || (agent.getProjectCode() == null) != (project.projectCode() == null)) {
             throw new Failure(
                     "AGENT_PROJECT_MISMATCH", "agent does not belong to the current project");
         }
@@ -231,14 +231,6 @@ public class RuntimeAgentWorkflowAttachmentService {
     public record Command(String agentId, String agentKeySlug, String modelInstanceId, String publishedBy,
                           WorkflowToolRequest tool, String replaceWorkflowId, boolean preserveToolConfiguration, String expectedRevision,
                           boolean createOnly) {
-        public Command(String agentId, String agentKeySlug, String modelInstanceId, String publishedBy,
-                       WorkflowToolRequest tool, String replaceWorkflowId, boolean preserveToolConfiguration, String expectedRevision) {
-            this(agentId, agentKeySlug, modelInstanceId, publishedBy, tool, replaceWorkflowId, preserveToolConfiguration, expectedRevision, false);
-        }
-        public Command(String agentId, String agentKeySlug, String modelInstanceId, String publishedBy,
-                       WorkflowToolRequest tool, String replaceWorkflowId, boolean preserveToolConfiguration) {
-            this(agentId, agentKeySlug, modelInstanceId, publishedBy, tool, replaceWorkflowId, preserveToolConfiguration, null);
-        }
     }
     public record PageCopilot(String keySlug, AgentDraftEditView draft) { }
     public record Result(String agentId, String agentKeySlug, AgentConfigVersionView config, boolean reused) { }

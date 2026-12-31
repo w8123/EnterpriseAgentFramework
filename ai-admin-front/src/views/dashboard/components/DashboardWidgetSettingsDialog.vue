@@ -11,8 +11,6 @@ import { getWidgetDefinition } from '../widgetRegistry'
  */
 const props = defineProps<{
   instance: DashboardWidgetInstance | null
-  editing?: boolean
-  saveError?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -115,12 +113,11 @@ function apply() {
               :data-testid="`widget-settings-${field.key}`"
             >
           </label>
-          <p class="dash-settings__hint">{{ editing ? '设置先应用到布局草稿，保存布局后生效。' : '仅为当前账号保存在此浏览器，其他人的工作台不受影响。' }}</p>
-          <p v-if="saveError" class="dash-settings__error" role="alert">{{ saveError }}</p>
+        <p class="dash-settings__hint">设置先应用到布局草稿，保存布局后生效。</p>
         </div>
         <footer class="dash-settings__footer">
           <button type="button" @click="emit('close')">取消</button>
-          <button type="button" class="is-primary" @click="apply">{{ editing ? '应用' : '保存' }}</button>
+          <button type="button" class="is-primary" @click="apply">应用</button>
         </footer>
       </aside>
     </div>
@@ -144,8 +141,6 @@ function apply() {
   flex-direction: column;
 }
 
-.dash-settings__eyebrow { display: block; margin-bottom: 3px; color: var(--ops-text-secondary); font-size: 11px; }
-.dash-settings__error { margin: 0; color: var(--ops-danger); font-size: 12px; }
 
 .dash-settings__header {
   display: flex;

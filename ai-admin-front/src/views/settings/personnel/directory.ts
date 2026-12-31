@@ -8,6 +8,7 @@ export const root = '/api/platform/personnel'
 export interface Identity {
   userId: number
   businessId: number
+  detachable: boolean
   externalUserId: string
   projectCode: string
   status: string

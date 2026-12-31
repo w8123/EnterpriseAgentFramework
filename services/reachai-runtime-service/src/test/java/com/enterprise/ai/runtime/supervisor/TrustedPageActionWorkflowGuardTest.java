@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class TrustedPageActionWorkflowGuardTest {
     private static final String GRAPH = """
             {"env":{"reachaiTrustedPageDraft":true},"entryNodeId":"action","inputSchema":{"type":"object","properties":{"nickname":{"type":"string"}},"required":["nickname"],"additionalProperties":false},"nodes":[
-              {"id":"action","type":"PAGE_ACTION","config":{"projectCode":"mall","pageKey":"profile","actionKey":"fill","route":"/personal","inputMapping":{"nickname":"params.nickname"}}},
+              {"id":"action","type":"PAGE_ACTION","config":{"projectCode":"mall","pageKey":"profile","actionKey":"fill","routePattern":"/personal","inputMapping":{"nickname":"params.nickname"}}},
               {"id":"answer","type":"ANSWER","config":{"template":"已填写"}}
             ],"edges":[{"from":"action","to":"answer"}]}
             """;
@@ -58,8 +58,10 @@ class TrustedPageActionWorkflowGuardTest {
         for (String graph : new String[]{
                 GRAPH.replace("\"pageKey\":\"profile\"", "\"pageKey\":\"${input.page}\""),
                 GRAPH.replace("\"actionKey\":\"fill\"", "\"actionKey\":\"{{action}}\""),
-                GRAPH.replace("\"route\":\"/personal\"", "\"route\":\"/other\""),
-                GRAPH.replace("\"route\":\"/personal\"", "\"route\":\"${input.route}\""),
+                GRAPH.replace("\"routePattern\"", "\"route\""),
+                GRAPH.replace("\"routePattern\"", "\"confirmRequired\":true,\"routePattern\""),
+                GRAPH.replace("\"routePattern\":\"/personal\"", "\"routePattern\":\"/other\""),
+                GRAPH.replace("\"routePattern\":\"/personal\"", "\"routePattern\":\"${input.route}\""),
                 GRAPH.replace("\"params.nickname\"", "\"params.other\""),
                 GRAPH.replace("nickname", "user.name"),
                 GRAPH.replace("nickname", "sessionId"),

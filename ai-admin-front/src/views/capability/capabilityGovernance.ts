@@ -64,14 +64,8 @@ export function capabilityDescriptionHasEncodingIssue(
     .some(value => looksLikeEncodingDamage(String(value || '').trim()))
 }
 
-export function capabilitySourceLabel(source?: string | null, sourceLocation?: string | null): string {
-  if (String(sourceLocation || '').trim().toLowerCase().startsWith('sdk:')) return 'SDK 注册'
-  const normalized = String(source || '').trim().toLowerCase()
-  if (normalized === 'sdk') return 'SDK 注册'
-  if (normalized === 'code') return '代码内置'
-  if (normalized === 'scanner') return 'OpenAPI 导入'
-  if (normalized === 'manual') return '平台配置'
-  return normalized || '来源未知'
+export function capabilitySourceLabel(source?: string | null): string {
+  return source === 'sdk' ? 'SDK 注册' : '来源未知'
 }
 
 export function capabilitySideEffectLabel(sideEffect?: string | null): string {

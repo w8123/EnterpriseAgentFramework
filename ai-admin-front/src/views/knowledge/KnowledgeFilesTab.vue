@@ -8,7 +8,7 @@
       :busy="jobActionLoading || commitInProgress"
       :client-error="jobClientError"
       :client-error-title="commitOutcomeUnknown ? '入库结果待确认' : '任务操作未完成'"
-      :show-actions="!commitOutcomeUnknown"
+      :show-actions="!commitOutcomeUnknown && canWriteKnowledge"
       dismissible
       @refresh="resumeJob"
       @retry="handleRetryJob"
@@ -57,7 +57,7 @@
 
     <div v-if="recoveryError && !job" role="alert" class="import-review">
       <p>{{ jobClientError }}</p>
-      <el-button :loading="restoringJob" @click="restoreJob">重新恢复任务</el-button>
+      <el-button :loading="restoringJob" @click="restoreJob()">重新恢复任务</el-button>
     </div>
 
     <el-alert v-if="filesError" type="warning" title="文件列表未能更新" :closable="false">
@@ -168,13 +168,15 @@ import {
 import { chunkStrategyForSplitType } from './knowledgeDetailModel'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 import { PLATFORM_PERMISSION_KNOWLEDGE_WRITE } from '@/auth/platformAccess'
-import { platformSessionId } from '@/auth/platformSession'
+import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 const { can } = usePlatformCan()
-const canWriteKnowledge = computed(() => can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
+const canWriteKnowledge = computed(() => props.kb?.scope === 'RESOURCE'
+  ? !!props.kb.resourceActions?.includes('WRITE') : can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
 
 const props = withDefaults(defineProps<{
   kbCode: string
   kb: KnowledgeBase | null
+  workJob?: string
   active?: boolean
 }>(), { active: true })
 
@@ -210,6 +212,7 @@ const recoveryError = ref(false)
 const previewLimit = ref(20)
 const pollingController = ref<AbortController | null>(null)
 let reviewGeneration = 0
+let ownerGeneration = 0
 let disposed = false
 watch([() => props.active, platformSessionId], () => { reviewGeneration += 1 }, { flush: 'sync' })
 
@@ -285,6 +288,7 @@ async function fetchFiles() {
 }
 
 async function handleUploadChange(uploadFile: UploadFile) {
+  const owner = ownerGeneration
   if (restoringJob.value || recoveryError.value) return
   const file = uploadFile.raw
   if (!file) return
@@ -306,20 +310,22 @@ async function handleUploadChange(uploadFile: UploadFile) {
       chunkStrategy: chunkStrategyForSplitType(props.kb?.splitType),
       chunkSize: props.kb?.chunkSize || 500,
       chunkOverlap: props.kb?.chunkOverlap ?? 50,
-      autoCommit: false,
     })
+    if (owner !== ownerGeneration) return
     jobKind.value = 'upload'
     setJob(data)
     uploading.value = false
     await trackJob(data)
   } catch (error) {
+    if (owner !== ownerGeneration) return
     if (!isAbortError(error)) jobClientError.value = errorMessage(error, '上传失败')
   } finally {
-    uploading.value = false
+    if (owner === ownerGeneration) uploading.value = false
   }
 }
 
 async function handleReparse(row: FileInfo) {
+  const owner = ownerGeneration
   if (jobInProgress.value) {
     ElMessage.warning('请先等待当前任务完成或取消该任务')
     return
@@ -328,15 +334,17 @@ async function handleReparse(row: FileInfo) {
   jobClientError.value = ''
   try {
     const { data } = await reparseFile(row.fileId)
+    if (owner !== ownerGeneration) return
     jobKind.value = 'reparse'
     setJob(data)
     await trackJob(data)
   } finally {
-    reparsingId.value = null
+    if (owner === ownerGeneration) reparsingId.value = null
   }
 }
 
 async function handleRetryJob() {
+  const owner = ownerGeneration
   const current = job.value
   if (!current) return
   jobActionLoading.value = true
@@ -344,36 +352,42 @@ async function handleRetryJob() {
   stopPolling()
   try {
     const { data } = await retryDocumentImportJob(current.jobId)
+    if (owner !== ownerGeneration) return
     setJob(data)
     jobActionLoading.value = false
     await trackJob(data)
   } catch (error) {
+    if (owner !== ownerGeneration) return
     if (!isAbortError(error)) jobClientError.value = errorMessage(error, '重试失败')
   } finally {
-    jobActionLoading.value = false
+    if (owner === ownerGeneration) jobActionLoading.value = false
   }
 }
 
 async function loadPreview() {
+  const owner = ownerGeneration
   const current = job.value
   if (!current || current.status !== 'PARSED') return
   jobActionLoading.value = true
   jobClientError.value = ''
   try {
     const refreshed = await fetchJob(current.jobId, true)
+    if (owner !== ownerGeneration) return
     if (disposed || job.value?.jobId !== current.jobId) return
     setJob(refreshed)
     if (refreshed.status === 'PARSED' && !refreshed.preview) {
       jobClientError.value = '无法读取解析预览，请稍后重试。'
     }
   } catch (error) {
+    if (owner !== ownerGeneration) return
     if (!isAbortError(error)) jobClientError.value = errorMessage(error, '无法读取解析预览')
   } finally {
-    jobActionLoading.value = false
+    if (owner === ownerGeneration) jobActionLoading.value = false
   }
 }
 
 async function handleCommitJob() {
+  const owner = ownerGeneration
   const current = job.value
   if (!reviewed.value || !canWriteKnowledge.value || !current?.preview || current.knowledgeBaseCode !== props.kbCode || current.status !== 'PARSED' || commitOutcomeUnknown.value || jobActionLoading.value) return
   jobActionLoading.value = true
@@ -408,11 +422,13 @@ async function handleCommitJob() {
     storeJob(current.jobId)
     commitSent = true
     const { data } = await commitDocumentImportJob(current.jobId)
+    if (owner !== ownerGeneration) return
     if (job.value?.jobId !== current.jobId) return
     setJob(data)
     jobActionLoading.value = false
     await trackJob(data, true)
   } catch (error) {
+    if (owner !== ownerGeneration) return
     if (!isAbortError(error)) {
       if (commitSent) {
         const status = (error as { response?: { status?: number } })?.response?.status
@@ -429,17 +445,19 @@ async function handleCommitJob() {
       }
     }
   } finally {
-    jobActionLoading.value = false
-    commitInProgress.value = false
+    if (owner === ownerGeneration) jobActionLoading.value = false
+    if (owner === ownerGeneration) commitInProgress.value = false
   }
 }
 
 async function checkCommitStatus() {
+  const owner = ownerGeneration
   const current = job.value
   if (!current) return
   jobActionLoading.value = true
   try {
     const refreshed = await fetchJob(current.jobId, false)
+    if (owner !== ownerGeneration) return
     if (job.value?.jobId !== current.jobId) return
     if (refreshed.status !== 'PARSED') {
       if (isDocumentJobTerminal(refreshed.status)) commitOutcomeUnknown.value = false
@@ -452,14 +470,16 @@ async function checkCommitStatus() {
       jobClientError.value = '入库结果仍未确认，请稍后再次检查任务状态。'
     }
   } catch (error) {
+    if (owner !== ownerGeneration) return
     if (!isAbortError(error)) jobClientError.value = '无法检查入库状态，请稍后重试。'
   } finally {
-    jobActionLoading.value = false
-    commitInProgress.value = false
+    if (owner === ownerGeneration) jobActionLoading.value = false
+    if (owner === ownerGeneration) commitInProgress.value = false
   }
 }
 
 async function handleCancelJob() {
+  const owner = ownerGeneration
   const current = job.value
   if (!current) return
   try {
@@ -471,17 +491,20 @@ async function handleCancelJob() {
   } catch {
     return
   }
+  if (owner !== ownerGeneration || job.value !== current) return
   jobActionLoading.value = true
   stopPolling()
   try {
     await cancelDocumentImportJob(current.jobId)
+    if (owner !== ownerGeneration) return
     job.value = { ...current, status: 'CANCELLED', stage: 'CANCELLED' }
     clearStoredJob()
     ElMessage.success('任务已取消')
   } catch (error) {
+    if (owner !== ownerGeneration) return
     jobClientError.value = errorMessage(error, '无法取消任务')
   } finally {
-    jobActionLoading.value = false
+    if (owner === ownerGeneration) jobActionLoading.value = false
   }
 }
 
@@ -500,6 +523,7 @@ function dismissJob() {
 }
 
 async function trackJob(current: DocumentImportJob, waitForCommit = false) {
+  const owner = ownerGeneration
   if (disposed) return
   stopPolling()
   const controller = new AbortController()
@@ -510,8 +534,9 @@ async function trackJob(current: DocumentImportJob, waitForCommit = false) {
       fetchJob,
       signal: controller.signal,
       stopWhen: (candidate) => candidate.status === 'COMPLETED' || (!waitForCommit && candidate.status === 'PARSED' && !candidate.autoCommit),
-      onUpdate: setJob,
+      onUpdate: next => { if (owner === ownerGeneration && !controller.signal.aborted) setJob(next) },
     })
+    if (owner !== ownerGeneration) return
     setJob(result)
     if (result.status === 'PARSED' && !result.autoCommit && !waitForCommit) {
       await loadPreview()
@@ -519,6 +544,7 @@ async function trackJob(current: DocumentImportJob, waitForCommit = false) {
       commitOutcomeUnknown.value = false
       ElMessage.success(jobKind.value === 'reparse' ? '文件已重新解析并替换' : '文件已入库，可以检索了')
       await fetchFiles()
+    if (owner !== ownerGeneration) return
       emit('changed')
     } else if (result.status === 'FAILED') {
       commitOutcomeUnknown.value = false
@@ -528,6 +554,7 @@ async function trackJob(current: DocumentImportJob, waitForCommit = false) {
       commitOutcomeUnknown.value = false
     }
   } catch (error) {
+    if (owner !== ownerGeneration) return
     if (!isAbortError(error)) {
       if (waitForCommit) {
         commitOutcomeUnknown.value = true
@@ -570,12 +597,14 @@ function stopPolling() {
 }
 
 function storageKey() {
-  return `reachai:knowledge:file-job:${props.kbCode}`
+  const id = platformSessionUser.value?.userId
+  return id && props.kbCode ? `reachai:knowledge:file-job:${id}:${props.kbCode}` : null
 }
 
 function storeJob(jobId: string) {
   try {
-    window.sessionStorage.setItem(storageKey(), `${jobKind.value}:${jobId}${commitOutcomeUnknown.value ? ':unknown' : ''}`)
+    const key = storageKey()
+    if (key) window.sessionStorage.setItem(key, `${jobKind.value}:${jobId}${commitOutcomeUnknown.value ? ':unknown' : ''}`)
   } catch {
     // Server-side job state stays authoritative.
   }
@@ -583,7 +612,8 @@ function storeJob(jobId: string) {
 
 function clearStoredJob() {
   try {
-    window.sessionStorage.removeItem(storageKey())
+    const key = storageKey()
+    if (key) window.sessionStorage.removeItem(key)
   } catch {
     // Ignore unavailable browser storage.
   }
@@ -596,15 +626,25 @@ async function resumeFromHistory(item: DocumentImportJob) {
 }
 
 async function restoreJob(selected?: DocumentImportJob) {
+  const owner = ownerGeneration
   restoringJob.value = true
   recoveryError.value = false
   let stored = ''
   try {
-    stored = selected ? (selected.replaceFileId ? 'reparse:' : 'upload:') + selected.jobId
-      : window.sessionStorage.getItem(storageKey()) || ''
+    const key = storageKey()
+    if (key) stored = window.sessionStorage.getItem(key) || ''
   } catch {
-    restoringJob.value = false
-    return
+    // An explicit, server-authorized task can still be opened without local storage.
+  }
+  const requested = selected?.jobId || props.workJob
+  if (requested && stored.split(':')[1] !== requested) {
+    if (stored.endsWith(':unknown')) {
+      jobClientError.value = '当前知识库还有一项入库结果未确认，请先从资料管理核对该任务。'
+      recoveryError.value = true
+      restoringJob.value = false
+      return
+    }
+    stored = (selected?.replaceFileId ? 'reparse:' : 'upload:') + requested
   }
   const [kind, jobId, commitState] = stored.split(':')
   if (!jobId) {
@@ -613,9 +653,11 @@ async function restoreJob(selected?: DocumentImportJob) {
   }
   try {
     const current = await fetchJob(jobId, false)
+    if (owner !== ownerGeneration) return
     if (disposed) return
     if (current.jobId !== jobId || current.knowledgeBaseCode !== props.kbCode) {
-      clearStoredJob()
+      if (!requested) clearStoredJob()
+      recoveryError.value = true
       jobClientError.value = '任务不属于当前知识库，请重新打开对应知识库。'
       return
     }
@@ -630,10 +672,11 @@ async function restoreJob(selected?: DocumentImportJob) {
       await trackJob(current, commitOutcomeUnknown.value)
     }
   } catch (error) {
+    if (owner !== ownerGeneration) return
     recoveryError.value = true
     jobClientError.value = errorMessage(error, '无法恢复任务进度')
   } finally {
-    restoringJob.value = false
+    if (owner === ownerGeneration) restoringJob.value = false
   }
 }
 
@@ -645,7 +688,26 @@ defineExpose({ fetchFiles })
 
 onMounted(fetchFiles)
 onMounted(() => restoreJob())
-onBeforeUnmount(() => { disposed = true; reviewGeneration += 1; stopPolling() })
+watch([platformSessionId, storageKey], () => {
+  ownerGeneration++
+  reviewGeneration++
+  diffGeneration++
+  fileGeneration++
+  stopPolling()
+  job.value = null
+  fileList.value = []
+  prior.value = null
+  jobClientError.value = ''
+  uploading.value = historyVisible.value = acknowledged.value = false
+  reparsingId.value = null
+  recoveryError.value = jobActionLoading.value = commitInProgress.value = commitOutcomeUnknown.value = false
+  restoringJob.value = filesLoading.value = false
+  if (platformSessionUser.value && platformSessionId.value) {
+    void fetchFiles()
+    void restoreJob()
+  }
+}, { flush: 'sync' })
+onBeforeUnmount(() => { disposed = true; ownerGeneration++; reviewGeneration++; stopPolling() })
 </script>
 
 <style scoped lang="scss">

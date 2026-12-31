@@ -1,6 +1,6 @@
 # PHP 业务系统接入
 
-`reachai/php-sdk` 1.0.0 支持 PHP 7.4–8.4，只依赖 `ext-curl`、`ext-json`、`ext-openssl`，没有第三方 Composer 依赖。SDK 与 Java/C#/Python 共用 [业务系统 SDK 接入协议](../../docs/contracts/sdk-protocol.md)，提供项目注册、心跳、签名同步、显式业务方法、调用身份、Embed Token、业务会话撤销和业务索引。内置三种接法：
+`reachai/php-sdk` 2.0.0 支持 PHP 7.4–8.4，只依赖 `ext-curl`、`ext-json`、`ext-openssl`，没有第三方 Composer 依赖。SDK 与 Java/C#/Python 共用 [业务系统 SDK 接入协议](../../docs/contracts/sdk-protocol.md)，提供项目注册、心跳、签名同步、显式业务方法、调用身份、Embed Token、业务会话撤销和业务数据索引。内置三种接法：
 
 | 宿主 | 接法 |
 | --- | --- |
@@ -12,12 +12,12 @@ HTTP API 是独立资产，使用平台的 OpenAPI/curl 导入，不要把普通
 
 ## 安装
 
-从接入清单的 `downloadUrl` 下载 `reachai-php-sdk-1.0.0.zip`，先核对 `integritySha256`。下载地址不是 Packagist 仓库。
+从接入清单的 `downloadUrl` 下载 `reachai-php-sdk-2.0.0.zip`，先核对 `integritySha256`。下载地址不是 Packagist 仓库。
 
 ```bash
-mkdir -p third_party/reachai && mv reachai-php-sdk-1.0.0.zip third_party/reachai/
+mkdir -p third_party/reachai && mv reachai-php-sdk-2.0.0.zip third_party/reachai/
 composer config repositories.reachai artifact ./third_party/reachai
-composer require reachai/php-sdk:1.0.0
+composer require reachai/php-sdk:2.0.0
 ```
 
 没有 Composer 的项目可以解压后 `require 'reachai-php/autoload.php';`，命令行用 `php reachai-php/bin/reachai`。
@@ -114,9 +114,19 @@ Schedule::command('reachai heartbeat')->everyMinute()->withoutOverlapping();
 
 `principalResolver` 的 `attributes['tenantId']`、用户、角色和业务会话都必须来自宿主验证过的会话，不能来自浏览器字段。把业务页面来源写入 `allowedOrigins`，浏览器请求必须带匹配的 `Origin`。业务退出时调用 `$reach->revokeBusinessSession($sessionId)`，只有收到平台确认才算撤销完成，网络失败由宿主重试。浏览器只请求本系统 `/reachai/embed/token` 拿短期 Token，接触不到项目密钥。前端对话组件按[嵌入指南](../../docs/developer/embed-chat.md)接入。
 
-## 业务索引
+## 业务数据索引
 
-`indexUpsert($indexCode, $record)`、`indexBatch($indexCode, $records)`、`indexDelete($indexCode, $bizId)` 对实际发送的 UTF-8 正文签名。回源方法声明 `businessIndexResolver => true`、`businessIdentityRequired => true`，唯一参数是 `BusinessIndexRequest`，返回 `BusinessIndexResolution`：先查询真实业务记录，用 `BusinessIndexAccessScope::authorizeRow(...)` 校验当前用户对该租户和对象的可见性，再 `BusinessIndexResolution::createAuthorized(...)`。SDK 会把结果与已验签身份、请求对象逐项核对。
+```php
+$index = $reach->businessIndex('orders');
+$index->upsert(['bizId' => 'O-1', 'revision' => 1, 'fields' => ['name' => '采购订单']]);
+$rows = $index->searchVisible(['query' => '采购', 'topK' => 5],
+    fn($ids) => $repo->loadVisibleById($currentUser, $ids));
+$index->delete('O-1', 2);
+```
+
+回调返回 ID 到已授权行的关联数组。批量写入用 `batchUpsert($records)`，同步状态用 `status(...$ids)`。候选查询使用 `search($query)`、`similar($id, $topK)`。初始化用 `initialize` 逐页写入并保存断点，`deliver` 重放带原修订号的事件，`declare` 提交结构供管理员核对。
+
+在需要员工身份的只读业务方法内调用 `searchVisible`，通过回调从业务库读取当前员工可见的记录。将该方法授权给目标 Agent 或用作 Workflow 节点。
 
 ## 记录员工操作（主动感知）
 
@@ -140,4 +150,4 @@ $activity->flushAtShutdown();
 
 ## 验证
 
-`php tests/run.php` 运行零依赖单元测试，覆盖共享协议向量、篡改/过期/越权令牌、严格参数绑定、安全桥必须执行一次、回调重放、Embed 来源和会话绑定、一次性注册不重放、加密凭据和业务索引作用域。`tests/e2e/` 里的模拟平台和驱动脚本可以对真实 Laravel/ThinkPHP 应用跑一遍注册、同步、调用和换票。单元测试和模拟平台不代替真实业务系统、平台联调和目标环境验收。
+`php tests/run.php` 运行零依赖单元测试，覆盖共享协议向量、篡改/过期/越权令牌、严格参数绑定、安全桥必须执行一次、回调重放、Embed 来源和会话绑定、一次性注册不重放、加密凭据和业务数据索引作用域。`tests/e2e/` 里的模拟平台和驱动脚本可以对真实 Laravel/ThinkPHP 应用跑一遍注册、同步、调用和换票。单元测试和模拟平台不代替真实业务系统、平台联调和目标环境验收。

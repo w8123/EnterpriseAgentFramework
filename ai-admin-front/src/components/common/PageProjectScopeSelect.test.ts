@@ -36,7 +36,7 @@ function createProject(id: number, projectCode: string | null): ScanProject {
     projectCode: projectCode ?? undefined,
     baseUrl: '',
     contextPath: '',
-    toolCount: 0,
+    apiCount: 0,
     status: 'created',
   }
 }

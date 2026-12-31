@@ -56,7 +56,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 client, new ObjectMapper(), tempDir.toString(), 1024 * 1024,
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
-        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills prepared = factory.prepare(List.of(binding))) {
+        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills prepared = factory.prepare(List.of(binding), null)) {
             assertTrue(prepared.enabled());
             assertEquals(1, prepared.repositories().size());
             assertEquals("demo-skill", prepared.repositories().get(0).getSkill("demo-skill").getName());
@@ -64,7 +64,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
             assertTrue(prepared.alwaysInstructions().contains(binding.getSourceSha256()));
             assertTrue(prepared.alwaysInstructions().contains("&lt;/reachai-always-skill&gt;"));
         }
-        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills cached = factory.prepare(List.of(binding))) {
+        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills cached = factory.prepare(List.of(binding), null)) {
             assertTrue(cached.enabled());
         }
 
@@ -89,7 +89,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
         Path repositoryRoot;
-        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills ignored = factory.prepare(List.of(binding))) {
+        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills ignored = factory.prepare(List.of(binding), null)) {
             repositoryRoot = tempDir.resolve("sha256")
                     .resolve(binding.getSourceSha256().substring(0, 2))
                     .resolve(binding.getSourceSha256())
@@ -97,7 +97,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
         }
         Files.writeString(repositoryRoot.resolve("demo-skill/SKILL.md"), "tampered");
 
-        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills repaired = factory.prepare(List.of(binding))) {
+        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills repaired = factory.prepare(List.of(binding), null)) {
             assertEquals("demo-skill", repaired.repositories().get(0).getSkill("demo-skill").getName());
         }
         assertTrue(Files.exists(tempDir.resolve("quarantine")));
@@ -123,7 +123,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
         IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> factory.prepare(List.of(binding)));
+                () -> factory.prepare(List.of(binding), null));
 
         assertTrue(error.getMessage().contains("PACKAGE_DIGEST_MISMATCH"));
         assertFalse(Files.exists(tempDir.resolve("sha256")
@@ -152,11 +152,11 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 client, new ObjectMapper(), tempDir.toString(), 1024 * 1024,
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
-        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills prepared = factory.prepare(List.of(binding))) {
+        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills prepared = factory.prepare(List.of(binding), null)) {
             assertTrue(prepared.enabled());
         }
         IllegalStateException revoked = assertThrows(IllegalStateException.class,
-                () -> factory.prepare(List.of(binding)));
+                () -> factory.prepare(List.of(binding), null));
 
         assertTrue(revoked.getMessage().contains("STATUS_REVOKED"));
         verify(client, times(1)).getPackage(11L, 21L);
@@ -179,7 +179,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 client, new ObjectMapper(), tempDir.toString(), 1024 * 1024,
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
-        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills prepared = factory.prepare(List.of(binding))) {
+        try (RuntimeAgentSkillRepositoryFactory.PreparedSkills prepared = factory.prepare(List.of(binding), null)) {
             assertFalse(prepared.enabled());
             assertEquals(1, prepared.skippedSkills().size());
             assertEquals("STATUS_REVOKED", prepared.skippedSkills().get(0).reason());
@@ -217,7 +217,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
         try (RuntimeAgentSkillRepositoryFactory.PreparedSkills prepared = factory.prepare(
-                List.of(missingOptional, required))) {
+                List.of(missingOptional, required), null)) {
             assertTrue(prepared.enabled());
             assertEquals(1, prepared.activeBindings().size());
             assertEquals(21L, prepared.activeBindings().get(0).getSkillVersionId());
@@ -255,7 +255,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
         try (RuntimeAgentSkillRepositoryFactory.PreparedSkills prepared = factory.prepare(
-                List.of(malformedOptional, required))) {
+                List.of(malformedOptional, required), null)) {
             assertTrue(prepared.enabled());
             assertEquals(1, prepared.activeBindings().size());
             assertEquals(1, prepared.skippedSkills().size());
@@ -282,10 +282,31 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
         IllegalStateException failure = assertThrows(IllegalStateException.class,
-                () -> factory.prepare(List.of(binding)));
+                () -> factory.prepare(List.of(binding), null));
 
         assertTrue(failure.getMessage().contains("DIGEST_MISMATCH"));
         verify(client, times(0)).getPackage(11L, 21L);
+    }
+
+    @Test
+    void independentSkillRechecksApplicationUseBeforeCatalogAndCache() throws Exception {
+        var files = Map.of("SKILL.md", "demo".getBytes(StandardCharsets.UTF_8));
+        var binding = binding(zip("demo-skill/", files), files, "MODEL_SELECTED")
+                .toBuilder().visibility("INDEPENDENT").projectCode(null).build();
+        var client = mock(RuntimeAgentSkillCatalogClient.class);
+        var access = mock(com.enterprise.ai.runtime.client.ResourceUseClient.class);
+        var factory = new RuntimeAgentSkillRepositoryFactory(client, new ObjectMapper(), tempDir.toString(),
+                1024 * 1024, 4 * 1024 * 1024, 1024 * 1024, 32);
+        factory.setResourceUse(access);
+        org.mockito.Mockito.doThrow(new IllegalStateException("revoked"))
+                .when(access).require("AGENT", "agent-1", "SKILL", "11");
+        assertThrows(IllegalStateException.class, () -> factory.prepare(List.of(binding), null));
+        assertThrows(IllegalStateException.class, () -> factory.prepareForApplication(
+                List.of(binding), null, "AGENT", "another"));
+        assertThrows(IllegalStateException.class, () -> factory.prepareForApplication(
+                List.of(binding), null, "AGENT", "agent-1"));
+        verify(access).require("AGENT", "agent-1", "SKILL", "11");
+        verifyNoInteractions(client);
     }
 
     @Test
@@ -325,7 +346,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
         IllegalStateException failure = assertThrows(IllegalStateException.class,
-                () -> factory.prepare(List.of(binding)));
+                () -> factory.prepare(List.of(binding), null));
 
         assertTrue(failure.getMessage().contains("PACKAGE_MANIFEST_INVALID"));
         verify(client, times(0)).getPackage(11L, 21L);
@@ -348,7 +369,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
         IllegalStateException failure = assertThrows(IllegalStateException.class,
-                () -> factory.prepare(List.of(binding)));
+                () -> factory.prepare(List.of(binding), null));
 
         assertTrue(failure.getMessage().contains("PACKAGE_MANIFEST_INVALID"));
         verify(client, times(0)).getPackage(11L, 21L);
@@ -376,7 +397,7 @@ class RuntimeAgentSkillRepositoryFactoryTest {
                 4 * 1024 * 1024, 1024 * 1024, 32);
 
         IllegalStateException failure = assertThrows(IllegalStateException.class,
-                () -> factory.prepare(List.of(binding)));
+                () -> factory.prepare(List.of(binding), null));
 
         assertTrue(failure.getMessage().contains("PACKAGE_MANIFEST_INVALID"));
         verify(client, times(0)).getPackage(11L, 21L);

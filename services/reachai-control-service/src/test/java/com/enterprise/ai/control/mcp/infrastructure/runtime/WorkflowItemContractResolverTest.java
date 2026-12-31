@@ -91,7 +91,7 @@ class WorkflowItemContractResolverTest {
     void httpReadNeedsOwnerClassificationAndWriteRetainsItsFloor() {
         stubWorkflowLookup();
         Map<String, Object> version = version("ACTIVE", "{\"inputSchemaJson\":\"{}\"}");
-        version.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"TOOL\",\"ref\":{\"assetType\":\"HTTP_API\",\"qualifiedName\":\"http-api:12\"}}]}");
+        version.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"TOOL\",\"ref\":{\"assetType\":\"HTTP_API\",\"qualifiedName\":\"http-api:orders:default:" + "b".repeat(64) + "\"}}]}");
         stubVersions(version);
         assertEquals("MCP_WORKFLOW_RISK_UNRESOLVABLE", assertThrows(McpContractResolutionException.class,
                 () -> resolver.resolve(WORKFLOW_ID)).code());
@@ -122,12 +122,10 @@ class WorkflowItemContractResolverTest {
         stubVersions(version);
         assertEquals("READ", resolver.resolve(WORKFLOW_ID).minimumRiskLevel());
 
-        // Nested interactionConfig with PRESENT_OUTPUT is also READ unless blocking=true
-        version.put("graphSpecSnapshotJson",
-                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionConfig\":{\"interactionType\":\"present-output\"}}}]}");
-        assertEquals("READ", resolver.resolve(WORKFLOW_ID).minimumRiskLevel());
-
         for (String blockingGraph : List.of(
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionConfig\":{\"interactionType\":\"present-output\"}}}]}",
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"mode\":\"PRESENT_OUTPUT\"}}]}",
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"type\":\"PRESENT_OUTPUT\"}}]}",
                 "{\"nodes\":[{\"type\":\"INTERACTION\"}]}",
                 "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionType\":\"CONFIRM_ACTION\"}}]}",
                 "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionType\":\"COLLECT_INPUT\"}}]}",
@@ -166,7 +164,7 @@ class WorkflowItemContractResolverTest {
     void mixedGraphUsesHighestOwnerFloorEvenWhenHttpReferenceUsesName() {
         stubWorkflowLookup();
         Map<String, Object> version = version("ACTIVE", "{\"inputSchemaJson\":\"{}\",\"businessMethodRiskFloor\":\"READ\",\"httpApiRiskFloor\":\"WRITE\"}");
-        version.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"TOOL\",\"ref\":{\"assetType\":\"BUSINESS_METHOD\",\"qualifiedName\":\"erp:read\"}},{\"type\":\"tool\",\"ref\":{\"assetType\":\"HTTP_API\",\"name\":\"http-api:12\"}}]}");
+        version.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"TOOL\",\"ref\":{\"assetType\":\"BUSINESS_METHOD\",\"qualifiedName\":\"erp:read\"}},{\"type\":\"tool\",\"ref\":{\"assetType\":\"HTTP_API\",\"name\":\"http-api:orders:default:" + "b".repeat(64) + "\"}}]}");
         stubVersions(version);
         assertEquals("WRITE", resolver.resolve(WORKFLOW_ID).minimumRiskLevel());
     }
@@ -175,7 +173,12 @@ class WorkflowItemContractResolverTest {
     void subWorkflowMergesThePinnedChildRiskUpward() {
         stubWorkflowLookup();
         Map<String, Object> parent = version("ACTIVE", "{\"inputSchemaJson\":\"{}\"}");
-        parent.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"LLM\"},{\"type\":\"SUB_WORKFLOW\",\"config\":{\"workflowId\":\"wf-child\",\"versionId\":7}}]}");
+        parent.put("graphSpecSnapshotJson", """
+                {"nodes":[{"type":"LLM"},{"type":"SUB_WORKFLOW","config":{
+                  "configVersion":2,"workflowId":"wf-child","versionId":7,
+                  "inputs":{"q":"params.q","flag":false,"n":2,"ids":[1,2],"data":{"x":1},"nothing":null}
+                }}]}
+                """);
         stubVersions(parent);
         Map<String, Object> child = new LinkedHashMap<>();
         child.put("id", 7L);
@@ -207,6 +210,59 @@ class WorkflowItemContractResolverTest {
         stubVersions(parent);
         assertEquals("MCP_WORKFLOW_RISK_UNRESOLVABLE", assertThrows(McpContractResolutionException.class,
                 () -> resolver.resolve(WORKFLOW_ID)).code());
+    }
+
+    @Test
+    void retiredSubWorkflowConfigIsRejectedEvenWhenItAgreesWithTheTopLevelPin() {
+        stubWorkflowLookup();
+        for (String config : List.of(
+                """
+                {"subWorkflowConfig":{"workflowId":"wf-child","versionId":7}}
+                """,
+                """
+                {"workflowId":"wf-child","versionId":7,"subWorkflowConfig":{"workflowId":"wf-child","versionId":7}}
+                """,
+                """
+                {"workflowId":"wf-child","versionId":7,"workflowCode":"wf-child"}
+                """,
+                """
+                {"workflowId":"wf-child","versionId":7,"inputMapping":{}}
+                """)) {
+            var parent = version("ACTIVE", "{\"inputSchemaJson\":\"{}\"}");
+            parent.put("graphSpecSnapshotJson", """
+                    {"nodes":[{"type":"SUB_WORKFLOW","config":%s}]}
+                    """.formatted(config));
+            stubVersions(parent);
+            assertEquals("MCP_WORKFLOW_RISK_UNRESOLVABLE", assertThrows(McpContractResolutionException.class,
+                    () -> resolver.resolve(WORKFLOW_ID)).code());
+        }
+        org.mockito.Mockito.verify(runtimeProxyClient, org.mockito.Mockito.never()).listWorkflowVersions("wf-child");
+    }
+
+    @Test
+    void activeVersionIdMustBeAnExactPositiveInteger() {
+        stubWorkflowLookup();
+        for (Object id : List.of(0L, -1L, 91.75, "91", new java.math.BigInteger("18446744073709551707"))) {
+            var active = version("ACTIVE", "{\"inputSchemaJson\":\"{}\"}");
+            active.put("id", id);
+            stubVersions(active);
+            assertEquals("MCP_WORKFLOW_VERSION_NOT_ACTIVE", assertThrows(McpContractResolutionException.class,
+                    () -> resolver.resolve(WORKFLOW_ID)).code());
+        }
+    }
+
+    @Test
+    void malformedSubWorkflowVersionNeverResolvesToAnotherVersion() {
+        stubWorkflowLookup();
+        for (String id : List.of("0", "-1", "7.25", "18446744073709551623")) {
+            var parent = version("ACTIVE", "{\"inputSchemaJson\":\"{}\"}");
+            parent.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"SUB_WORKFLOW\",\"config\":{"
+                    + "\"workflowId\":\"wf-child\",\"versionId\":" + id + "}}]}");
+            stubVersions(parent);
+            assertEquals("MCP_WORKFLOW_RISK_UNRESOLVABLE", assertThrows(McpContractResolutionException.class,
+                    () -> resolver.resolve(WORKFLOW_ID)).code());
+        }
+        org.mockito.Mockito.verify(runtimeProxyClient, org.mockito.Mockito.never()).listWorkflowVersions("wf-child");
     }
 
     @BeforeEach
@@ -255,7 +311,7 @@ class WorkflowItemContractResolverTest {
     void activeVersionSnapshotSchemaWinsAndVersionIdIsPinned() {
         stubWorkflowLookup();
         String snapshotJson = """
-                {"inputSchemaJson":"{\\"type\\":\\"object\\",\\"properties\\":{\\"orderId\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"orderId\\"]}","riskLevel":"WRITE","graphSpec":"{}"}
+                {"inputSchemaJson":"{\\"type\\":\\"object\\",\\"properties\\":{\\"orderId\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"orderId\\"]}","riskLevel":"WRITE"}
                 """;
         stubVersions(version("ACTIVE", snapshotJson));
 
@@ -278,10 +334,7 @@ class WorkflowItemContractResolverTest {
         body.put("description", null);
         body.put("name", "订单同步");
         when(runtimeProxyClient.getWorkflow(WORKFLOW_ID)).thenReturn(ResponseEntity.ok(body));
-        String snapshotJson = """
-                {"graphSpec":"{\\"inputSchema\\":{\\"type\\":\\"object\\",\\"properties\\":{\\"region\\":{\\"type\\":\\"string\\"}}}}"}
-                """;
-        Map<String, Object> version = version("ACTIVE", snapshotJson);
+        Map<String, Object> version = version("ACTIVE", "{}");
         version.put("graphSpecSnapshotJson", "{\"nodes\":[],\"inputSchema\":{\"type\":\"object\",\"properties\":{\"region\":{\"type\":\"string\"}}}}");
         stubVersions(version);
 
@@ -293,17 +346,47 @@ class WorkflowItemContractResolverTest {
     }
 
     @Test
-    void workingCopyExplicitSchemaFallsBackWhenVersionSnapshotHasNoSchema() {
+    void nestedGraphCannotReplaceMissingPinnedGraphOrOverrideItsPublishedRisk() throws Exception {
+        var body = workflow();
+        body.put("riskLevel", "READ");
+        when(runtimeProxyClient.getWorkflow(WORKFLOW_ID)).thenReturn(ResponseEntity.ok(body));
+        var graph = "{\"nodes\":[],\"metadata\":{\"riskLevel\":\"WRITE\"},\"inputSchema\":{\"type\":\"object\"}}";
+        var json = new ObjectMapper();
+        var version = version("ACTIVE", json.writeValueAsString(Map.of("graphSpec", graph)));
+        version.remove("graphSpecSnapshotJson");
+        stubVersions(version);
+        assertEquals("MCP_WORKFLOW_SCHEMA_UNRESOLVABLE", assertThrows(McpContractResolutionException.class,
+                () -> resolver.resolve(WORKFLOW_ID)).code());
+        version.put("snapshotJson", json.writeValueAsString(Map.of("graphSpec", graph, "inputSchemaJson", "{}")));
+        assertEquals("MCP_WORKFLOW_RISK_UNRESOLVABLE", assertThrows(McpContractResolutionException.class,
+                () -> resolver.resolve(WORKFLOW_ID)).code());
+        version.put("graphSpecSnapshotJson", "{\"nodes\":[]}");
+        body.put("riskLevel", "IRREVERSIBLE");
+        assertEquals("READ", resolver.resolve(WORKFLOW_ID).riskLevel());
+    }
+
+    @Test
+    void missingPublishedSchemaNeverFallsBackToTheWorkingCopy() {
         Map<String, Object> body = workflow();
         body.put("inputSchemaJson", "{\"type\":\"object\",\"properties\":{\"force\":{\"type\":\"boolean\"}}}");
         when(runtimeProxyClient.getWorkflow(WORKFLOW_ID)).thenReturn(ResponseEntity.ok(body));
+        body.put("graphSpecJson", "{\"inputSchema\":{\"type\":\"object\",\"properties\":{\"draft\":{}}}}");
         stubVersions(version("ACTIVE", "{}"));
+        assertEquals("MCP_WORKFLOW_SCHEMA_UNRESOLVABLE",
+                assertThrows(McpContractResolutionException.class, () -> resolver.resolve(WORKFLOW_ID)).code());
+    }
 
-        McpToolProjection projection = resolver.resolve(WORKFLOW_ID);
-
-        assertEquals("{\"type\":\"object\",\"properties\":{\"force\":{\"type\":\"boolean\"}}}",
-                projection.inputSchemaJson());
-        assertEquals("READ", projection.riskLevel());
+    @Test
+    void explicitNoInputVersionIsIndependentOfDraftEdits() {
+        Map<String, Object> body = workflow();
+        when(runtimeProxyClient.getWorkflow(WORKFLOW_ID)).thenReturn(ResponseEntity.ok(body));
+        var version = version("ACTIVE", "{}");
+        version.put("graphSpecSnapshotJson", "{\"nodes\":[],\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
+        stubVersions(version);
+        var before = resolver.resolve(WORKFLOW_ID);
+        body.put("inputSchemaJson", "{\"type\":\"object\",\"properties\":{\"force\":{\"type\":\"boolean\"}}}");
+        assertEquals(before.inputSchemaJson(), resolver.resolve(WORKFLOW_ID).inputSchemaJson());
+        assertEquals(91L, before.workflowVersionId());
     }
 
     @Test

@@ -68,9 +68,6 @@ public class ActivityInsightService {
                 String tenant = normalizeTenant(row.getTenantId());
                 byTenant.computeIfAbsent(tenant, ignored -> new ArrayList<>()).add(row);
             }
-            if (byTenant.isEmpty()) {
-                byTenant.put("", List.of());
-            }
             int totalSessions = 0;
             int totalFlows = 0;
             int totalPitfalls = 0;
@@ -87,26 +84,26 @@ public class ActivityInsightService {
                     tenantCandidates.add(new TenantCandidate(entry.getKey(), c));
                 }
             }
-            List<ActivityInsightMiner.Candidate> candidates = tenantCandidates.stream()
-                    .map(TenantCandidate::candidate).collect(Collectors.toList());
+            Map<TenantCandidate, JsonNode> texts = new HashMap<>();
             String notice = null;
-            Map<String, JsonNode> written = Map.of();
-            boolean ai = false;
-            if (!candidates.isEmpty() && StringUtils.hasText(modelInstanceId)) {
-                try {
-                    written = askModel(modelInstanceId.trim(), candidates, days);
-                    ai = !written.isEmpty();
-                    if (!ai) notice = "模型没有返回可用的结果，先用程序统计的名称，可以稍后再试。";
-                } catch (Exception failure) {
-                    log.warn("[Activity] model summary failed project={} error={}", projectCode, failure.toString());
-                    notice = "调用模型失败（" + ActivitySanitizer.truncate(failure.getMessage() == null
-                            ? failure.getClass().getSimpleName() : failure.getMessage(), 80) + "），先用程序统计的名称。";
+            if (!tenantCandidates.isEmpty() && StringUtils.hasText(modelInstanceId)) {
+                var groups = tenantCandidates.stream().collect(Collectors.groupingBy(
+                        TenantCandidate::tenantId, LinkedHashMap::new, Collectors.toList()));
+                for (var group : groups.values()) {
+                    try {
+                        var written = askModel(modelInstanceId.trim(), group, days);
+                        texts.putAll(written);
+                        if (written.isEmpty()) notice = "模型没有返回可用的结果，先用程序统计的名称，可以稍后再试。";
+                    } catch (Exception failure) {
+                        log.warn("[Activity] model summary failed project={} error={}", projectCode,
+                                failure.getClass().getSimpleName());
+                        notice = "调用模型失败，先用程序统计的名称。";
+                    }
                 }
-            } else if (!candidates.isEmpty()) {
+            } else if (!tenantCandidates.isEmpty()) {
                 notice = "没有选择模型，名称和说明由程序生成。选一个模型可以得到更好读的归纳。";
             }
-            Map<String, JsonNode> texts = written;
-            boolean byAi = ai;
+            boolean byAi = !texts.isEmpty();
             transactions.executeWithoutResult(status -> save(projectCode, tenantCandidates, texts, byAi,
                     byAi ? modelInstanceId.trim() : null, actor));
             return new Generation(days, rows.size(), rows.size() >= MINING_EVENT_LIMIT, totalSessions,
@@ -117,21 +114,18 @@ public class ActivityInsightService {
     private record TenantCandidate(String tenantId, ActivityInsightMiner.Candidate candidate) { }
 
     private void save(String projectCode, List<TenantCandidate> candidates,
-                      Map<String, JsonNode> texts, boolean ai, String modelInstanceId, String actor) {
+                      Map<TenantCandidate, JsonNode> texts, boolean ai, String modelInstanceId, String actor) {
         Map<String, ActivityInsightEntity> existing = new HashMap<>();
         for (ActivityInsightEntity row : insights.selectList(new QueryWrapper<ActivityInsightEntity>()
                 .eq("project_code", projectCode))) {
             existing.put(row.getKind() + "\n" + row.getFingerprint(), row);
         }
         Set<String> current = new HashSet<>();
-        int flowIndex = 0;
-        int pitfallIndex = 0;
         for (TenantCandidate tc : candidates) {
             ActivityInsightMiner.Candidate candidate = tc.candidate();
             String tenant = tc.tenantId();
-            String id = ActivityInsightEntity.FLOW.equals(candidate.kind()) ? "F" + (++flowIndex) : "P" + (++pitfallIndex);
             String fingerprint = ActivityService.sha256(
-                    (tenant.isEmpty() ? "" : tenant + "\n") + candidate.kind() + "\n" + candidate.signature());
+                    tenant + "\n" + candidate.kind() + "\n" + candidate.signature());
             String key = candidate.kind() + "\n" + fingerprint;
             current.add(key);
             ActivityInsightEntity row = existing.get(key);
@@ -153,13 +147,13 @@ public class ActivityInsightService {
             row.setEvidenceJson(write(evidence));
             // A manager's chosen wording stays; only untouched suggestions are rewritten.
             if (fresh || ActivityInsightEntity.SUGGESTED.equals(row.getStatus())) {
-                Texts text = texts(candidate, texts.get(id));
+                Texts text = texts(candidate, texts.get(tc));
                 row.setTitle(text.title());
                 row.setSummary(text.summary());
                 row.setAdvice(text.advice());
                 row.setShortcutPrompt(text.shortcutPrompt());
-                row.setGeneratedBy(ai && texts.containsKey(id) ? "AI" : "RULE");
-                row.setModelInstanceId(ai && texts.containsKey(id) ? modelInstanceId : null);
+                row.setGeneratedBy(ai && texts.containsKey(tc) ? "AI" : "RULE");
+                row.setModelInstanceId(ai && texts.containsKey(tc) ? modelInstanceId : null);
                 row.setUpdatedBy(actor);
             }
             row.setUpdatedAt(LocalDateTime.now());
@@ -168,7 +162,7 @@ public class ActivityInsightService {
                     insights.insert(row);
                 } catch (org.springframework.dao.DataIntegrityViolationException race) {
                     ActivityInsightEntity concurrent = insights.selectOne(new QueryWrapper<ActivityInsightEntity>()
-                            .eq("project_code", projectCode).eq("kind", candidate.kind())
+                            .eq("project_code", projectCode).eq("tenant_id", tenant).eq("kind", candidate.kind())
                             .eq("fingerprint", fingerprint).last("LIMIT 1"));
                     if (concurrent != null) {
                         row.setId(concurrent.getId());
@@ -187,12 +181,14 @@ public class ActivityInsightService {
         }
     }
 
-    Map<String, JsonNode> askModel(String modelInstanceId, List<ActivityInsightMiner.Candidate> candidates, int days)
+    private Map<TenantCandidate, JsonNode> askModel(String modelInstanceId, List<TenantCandidate> candidates, int days)
             throws Exception {
         List<Map<String, Object>> facts = new ArrayList<>();
         int flowIndex = 0;
         int pitfallIndex = 0;
-        for (ActivityInsightMiner.Candidate candidate : candidates) {
+        Map<String, TenantCandidate> targets = new HashMap<>();
+        for (TenantCandidate tc : candidates) {
+            ActivityInsightMiner.Candidate candidate = tc.candidate();
             Map<String, Object> fact = new LinkedHashMap<>();
             if (ActivityInsightEntity.FLOW.equals(candidate.kind())) {
                 fact.put("id", "F" + (++flowIndex));
@@ -220,6 +216,7 @@ public class ActivityInsightService {
                     .filter(StringUtils::hasText)
                     .collect(Collectors.toList());
             if (!safePages.isEmpty()) fact.put("页面", safePages);
+            targets.put((String) fact.get("id"), tc);
             facts.add(fact);
         }
         String prompt = "下面是某个业务系统近 " + days + " 天员工操作的统计结果（程序算出的，数字可信）。"
@@ -242,7 +239,12 @@ public class ActivityInsightService {
             String message = response == null ? null : response.getMessage();
             throw new IllegalStateException(StringUtils.hasText(message) ? message : "模型没有返回内容");
         }
-        return parse(response.getData().content());
+        Map<TenantCandidate, JsonNode> result = new HashMap<>();
+        parse(response.getData().content()).forEach((id, item) -> {
+            TenantCandidate target = targets.get(id);
+            if (target != null) result.put(target, item);
+        });
+        return result;
     }
 
     Map<String, JsonNode> parse(String content) {
@@ -344,16 +346,14 @@ public class ActivityInsightService {
 
     // ------------------------------------------------------------------ embed
 
-    public Shortcuts shortcuts(String projectCode, String route) {
-        return shortcuts(projectCode, null, route, List.of());
-    }
-
     public Shortcuts shortcuts(String projectCode, String tenantId, String route, List<String> callerRoles) {
         String page = ActivitySanitizer.path(route);
         String normalizedTenant = normalizeTenant(tenantId);
+        if (normalizedTenant.isEmpty()) return new Shortcuts(page, List.of(), List.of());
         boolean callerIsAdmin = isAdminRole(callerRoles);
         QueryWrapper<ActivityInsightEntity> query = new QueryWrapper<ActivityInsightEntity>()
                 .eq("project_code", projectCode)
+                .eq("tenant_id", normalizedTenant)
                 .eq("status", ActivityInsightEntity.RECOMMENDED)
                 .orderByDesc("used_count").orderByAsc("id");
         List<ActivityInsightEntity> recommended = insights.selectList(query);
@@ -362,7 +362,7 @@ public class ActivityInsightService {
         List<Tip> tips = new ArrayList<>();
         for (ActivityInsightEntity row : recommended) {
             String rowTenant = normalizeTenant(row.getTenantId());
-            if (!rowTenant.isEmpty() && !rowTenant.equalsIgnoreCase(normalizedTenant)) {
+            if (!rowTenant.equals(normalizedTenant)) {
                 continue;
             }
             List<String> pages = readList(row.getPagePathsJson());
@@ -398,7 +398,7 @@ public class ActivityInsightService {
         for (String role : roles) {
             if (!StringUtils.hasText(role)) continue;
             String lower = role.trim().toLowerCase(java.util.Locale.ROOT);
-            if (lower.contains("admin") || lower.contains("manager") || lower.contains("super") || lower.contains("owner")) {
+            if (Set.of("admin", "manager", "super", "owner").contains(lower)) {
                 return true;
             }
         }
@@ -418,8 +418,11 @@ public class ActivityInsightService {
         return false;
     }
 
-    public boolean markUsed(String projectCode, Long id) {
-        return id != null && insights.incrementUsed(id, projectCode) > 0;
+    public boolean markUsed(String projectCode, String tenantId, String route, List<String> roles, Long id) {
+        if (id == null || !StringUtils.hasText(tenantId)) return false;
+        boolean visible = shortcuts(projectCode, tenantId, route, roles).shortcuts().stream()
+                .anyMatch(item -> id.equals(item.id()));
+        return visible && insights.incrementUsed(id, projectCode, tenantId.trim()) > 0;
     }
 
     public void delete(String projectCode, Long id) {

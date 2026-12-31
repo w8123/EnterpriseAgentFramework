@@ -13,8 +13,10 @@ import org.springframework.util.StringUtils;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
-/** Builds one immutable model-only supplement for a turn. Never put it in the user's message or tool input. */
+/** Capture project facts once. The initial screen is valid only until a page operation is dispatched. */
 @Component
 final class SupervisorBusinessContext {
     private static final Logger log = LoggerFactory.getLogger(SupervisorBusinessContext.class);
@@ -26,15 +28,27 @@ final class SupervisorBusinessContext {
         this.mapper = mapper;
     }
 
-    String forTurn(SupervisorRequest request) {
-        if (request.agent() == null || request.evalContext().isEvaluation()) return "";
+    Supplier<String> forRounds(SupervisorRequest request, BooleanSupplier pageInvalidated) {
+        if (request.agent() == null || request.evalContext().isEvaluation()) return () -> "";
         WorkflowExecutionIdentity identity = SupervisorPromptSupport.resolveTrustedIdentity(request);
         Map<String, Object> facts = new LinkedHashMap<>();
         if (identity.projectTrusted()) addProject(facts, identity);
+        String projectOnly = render(facts);
         if (identity.source() == WorkflowExecutionIdentity.Source.EMBED_SESSION && identity.userTrusted()
                 && !request.page().facts().isEmpty()) {
             facts.put("currentPage", request.page().facts());
+            if (request.page().facts().containsKey("boundPageKey")) {
+                facts.put("displayContextPolicy", "仅当用户指向当前页面时，用 boundPageKey 和已授权的展示项核对口径。"
+                        + "本轮共享的筛选提示只能帮助澄清，不能代替已核实的查询条件或业务回执。"
+                        + "用户明确指定的指标和期间优先。未指向当前页时可跨页面检索。");
+            }
+            String initial = render(facts);
+            return () -> pageInvalidated.getAsBoolean() ? projectOnly : initial;
         }
+        return () -> projectOnly;
+    }
+
+    private String render(Map<String, Object> facts) {
         if (facts.isEmpty()) return "";
         try {
             String json = mapper.writeValueAsString(facts)

@@ -38,7 +38,6 @@ export interface PageActionEventView {
 export interface PageRegistryView {
   id: number
   projectCode: string
-  appId: string
   pageKey: string
   name: string
   routePattern?: string
@@ -52,7 +51,6 @@ export interface PageRegistryView {
 export interface PageActionRegistryView {
   id: number
   projectCode: string
-  appId: string
   pageKey: string
   actionKey: string
   title: string
@@ -67,17 +65,6 @@ export interface PageActionRegistryView {
   lastSeenAt?: string
 }
 
-export interface EmbedChatEventView {
-  id: number
-  sessionId: string
-  eventType: string
-  role?: string
-  content?: string
-  payloadJson?: string
-  traceId?: string
-  createdAt?: string
-}
-
 export interface EmbedCredentialPolicyView {
   id: number
   projectId?: number
@@ -89,7 +76,11 @@ export interface EmbedCredentialPolicyView {
   status: string
 }
 
-export interface EmbedCredentialPolicyPayload {
+export type EmbedCredentialPolicyPayload = {
+  expected: EmbedCredentialPolicyView
+  agentChange: { agentId: string; keySlug?: string | null; allow: boolean }
+} | {
+  expected: EmbedCredentialPolicyView
   allowedOrigins: string[]
   allowedAgentIds: string[]
   tokenTtlSeconds: number
@@ -112,70 +103,16 @@ export interface PageActionDebugResponse {
   message: string
 }
 
-export interface PageActionReferenceView {
-  referenceKey?: string
-  agentId?: string
-  agentName?: string
-  agentKeySlug?: string
-  agentProjectCode?: string
-  agentEnabled?: boolean
-  workflowId?: string
-  workflowKeySlug?: string
-  workflowName?: string
-  workflowProjectCode?: string
-  workflowStatus?: string
-  workflowVersionId?: number
-  workflowVersion?: string
-  graphSource?: string
-  nodeId: string
-  nodeName?: string
-  projectCode: string
-  pageKey: string
-  actionKey: string
-}
-
-export interface PageActionManualDeclarePayload {
-  projectCode: string
-  appId?: string
-  pageKey: string
-  pageName?: string
-  routePattern?: string
-  actionKey: string
-  title?: string
-  description?: string
-  confirmRequired?: boolean
-  inputSchema?: Record<string, unknown>
-  outputSchema?: Record<string, unknown>
-  sampleArgs?: Record<string, unknown>
-  allowedAgentIds?: string[]
-  status?: string
-}
-
-export interface PageActionManualDeclareResponse {
-  source: string
-  page: PageRegistryView
-  action: PageActionRegistryView
-}
-
 export interface PageRegistryDeleteResult {
   pageId: number
   projectCode: string
   pageKey: string
   deletedPages: number
   deletedActions: number
-  deletedEmbedSessions: number
-  deletedPageActionEvents: number
-  deletedEmbedChatEvents: number
-  deletedAccessSessions: number
-  deletedAccessSteps: number
 }
 
 export function listEmbedSessions(params: Record<string, unknown> = {}) {
   return controlRequest.get<EmbedSessionView[]>('/api/platform/embed/sessions', { params })
-}
-
-export function listPageActionEvents(params: Record<string, unknown> = {}) {
-  return controlRequest.get<PageActionEventView[]>('/api/platform/embed/page-actions', { params })
 }
 
 export function listPageRegistry(params: Record<string, unknown> = {}) {
@@ -198,16 +135,14 @@ export function getPageActionDebugResult(requestId: string) {
   return controlRequest.get<PageActionEventView>(`/api/platform/embed/page-actions/debug/${requestId}`)
 }
 
-export function listPageActionReferences(id: number) {
-  return controlRequest.get<PageActionReferenceView[]>(`/api/platform/embed/page-actions/catalog/${id}/references`)
-}
-
-export function listEmbedChatEvents(sessionId: string, limit = 200) {
-  return controlRequest.get<EmbedChatEventView[]>('/api/platform/embed/chat-events', { params: { sessionId, limit } })
-}
-
-export function listEmbedCredentialPolicies(params: Record<string, unknown> = {}) {
-  return controlRequest.get<EmbedCredentialPolicyView[]>('/api/platform/embed/credentials', { params })
+export function listEmbedCredentialPolicies(
+  params: Record<string, unknown> = {},
+  options: { silent?: boolean } = {},
+) {
+  return controlRequest.get<EmbedCredentialPolicyView[]>('/api/platform/embed/credentials', {
+    params,
+    ...(options.silent ? { errorFeedback: 'local' as const } : {}),
+  })
 }
 
 export function updateEmbedCredentialPolicy(id: number, payload: EmbedCredentialPolicyPayload) {

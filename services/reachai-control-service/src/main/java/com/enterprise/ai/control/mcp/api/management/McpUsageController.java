@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.mcp.api.management;
 
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.PlatformProjectDirectory;
 import com.enterprise.ai.control.mcp.application.usage.UsageQuery;
 import com.enterprise.ai.control.mcp.application.usage.UsageEvidence;
 import com.enterprise.ai.control.mcp.application.usage.UsageWindow;
@@ -19,8 +20,12 @@ import org.springframework.web.server.ResponseStatusException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -37,6 +42,7 @@ public class McpUsageController {
     private final AiCostService costService;
     private final AiAuditExportService auditExportService;
     private final PlatformAuthAuditService authAuditService;
+    private PlatformProjectDirectory projectDirectory;
 
     public McpUsageController(AiUsageService service, McpHubManagementAccess access, AiCostService costService,
                               AiAuditExportService auditExportService, PlatformAuthAuditService authAuditService) {
@@ -45,6 +51,11 @@ public class McpUsageController {
         this.costService = costService;
         this.auditExportService = auditExportService;
         this.authAuditService = authAuditService;
+    }
+
+    @Autowired(required = false)
+    void setProjectDirectory(PlatformProjectDirectory projectDirectory) {
+        this.projectDirectory = projectDirectory;
     }
 
     /**
@@ -57,7 +68,7 @@ public class McpUsageController {
                                               @RequestParam(required = false) String projectCode,
                                          @RequestParam(required = false) Long asOf) {
         PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
-        boolean platformWide = session.hasGlobalPermission(McpHubManagementAccess.READ);
+        boolean platformWide = !StringUtils.hasText(projectCode) && session.hasGlobalPermission(McpHubManagementAccess.READ);
         AiAuditExportService.Export export = auditExportService.export(UsageWindow.of(days, projectCode, asOf),
                 readsRuns(session, projectCode), platformWide && session.hasGlobalPermission(PlatformPermissions.PLATFORM_READ));
         Map<String, Object> details = new LinkedHashMap<>();
@@ -88,30 +99,28 @@ public class McpUsageController {
                                          @RequestParam(required = false) Integer days,
                                          @RequestParam(required = false) String projectCode,
                                          @RequestParam(required = false) Long asOf) {
-        PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
-        return costService.report(UsageWindow.of(days, projectCode, asOf), readsRuns(session, projectCode));
+        var session = access.requireScoped(request, PlatformPermissions.RUNOPS_READ, projectCode);
+        var window = UsageWindow.of(days, projectCode, asOf);
+        return costService.report(window, true, readsMcp(session, window.project()));
     }
 
     @GetMapping("/routes")
     public java.util.List<Map<String, Object>> routes(HttpServletRequest request,
             @RequestParam(required = false) Integer days, @RequestParam(required = false) String projectCode,
             @RequestParam(required = false) Long asOf) {
-        var session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
+        access.requireScoped(request, PlatformPermissions.RUNOPS_READ, projectCode);
         try {
-            return costService.decisionRoutes(UsageWindow.of(days, projectCode, asOf), readsRuns(session, projectCode));
+            return costService.decisionRoutes(UsageWindow.of(days, projectCode, asOf), true);
         } catch (RuntimeException failure) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "运行记录暂时读取不到", failure);
         }
     }
 
-    @GetMapping
-    public AiUsageService.Report report(HttpServletRequest request,
-                                        @RequestParam(required = false) Integer days,
-                                        @RequestParam(required = false) String projectCode) {
+    /** Short report for the authenticated platform MCP tool. Console pages use /query. */
+    public AiUsageService.Report report(HttpServletRequest request, Integer days, String projectCode) {
         PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
-        boolean platformWide = session.hasGlobalPermission(McpHubManagementAccess.READ);
         return service.report(days, projectCode, readsRuns(session, projectCode),
-                code -> platformWide || session.hasResourcePermission(McpHubManagementAccess.READ, "PROJECT", null, code));
+                code -> readsMcp(session, code), registeredProjects(session));
     }
 
     /** The embedded-chat part comes from run records, so it follows runops:read (global, or for that system). */
@@ -123,12 +132,53 @@ public class McpUsageController {
                 PlatformPermissions.RUNOPS_READ, "PROJECT", null, projectCode.trim());
     }
 
+    private static boolean readsMcp(PlatformAuthenticatedSession session, String code) {
+        return session.hasResourcePermission(McpHubManagementAccess.READ, "PROJECT", null, code);
+    }
+
+    private List<AiUsageService.SystemOption> registeredProjects(PlatformAuthenticatedSession session) {
+        if (projectDirectory == null || session == null) {
+            return List.of();
+        }
+        try {
+            List<AiUsageService.SystemOption> options = new ArrayList<>();
+            for (int offset = 0; offset < 500; offset += 100) {
+                var page = projectDirectory.listProjects(session, offset, 100);
+                if (page == null || !page.getStatusCode().is2xxSuccessful()
+                        || !(page.getBody() instanceof Map<?, ?> body)
+                        || !(body.get("projects") instanceof List<?> rows)) {
+                    break;
+                }
+                for (Object item : rows) {
+                    if (item instanceof Map<?, ?> row && row.get("projectCode") instanceof String code
+                            && StringUtils.hasText(code) && (readsMcp(session, code) || readsRuns(session, code))) {
+                        String trimmed = code.trim();
+                        String name = row.get("name") instanceof String n && StringUtils.hasText(n)
+                                ? n.trim()
+                                : Objects.toString(row.get("projectCode"), trimmed);
+                        options.add(new AiUsageService.SystemOption(trimmed, name));
+                    }
+                }
+                if (!Boolean.TRUE.equals(body.get("hasMore")) || rows.isEmpty()) {
+                    break;
+                }
+            }
+            return options;
+        } catch (RuntimeException ignored) {
+            return List.of();
+        }
+    }
+
     @GetMapping("/range")
     public AiUsageService.Range range(HttpServletRequest request, @RequestParam(defaultValue = "30") int days,
                                       @RequestParam(required = false) String projectCode) {
-        var session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
-        return service.range(UsageWindow.of(days, projectCode, null),
-                code -> session.hasResourcePermission(McpHubManagementAccess.READ, "PROJECT", null, code));
+        var session = access.requireAnyScoped(request, projectCode, McpHubManagementAccess.READ, PlatformPermissions.RUNOPS_READ);
+        var window = UsageWindow.of(days, projectCode, null);
+        if (!readsMcp(session, window.project())) {
+            // A cost-only viewer may see registered projects, never employee connection names.
+            return new AiUsageService.Range(window.asOf(), registeredProjects(session));
+        }
+        return service.range(window, code -> readsMcp(session, code), registeredProjects(session));
     }
 
     @GetMapping("/query")
@@ -139,9 +189,12 @@ public class McpUsageController {
             @RequestParam(required = false) String sort, @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size) {
         var session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
+        if (!UsageQuery.isPageView(view)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "unknown usage view");
+        }
         var query = new UsageQuery(view, keyword, channel, sort, page, size);
         return service.query(UsageWindow.of(days, projectCode, asOf), readsRuns(session, projectCode),
-                code -> session.hasResourcePermission(McpHubManagementAccess.READ, "PROJECT", null, code), query);
+                code -> readsMcp(session, code), query, registeredProjects(session));
     }
 
 

@@ -37,7 +37,7 @@ public class ControlAiCodingAgentAuthoringService {
     private static final Pattern KEY_SLUG = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{1,127}");
     private static final Set<String> CREATE_FIELDS = Set.of(
             "keySlug", "name", "description", "enabled", "allowedRoles",
-            "supervisorConfig", "activate", "requestedBy");
+            "supervisorConfig", "activate");
     private static final Set<String> INITIAL_CONFIG_FIELDS = Set.of(
             "systemPrompt", "modelInstanceId", "maxPlanSteps", "maxWorkflowCalls",
             "maxReplans", "totalTimeoutMs", "workflowTimeoutMs", "pageBridgeTimeoutMs",
@@ -50,12 +50,12 @@ public class ControlAiCodingAgentAuthoringService {
             "workflowTimeoutMs", "pageBridgeTimeoutMs", "parallelReadOnly",
             "policyProfile", "config");
     private static final Set<String> PUBLISH_FIELDS = Set.of(
-            "baseRevision", "configVersionId", "requestedBy");
+            "baseRevision", "configVersionId");
     private static final Set<String> SKILL_ATTACH_FIELDS = Set.of(
             "baseRevision", "skillId", "skillVersionId", "baseConfigVersionId", "activationMode",
-            "required", "enabled", "publish", "requestedBy");
+            "required", "enabled", "publish");
     private static final Set<String> SKILL_DETACH_FIELDS = Set.of(
-            "baseRevision", "skillId", "baseConfigVersionId", "publish", "requestedBy");
+            "baseRevision", "skillId", "baseConfigVersionId", "publish");
 
     private final CapabilityProjectOnboardingClient capabilityClient;
     private final RuntimeProxyClient runtimeClient;
@@ -103,7 +103,7 @@ public class ControlAiCodingAgentAuthoringService {
                 "configVersions", configs,
                 "activeConfig", activeConfig,
                 "baseRevision", context.get("revision"),
-                "mutableBase", mutableBaseView(contextBases(context)));
+                "mutableBase", mutableBaseView(context));
     }
 
     public Map<String, Object> createAgent(Long projectId, Map<String, ?> request) {
@@ -151,7 +151,7 @@ public class ControlAiCodingAgentAuthoringService {
         requireBelongsToProject(agent, project);
         String createdAgentId = agentId(agent);
         Map<String, Object> initial = drafts.context(project.id(), project.code(), createdAgentId);
-        if (!contextBases(initial).isEmpty()) throw new ControlAiCodingAgentException(
+        if (initial.get("base") != null) throw new ControlAiCodingAgentException(
                 "AGENT_DRAFT_CONFLICT", "New Agent already has a config; read its context before editing", HttpStatus.CONFLICT);
         Map<String, Object> saved = drafts.save(project.id(), project.code(), createdAgentId,
                 text(initial.get("revision")), draftRequest);
@@ -201,9 +201,8 @@ public class ControlAiCodingAgentAuthoringService {
         Map<String, ?> input = request == null ? Map.of() : request;
         rejectUnknownFields(input, CONFIG_FIELDS, "Agent Supervisor config");
         Map<String, Object> context = requireRevisionContext(project, agentId(agent), input);
-        List<Map<String, Object>> versions = contextBases(context);
         Map<String, Object> base = requireMutableBase(
-                versions, nullableLong(input.get("baseConfigVersionId"), "baseConfigVersionId"), true);
+                context, nullableLong(input.get("baseConfigVersionId"), "baseConfigVersionId"));
         Map<String, Object> update = supervisorConfigUpdate(input);
         if (update.isEmpty()) {
             throw invalid("AGENT_CONFIG_UPDATE_EMPTY", "At least one Supervisor config field is required");
@@ -228,12 +227,12 @@ public class ControlAiCodingAgentAuthoringService {
         rejectUnknownFields(input, PUBLISH_FIELDS, "Agent config publish request");
         Map<String, Object> context = requireRevisionContext(project, agentId(agent), input);
         Long configVersionId = requiredLong(input.get("configVersionId"), "configVersionId");
-        Map<String, Object> target = contextBases(context).stream()
-                .filter(config -> Objects.equals(configVersionId, longValue(config.get("id"))))
-                .findFirst()
-                .orElseThrow(() -> new ControlAiCodingAgentException(
-                        "AGENT_CONFIG_NOT_FOUND", "Agent config version was not found: " + configVersionId,
-                        HttpStatus.NOT_FOUND));
+        Map<String, Object> target = context.get("base") == null ? Map.of() : contextBase(context);
+        if (!Objects.equals(configVersionId, longValue(target.get("id")))) {
+            throw new ControlAiCodingAgentException(
+                    "AGENT_CONFIG_NOT_FOUND", "Agent config version was not found: " + configVersionId,
+                    HttpStatus.NOT_FOUND);
+        }
         if (!"DRAFT".equalsIgnoreCase(text(target.get("status")))) {
             throw new ControlAiCodingAgentException(
                     "AGENT_CONFIG_NOT_DRAFT", "Only a DRAFT Agent config can be published",
@@ -292,9 +291,8 @@ public class ControlAiCodingAgentAuthoringService {
         }
 
         Map<String, Object> context = requireRevisionContext(project, agentId(agent), input);
-        List<Map<String, Object>> versions = contextBases(context);
         Map<String, Object> base = requireMutableBase(
-                versions, nullableLong(input.get("baseConfigVersionId"), "baseConfigVersionId"), true);
+                context, nullableLong(input.get("baseConfigVersionId"), "baseConfigVersionId"));
         List<Map<String, Object>> selections = skillSelections(base.get("skills"));
         Map<String, Object> requested = new LinkedHashMap<>();
         requested.put("skillId", skillId);
@@ -345,9 +343,8 @@ public class ControlAiCodingAgentAuthoringService {
         rejectUnknownFields(input, SKILL_DETACH_FIELDS, "Agent Skill detach request");
         Long skillId = requiredLong(input.get("skillId"), "skillId");
         Map<String, Object> context = requireRevisionContext(project, agentId(agent), input);
-        List<Map<String, Object>> versions = contextBases(context);
         Map<String, Object> base = requireMutableBase(
-                versions, nullableLong(input.get("baseConfigVersionId"), "baseConfigVersionId"), true);
+                context, nullableLong(input.get("baseConfigVersionId"), "baseConfigVersionId"));
         List<Map<String, Object>> selections = skillSelections(base.get("skills"));
         boolean removed = selections.removeIf(selection -> Objects.equals(
                 skillId, longValue(selection.get("skillId"))));
@@ -400,7 +397,7 @@ public class ControlAiCodingAgentAuthoringService {
         String policyProfile = firstText(optionalText(input.get("policyProfile")), "STANDARD");
         requireSupportedPolicy(policyProfile);
         config.put("policyProfile", policyProfile);
-        config.put("toolCatalogMode", "ALLOW_LIST");
+        config.put("toolCatalogMode", "PROJECT_CAPABILITIES");
         Object extra = input.get("config");
         config.put("configJson", extra == null
                 ? json(Map.of("source", "agent-ai-coding", "agentKeySlug", keySlug))
@@ -561,7 +558,7 @@ public class ControlAiCodingAgentAuthoringService {
                     HttpStatus.BAD_GATEWAY,
                     Map.of("status", ex.status()));
         }
-        Long resolvedId = firstLong(project.get("id"), project.get("projectId"));
+        Long resolvedId = nullableLong(project.get("id"), "id");
         String projectCode = optionalText(project.get("projectCode"));
         if (!Objects.equals(projectId, resolvedId) || !StringUtils.hasText(projectCode)) {
             throw new ControlAiCodingAgentException(
@@ -611,30 +608,23 @@ public class ControlAiCodingAgentAuthoringService {
         return responseMap(context.get("base"));
     }
 
-    private List<Map<String, Object>> contextBases(Map<String, Object> context) {
-        return context.get("base") == null ? List.of() : List.of(contextBase(context));
+    private Map<String, Object> mutableBase(Map<String, Object> context) {
+        if (context.get("base") == null) return Map.of();
+        Map<String, Object> base = contextBase(context);
+        String status = text(base.get("status"));
+        return "DRAFT".equalsIgnoreCase(status) || "ACTIVE".equalsIgnoreCase(status) ? base : Map.of();
     }
 
-    private Map<String, Object> requireMutableBase(
-            List<Map<String, Object>> versions,
-            Long requestedBaseId,
-            boolean requireExisting) {
-        Map<String, Object> draft = versions.stream()
-                .filter(config -> "DRAFT".equalsIgnoreCase(text(config.get("status"))))
-                .findFirst().orElse(null);
-        Map<String, Object> active = versions.stream()
-                .filter(config -> "ACTIVE".equalsIgnoreCase(text(config.get("status"))))
-                .findFirst().orElse(null);
-        Map<String, Object> base = draft == null ? active : draft;
-        if (base == null) {
-            if (!requireExisting) return Map.of();
+    private Map<String, Object> requireMutableBase(Map<String, Object> context, Long requestedBaseId) {
+        Map<String, Object> base = mutableBase(context);
+        if (base.isEmpty()) {
             throw new ControlAiCodingAgentException(
                     "AGENT_CONFIG_NOT_FOUND",
                     "Agent has no DRAFT or ACTIVE Supervisor config",
                     HttpStatus.CONFLICT);
         }
         Long actualId = longValue(base.get("id"));
-        if (draft != null && requestedBaseId == null) {
+        if ("DRAFT".equalsIgnoreCase(text(base.get("status"))) && requestedBaseId == null) {
             throw new ControlAiCodingAgentException(
                     "AGENT_DRAFT_CONFLICT",
                     "Agent already has a DRAFT config; read Agent context and resend its id as baseConfigVersionId",
@@ -652,19 +642,13 @@ public class ControlAiCodingAgentAuthoringService {
         return base;
     }
 
-    private Map<String, Object> mutableBaseView(List<Map<String, Object>> versions) {
-        Map<String, Object> draft = versions.stream()
-                .filter(config -> "DRAFT".equalsIgnoreCase(text(config.get("status"))))
-                .findFirst().orElse(null);
-        Map<String, Object> active = versions.stream()
-                .filter(config -> "ACTIVE".equalsIgnoreCase(text(config.get("status"))))
-                .findFirst().orElse(null);
-        Map<String, Object> base = draft == null ? active : draft;
-        return base == null ? Map.of() : ordered(
+    private Map<String, Object> mutableBaseView(Map<String, Object> context) {
+        Map<String, Object> base = mutableBase(context);
+        return base.isEmpty() ? Map.of() : ordered(
                 "configVersionId", longValue(base.get("id")),
                 "status", text(base.get("status")),
                 "config", base,
-                "requiresExplicitBase", draft != null);
+                "requiresExplicitBase", "DRAFT".equalsIgnoreCase(text(base.get("status"))));
     }
 
     private List<Map<String, Object>> skillSelections(Object raw) {
@@ -859,14 +843,6 @@ public class ControlAiCodingAgentAuthoringService {
 
     private Long longValue(Object value) {
         return nullableLong(value, "id");
-    }
-
-    private Long firstLong(Object... values) {
-        for (Object value : values) {
-            Long result = nullableLong(value, "id");
-            if (result != null) return result;
-        }
-        return null;
     }
 
     private String json(Object value) {

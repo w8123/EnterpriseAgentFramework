@@ -2,29 +2,41 @@ reachai:
   registry:
     enabled: true
     url: ${REACHAI_REGISTRY_URL:http://localhost:18603}
-    # First registration only. Remove the token after the SDK persists the credentials.
+    # Only the first service consumes the one-time token. Remove it after credentials are stored.
     enrollment-token: ${REACHAI_REGISTRY_ENROLLMENT_TOKEN:}
     credential-store-path: ${REACHAI_REGISTRY_CREDENTIAL_STORE_PATH:}
-    # Alternative for previously registered projects with externally managed credentials.
+    # Supply the same project appKey and appSecret to the other services through protected storage or environment variables.
     app-key: ${REACHAI_REGISTRY_APP_KEY:}
     app-secret: ${REACHAI_REGISTRY_APP_SECRET:}
     heartbeat-interval-ms: ${REACHAI_REGISTRY_HEARTBEAT_INTERVAL_MS:180000}
   project:
+    # Services behind one portal share this projectCode, embedded copilot, MCP entry point and business glossary.
     code: ${REACHAI_PROJECT_CODE}
     name: ${REACHAI_PROJECT_NAME}
-    # ReachAI server must be able to call this address. Loopback is only valid when both sides share a host/network namespace.
+    # Protocol v1. Leave empty for one service. Use a unique code per runnable service, shared by its replicas.
+    # Use [a-z0-9][a-z0-9._-]{0,63}, e.g. quality-service.
+    service-code: ${REACHAI_PROJECT_SERVICE_CODE:}
+    # Set the URL and context path per service. ReachAI must reach that Starter. Loopback requires a shared network namespace.
     base-url: ${REACHAI_PROJECT_BASE_URL:http://localhost:8080}
     context-path: ${REACHAI_PROJECT_CONTEXT_PATH:}
     environment: ${REACHAI_PROJECT_ENV:dev}
   capability:
+    # Keep the signed manual callback available for a later, authorized resource batch.
     scan-beans: true
+    sync-on-startup: false
+    # Verify route-bound X-ReachAI-Invocation-Token on Spring MVC HTTP_API requests and bridge ReachAiSecurityContextBridge.
+    bridge-mvc-invocation-token: true
     # Register only methods explicitly marked with @ReachCapability.
-    # Use ALL_CONTROLLERS only when broad Spring MVC endpoint discovery is intended.
+    # Use ALL_CONTROLLERS when zero-intrusion Spring MVC endpoint discovery (STARTER_MVC HTTP_API) is intended.
     scan-mode: ANNOTATED_ONLY
-    # After registration, ANNOTATED_ONLY reports the contracts in these business packages.
-    # Set sync-on-startup: false for manual discovery. ALL_CONTROLLERS defaults to manual discovery.
-    scan-packages:
-      - com.example.business
+    # Optional Ant path patterns for verified read-only POST query endpoints under ALL_CONTROLLERS (default empty = fail-closed WRITE).
+    # read-only-post-path-patterns:
+    #   - /api/**/query*
+    #   - /api/**/list*
+    #   - /api/**/page*
+    # Only for an approved resource batch, configure the actual business packages.
+    # scan-packages:
+    #   - com.example.business
     # Exclude framework, platform, third-party, starter, and shared infrastructure packages.
     exclude-packages:
       - org.springframework

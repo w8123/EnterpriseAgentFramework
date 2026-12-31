@@ -52,8 +52,8 @@ watch(() => props.modelValue, async open => {
   form.expectedJson = JSON.stringify({ success: true }, null, 2)
   loading.value = true
   try {
-    const [{ data }, question] = await Promise.all([listEvalOpsDatasets({ targetId: props.agentId }), findQuestion()])
-    datasets.value = Array.isArray(data) ? data.filter(item => item.status !== 'ARCHIVED') : []
+    const [{ data }, question] = await Promise.all([listEvalOpsDatasets({ targetType: 'AGENT', targetId: props.agentId }), findQuestion()])
+    datasets.value = Array.isArray(data) ? data.filter(item => item.targetType === 'AGENT' && item.targetId === props.agentId && item.status !== 'ARCHIVED') : []
     form.datasetId = datasets.value[0]?.id ?? NEW_DATASET
     form.message = question
   } catch {
@@ -65,12 +65,16 @@ watch(() => props.modelValue, async open => {
 })
 
 async function save() {
-  if (!form.datasetId) return ElMessage.warning('请选择数据集')
+  if (!form.datasetId || (!creatingDataset.value && !datasets.value.some(item => item.id === form.datasetId
+    && item.targetType === 'AGENT' && item.targetId === props.agentId))) return ElMessage.warning('请选择当前智能体的数据集')
   if (creatingDataset.value && !form.newDatasetName.trim()) return ElMessage.warning('请填写数据集名称')
   if (!form.message.trim()) return ElMessage.warning('请填写用例问题')
   let expected: Record<string, unknown>
   try {
     expected = JSON.parse(form.expectedJson) as Record<string, unknown>
+    if (!expected || typeof expected !== 'object' || Array.isArray(expected)) {
+      return ElMessage.error('期望结果必须是 JSON 对象')
+    }
   } catch {
     return ElMessage.error('期望结果不是有效的 JSON')
   }
@@ -128,7 +132,7 @@ async function save() {
         </el-form-item>
         <el-form-item label="期望结果（JSON）">
           <el-input v-model="form.expectedJson" type="textarea" :rows="5" class="mono" />
-          <p class="hint">例如 {"success": true, "calledTools": ["product-stock-query"]}。保存后会生成数据集新版本，旧实验不受影响。</p>
+          <p class="hint">默认仅验证运行状态。核对业务结果时，请同时设置取数要求和标准答案，例如 {"usedBusinessData": true, "answerEquals": "库存 12 件"}。保存会生成新版本，旧实验不受影响。</p>
         </el-form-item>
       </el-form>
     </div>

@@ -4,6 +4,7 @@ import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDeletionReferences;
 import com.enterprise.ai.runtime.api.*;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
+import com.enterprise.ai.common.workflow.WorkflowDeletionReceipts;
 import com.enterprise.ai.runtime.internalauth.VerifiedInternalServiceAuth;
 import com.enterprise.ai.runtime.support.RuntimeQueryTestDatabase;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -69,7 +70,8 @@ class RuntimeWorkflowManagementPersistenceTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        db = new RuntimeQueryTestDatabase(List.of("runtime_workflow", "runtime_workflow_version", "runtime_workflow_release_event", "runtime_workflow_resource_binding"),
+        db = new RuntimeQueryTestDatabase(List.of("runtime_workflow", "runtime_workflow_version", "runtime_workflow_release_event",
+                "runtime_workflow_resource_binding", "runtime_workflow_deletion_outbox"),
                 RuntimeWorkflowDefinitionMapper.class, RuntimeWorkflowVersionMapper.class,
                 RuntimeWorkflowReferenceMapper.class, RuntimeWorkflowReleaseEventMapper.class, RuntimeWorkflowResourceBindingMapper.class);
         var table = Pattern.compile("(?ism)CREATE TABLE IF NOT EXISTS `runtime_workflow_capability_reference`\\s*\\(.*?^\\)\\s*ENGINE=[^\\r\\n]*;")
@@ -92,15 +94,15 @@ class RuntimeWorkflowManagementPersistenceTest {
         when(validation.readGraph(anyString(), any())).thenAnswer(call -> json.readValue(call.getArgument(0, String.class), GraphSpec.class));
         var pins = mock(RuntimeCapabilityContractPins.class);
         when(pins.pin(anyString(), any())).thenAnswer(call -> call.getArgument(0, String.class));
-        releases = transactional(new RuntimeWorkflowVersionService(versions, definitions, validation, json, pins, events, index));
+        releases = transactional(new RuntimeWorkflowVersionService(versions, definitions, validation, json, pins, events, index, mock(RuntimeWorkflowImprovementReview.class)));
         management = transactional(new RuntimeWorkflowManagementService(definitions, releases, validation));
-        var studio = transactional(new RuntimeWorkflowStudioService(management, releases, json));
+        var studio = transactional(new RuntimeWorkflowStudioService(management, releases, json, mock(RuntimeWorkflowImprovementReview.class)));
         var controller = new RuntimeWorkflowPublicController(management, studio,
-                mock(RuntimeWorkflowDebugService.class));
+                mock(RuntimeWorkflowDebugService.class), new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry());
         // Cross-service test fixtures bring an XML converter onto the classpath;
         // this JSON public-boundary suite must not depend on converter ordering.
-        // Spring Boot's MVC mapper ignores unknown request properties (the
-        // forged publishedBy field is still rejected as an actor by the controller).
+        // Publication requests reject unknown fields explicitly, even with
+        // Spring Boot's default tolerance for other DTOs' unknown properties.
         // Keep this compatibility setting on the test HTTP converter only; the
         // GraphSpec canonicalizer and production validation retain their mapper.
         var mvcJson = json.copy().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
@@ -274,10 +276,10 @@ class RuntimeWorkflowManagementPersistenceTest {
                 {"schemaVersion":2,"entryNodeId":"api","exitNodeIds":["api"],
                  "nodes":[{"id":"api","type":"TOOL",
                    "ref":{"kind":"TOOL","name":"%s","qualifiedName":"%s","projectCode":"orders"},
-                   "config":{"qualifiedName":"%s","httpApiAssetId":41,"outputAlias":"order",
+                   "config":{"httpApiAssetId":41,"outputAlias":"order",
                      "inputMapping":{"pathParams.orderId":"params.orderId",
                        "queryParams.expanded":"params.expanded"}}}],"edges":[]}
-                """.formatted(apiRef, apiRef, apiRef);
+                """.formatted(apiRef, apiRef);
 
         var saved = result(save(workflow.getId(), Map.of("graphSpecJson", graph,
                 "baseRevision", revision(workflow))).andExpect(status().isOk()));
@@ -310,7 +312,7 @@ class RuntimeWorkflowManagementPersistenceTest {
         assertEquals("fixture-r3", browser.path("browserRevision").asText());
         String browserGraph = browser.path("graphSpecJson").asText();
         String browserCanvas = browser.path("canvasJson").asText();
-        assertEquals("1a058c9307076855668b19adc39b89ccf198a6726fdb0daabfdf70c28808516e",
+        assertEquals("3b2dfc23fef704f2c3ad22a8e086b68949871e5cbd391c1a0c4e8529a64b488f",
                 sha256(browserGraph));
         assertEquals("3fb3fc451dea10f41ee3ce9b2860c3f0706a6329f7112fbd3f3fbcc1180dab03",
                 sha256(browserCanvas));
@@ -528,7 +530,7 @@ class RuntimeWorkflowManagementPersistenceTest {
         var original = versions.selectById(first.path("id").asLong());
         assertEquals("platform:42", original.getPublishedBy());
         assertEquals(Set.of("id", "workflowId", "version", "snapshotJson", "graphSpecSnapshotJson", "canvasSnapshotJson",
-                "rolloutPercent", "status", "publishedBy", "publishedAt", "note", "createdAt"), fields(first));
+                "status", "publishedBy", "publishedAt", "note", "createdAt"), fields(first));
         var state = result(save(workflow.getId(), Map.of("graphSpecJson", GRAPH.replace("完成", "新草稿"), "name", "发布后编辑",
                 "defaultModelInstanceId", "draft-model", "definitionAuthority", "USER", "creationChannel", "STUDIO",
                 "baseRevision", revision(mapper.selectById(workflow.getId())))).andExpect(status().isOk()));
@@ -565,6 +567,7 @@ class RuntimeWorkflowManagementPersistenceTest {
         var workflow = seed("USER");
         doAnswer(call -> { call.callRealMethod(); throw new DataAccessResourceFailureException("audit unavailable"); }).when(events).insert(any());
         assertThrows(jakarta.servlet.ServletException.class, () -> publish(workflow.getId(), "v1", revision(workflow)));
+        verify(events).insert(any(RuntimeWorkflowReleaseEventEntity.class));
         assertEquals(workflow, mapper.selectById(workflow.getId())); assertEquals(0L, versions.selectCount(null));
         assertEquals(0L, events.selectCount(null)); assertEquals(1L, references.selectCount(null));
     }
@@ -583,13 +586,20 @@ class RuntimeWorkflowManagementPersistenceTest {
     @Test
     void bodyActorCannotAuthorizeAReleaseWithoutVerifiedPlatformIdentity() throws Exception {
         var workflow = seed("USER");
+        var forged = json.writeValueAsBytes(Map.of("version", "v1", "baseRevision", revision(workflow), "publishedBy", "platform:99"));
         http.perform(post("/api/workflows/{id}/versions/publish", workflow.getId()).contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsBytes(Map.of("version", "v1", "baseRevision", revision(workflow), "publishedBy", "platform:42"))))
+                .content(forged)).andExpect(status().isBadRequest());
+        http.perform(post("/api/workflows/{id}/versions/publish", workflow.getId()).contentType(MediaType.APPLICATION_JSON)
+                .requestAttr(VerifiedInternalServiceAuth.REQUEST_ATTR, attested())
+                .content(forged)).andExpect(status().isBadRequest());
+        http.perform(post("/api/workflows/{id}/versions/publish", workflow.getId()).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(Map.of("version", "v1", "baseRevision", revision(workflow)))))
                 .andExpect(status().isUnauthorized());
         http.perform(post("/api/workflows/{id}/versions/1/rollback", workflow.getId()).contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsBytes(Map.of("baseRevision", revision(workflow)))))
                 .andExpect(status().isUnauthorized());
         assertEquals(0L, versions.selectCount(null)); assertEquals(0L, events.selectCount(null));
+        assertEquals(workflow, mapper.selectById(workflow.getId()));
     }
 
     @Test
@@ -598,6 +608,64 @@ class RuntimeWorkflowManagementPersistenceTest {
         http.perform(delete("/api/workflows/{id}", workflow.getId())).andExpect(status().isNoContent());
         assertNull(mapper.selectById(workflow.getId())); assertEquals(0L, references.selectCount(null));
         http.perform(delete("/api/workflows/{id}", workflow.getId())).andExpect(status().isNotFound());
+        var receipts = new WorkflowDeletionReceipts(List.of(workflow.getId()));
+        assertEquals(receipts, definitions.pendingDeletionReceipts());
+        assertEquals(receipts, definitions.pendingDeletionReceipts());
+        assertTrue(definitions.acknowledgeDeletions(receipts));
+        assertTrue(definitions.acknowledgeDeletions(receipts));
+        assertEquals(List.of(), definitions.pendingDeletionReceipts().workflowIds());
+    }
+
+    @Test
+    void uncommittedDeletionIsInvisibleAndRollbackRestoresDraftAndIndex() {
+        var workflow = seed("USER");
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(db.jdbc().getDataSource()));
+        tx.executeWithoutResult(status -> {
+            definitions.delete(workflow.getId());
+            assertNull(mapper.selectById(workflow.getId()));
+            assertEquals(List.of(workflow.getId()), mapper.pendingDeletionIds(100));
+            assertTrue(definitions.pendingDeletionReceipts().workflowIds().isEmpty());
+            status.setRollbackOnly();
+        });
+        assertEquals(workflow, mapper.selectById(workflow.getId()));
+        assertEquals(1L, references.selectCount(null));
+        assertEquals(0L, db.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_workflow_deletion_outbox", Long.class));
+    }
+
+    @Test
+    void conflictingReceiptPreventsDeletingTheLiveWorkflow() {
+        var workflow = seed("USER");
+        assertEquals(1, mapper.recordDeletion(workflow.getId()));
+        assertThrows(org.springframework.dao.DuplicateKeyException.class, () -> definitions.delete(workflow.getId()));
+        assertEquals(workflow, mapper.selectById(workflow.getId()));
+        assertEquals(1L, references.selectCount(null));
+        assertEquals(1L, db.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_workflow_deletion_outbox", Long.class));
+        assertTrue(definitions.pendingDeletionReceipts().workflowIds().isEmpty());
+    }
+
+    @Test
+    void receiptPageExcludesLiveWorkflowsBeforeLimitingAndAcknowledgesOnlyValidBatches() {
+        var workflow = seed("USER");
+        var created = java.time.LocalDateTime.of(2026, 6, 1, 12, 0);
+        String insert = "INSERT INTO runtime_workflow_deletion_outbox (workflow_id, created_at) VALUES (?, ?)";
+        db.jdbc().update(insert, workflow.getId(), created.minusMinutes(1));
+        var expected = java.util.stream.IntStream.rangeClosed(0, 100)
+                .mapToObj(i -> "wf-%03d".formatted(i)).toList();
+        for (int i = 100; i >= 0; i--) {
+            db.jdbc().update(insert, expected.get(i), created.plusSeconds(i / 2));
+        }
+        var first = definitions.pendingDeletionReceipts();
+        assertEquals(expected.subList(0, 100), first.workflowIds());
+        for (var invalid : List.of(new WorkflowDeletionReceipts(List.of()),
+                new WorkflowDeletionReceipts(expected), new WorkflowDeletionReceipts(List.of("wf-000", " ")),
+                new WorkflowDeletionReceipts(List.of("wf-000", "wf-000")))) {
+            assertFalse(definitions.acknowledgeDeletions(invalid));
+        }
+        assertEquals(first, definitions.pendingDeletionReceipts());
+        assertTrue(definitions.acknowledgeDeletions(first));
+        assertTrue(definitions.acknowledgeDeletions(first));
+        assertEquals(List.of("wf-100"), definitions.pendingDeletionReceipts().workflowIds());
+        assertEquals(2L, db.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_workflow_deletion_outbox", Long.class));
     }
 
     @Test
@@ -638,13 +706,13 @@ class RuntimeWorkflowManagementPersistenceTest {
 
     private VerifiedInternalServiceAuth attested() {
         return new VerifiedInternalServiceAuth(InternalServiceAuthHeaders.CALLER_CONTROL,
-                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "42");
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "default", "42");
     }
 
     private ResultActions publish(String id, String version, String baseRevision) throws Exception {
         return http.perform(post("/api/workflows/{id}/versions/publish", id)
                 .requestAttr(VerifiedInternalServiceAuth.REQUEST_ATTR, attested()).contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsBytes(Map.of("version", version, "baseRevision", baseRevision, "note", "发布说明", "publishedBy", "forged"))));
+                .content(json.writeValueAsBytes(Map.of("version", version, "baseRevision", baseRevision, "note", "发布说明"))));
     }
 
     private RuntimeWorkflowDefinitionEntity seed(String authority) {

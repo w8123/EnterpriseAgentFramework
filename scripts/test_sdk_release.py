@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import shutil
 import subprocess
 import sys
+import tarfile
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -38,11 +39,83 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
 
-    def test_history_before_services_directory_remains_protected(self):
-        previous = sdk.INDEX.relative_to("services").as_posix()
-        with patch.object(subprocess, "check_output", side_effect=[b"", previous.encode(), sdk.encoded(self.index)]) as git:
+    def test_missing_catalog_means_first_introduction(self):
+        with patch.object(subprocess, "check_output", return_value=b"") as git:
+            self.assertIsNone(sdk.baseline("HEAD"))
+        git.assert_called_once_with(
+            ["git", "ls-tree", "--name-only", "HEAD", "--", sdk.INDEX.as_posix()], cwd=sdk.ROOT
+        )
+
+    def test_history_uses_the_current_catalog(self):
+        path = sdk.INDEX.as_posix()
+        with patch.object(subprocess, "check_output", side_effect=[path.encode(), sdk.encoded(self.index)]) as git:
             self.assertEqual(self.index, sdk.baseline("HEAD"))
-        self.assertEqual(git.call_args.args[0], ["git", "show", f"HEAD:{previous}"])
+        self.assertEqual(git.call_args.args[0], ["git", "show", f"HEAD:{path}"])
+
+    def test_all_six_release_histories_start_with_the_same_baseline(self):
+        self.assertEqual(set(sdk.PACKAGES), set(self.index))
+        for language, releases in self.index.items():
+            with self.subTest(language=language):
+                self.assertEqual("2.0.0", releases[-1]["version"])
+
+    def test_only_the_exact_unpublished_catalog_is_excluded(self):
+        current = sdk.encoded(self.index)
+        with patch.object(sdk, "UNPUBLISHED_CATALOG_SHA256", sdk.digest(current)), \
+                patch.object(subprocess, "check_output", side_effect=[b"index", current, b"index", current + b" "]):
+            self.assertIsNone(sdk.baseline("HEAD"))
+            self.assertEqual(self.index, sdk.baseline("HEAD"))
+
+    def test_public_catalog_migration_preserves_both_histories(self):
+        legacy = (sdk.ROOT / sdk.LEGACY_INDEX).read_bytes()
+        with patch.object(subprocess, "check_output", side_effect=[b"index", legacy]):
+            initial = sdk.baseline("HEAD")
+        sdk.validate(self.index, initial)
+        self.assertEqual({lang: releases[-1:] for lang, releases in self.index.items()}, initial)
+        changed = deepcopy(self.index)
+        changed["java"][-1]["notes"] = "rewritten"
+        with self.assertRaisesRegex(ValueError, "initial 2.0.0"):
+            sdk.check_history(changed)
+        with patch.object(sdk, "ROOT", self.folder):
+            archive = self.folder / sdk.LEGACY_INDEX
+            archive.parent.mkdir()
+            for content in (None, legacy + b" "):
+                if content:
+                    archive.write_bytes(content)
+                with self.assertRaisesRegex(ValueError, "public 1.x"):
+                    sdk.check_history(self.index)
+
+    def test_current_packages_include_mit_license(self):
+        license_text = (sdk.ROOT / "sdks/node/LICENSE").read_text(encoding="utf-8")
+        artifacts = sdk.ROOT / sdk.INDEX.parent / "artifacts"
+        packages = list((artifacts / "embed-chat").glob("*.tgz"))
+        self.assertTrue(packages)
+        for lang, releases in self.index.items():
+            packages.extend(sdk.folder(lang) / name for name in releases[0]["sha256"])
+        for path in packages:
+            with self.subTest(package=path.name):
+                # JARs and wheels are generated only in builds, not stored in Git.
+                if path.suffix == ".pom" or (path.suffix in (".jar", ".whl") and not path.exists()):
+                    continue
+                if path.suffix == ".tgz":
+                    with tarfile.open(path) as package:
+                        content = package.extractfile("package/LICENSE").read()
+                else:
+                    with ZipFile(path) as package:
+                        names = [n for n in package.namelist() if n.split("/")[-1] == "LICENSE"]
+                        self.assertEqual(len(names), 1)
+                        content = package.read(names[0])
+                self.assertEqual(content.decode().splitlines(), license_text.splitlines())
+
+    def test_reject_snapshot_and_unrecorded_downloads(self):
+        with self.assertRaisesRegex(ValueError, "Expected a release version"):
+            sdk.payloads("java", "1.0.0-SNAPSHOT", required=True)
+        with patch.object(sdk, "folder", return_value=self.folder):
+            for suffix in ("", ".sha256", ".source.sha256"):
+                (self.folder / (self.name + suffix)).touch()
+            sdk.check_inventory("node", self.index["node"])
+            (self.folder / "reachai-node-sdk-0.1.0.tgz").touch()
+            with self.assertRaisesRegex(ValueError, "Unrecorded node SDK files"):
+                sdk.check_inventory("node", self.index["node"])
 
     def test_immutable_history(self):
         for field in ("notes", "version", "sha256"):
@@ -98,7 +171,7 @@ class ReleaseTests(unittest.TestCase):
             return subprocess.run([sys.executable, *args], cwd=self.folder, check=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
-        for name in ("scripts/sdk_release.py", "scripts/sdk/pack-go-sdk-artifacts.py", sdk.INDEX):
+        for name in ("scripts/sdk_release.py", "scripts/sdk/pack-go-sdk-artifacts.py", sdk.INDEX, sdk.LEGACY_INDEX):
             dest = self.folder / name
             dest.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(sdk.ROOT / name, dest)

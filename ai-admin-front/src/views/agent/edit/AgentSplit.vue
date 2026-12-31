@@ -48,7 +48,8 @@ onUnmounted(() => observer?.disconnect())
 .divider::after { content:'⠿'; display:grid; place-items:center; width:12px; height:42px; font-size:11px; border-radius:8px; background:var(--surface-glass-panel); border:1px solid var(--border-divider); color:var(--text-muted); }
 .divider:is(:hover,:focus-visible,:active)::after { color:var(--brand-active); border-color:currentColor; }
 @container editor (max-width:650px) {
-  .agent-split { display:flex; flex-direction:column; gap:12px; height:auto; }
+  .agent-split { grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto; gap:12px; height:auto; }
+  .agent-split > :deep(.workbench-panel) { overflow:visible; }
   .divider { display:none; }
 }
 </style>

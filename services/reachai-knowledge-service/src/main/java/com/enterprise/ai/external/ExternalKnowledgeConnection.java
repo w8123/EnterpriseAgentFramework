@@ -16,10 +16,6 @@ public record ExternalKnowledgeConnection(String provider, String baseUrl, Strin
         return datasets.stream().map(RemoteDataset::id).toList();
     }
 
-    public ExternalKnowledgeConnection withApiKey(String key) {
-        return new ExternalKnowledgeConnection(provider, baseUrl, clientId, key, datasets);
-    }
-
     /** A dataset (RAGFlow) / knowledge base (ima) / dataset (Dify) on the remote side. */
     public record RemoteDataset(String id, String name) { }
 }

@@ -2,47 +2,41 @@ package com.enterprise.ai.bizindex.domain.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
-/**
- * 业务索引注册 / 编辑请求
- */
 @Data
 public class BizIndexRequest {
-
+    @Positive
+    private Long projectId;
+    @NotBlank
     private String projectCode;
+    @Size(max = 96)
     private String tenantId;
-
-    @NotBlank(message = "索引编码不能为空")
-    @Pattern(regexp = "^[a-zA-Z][a-zA-Z0-9_]{1,62}$",
-            message = "索引编码只能包含字母、数字和下划线，以字母开头，2-63 个字符")
+    @NotBlank
+    @Pattern(regexp = "^[a-zA-Z][a-zA-Z0-9_]{1,62}$")
     private String indexCode;
-
-    @NotBlank(message = "索引名称不能为空")
+    @NotBlank
+    @Size(max = 128)
     private String indexName;
-
-    @NotBlank(message = "来源系统标识不能为空")
+    @NotBlank
+    @Size(max = 96)
     private String sourceSystem;
-
-    @NotBlank(message = "文本模板不能为空")
     private String textTemplate;
-
-    /** 字段定义 JSON 字符串 */
-    @NotBlank(message = "字段定义不能为空")
+    @NotBlank
     private String fieldSchema;
-
-    /** Embedding 模型标识 */
+    @NotBlank
+    @Size(max = 64)
     private String embeddingModelInstanceId;
-
-    /** 向量维度（留空则按所选向量模型自动解析） */
     private Integer dimension;
-
-    /** 备注 */
+    @Size(max = 64)
+    private String rerankModelInstanceId;
+    @Size(max = 512)
     private String remark;
-
-    /** Disabled by default. Enabling requires tenant/project/resolver configuration. */
-    private Boolean agentReferenceEnabled;
-
-    /** Registered Capability that re-reads the authoritative business record. */
-    private String resolverCapabilityKey;
+    private Boolean sdkWriteEnabled;
+    private Boolean sdkSearchEnabled;
+    /** Both snapshot flags are mandatory on update and absent on creation. */
+    private Boolean expectedSdkWriteEnabled;
+    private Boolean expectedSdkSearchEnabled;
 }

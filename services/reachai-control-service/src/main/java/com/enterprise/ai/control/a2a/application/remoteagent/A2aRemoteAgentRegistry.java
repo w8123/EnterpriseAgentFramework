@@ -46,7 +46,7 @@ public class A2aRemoteAgentRegistry {
         }
         A2aRemoteAgent saved = repository.save(A2aRemoteAgent.discovered(
                 remoteAgentKey, displayName, tenantScope, normalizedCardUrl, cardUrlSha256, actor));
-        return new VerificationLease(saved.id(), A2aRemoteAgentStatus.DISCOVERED,
+        return new VerificationLease(saved.id(), saved.version(), A2aRemoteAgentStatus.DISCOVERED,
                 saved.cardUrl(), actor);
     }
 
@@ -55,7 +55,7 @@ public class A2aRemoteAgentRegistry {
         A2aRemoteAgent existing = requireAgent(remoteAgentId);
         A2aRemoteAgentStatus previousStatus = existing.status();
         A2aRemoteAgent verifying = repository.save(existing.startVerification(actor));
-        return new VerificationLease(verifying.id(), previousStatus, verifying.cardUrl(), actor);
+        return new VerificationLease(verifying.id(), verifying.version(), previousStatus, verifying.cardUrl(), actor);
     }
 
     @Transactional
@@ -66,7 +66,7 @@ public class A2aRemoteAgentRegistry {
             String networkEvidenceJson,
             String httpEtag,
             String httpLastModified) {
-        A2aRemoteAgent agent = requireVerifying(lease.remoteAgentId());
+        A2aRemoteAgent agent = requireVerifying(lease);
         LocalDateTime now = LocalDateTime.now(clock);
         var latest = repository.findLatestRevision(agent.id());
         if (latest.isPresent()
@@ -93,11 +93,7 @@ public class A2aRemoteAgentRegistry {
 
     @Transactional
     public Completion verificationFailed(VerificationLease lease, String reasonCode) {
-        A2aRemoteAgent agent = requireAgent(lease.remoteAgentId());
-        if (agent.status() != A2aRemoteAgentStatus.VERIFYING) {
-            throw new A2aDomainException("A2A_REMOTE_VERIFICATION_CONFLICT",
-                    "remote Agent verification state changed concurrently");
-        }
+        A2aRemoteAgent agent = requireVerifying(lease);
         String normalizedReason = safeReasonCode(reasonCode);
         A2aRemoteAgent failed = repository.save(agent.verificationFailed(
                 LocalDateTime.now(clock), "Agent Card verification failed: " + normalizedReason,
@@ -189,9 +185,9 @@ public class A2aRemoteAgentRegistry {
         return repository.save(requireAgent(remoteAgentId).enable(actor));
     }
 
-    private A2aRemoteAgent requireVerifying(long id) {
-        A2aRemoteAgent agent = requireAgent(id);
-        if (agent.status() != A2aRemoteAgentStatus.VERIFYING) {
+    private A2aRemoteAgent requireVerifying(VerificationLease lease) {
+        A2aRemoteAgent agent = requireAgent(lease.remoteAgentId());
+        if (agent.status() != A2aRemoteAgentStatus.VERIFYING || agent.version() != lease.version()) {
             throw new A2aDomainException("A2A_REMOTE_VERIFICATION_CONFLICT",
                     "remote Agent verification state changed concurrently");
         }
@@ -219,6 +215,7 @@ public class A2aRemoteAgentRegistry {
 
     public record VerificationLease(
             long remoteAgentId,
+            int version,
             A2aRemoteAgentStatus statusBeforeVerification,
             String cardUrl,
             String actor) {

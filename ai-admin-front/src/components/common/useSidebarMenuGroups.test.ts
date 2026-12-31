@@ -2,6 +2,7 @@ import { nextTick, ref } from 'vue'
 import { describe, expect, it } from 'vitest'
 import { HomeFilled } from '@element-plus/icons-vue'
 import type { SidebarEntry } from './sidebarMenu'
+import { workspaceMenuGroup } from './sidebarWorkspaces'
 import { useSidebarMenuGroups } from './useSidebarMenuGroups'
 
 function sampleAdminMenu(): SidebarEntry[] {
@@ -15,10 +16,10 @@ function sampleAdminMenu(): SidebarEntry[] {
       index: '/integration-group',
       label: '集成',
       icon: HomeFilled,
-      children: [{ index: '/api-market', label: 'API 市场' }],
+      children: [{ index: '/plugins', label: '插件中心' }],
     },
     { kind: 'group', label: '运行与治理' },
-    { kind: 'item', index: '/runops', label: '运行中心', icon: HomeFilled },
+    { kind: 'item', index: '/run-center', label: '运行中心', icon: HomeFilled },
     { kind: 'group', label: '个人空间' },
     { kind: 'item', index: '/me/documents', label: '文档工作台', icon: HomeFilled },
   ]
@@ -44,7 +45,7 @@ describe('useSidebarMenuGroups', () => {
 
     const groups = useSidebarMenuGroups(visible, active, workspaceKey, collapsed)
 
-    expect(groups.activeGroupLabel.value).toBe('智能化改造')
+    expect(workspaceMenuGroup(visible.value, active.value)).toBe('智能化改造')
     expect(groups.isGroupClosed('智能化改造')).toBe(false)
     expect(groups.isGroupClosed('AI 资产')).toBe(true)
     expect(groups.isGroupClosed('运行与治理')).toBe(true)
@@ -66,7 +67,7 @@ describe('useSidebarMenuGroups', () => {
 
     const groups = useSidebarMenuGroups(visible, active, workspaceKey, collapsed)
 
-    expect(groups.activeGroupLabel.value).toBeNull()
+    expect(workspaceMenuGroup(visible.value, active.value)).toBeUndefined()
     expect(groups.isGroupClosed('接入与能力')).toBe(true)
     expect(groups.isGroupClosed('智能体开发')).toBe(true)
     expect(groups.displayedSidebarMenu.value.map(entry => entry.kind === 'group' ? `g:${entry.label}` : entry.index)).toEqual([
@@ -77,7 +78,7 @@ describe('useSidebarMenuGroups', () => {
     ])
 
     active.value = '/workflows'
-    expect(groups.activeGroupLabel.value).toBe('智能体开发')
+    expect(workspaceMenuGroup(visible.value, active.value)).toBe('智能体开发')
     expect(groups.isGroupClosed('智能体开发')).toBe(false)
     expect(groups.isGroupClosed('接入与能力')).toBe(true)
   })
@@ -89,12 +90,14 @@ describe('useSidebarMenuGroups', () => {
     const collapsed = ref(false)
 
     const groups = useSidebarMenuGroups(visible, active, workspaceKey, collapsed)
-    expect(groups.findGroupForIndex('/api-market')).toBe('AI 资产')
-    expect(groups.findGroupForIndex('/unknown')).toBeNull()
-
-    active.value = '/api-market'
+    active.value = '/unknown'
+    expect(workspaceMenuGroup(visible.value, active.value)).toBeUndefined()
     await nextTick()
-    expect(groups.activeGroupLabel.value).toBe('AI 资产')
+    expect(groups.isGroupClosed('AI 资产')).toBe(true)
+
+    active.value = '/plugins'
+    await nextTick()
+    expect(workspaceMenuGroup(visible.value, active.value)).toBe('AI 资产')
     expect(groups.isGroupClosed('AI 资产')).toBe(false)
     expect(groups.isGroupClosed('智能化改造')).toBe(true)
     expect(groups.displayedSidebarMenu.value.some(entry => entry.kind === 'item' && entry.index === '/workflows')).toBe(true)
@@ -104,7 +107,7 @@ describe('useSidebarMenuGroups', () => {
     expect(groups.isGroupClosed('AI 资产')).toBe(true)
     active.value = '/dashboard'
     await nextTick()
-    active.value = '/api-market'
+    active.value = '/plugins'
     await nextTick()
     expect(groups.isGroupClosed('AI 资产')).toBe(false)
   })

@@ -1,7 +1,7 @@
 <template>
   <div class="node-specific-panel llm-panel">
     <ConfigSection title="模型">
-      <el-form-item label="调用方式">
+      <el-form-item v-if="!independentWorkflow" label="调用方式">
         <el-select :model-value="config.modelOperation || ''" @change="setOperation">
           <el-option value="" label="对话与图片理解"/>
           <el-option value="OCR" label="文字识别 OCR"/>
@@ -31,21 +31,22 @@
           @visible-change="handleModelSelectVisible"
         >
           <el-option
-            v-for="item in modelOptions"
+            v-for="item in matchedModels"
             :key="item.id"
-            :label="`${item.name} / ${item.modelName}`"
+            :label="modelLabel(item, requiredFeatures)"
             :value="item.id"
           />
           <template #empty>
             <ModelSelectEmptyState
               model-type="LLM"
-              :option-count="modelOptions.length"
+              :option-count="matchedModels.length"
               :loading="modelOptionsLoading"
               :load-error="modelOptionsLoadError"
               @retry="emit('reloadModelOptions')"
             />
           </template>
         </el-select>
+        <p v-if="independentWorkflow" class="panel-hint">发布前请让模型负责人向此工作流（{{ workflowId }}）授予使用权。</p>
       </el-form-item>
     </ConfigSection>
 
@@ -109,25 +110,23 @@
       <template v-if="config.promptTemplateMode === 'simple'">
         <el-form-item label="系统提示词">
           <StudioVariableEditor allow-prompt-references
-            v-model="config.systemPrompt"
+            v-model="simpleSystem"
             :variable-options="variableOptions"
             :rows="4"
             placeholder="定义角色、任务和回答约束"
             fullscreen-title="编辑系统提示词"
             @focus="rememberPromptTarget('simple-system', $event)"
-            @input="syncSimpleMessages"
             @variable-inserted="appendContextVariable"
           />
         </el-form-item>
         <el-form-item label="用户提示词">
           <StudioVariableEditor allow-prompt-references
-            v-model="config.userPrompt"
+            v-model="simpleUser"
             :variable-options="variableOptions"
             :rows="3"
             placeholder="输入任务，可通过「插入变量」引用上游结果"
             fullscreen-title="编辑用户提示词"
             @focus="rememberPromptTarget('simple-user', $event)"
-            @input="syncSimpleMessages"
             @variable-inserted="appendContextVariable"
           />
         </el-form-item>
@@ -147,7 +146,6 @@
                 size="small"
                 class="role-select"
                 aria-label="消息角色"
-                @change="syncPromptShortcuts"
               >
                 <el-option label="系统 · System" value="system" /><el-option
                   label="用户 · User"
@@ -160,7 +158,6 @@
                   size="small"
                   aria-label="启用消息"
                   title="启用消息"
-                  @change="syncPromptShortcuts"
                 />
                 <el-button
                   :icon="Top"
@@ -196,7 +193,6 @@
               :fullscreen-title="`编辑第 ${index + 1} 条消息（${message.role.toUpperCase()}）`"
               placeholder="输入提示词，输入 / 或 {{ 快速引用上下文变量"
               @focus="rememberPromptTarget(message.id, $event)"
-              @input="syncPromptShortcuts"
               @variable-inserted="appendContextVariable"
             />
           </div>
@@ -240,23 +236,19 @@
     <ConfigSection title="输出" description="选择回答格式，按需声明结构化字段">
       <el-form-item label="输出格式"
         ><el-segmented
-          v-model="config.outputFormat"
+          v-model="outputFormat"
           :options="[
             { label: '文本', value: 'text' },
             { label: 'JSON', value: 'json' },
           ]"
-          @change="handleOutputFormatChange"
       /></el-form-item>
-      <el-form-item label="结构化输出"
-        ><el-switch v-model="config.structuredOutput" active-text="按字段约束输出" @change="handleStructuredChange"
-      /></el-form-item>
-      <template v-if="config.structuredOutput">
+      <template v-if="outputFormat === 'json'">
         <el-form-item label="字段校验"
           ><el-switch v-model="config.strictJsonSchema" active-text="严格校验"
         /></el-form-item>
         <el-form-item label="格式修复重试">
           <el-input-number
-            :model-value="config.schemaRepairRetries ?? 0"
+            :model-value="config.schemaRepairRetries ?? (config.outputSchema?.length ? 1 : 0)"
             :min="0"
             :max="2"
             :step="1"
@@ -315,7 +307,7 @@
           </div>
         </div>
         <LlmSchemaFieldTree
-          :fields="config.outputSchema || (config.outputSchema = [])"
+          :fields="config.outputSchema || []"
           :disabled="formDisabled"
         />
       </template>
@@ -382,6 +374,7 @@
       </el-form-item>
     </ConfigSection>
     <ConfigSection
+      v-if="!independentWorkflow"
       title="自主工具循环（ReAct）"
       :description="(config.agentTools?.length || 0) > 0 ? `已授权 ${config.agentTools?.length} 个只读能力，最多 ${config.maxToolIterations || 4} 轮工具调用` : '允许模型在节点内按白名单自主多轮调用只读业务能力'"
       collapsible
@@ -401,7 +394,7 @@
       </el-form-item>
       <el-form-item v-if="(config.agentTools?.length || 0) > 0" label="最大工具轮次">
         <el-input
-          v-model.number="config.maxToolIterations"
+          v-model.number="maxToolIterations"
           type="number"
           :min="1"
           :max="6"
@@ -506,6 +499,7 @@
     </template>
     <PromptReferencePicker
       v-model="promptPickerVisible"
+      :independent="independentWorkflow"
       :project-code="props.projectCode"
       :target-hint="promptInsertTargetHint"
       missing-project-message="当前 Workflow 未绑定归属项目，无法引用项目提示词。提示词引用不支持跨项目。"
@@ -515,6 +509,8 @@
 </template>
 
 <script setup lang="ts">
+import { defaultLlmConfig, editableLlmMessage } from '@/utils/studio/defaults'
+import { useEditableConfig } from './panelUtils'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { useFormDisabled } from 'element-plus'
 import ConfigSection from './ConfigSection.vue'
@@ -523,6 +519,7 @@ import LlmSchemaFieldTree from './LlmSchemaFieldTree.vue'
 import { Bottom, Coin, Delete, Plus, Reading, Top, View } from '@element-plus/icons-vue'
 import type { CanvasNodeData, LlmNodeConfig, LlmPromptMessage, StudioVariableOption } from '@/types/studio'
 import { getModelInstances } from '@/api/model'
+import { suitableModels, modelLabel } from '@/utils/modelCapabilities'
 import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 import type { ModelInstance } from '@/types/model'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
@@ -544,6 +541,8 @@ const props = defineProps<{
   modelOptionsLoading: boolean
   modelOptionsLoadError: boolean
   variableOptions: Array<string | StudioVariableOption>
+  workflowId?: string | null
+  projectId?: number | null
   projectCode?: string | null
 }>()
 
@@ -579,26 +578,26 @@ function handlePromptModeChange() {
   focusedTextarea.value = null
   pendingPromptTarget.value = null
   promptPickerVisible.value = false
-  if (config.value.promptTemplateMode === 'simple') syncPromptShortcuts()
 }
 const variableKeyword = ref('')
 
-const config = computed<LlmNodeConfig>(() => {
-  props.data.llmConfig ||= defaultConfig()
-  const value = props.data.llmConfig
-  value.messages ||= defaultMessages(value.systemPrompt || '', value.userPrompt || '{{ input }}')
-  value.contextVariables ||= ['input', 'lastOutput']
-  value.modelParams ||= {}
-  value.outputFormat ||= 'text'
-  value.structuredOutput ??= value.outputFormat === 'json'
-  value.strictJsonSchema ??= true
-  value.outputSchema ||= []
-  value.visionEnabled ??= false
-  value.visionInputs ||= []
-  value.agentTools ||= []
-  value.maxToolIterations ??= 4
-  value.promptTemplateMode ||= 'messages'
-  return value
+const config = useEditableConfig<LlmNodeConfig>(
+  () => props.data.llmConfig,
+  value => { props.data.llmConfig = value },
+  defaultLlmConfig,
+)
+
+const maxToolIterations = computed({
+  get: () => config.value.maxToolIterations ?? 4,
+  set: (value: number) => { config.value.maxToolIterations = value },
+})
+
+const outputFormat = computed<'text' | 'json'>({
+  get: () => config.value.structuredOutput || config.value.outputFormat === 'json' ? 'json' : 'text',
+  set: value => {
+    config.value.outputFormat = value
+    config.value.structuredOutput = value === 'json'
+  },
 })
 
 const activeMessages = computed(() => config.value.messages || [])
@@ -767,32 +766,21 @@ function handleVariableVisibleChange(visible: boolean) {
   if (!visible) variableKeyword.value = ''
 }
 
-function defaultConfig(): LlmNodeConfig {
-  return {
-    modelInstanceId: '',
-    systemPrompt: '',
-    userPrompt: '{{ input }}',
-    messages: defaultMessages('', '{{ input }}'),
-    contextVariables: ['input', 'lastOutput'],
-    modelParams: {},
-    outputFormat: 'text',
-    structuredOutput: false,
-    strictJsonSchema: true,
-    outputSchema: [],
-    visionEnabled: false,
-    visionInputs: [],
-    agentTools: [],
-    maxToolIterations: 4,
-    promptTemplateMode: 'messages',
-  }
+function simpleMessage(role: 'system' | 'user') {
+  return computed({
+    get: () => editableLlmMessage(activeMessages.value, role)?.content ?? '',
+    set: (content: string) => {
+      const current = editableLlmMessage(activeMessages.value, role)
+      if (current) current.content = content
+      else {
+        const message: LlmPromptMessage = { id: `msg-${Date.now()}-${role}`, role, content, enabled: true, templateEngine: 'mustache' }
+        config.value.messages = role === 'system' ? [message, ...activeMessages.value] : [...activeMessages.value, message]
+      }
+    },
+  })
 }
-
-function defaultMessages(systemPrompt: string, userPrompt: string): LlmPromptMessage[] {
-  return [
-    { id: 'system', role: 'system', content: systemPrompt, templateEngine: 'mustache', enabled: true },
-    { id: 'user', role: 'user', content: userPrompt, templateEngine: 'mustache', enabled: true },
-  ]
-}
+const simpleSystem = simpleMessage('system')
+const simpleUser = simpleMessage('user')
 
 function addMessage(role: LlmPromptMessage['role']) {
   const message: LlmPromptMessage = {
@@ -805,12 +793,10 @@ function addMessage(role: LlmPromptMessage['role']) {
   config.value.messages = [...activeMessages.value, message]
   focusedMessageId.value = message.id
   focusedTextarea.value = null
-  syncPromptShortcuts()
 }
 
 function removeMessage(index: number) {
   config.value.messages = activeMessages.value.filter((_, idx) => idx !== index)
-  syncPromptShortcuts()
 }
 
 function moveMessage(index: number, delta: number) {
@@ -820,7 +806,6 @@ function moveMessage(index: number, delta: number) {
   const [item] = next.splice(index, 1)
   next.splice(target, 0, item)
   config.value.messages = next
-  syncPromptShortcuts()
 }
 
 function appendContextVariable(name: string) {
@@ -876,7 +861,7 @@ async function insertPromptReference(selection: PromptReferenceSelection) {
   if (simple) {
     const isUserTarget = targetId === 'simple-user'
     const matchesSnapshot = targetId === 'simple-user' || targetId === 'simple-system'
-    const current = isUserTarget ? (config.value.userPrompt || '') : (config.value.systemPrompt || '')
+    const current = isUserTarget ? (simpleUser.value || '') : (simpleSystem.value || '')
     const inserted = insertSnippetAtSelection(
       current,
       token,
@@ -885,9 +870,8 @@ async function insertPromptReference(selection: PromptReferenceSelection) {
     )
     caret = inserted.caret
     restoreTextarea = matchesSnapshot ? textarea : null
-    if (isUserTarget) config.value.userPrompt = inserted.text
-    else config.value.systemPrompt = inserted.text
-    syncSimpleMessages()
+    if (isUserTarget) simpleUser.value = inserted.text
+    else simpleSystem.value = inserted.text
   } else {
     const target = resolvePromptMessageTarget(targetId)
     if (!target) return
@@ -902,7 +886,6 @@ async function insertPromptReference(selection: PromptReferenceSelection) {
     caret = inserted.caret
     restoreTextarea = matchesSnapshot ? textarea : null
     target.content = inserted.text
-    syncPromptShortcuts()
   }
   pendingPromptTarget.value = null
   await nextTick()
@@ -920,18 +903,16 @@ async function insertVariable(name: string) {
     || [...activeMessages.value].reverse().find((message) => message.role === 'user')
     || activeMessages.value[activeMessages.value.length - 1]
   const system = simple && focusedMessageId.value === 'simple-system'
-  const content = simple ? (system ? config.value.systemPrompt || '' : config.value.userPrompt || '') : target?.content || ''
+  const content = simple ? (system ? simpleSystem.value || '' : simpleUser.value || '') : target?.content || ''
   const textarea = focusedTextarea.value?.isConnected ? focusedTextarea.value : null
   const start = textarea?.selectionStart ?? content.length
   const end = textarea?.selectionEnd ?? content.length
   const next = content.slice(0, start) + token + content.slice(end)
   if (simple) {
-    if (system) config.value.systemPrompt = next
-    else config.value.userPrompt = next
-    syncSimpleMessages()
+    if (system) simpleSystem.value = next
+    else simpleUser.value = next
   } else if (target) {
     target.content = next
-    syncPromptShortcuts()
   }
   if (!config.value.contextVariables?.includes(name)) {
     config.value.contextVariables = [...(config.value.contextVariables || []), name]
@@ -939,25 +920,6 @@ async function insertVariable(name: string) {
   await nextTick()
   textarea?.focus()
   textarea?.setSelectionRange(start + token.length, start + token.length)
-}
-
-function syncPromptShortcuts() {
-  const system = activeMessages.value.find((message) => message.role === 'system' && message.enabled !== false)
-  const user = [...activeMessages.value].reverse().find((message) => message.role === 'user' && message.enabled !== false)
-  config.value.systemPrompt = system?.content || ''
-  config.value.userPrompt = user?.content || '{{ input }}'
-}
-
-function syncSimpleMessages() {
-  config.value.messages = defaultMessages(config.value.systemPrompt || '', config.value.userPrompt || '{{ input }}')
-}
-
-function handleOutputFormatChange() {
-  config.value.structuredOutput = config.value.outputFormat === 'json'
-}
-
-function handleStructuredChange() {
-  config.value.outputFormat = config.value.structuredOutput ? 'json' : 'text'
 }
 
 function renderPreview(text: string) {
@@ -985,6 +947,12 @@ function commitExtraParams() {
   })
   config.value.modelParams = next
 }
+const requiredFeatures = computed(() => [
+  ...(config.value.visionEnabled ? ['vision'] : []),
+  ...(config.value.structuredOutput ? ['schema'] : config.value.outputFormat === 'json' ? ['json'] : []),
+])
+const independentWorkflow = computed(() => !!props.workflowId && !props.projectCode && !props.projectId)
+const matchedModels = computed(() => suitableModels(props.modelOptions, requiredFeatures.value))
 const mediaOptions=ref<ModelInstance[]>([])
 function setOperation(value: LlmNodeConfig['modelOperation']) {
   config.value.modelOperation=value
@@ -995,7 +963,7 @@ watch(() => config.value.modelOperation, async (type,_,cleanup) => {
   let active=true
   cleanup(()=>{active=false})
   mediaOptions.value=[]
-  if (!type) return
+  if (!type || independentWorkflow.value) return
   try {
     const {data}=await getModelInstances({modelType:type})
     if(active) mediaOptions.value=normalizeActiveModelInstances(data,type).filter(i=>!i.projectCode || i.projectCode===props.projectCode)

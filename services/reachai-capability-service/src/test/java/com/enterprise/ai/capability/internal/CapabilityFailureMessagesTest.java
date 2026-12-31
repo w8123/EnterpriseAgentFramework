@@ -19,6 +19,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CapabilityFailureMessagesTest {
 
     @Test
+    void genericFailuresAndUserInfoNeverRevealExceptionDetails() {
+        var failure = new RuntimeException("https://user:private@erp.example.com/path?token=secret");
+        for (var category : java.util.List.of(CapabilityInvocationFailureCategory.INTERNAL,
+                CapabilityInvocationFailureCategory.CONNECTIVITY)) {
+            String message = CapabilityFailureMessages.technicalFailure(failure, category);
+            assertFalse(message.contains("private"));
+            assertFalse(message.contains("secret"));
+        }
+    }
+
+    @Test
     void connectionRefusedNamesTheBusinessSystemOriginButNotThePath() {
         ResourceAccessException failure = new ResourceAccessException(
                 "I/O error on POST request for \"http://erp.example.com:48080/admin-api/crm/customer/create?token=x\": Connection refused",
@@ -62,5 +73,37 @@ class CapabilityFailureMessagesTest {
                 CapabilityInvocationFailureCategory.INTERNAL);
         assertEquals("业务系统内部出错（HTTP 502）。请稍后重试；一直失败请联系业务系统负责人查看日志。", server);
         assertTrue(CapabilityFailureMessages.httpFailure(404).contains("重新同步接口"));
+    }
+
+    @Test
+    void badRequestExtractsSafeParameterIdentifiersWithoutEchoingValuesOrSecrets() {
+        String payload = "{\"code\":400,\"invalidParameters\":[\"checkDate\",\"isResponsible\",\"apiToken\"],"
+                + "\"message\":\"Required String parameter 'yearMonth' is not present; value=secret-val-123\"}";
+        HttpClientErrorException badRequest = HttpClientErrorException.create(
+                HttpStatus.BAD_REQUEST, "Bad Request", null,
+                payload.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+
+        String message = CapabilityFailureMessages.technicalFailure(
+                badRequest, CapabilityInvocationFailureCategory.INTERNAL);
+
+        assertEquals("业务系统认为这次传入的参数不正确（HTTP 400，涉及参数：checkDate、isResponsible、yearMonth）。请检查参数后重试。",
+                message);
+        assertFalse(message.contains("apiToken"), message);
+        assertFalse(message.contains("secret-val-123"), message);
+    }
+
+    @Test
+    void badRequestWithUnstructuredOrSensitiveBodyFallsBackToGenericMessage() {
+        HttpClientErrorException badRequest = HttpClientErrorException.create(
+                HttpStatus.UNPROCESSABLE_ENTITY, "Unprocessable Entity", null,
+                "{\"secret\":\"upstream-token\",\"missingParameter\":\"accessToken\"}".getBytes(StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8);
+
+        String message = CapabilityFailureMessages.technicalFailure(
+                badRequest, CapabilityInvocationFailureCategory.INTERNAL);
+
+        assertEquals("业务系统认为这次传入的参数不正确（HTTP 422）。请检查参数后重试。", message);
+        assertFalse(message.contains("upstream-token"), message);
+        assertFalse(message.contains("accessToken"), message);
     }
 }

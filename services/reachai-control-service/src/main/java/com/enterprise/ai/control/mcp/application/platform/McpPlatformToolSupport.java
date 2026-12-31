@@ -35,7 +35,7 @@ final class McpPlatformToolSupport {
             McpPlatformPublicationService.STATE_CHANGED, McpPlatformAutomationService.STATE_CHANGED, McpPlatformRunOpsService.STATE_CHANGED,
             McpPlatformAccountService.STATE_CHANGED, McpPlatformAccountService.SELF_CHANGE, McpPlatformBusinessIndexService.STATE_CHANGED,
             McpPlatformAgentLifecycleService.STATE_CHANGED, McpPlatformIdentityMappingService.STATE_CHANGED,
-            McpPlatformIdentityMappingService.SELF_CHANGE, McpPlatformKnowledgeBaseService.STATE_CHANGED,
+            McpPlatformKnowledgeBaseService.STATE_CHANGED,
             McpPlatformCapabilityReviewService.STATE_CHANGED, McpPlatformEmbedService.STATE_CHANGED,
             McpPlatformWorkflowCredentialService.STATE_CHANGED,
             McpPlatformAgentWorkflowService.STATE_CHANGED, McpPlatformPageWorkflowDeliveryService.STATE_CHANGED,
@@ -83,18 +83,21 @@ final class McpPlatformToolSupport {
         return Map.of("type", "integer", "description", description);
     }
 
-    static Map<String, Object> patchProperties() {
-        Map<String, Object> operation = new LinkedHashMap<>();
-        operation.put("type", "object");
-        operation.put("properties", Map.of(
-                "op", Map.of("type", "string", "enum", List.of("ADD_NODE", "UPDATE_NODE", "DELETE_NODE",
+    static final List<String> PATCH_OPERATIONS = List.of("ADD_NODE", "UPDATE_NODE", "DELETE_NODE",
                         "ADD_EDGE", "UPDATE_EDGE", "DELETE_EDGE", "SET_ENTRY_NODE", "SET_EXIT_NODES",
-                        "SET_INPUT_SCHEMA", "SET_ENV", "SET_CONVERSATION_VARIABLES")),
+                        "SET_INPUT_SCHEMA", "SET_ENV", "SET_CONVERSATION_VARIABLES");
+    static final Map<String, Object> PATCH_FIELDS = Map.of(
+                "op", Map.of("type", "string", "enum", PATCH_OPERATIONS),
                 "node", Map.of("type", "object", "description", "ADD_NODE 的 GraphSpec 节点"), "nodeId", text("节点标识"),
                 "patch", Map.of("type", "object", "description", "UPDATE_NODE、UPDATE_EDGE 的合并字段，或 SET_INPUT_SCHEMA / SET_ENV 的完整对象"),
                 "edge", Map.of("type", "object"), "edgeId", text("连线标识"),
                 "entryNodeId", text("入口节点标识"), "exitNodeIds", Map.of("type", "array", "items", Map.of("type", "string")),
-                "conversationVariables", Map.of("type", "array", "items", Map.of("type", "object"), "description", "SET_CONVERSATION_VARIABLES 的会话变量定义列表")));
+                "conversationVariables", Map.of("type", "array", "items", Map.of("type", "object"), "description", "SET_CONVERSATION_VARIABLES 的会话变量定义列表"));
+
+    static Map<String, Object> patchProperties() {
+        Map<String, Object> operation = new LinkedHashMap<>();
+        operation.put("type", "object");
+        operation.put("properties", PATCH_FIELDS);
         operation.put("required", List.of("op"));
         operation.put("additionalProperties", false);
         return Map.of("workflowId", text("Workflow 标识"), "baseRevision", text("读取工作副本得到的 revision"),
@@ -228,7 +231,11 @@ final class McpPlatformToolSupport {
     }
 
     static String requiredText(Map<String, Object> args, String name) {
-        String value = optionalText(args, name);
+        return requiredText(args, name, 256);
+    }
+
+    static String requiredText(Map<String, Object> args, String name, int max) {
+        String value = optionalText(args, name, max);
         if (value == null) throw new McpDomainException("MCP_PARAMS_INVALID", name + " is required");
         return value;
     }
@@ -237,8 +244,7 @@ final class McpPlatformToolSupport {
     static Map<String, String> texts(Map<String, Object> args, String... names) {
         Map<String, String> values = new LinkedHashMap<>();
         for (String name : names) {
-            String value = optionalText(args, name);
-            if (value != null && value.length() > 2000) throw new McpDomainException("MCP_PARAMS_INVALID", name + " is too long");
+            String value = optionalText(args, name, 2000);
             if (value != null) values.put(name, value);
         }
         return values;
@@ -254,30 +260,13 @@ final class McpPlatformToolSupport {
         return result;
     }
 
-    static List<Long> longList(Map<String, Object> args, String name) {
-        Object raw = args.get(name);
-        if (raw == null) return null;
-        if (!(raw instanceof List<?> values) || values.size() > 50) throw new McpDomainException("MCP_PARAMS_INVALID", name + " must be a list of at most 50 ids");
-        List<Long> result = new ArrayList<>();
-        for (Object value : values) {
-            if (!(value instanceof Number number) || number.longValue() < 1) throw new McpDomainException("MCP_PARAMS_INVALID", name + " must contain positive integers");
-            result.add(number.longValue());
-        }
-        return result;
-    }
-
     static List<Long> longList(Map<String, Object> arguments, String name, int max) {
         Object value = arguments.get(name);
         if (value == null) return List.of();
-        if (!(value instanceof List<?> items) || items.size() > max) throw new IllegalArgumentException(name + " is invalid");
-        List<Long> result = new ArrayList<>();
-        for (Object item : items) {
-            if (!(item instanceof Number number) || number.longValue() <= 0 || number.doubleValue() != number.longValue()) {
-                throw new IllegalArgumentException(name + " is invalid");
-            }
-            result.add(number.longValue());
+        if (!(value instanceof List<?> items) || items.size() > max) {
+            throw new McpDomainException("MCP_PARAMS_INVALID", name + " must be a list of at most " + max + " ids");
         }
-        return result;
+        return items.stream().map(item -> positiveId(item, name)).toList();
     }
 
     static Map<String, Object> requiredObject(Map<String, Object> args, String name) {
@@ -339,9 +328,13 @@ final class McpPlatformToolSupport {
     }
 
     static String optionalText(Map<String, Object> args, String name) {
+        return optionalText(args, name, 256);
+    }
+
+    static String optionalText(Map<String, Object> args, String name, int max) {
         Object raw = args.get(name);
         if (raw == null) return null;
-        if (!(raw instanceof String value) || value.isBlank() || value.length() > 256) {
+        if (!(raw instanceof String value) || value.isBlank() || value.length() > max) {
             throw new McpDomainException("MCP_PARAMS_INVALID", name + " must be a non-empty string");
         }
         return value.trim();
@@ -350,6 +343,10 @@ final class McpPlatformToolSupport {
     static Long optionalLong(Map<String, Object> args, String name) {
         Object raw = args.get(name);
         if (raw == null) return null;
+        return positiveId(raw, name);
+    }
+
+    private static long positiveId(Object raw, String name) {
         if (!(raw instanceof Number)) throw new McpDomainException("MCP_PARAMS_INVALID", name + " must be an integer");
         try {
             long value = Long.parseLong(raw.toString());
@@ -360,9 +357,20 @@ final class McpPlatformToolSupport {
         throw new McpDomainException("MCP_PARAMS_INVALID", name + " must be a positive integer");
     }
 
+    static int requiredInt(Map<String, Object> args, String name) {
+        long value = requiredLong(args, name);
+        if (value > Integer.MAX_VALUE) throw new McpDomainException("MCP_PARAMS_INVALID", name + " exceeds its limit");
+        return (int) value;
+    }
+
     static int boundedInt(Map<String, Object> args, String name, int defaultValue, int maximum) {
+        Integer value = optionalInt(args, name, maximum);
+        return value == null ? defaultValue : value;
+    }
+
+    static Integer optionalInt(Map<String, Object> args, String name, int maximum) {
         Long value = optionalLong(args, name);
-        if (value == null) return defaultValue;
+        if (value == null) return null;
         if (value > maximum) throw new McpDomainException("MCP_PARAMS_INVALID", name + " exceeds its limit");
         return value.intValue();
     }
@@ -370,12 +378,6 @@ final class McpPlatformToolSupport {
     static long requiredLong(Map<String, Object> args, String name) {
         Long value = optionalLong(args, name);
         if (value == null) throw new McpDomainException("MCP_PARAMS_INVALID", name + " is required");
-        return value;
-    }
-
-    static long positiveLong(Map<String, Object> arguments, String name) {
-        long value = requiredLong(arguments, name);
-        if (value <= 0) throw new IllegalArgumentException(name + " is invalid");
         return value;
     }
 

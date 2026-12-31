@@ -4,18 +4,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import WorkflowStudioExternalApiDrawer from './WorkflowStudioExternalApiDrawer.vue'
 
 const mocks = vi.hoisted(() => ({
+  listWorkflowVersions: vi.fn(),
   getWorkflowExternalApiAccess: vi.fn(),
   updateWorkflowExternalApiEnabled: vi.fn(),
-  rotateWorkflowExternalApiSecret: vi.fn(),
   listWorkflowExternalApiKeys: vi.fn(),
   createWorkflowExternalApiKey: vi.fn(),
   revokeWorkflowExternalApiKey: vi.fn(),
 }))
 
 vi.mock('@/api/workflow', () => ({
+  listWorkflowVersions: mocks.listWorkflowVersions,
   getWorkflowExternalApiAccess: mocks.getWorkflowExternalApiAccess,
   updateWorkflowExternalApiEnabled: mocks.updateWorkflowExternalApiEnabled,
-  rotateWorkflowExternalApiSecret: mocks.rotateWorkflowExternalApiSecret,
   listWorkflowExternalApiKeys: mocks.listWorkflowExternalApiKeys,
   createWorkflowExternalApiKey: mocks.createWorkflowExternalApiKey,
   revokeWorkflowExternalApiKey: mocks.revokeWorkflowExternalApiKey,
@@ -28,14 +28,9 @@ const baseAccess = {
   workflowName: '查询库存',
   keySlug: 'stock_query',
   enabled: false,
-  hasSecret: false,
-  secretHint: null,
-  secretVersion: 0,
-  secretRotatedAt: null,
-  lastUsedAt: null,
   hasPublishedVersion: true,
   activeVersionId: 12,
-  activeVersionNo: 2,
+  activeVersion: '2026.12-rc.3',
   endpointBasePath: '/api/v1/workflows/wf_demo_1',
 }
 
@@ -46,7 +41,6 @@ function mountDrawer(props: Record<string, unknown> = {}) {
       workflowId: 'wf_demo_1',
       workflowName: '查询库存',
       canManage: true,
-      sampleInputs: { sku: 'SKU-1' },
       ...props,
     },
     global: {
@@ -61,90 +55,44 @@ function mountDrawer(props: Record<string, unknown> = {}) {
 describe('WorkflowStudioExternalApiDrawer', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.getWorkflowExternalApiAccess.mockResolvedValue({ data: baseAccess })
+    mocks.listWorkflowVersions.mockResolvedValue({ data: [
+      { id: 11, workflowId: 'wf_demo_1', status: 'RETIRED', snapshotJson: '{}' },
+      { id: 12, workflowId: 'wf_demo_1', status: 'ACTIVE', snapshotJson: JSON.stringify({
+        inputSchemaJson: JSON.stringify({ properties: { sku: { default: "O'Brien" }, flag: { default: false } } }),
+      }) },
+    ] })
     mocks.listWorkflowExternalApiKeys.mockResolvedValue({ data: [] })
     vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: () => {} }) as never)
     vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: () => {} }) as never)
   })
 
-  it('开启对外 API 后展示一次性明文秘钥并生成调用示例', async () => {
-    mocks.getWorkflowExternalApiAccess.mockResolvedValue({ data: baseAccess })
-    mocks.updateWorkflowExternalApiEnabled.mockResolvedValue({
-      data: {
-        access: {
-          ...baseAccess,
-          enabled: true,
-          hasSecret: true,
-          secretHint: 'rwk_11112222...9999',
-          secretVersion: 1,
-          secretRotatedAt: '2026-12-06T06:00:00',
-        },
-        secret: 'rwk_' + 'a'.repeat(64),
-      },
-    })
-
+  it('开启总开关不生成密钥', async () => {
+    mocks.updateWorkflowExternalApiEnabled.mockResolvedValue({ data: { ...baseAccess, enabled: true } })
     const wrapper = mountDrawer()
     await flushPromises()
 
     expect(wrapper.text()).toContain('wf_demo_1')
     expect(wrapper.text()).toContain('/api/v1/workflows/wf_demo_1/run')
+    expect(wrapper.text()).toContain('2026.12-rc.3')
+    expect(wrapper.text()).not.toContain('v2026.12-rc.3')
+    expect(wrapper.text()).toContain("O'\"'\"'Brien")
+    expect(wrapper.text()).toContain('"flag": false')
     expect(wrapper.text()).toContain('Authorization: Bearer <YOUR_WORKFLOW_SECRET>')
 
     await wrapper.get('.el-switch').trigger('click')
     await flushPromises()
 
     expect(mocks.updateWorkflowExternalApiEnabled).toHaveBeenCalledWith('wf_demo_1', true)
-    expect(wrapper.text()).toContain('请立即保存本次生成的明文秘钥')
-    expect(wrapper.find('.ext-api-secret-input input').element.getAttribute('value')
-      ?? (wrapper.find('.ext-api-secret-input input').element as HTMLInputElement).value)
-      .toBe('rwk_' + 'a'.repeat(64))
+    expect(mocks.createWorkflowExternalApiKey).not.toHaveBeenCalled()
+    expect(wrapper.find('.ext-api-secret-input').exists()).toBe(false)
   })
 
-  it('重置秘钥前要求二次确认，确认后替换展示新秘钥', async () => {
+  it('无 workflow:publish 权限时以只读方式展示并隐藏创建按钮', async () => {
     mocks.getWorkflowExternalApiAccess.mockResolvedValue({
       data: {
         ...baseAccess,
         enabled: true,
-        hasSecret: true,
-        secretHint: 'rwk_11112222...9999',
-        secretVersion: 1,
-      },
-    })
-    mocks.rotateWorkflowExternalApiSecret.mockResolvedValue({
-      data: {
-        access: {
-          ...baseAccess,
-          enabled: true,
-          hasSecret: true,
-          secretHint: 'rwk_bbbbcccc...dddd',
-          secretVersion: 2,
-        },
-        secret: 'rwk_' + 'b'.repeat(64),
-      },
-    })
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
-
-    const wrapper = mountDrawer()
-    await flushPromises()
-
-    const rotateBtn = wrapper.findAll('button').find((b) => b.text().trim() === '重置秘钥')
-    expect(rotateBtn).toBeDefined()
-    await rotateBtn!.trigger('click')
-    await flushPromises()
-
-    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
-    expect(mocks.rotateWorkflowExternalApiSecret).toHaveBeenCalledWith('wf_demo_1')
-    expect((wrapper.find('.ext-api-secret-input input').element as HTMLInputElement).value)
-      .toBe('rwk_' + 'b'.repeat(64))
-  })
-
-  it('无 workflow:publish 权限时以只读方式展示并隐藏重置秘钥按钮', async () => {
-    mocks.getWorkflowExternalApiAccess.mockResolvedValue({
-      data: {
-        ...baseAccess,
-        enabled: true,
-        hasSecret: true,
-        secretHint: 'rwk_11112222...9999',
-        secretVersion: 1,
       },
     })
 
@@ -152,13 +100,13 @@ describe('WorkflowStudioExternalApiDrawer', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('workflow:publish')
-    const rotateBtn = wrapper.findAll('button').find((b) => b.text().trim() === '重置秘钥')
-    expect(rotateBtn).toBeUndefined()
+    const createBtn = wrapper.findAll('button').find((b) => b.text().trim() === '新建 Key')
+    expect(createBtn).toBeUndefined()
   })
 
   it('支持创建命名多 API Key 并单独吊销', async () => {
     mocks.getWorkflowExternalApiAccess.mockResolvedValue({
-      data: { ...baseAccess, enabled: true, hasSecret: true, secretHint: 'rwk_1111...9999', secretVersion: 1 },
+      data: { ...baseAccess, enabled: true },
     })
     const createdKey = {
       keyId: 'wfk_0123456789abcdef01234567',
@@ -205,5 +153,6 @@ describe('WorkflowStudioExternalApiDrawer', () => {
 
     expect(mocks.revokeWorkflowExternalApiKey).toHaveBeenCalledWith('wf_demo_1', 'wfk_0123456789abcdef01234567')
     expect(wrapper.text()).toContain('已吊销')
+    expect(wrapper.find('.ext-api-secret-input').exists()).toBe(false)
   })
 })

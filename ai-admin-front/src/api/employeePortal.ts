@@ -11,11 +11,15 @@ export interface EmployeeProfile {
 export interface EmployeeCapabilities {
   projectCode: string
   name: string
+  current: boolean
   tools: { name: string; description?: string | null; readOnly: boolean; approvalRequired: boolean }[]
 }
 
 export interface EmployeeCall {
   id: number
+  connectionId?: number | null
+  toolKind?: string | null
+  latencyMs?: number | null
   toolName?: string | null
   businessSystem?: string | null
   success: boolean
@@ -79,17 +83,21 @@ export interface EmployeeWorkflowUploadedFile {
   sizeBytes?: number
 }
 
+export async function readEmployeePortalResult<T>(response: Response, fallback: string): Promise<T> {
+  const payload = await response.json().catch(() => null)
+  if (!response.ok || payload?.code !== 200 || payload.data == null) {
+    throw new EmployeePortalError(payload?.message || fallback, response.status)
+  }
+  return payload.data as T
+}
+
 export async function employeePortalRequest<T>(token: string, path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/employee-portal${path}`, {
     headers: { Authorization: `Bearer ${token}` },
     signal,
     credentials: 'omit',
   })
-  const payload = await response.json().catch(() => ({}))
-  if (!response.ok || (payload.code != null && payload.code !== 200 && payload.code !== 0)) {
-    throw new EmployeePortalError(payload.message || '暂时无法读取业务系统，请稍后重试。', response.status)
-  }
-  return payload.data as T
+  return readEmployeePortalResult<T>(response, '暂时无法读取业务系统，请稍后重试。')
 }
 
 export function listEmployeeWorkflowApps(token: string, signal?: AbortSignal): Promise<EmployeeWorkflowApp[]> {
@@ -110,11 +118,7 @@ export async function runEmployeeWorkflowApp(
     credentials: 'omit',
     body: JSON.stringify(body),
   })
-  const payload = await response.json().catch(() => ({}))
-  if (!response.ok || (payload.code != null && payload.code !== 200 && payload.code !== 0)) {
-    throw new EmployeePortalError(payload.message || '工作流执行失败，请稍后重试。', response.status)
-  }
-  return payload.data as EmployeeWorkflowRunResult
+  return readEmployeePortalResult<EmployeeWorkflowRunResult>(response, '工作流执行失败，请稍后重试。')
 }
 
 export async function uploadEmployeeWorkflowFile(
@@ -130,9 +134,5 @@ export async function uploadEmployeeWorkflowFile(
     credentials: 'omit',
     body: form,
   })
-  const payload = await response.json().catch(() => ({}))
-  if (!response.ok || (payload.code != null && payload.code !== 200 && payload.code !== 0)) {
-    throw new EmployeePortalError(payload.message || '文件上传失败，请稍后重试。', response.status)
-  }
-  return payload.data as EmployeeWorkflowUploadedFile
+  return readEmployeePortalResult<EmployeeWorkflowUploadedFile>(response, '文件上传失败，请稍后重试。')
 }

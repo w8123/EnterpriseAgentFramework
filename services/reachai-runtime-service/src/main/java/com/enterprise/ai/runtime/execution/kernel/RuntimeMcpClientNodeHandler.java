@@ -50,7 +50,7 @@ final class RuntimeMcpClientNodeHandler {
                     "MCP HTTP client is unavailable", node.getId(), false);
         }
 
-        Map<String, Object> config = mcpConfig(node);
+        Map<String, Object> config = node.configOrEmpty();
         String rawServerUrl = resolveServerUrl(config);
         if (!StringUtils.hasText(rawServerUrl)) {
             return failure("RUNTIME_MCP_SERVER_URL_REQUIRED",
@@ -69,6 +69,11 @@ final class RuntimeMcpClientNodeHandler {
         }
         String toolName = firstText(valueResolver.renderTemplate(rawToolName, context), rawToolName);
 
+        if (config.containsKey("arguments") || config.containsKey("args")
+                || config.containsKey("inputMapping") && !(config.get("inputMapping") instanceof Map<?, ?>)) {
+            return failure("RUNTIME_MCP_INPUT_MAPPING_INVALID",
+                    "MCP_CALL requires inputMapping for tool arguments", node.getId(), false);
+        }
         Map<String, Object> arguments = renderArguments(config, context);
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Accept", "application/json, text/event-stream");
@@ -156,9 +161,6 @@ final class RuntimeMcpClientNodeHandler {
         }
 
         Map<String, Object> resultObj = mapValue(envelope.get("result"));
-        if (resultObj == null) {
-            resultObj = Map.of();
-        }
         boolean isError = Boolean.TRUE.equals(resultObj.get("isError"));
         Object rawContent = resultObj.get("content");
         Object structuredContent = resultObj.get("structuredContent");
@@ -205,50 +207,42 @@ final class RuntimeMcpClientNodeHandler {
 
     private Map<String, Object> parseJsonRpcEnvelope(HttpExecutionResult httpResult, String expectedId) {
         if (httpResult.parsedBody() instanceof Map<?, ?> parsedMap) {
-            return copyMap(parsedMap);
+            return checkedResponse(copyMap(parsedMap), expectedId);
         }
         String body = httpResult.body();
-        if (!StringUtils.hasText(body)) {
+        if (!StringUtils.hasText(body)) return null;
+        String contentType = httpResult.contentType() == null ? "" : httpResult.contentType().toLowerCase(Locale.ROOT);
+        if (!contentType.contains("text/event-stream") && !body.contains("\ndata:") && !body.startsWith("data:")) {
+            return checkedResponse(tryParseObject(body), expectedId);
+        }
+
+        Map<String, Object> response = null;
+        StringBuilder data = new StringBuilder();
+        // Flush even an unterminated final event. Other calls and notifications do not answer this request.
+        for (String line : (body.replace("\r\n", "\n").replace('\r', '\n') + "\n").split("\n", -1)) {
+            if (line.startsWith("data:")) {
+                if (!data.isEmpty()) data.append('\n');
+                data.append(line.substring(5).trim());
+            } else if (line.isBlank() && !data.isEmpty()) {
+                var candidate = tryParseObject(data.toString());
+                data.setLength(0);
+                if (candidate == null || !expectedId.equals(candidate.get("id"))) continue;
+                if (response != null) return null;
+                response = checkedResponse(candidate, expectedId);
+                if (response == null) return null;
+            }
+        }
+        return response;
+    }
+
+    private static Map<String, Object> checkedResponse(Map<String, Object> response, String expectedId) {
+        if (response == null || !"2.0".equals(response.get("jsonrpc"))
+                || !expectedId.equals(response.get("id")) || response.containsKey("method")
+                || response.containsKey("result") == response.containsKey("error")) {
             return null;
         }
-        String contentType = httpResult.contentType() == null
-                ? ""
-                : httpResult.contentType().toLowerCase(Locale.ROOT);
-        if (contentType.contains("text/event-stream") || body.contains("\ndata:") || body.startsWith("data:")) {
-            Map<String, Object> matchedById = null;
-            Map<String, Object> lastCandidate = null;
-            StringBuilder dataBuf = new StringBuilder();
-            String[] lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n", -1);
-            for (String line : lines) {
-                if (line.startsWith("data:")) {
-                    if (!dataBuf.isEmpty()) {
-                        dataBuf.append('\n');
-                    }
-                    dataBuf.append(line.substring(5).trim());
-                } else if (line.trim().isEmpty() && !dataBuf.isEmpty()) {
-                    Map<String, Object> candidate = tryParseObject(dataBuf.toString());
-                    dataBuf.setLength(0);
-                    if (candidate != null && (candidate.containsKey("result") || candidate.containsKey("error"))) {
-                        lastCandidate = candidate;
-                        if (expectedId != null && expectedId.equals(String.valueOf(candidate.get("id")))) {
-                            matchedById = candidate;
-                        }
-                    }
-                }
-            }
-            if (!dataBuf.isEmpty()) {
-                Map<String, Object> candidate = tryParseObject(dataBuf.toString());
-                if (candidate != null && (candidate.containsKey("result") || candidate.containsKey("error"))) {
-                    lastCandidate = candidate;
-                    if (expectedId != null && expectedId.equals(String.valueOf(candidate.get("id")))) {
-                        matchedById = candidate;
-                    }
-                }
-            }
-            if (matchedById != null) return matchedById;
-            if (lastCandidate != null) return lastCandidate;
-        }
-        return tryParseObject(body);
+        Object payload = response.get(response.containsKey("result") ? "result" : "error");
+        return payload instanceof Map<?, ?> ? response : null;
     }
 
     private Map<String, Object> tryParseObject(String raw) {
@@ -300,15 +294,13 @@ final class RuntimeMcpClientNodeHandler {
     private Map<String, Object> renderArguments(Map<String, Object> config, Map<String, Object> context) {
         Map<String, Object> raw = mapValue(config.get("inputMapping"));
         if (raw == null || raw.isEmpty()) {
-            raw = mapValue(config.get("arguments"));
-        }
-        if (raw == null || raw.isEmpty()) {
             return Map.of();
         }
         Map<String, Object> rendered = new LinkedHashMap<>();
         raw.forEach((key, value) -> {
             if (StringUtils.hasText(key)) {
-                rendered.put(key.trim(), valueResolver.renderInputValue(value, context));
+                var input = valueResolver.renderPresentInputValue(value, context);
+                if (input.present()) rendered.put(key.trim(), input.value());
             }
         });
         return rendered;
@@ -329,28 +321,8 @@ final class RuntimeMcpClientNodeHandler {
 
     static boolean allowsAutomaticMcpRetry(GraphSpec.Node node) {
         Map<String, Object> raw = node == null || node.getConfig() == null ? Map.of() : node.getConfig();
-        if (Boolean.TRUE.equals(raw.get("retryAllowNonIdempotent"))
-                || "true".equalsIgnoreCase(text(raw.get("retryAllowNonIdempotent")))) {
-            return true;
-        }
-        Map<String, Object> nested = mapValue(raw.get("mcpConfig"));
-        return nested != null && (Boolean.TRUE.equals(nested.get("retryAllowNonIdempotent"))
-                || "true".equalsIgnoreCase(text(nested.get("retryAllowNonIdempotent"))));
-    }
-
-    private Map<String, Object> mcpConfig(GraphSpec.Node node) {
-        Map<String, Object> raw = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> merged = new LinkedHashMap<>();
-        Map<String, Object> nested = mapValue(raw.get("mcpConfig"));
-        if (nested != null) {
-            merged.putAll(nested);
-        }
-        raw.forEach((key, value) -> {
-            if (!"mcpConfig".equals(key) && value != null) {
-                merged.put(key, value);
-            }
-        });
-        return merged;
+        return Boolean.TRUE.equals(raw.get("retryAllowNonIdempotent"))
+                || "true".equalsIgnoreCase(text(raw.get("retryAllowNonIdempotent")));
     }
 
     private static String resolveServerUrl(Map<String, Object> config) {

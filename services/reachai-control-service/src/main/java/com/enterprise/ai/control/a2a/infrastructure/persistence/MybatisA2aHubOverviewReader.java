@@ -20,7 +20,7 @@ public class MybatisA2aHubOverviewReader implements A2aHubOverviewReader {
     private final A2aTransportEventMapper transportEventMapper;
 
     @Override
-    public Snapshot read(LocalDateTime since, LocalDateTime credentialExpiryCutoff) {
+    public Snapshot read(LocalDateTime since, LocalDateTime now, LocalDateTime credentialExpiryCutoff) {
         A2aTransportMetricsRow transport = transportEventMapper.aggregateSince(since);
         long transportTotal = transport == null || transport.getTotalCount() == null ? 0 : transport.getTotalCount();
         long transportSuccess = transport == null || transport.getSuccessCount() == null ? 0 : transport.getSuccessCount();
@@ -37,7 +37,7 @@ public class MybatisA2aHubOverviewReader implements A2aHubOverviewReader {
                 countTasksSince(since, "TASK_STATE_WORKING"),
                 countTasksSince(since, "TASK_STATE_INPUT_REQUIRED"),
                 countTasksSince(since, "TASK_STATE_AUTH_REQUIRED"),
-                countExpiringCredentials(credentialExpiryCutoff),
+                countExpiringCredentials(now, credentialExpiryCutoff),
                 countFailedConformanceRuns(since),
                 transportTotal,
                 transportSuccess,
@@ -65,10 +65,12 @@ public class MybatisA2aHubOverviewReader implements A2aHubOverviewReader {
                 .eq(state != null, A2aTaskEntity::getState, state));
     }
 
-    private long countExpiringCredentials(LocalDateTime cutoff) {
+    private long countExpiringCredentials(LocalDateTime now, LocalDateTime cutoff) {
         return credentialMapper.selectCount(Wrappers.<A2aCredentialEntity>lambdaQuery()
-                .in(A2aCredentialEntity::getStatus, List.of("ACTIVE", "GRACE"))
-                .isNotNull(A2aCredentialEntity::getExpiresAt)
+                .eq(A2aCredentialEntity::getStatus, "ACTIVE")
+                .and(q -> q.isNull(A2aCredentialEntity::getNotBefore)
+                        .or().le(A2aCredentialEntity::getNotBefore, now))
+                .gt(A2aCredentialEntity::getExpiresAt, now)
                 .le(A2aCredentialEntity::getExpiresAt, cutoff));
     }
 

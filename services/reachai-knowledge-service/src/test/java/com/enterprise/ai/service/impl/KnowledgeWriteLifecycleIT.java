@@ -1,10 +1,5 @@
 package com.enterprise.ai.service.impl;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
-import com.enterprise.ai.config.MyBatisPlusConfig;
-import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
 import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.PipelineException;
@@ -17,7 +12,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.milvus.client.MilvusServiceClient;
 import io.milvus.param.ConnectParam;
 import io.milvus.param.collection.FlushParam;
-import org.mybatis.spring.SqlSessionTemplate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -26,6 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import static com.enterprise.ai.service.impl.KnowledgeIndexTestSupport.workflowText;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -33,7 +28,7 @@ import static org.mockito.Mockito.*;
 @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="MILVUS_HOST",matches=".+")
 class KnowledgeWriteLifecycleIT {
     @Test
-    void directImportReplacementAndRejectedLatePublicationKeepTheCurrentVectorAcrossRealStores() throws Exception {
+    void workflowWriteReplacementAndRejectedLatePublicationKeepTheCurrentVectorAcrossRealStores() throws Exception {
         String collection="reachai_it_write_"+UUID.randomUUID().toString().replace("-","");
         var connection=ConnectParam.newBuilder().withHost(System.getenv("MILVUS_HOST"))
                 .withPort(Integer.parseInt(System.getenv("MILVUS_PORT")))
@@ -44,7 +39,7 @@ class KnowledgeWriteLifecycleIT {
             try {
                 remote.ensureCollection(collection,2);
                 var jdbc=new JdbcTemplate(source); seed(jdbc,collection);
-                var session=session(source);var manager=new DataSourceTransactionManager(source);
+                var session=KnowledgeIndexTestSupport.session(source);var manager=new DataSourceTransactionManager(source);
                 var store=KnowledgeIndexTestSupport.executions(session,manager);
                 var calls=new CopyOnWriteArrayList<List<String>>();
                 var conflict=new AtomicBoolean(false);
@@ -64,9 +59,7 @@ class KnowledgeWriteLifecycleIT {
                         session.getMapper(ChunkRepository.class),new ObjectMapper(),new DocumentImportPublicationGuard(session.getMapper(DocumentImportJobRepository.class),store, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileDeletionService.class)));
                 var writer=new KnowledgeIndexWriteService(new KnowledgeBaseLookup(session.getMapper(KnowledgeBaseRepository.class)),
                         session.getMapper(FileInfoRepository.class),session.getMapper(ChunkRepository.class),embedding,new VectorStoreStep(vectors,store),metadata,store,manager);
-                var request=new KnowledgeImportRequest();request.setKnowledgeBaseCode("write-business-kb");request.setFileId("file");
-                request.setFileName("真实发布文件.txt");request.setChunks(List.of("真实发布正文"));
-                writer.importChunks(request);
+                writer.upsertWorkflowText(workflowText("write-business-kb", "file", "真实发布文件.txt", "真实发布正文"));
                 assertEquals("真实发布文件.txt",jdbc.queryForObject("SELECT file_name FROM knowledge_file_info",String.class));
                 assertEquals("真实发布正文",jdbc.queryForObject("SELECT content FROM knowledge_chunk",String.class));
                 Long chunk=jdbc.queryForObject("SELECT id FROM knowledge_chunk",Long.class);
@@ -93,12 +86,12 @@ class KnowledgeWriteLifecycleIT {
     void standalonePublicationRechecksDatabaseDeadlineAfterWaitingForTheExecutionRow() throws Exception {
         try(var source=new KnowledgePublicationMysqlDatabase(5)) {
             var jdbc=new JdbcTemplate(source);seed(jdbc,"deadline_target");
-            var session=session(source);var manager=new DataSourceTransactionManager(source);
+            var session=KnowledgeIndexTestSupport.session(source);var manager=new DataSourceTransactionManager(source);
             var observer=new WaitingExecutionRead();session.getConfiguration().addInterceptor(observer);
             var store=KnowledgeIndexTestSupport.executions(session,manager);
             var context=new PipelineContext();context.setKnowledgeBaseId(7L);context.setKnowledgeBaseCode("write-business-kb");
             context.setVectorCollectionName("deadline_target");context.setFileId("file");context.setChunks(List.of("text"));
-            context.setIndexExecutionId(UUID.randomUUID().toString());context.setIndexOperation("DIRECT");
+            context.setIndexExecutionId(UUID.randomUUID().toString());context.setIndexOperation("WORKFLOW_UPSERT");
             var manifest=DocumentIndexVectorManifest.forExecution("file",context.getIndexExecutionId(),1);context.setVectorIds(manifest.batch(0,1));
             assertTrue(store.register(context,manifest));store.acknowledge(context.getIndexExecutionId());
             var executor=Executors.newSingleThreadExecutor();var pending=new AtomicReference<Future<?>>();
@@ -117,18 +110,10 @@ class KnowledgeWriteLifecycleIT {
                 var failure=assertThrows(ExecutionException.class,()->pending.get().get(10,TimeUnit.SECONDS));
                 assertInstanceOf(PipelineException.class,failure.getCause());
                 assertEquals("REGISTERED",jdbc.queryForObject("SELECT state FROM knowledge_document_index_execution",String.class));
-                assertEquals(1,session.getMapper(DocumentIndexExecutionRepository.class).findReclaimable(8).size());
+                assertEquals(1,store.findReclaimable(8).size());
                 System.out.println("MYSQL_STANDALONE_DEADLINE_VERIFIED");
             } finally {executor.shutdownNow();}
         }
-    }
-
-    static SqlSessionTemplate session(javax.sql.DataSource source) throws Exception {
-        var config=new MybatisConfiguration();config.setMapUnderscoreToCamelCase(true);
-        var global=GlobalConfigUtils.defaults().setMetaObjectHandler(new MyBatisPlusConfig().metaObjectHandler());GlobalConfigUtils.setGlobalConfig(config,global);
-        for(var mapper:List.of(KnowledgeBaseRepository.class,FileInfoRepository.class,ChunkRepository.class,DocumentImportJobRepository.class,DocumentIndexExecutionRepository.class))config.addMapper(mapper);
-        var factory=new MybatisSqlSessionFactoryBean();factory.setDataSource(source);factory.setConfiguration(config);factory.setGlobalConfig(global);
-        return new SqlSessionTemplate(factory.getObject());
     }
 
     private static void seed(JdbcTemplate jdbc,String collection) {

@@ -36,29 +36,30 @@ public class JacksonA2aRemoteAuthenticationPlanner implements A2aRemoteAuthentic
     @Override
     public Assessment assess(String schemesJson, String requirementsJson) {
         JsonNode requirements = read(requirementsJson, true, "securityRequirements");
-        if (requirements == null || requirements.isEmpty()) {
+        if (requirements.isArray() && requirements.isEmpty()) {
             return new Assessment(false, true, List.of(), "AUTHENTICATION_NOT_REQUIRED");
         }
-        if (!requirements.isArray()) {
+        if (!requirements.isArray() || requirements.size() > 20) {
             throw invalid("securityRequirements must be an array");
         }
         JsonNode schemes = read(schemesJson, false, "securitySchemes");
-        if (schemes == null || !schemes.isObject()) {
+        if (schemes == null || !schemes.isObject() || schemes.size() > 20) {
             throw invalid("securitySchemes is required when authentication is declared");
         }
 
         boolean anonymousAllowed = false;
         Map<String, Option> options = new LinkedHashMap<>();
         for (JsonNode requirement : requirements) {
-            if (!requirement.isObject()) {
-                throw invalid("security requirement alternatives must be objects");
+            JsonNode alternative = requirement.path("schemes");
+            if (requirement.size() != 1 || !alternative.isObject() || alternative.size() > 10) {
+                throw invalid("security requirement alternatives must declare schemes");
             }
-            if (requirement.isEmpty()) {
+            if (alternative.isEmpty()) {
                 anonymousAllowed = true;
                 continue;
             }
-            boolean composite = requirement.size() != 1;
-            Iterator<Map.Entry<String, JsonNode>> fields = requirement.fields();
+            boolean composite = alternative.size() != 1;
+            Iterator<Map.Entry<String, JsonNode>> fields = alternative.fields();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
                 String key = field.getKey();
@@ -197,12 +198,13 @@ public class JacksonA2aRemoteAuthenticationPlanner implements A2aRemoteAuthentic
     }
 
     private List<String> scopes(JsonNode value) {
-        if (value == null || !value.isArray()) {
-            throw invalid("security requirement scopes must be arrays");
+        JsonNode list = value.path("list");
+        if (value.size() != 1 || !list.isArray() || list.size() > 100) {
+            throw invalid("security requirement scopes must declare a bounded list");
         }
         LinkedHashSet<String> result = new LinkedHashSet<>();
-        for (JsonNode scope : value) {
-            if (!scope.isTextual() || scope.textValue().length() > 200) {
+        for (JsonNode scope : list) {
+            if (!scope.isTextual() || scope.textValue().isBlank() || scope.textValue().length() > 200) {
                 throw invalid("security requirement scopes must be bounded strings");
             }
             result.add(scope.textValue());
@@ -238,7 +240,10 @@ public class JacksonA2aRemoteAuthenticationPlanner implements A2aRemoteAuthentic
             return emptyArrayWhenBlank ? objectMapper.createArrayNode() : null;
         }
         try {
-            return objectMapper.readTree(json);
+            return objectMapper.reader()
+                    .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(json);
         } catch (Exception failure) {
             A2aDomainException invalid = invalid(field + " is invalid JSON");
             invalid.initCause(failure);

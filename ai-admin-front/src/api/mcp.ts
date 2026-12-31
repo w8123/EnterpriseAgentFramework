@@ -17,7 +17,6 @@ import type {
   McpClientUpdateRequest,
   McpClientView,
   McpEmployeeAccessView,
-  McpProjectEmployeeAccessView,
   McpEmployeeConnection,
   McpEmployeeConnectionPage,
   McpItemPageView,
@@ -26,6 +25,8 @@ import type {
   McpPublicationDetail,
   McpPublicationItem,
   McpPublicationItemAddRequest,
+  McpPublicationItemBatchAddRequest,
+  McpPublicationItemBatchAddResult,
   McpPublicationUpsertRequest,
   McpResolvePreviewRow,
 } from '@/types/mcp'
@@ -56,6 +57,10 @@ export function updateMcpPublication(id: number, body: McpPublicationUpsertReque
 
 export function addMcpPublicationItem(publicationId: number, body: McpPublicationItemAddRequest) {
   return controlRequest.post<McpPublicationItem>(`${ROOT}/publications/${publicationId}/items`, body)
+}
+
+export function addMcpPublicationItemsBatch(publicationId: number, body: McpPublicationItemBatchAddRequest) {
+  return controlRequest.post<McpPublicationItemBatchAddResult>(`${ROOT}/publications/${publicationId}/items/batch`, body)
 }
 
 export function removeMcpPublicationItem(publicationId: number, itemId: number) {
@@ -143,13 +148,6 @@ export function getMcpCallLog(id: number) {
 
 export function getMcpEmployeeAccess(publicationId: number) {
   return controlRequest.get<McpEmployeeAccessView>(`${ROOT}/publications/${publicationId}/employee-access`)
-}
-
-export function getMcpEmployeeAccessByProject(projectCode: string) {
-  return controlRequest.get<McpProjectEmployeeAccessView>(`${ROOT}/employee-access/by-project`, {
-    params: { projectCode },
-    errorFeedback: 'local',
-  })
 }
 
 export function saveMcpEmployeeAccess(

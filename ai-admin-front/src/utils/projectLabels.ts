@@ -43,10 +43,3 @@ export const VISIBILITY_SELECT_OPTIONS: { value: ProjectVisibility; label: strin
   { value: 'SHARED', label: '共享' },
   { value: 'PUBLIC', label: '公开' },
 ]
-
-/** 表单：项目形态下拉 */
-export const PROJECT_KIND_SELECT_OPTIONS = [
-  { value: 'SCAN' as const, label: '扫描接入' },
-  { value: 'REGISTERED' as const, label: 'SDK 接入' },
-  { value: 'HYBRID' as const, label: '混合接入' },
-]

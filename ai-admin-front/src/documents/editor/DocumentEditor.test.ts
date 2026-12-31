@@ -3,6 +3,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ElementPlus from 'element-plus'
 import type { Anchor, DocContent, LayoutInfo } from '../types'
+import { decide } from '../workspace'
+import ImageBlockEditor from './ImageBlockEditor.vue'
 import DocumentEditor from './DocumentEditor.vue'
 import { restoreSelectionOffsetsInDom } from './richText'
 
@@ -285,7 +287,9 @@ describe('DocumentEditor component', () => {
 
     // Accept revision inline
     await wrapper.get('[aria-label="采纳修订"]').trigger('click')
-    const afterAccept = (wrapper.emitted('change') as Array<[DocContent]>).slice(-1)[0]![0]
+    expect(wrapper.emitted('change')).toBeUndefined()
+    expect(wrapper.emitted('decide')).toEqual([[[content.suggestions[0]!.id], true]])
+    const afterAccept = decide(content, [content.suggestions[0]!.id], true)
     expect(afterAccept.blocks.find((b) => b.id === 'blk-p1')?.text).toBe(
       '乙方应在合同签订后二十个工作日内完成系统部署上线。',
     )
@@ -297,7 +301,7 @@ describe('DocumentEditor component', () => {
     expect(wrapper.find('.doc-revision-chip').exists()).toBe(false)
   })
 
-  it('supports locate(blockId), locate(anchor), reactive focusId, Find & Replace, and Undo/Redo shortcuts', async () => {
+  it('supports locate(blockId), locate(anchor), Find & Replace, and Undo/Redo shortcuts', async () => {
     const content = buildFixtureContent()
     wrapper = mount(DocumentEditor, {
       attachTo: document.body,
@@ -329,8 +333,9 @@ describe('DocumentEditor component', () => {
     expect(wrapper.get('.doc-statusbar__page-text').text()).toContain('第 1 / 2 页')
     expect(wrapper.find('.doc-run--flashed').exists()).toBe(true)
 
-    // Reactive focusId prop jump
-    await wrapper.setProps({ focusId: 'blk-p2' })
+    await wrapper.get('[aria-label="拒绝修订"]').trigger('click')
+    expect(wrapper.emitted('decide')?.[0]).toEqual([[content.suggestions[0]!.id], false])
+    exposed.locate('blk-p2')
     await flushPromises()
     expect(wrapper.get('.doc-statusbar__page-text').text()).toContain('第 2 / 2 页')
 
@@ -356,6 +361,18 @@ describe('DocumentEditor component', () => {
     await replaceAllBtn.trigger('click')
     const afterReplace = (wrapper.emitted('change') as Array<[DocContent]>).slice(-1)[0]![0]
     expect(afterReplace.blocks.find((b) => b.id === 'blk-h2')?.text).toBe('二、严格保密与知识产权')
+  })
+
+  it('rejects remote image sources both on display and edit', async () => {
+    const image = mount(ImageBlockEditor, { props: {
+      block: { id: 'x', kind: 'image', text: '', image: 'https://example.test/external.png' },
+      readOnly: false, flashed: false, isActive: true,
+    } })
+    expect(image.find('img').exists()).toBe(false)
+    await image.get('[aria-label="图片地址"]').trigger('keydown.enter')
+    expect(image.emitted('update-block')).toBeUndefined()
+    expect(image.get('[role="alert"]').text()).toContain('内嵌')
+    image.unmount()
   })
 
   it('supports table editing, image insertion, and collapsible sidebar outline/page navigation', async () => {

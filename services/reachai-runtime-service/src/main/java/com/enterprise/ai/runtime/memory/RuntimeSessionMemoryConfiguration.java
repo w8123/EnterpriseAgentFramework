@@ -42,7 +42,7 @@ public class RuntimeSessionMemoryConfiguration {
                     .jedisClient(redisClient(URI.create(properties.redisUri())))
                     .build();
             case "json" -> new JsonFileAgentStateStore(Path.of(expandUserHome(properties.jsonDirectory())));
-            case "memory", "in-memory" -> new InMemoryAgentStateStore();
+            case "in-memory" -> new InMemoryAgentStateStore();
             default -> throw new IllegalArgumentException(
                     "Unsupported reachai.runtime.session-memory.state-store: " + properties.stateStore());
         };

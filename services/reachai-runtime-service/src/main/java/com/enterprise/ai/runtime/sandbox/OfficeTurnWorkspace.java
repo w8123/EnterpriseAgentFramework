@@ -50,13 +50,11 @@ public class OfficeTurnWorkspace {
 
     public List<String> selectedPngImages() {
         List<String> images=new ArrayList<>();
-        int total=0;
         for (var file:selectedFiles) {
             if (!file.name().toLowerCase(java.util.Locale.ROOT).endsWith(".png")) continue;
             String data=file.contentBase64();
-            total+=data.length();
-            if (images.size() >= 8 || !data.startsWith("iVBORw0KGgo") || data.length()>11_184_812 || total>20_000_000)
-                throw new IllegalArgumentException("仅支持本轮选择的 PNG，最多 8 张，每张不超过 8 MiB，总计约 14 MiB");
+            if (!data.startsWith("iVBORw0KGgo"))
+                throw new IllegalArgumentException("仅支持本轮选择的有效 PNG 图片");
             images.add("data:image/png;base64,"+data);
         }
         return List.copyOf(images);

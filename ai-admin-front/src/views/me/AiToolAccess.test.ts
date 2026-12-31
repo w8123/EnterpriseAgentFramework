@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref, type Ref } from 'vue'
 import ElementPlus, { ElMessageBox } from 'element-plus'
-import { platformSessionUser } from '@/auth/platformSession'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { platformSessionUser, platformSessionId } from '@/auth/platformSession'
 import AiToolAccess from './AiToolAccess.vue'
 import { platformAiSetup } from './platformAiSetup'
 import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
@@ -10,6 +11,7 @@ import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
 const mocks = vi.hoisted(() => ({
   list: vi.fn(), create: vi.fn(), revoke: vi.fn(), syncPermissions: vi.fn(), enable: vi.fn(), update: vi.fn(), remove: vi.fn(),
   capabilities: vi.fn(), calls: vi.fn(), listApprovals: vi.fn(),
+  issueReview: vi.fn(), revokeReview: vi.fn(),
 }))
 vi.mock('@/api/platformAiConnections', () => ({
   listPlatformAiConnections: mocks.list,
@@ -19,11 +21,18 @@ vi.mock('@/api/platformAiConnections', () => ({
   enablePlatformAiConnection: mocks.enable,
   updatePlatformAiConnection: mocks.update,
   deletePlatformAiConnection: mocks.remove,
+  issuePlatformAiReviewSession: mocks.issueReview,
+  revokePlatformAiReviewSession: mocks.revokeReview,
   listPlatformAiCapabilities: mocks.capabilities,
   listPlatformAiCalls: mocks.calls,
 }))
 vi.mock('@/api/platformAiApprovals', () => ({ listPlatformAiApprovals: mocks.listApprovals }))
-vi.mock('@/auth/platformSession', () => ({ platformSessionUser: ref({ userId: 7, username: 'operator' }) }))
+vi.mock('@/store/personalWork', () => ({
+  usePersonalWork: () => ({ summary: { byKind: { platform: 17 }, unavailable: [] } }),
+}))
+vi.mock('@/auth/platformSession', () => ({
+  platformSessionUser: ref({ userId: 7, username: 'operator' }), platformSessionId: ref('session'),
+}))
 
 const owner = platformSessionUser as unknown as Ref<{ userId: number; username: string; roles?: string[]; permissions?: string[] } | null>
 const connection = {
@@ -60,6 +69,7 @@ async function startCreate() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  ;(platformSessionId as Ref<string>).value = 'session'
   owner.value = { userId: 7, username: 'operator' }
   mocks.list.mockResolvedValue({ data: [] })
   mocks.create.mockResolvedValue({ data: { connection, token: 'rpi_one_time_secret' } })
@@ -76,6 +86,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   wrapper?.unmount()
   wrapper = undefined
   document.body.innerHTML = ''
@@ -84,6 +95,20 @@ afterEach(() => {
 })
 
 describe('AI 工具接入 (console)', () => {
+  it('marks failed call history as unavailable rather than reporting zero activity', async () => {
+    mocks.calls.mockRejectedValue(new Error('offline'))
+    await mountPage()
+    await openTab('任务记录')
+    expect(wrapper!.get('[data-status-item^="调用记录"]').text()).toBe('调用记录（最近 200 条）暂不可用')
+    expect(wrapper!.find('.ai-calls__kpis').exists()).toBe(false)
+  })
+  it('uses the personal work count without fetching a truncated approval list', async () => {
+    await mountPage()
+    await openTab('任务记录')
+    expect(wrapper!.text()).toContain('待我审核')
+    expect(wrapper!.text()).toContain('17')
+    expect(mocks.listApprovals).not.toHaveBeenCalled()
+  })
   it('shows only the AI tool list initially and reveals the 180-day connection config after selecting a tool', async () => {
     await mountPage()
     const tools = document.querySelectorAll('.ai-setup__tool')
@@ -218,7 +243,10 @@ describe('AI 工具接入 (console)', () => {
     expect(prompt).toContain('ReachAI 平台')
     expect(prompt).toContain('需要审核的操作先提交审核')
     expect(prompt).toContain('reachai_guide')
-    expect(prompt).toContain('tools/list 中的 8 个网关名')
+    expect(prompt).toContain('tools/call 的 name 必须来自 tools/list')
+    expect(prompt).toContain('仅在列表提供时，用 reachai_review 或 reachai_managed_review')
+    expect(prompt).toContain('executor 作为网关名')
+    expect(prompt).toContain('业务参数填 arguments')
     expect(prompt).toContain('操作名填 tool')
     expect(prompt).not.toContain('reachai_integration_guide')
     expect(prompt).toContain('简短确认是否要在 ReachAI 平台中处理')
@@ -281,13 +309,141 @@ describe('AI 工具接入 (console)', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0].querySelector('[data-testid="credential-permissions-outdated"]')?.textContent).toBe('有新权限可同步')
     expect(rows[1].querySelector('[data-testid="credential-permissions-outdated"]')).toBeNull()
-    expect([...rows[0].querySelectorAll('button')].map(item => item.textContent?.trim())).toEqual(['同步最新权限', '停用'])
-    expect([...rows[1].querySelectorAll('button')].map(item => item.textContent?.trim())).toEqual(['停用'])
+    expect([...rows[0].querySelectorAll('button')].map(item => item.textContent?.trim())).toEqual(['同步最新权限', '对话审批', '停用'])
+    expect([...rows[1].querySelectorAll('button')].map(item => item.textContent?.trim())).toEqual(['对话审批', '停用'])
 
     ;(rows[0].querySelectorAll('button')[0] as HTMLButtonElement).click()
     await flushPromises()
     expect(mocks.syncPermissions).toHaveBeenCalledWith(25)
     expect(document.querySelector('[data-testid="credential-permissions-outdated"]')).toBeNull()
+  })
+
+  it('deep links to credentials without issuing or copying an approval pairing code until explicit clicks', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/me/ai-connections', component: { template: '<div />' } },
+    ] })
+    await router.push('/me/ai-connections?tab=credentials')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const code = 'rpc_' + 'T'.repeat(32)
+    mocks.list.mockResolvedValue({ data: [connection, { ...connection, id: 42, status: 'REVOKED' }] })
+    mocks.issueReview.mockResolvedValue({ data: { code, ttlSeconds: 1800 } })
+    mocks.revokeReview.mockResolvedValue({ status: 204 })
+    wrapper = mount(AiToolAccess, { attachTo: document.body, global: { plugins: [ElementPlus, router] } })
+    await flushPromises()
+    expect(document.querySelector('.el-tabs__item.is-active')?.textContent).toContain('访问凭据')
+    expect(document.querySelectorAll('[data-testid="credential-row"]')[1].textContent).not.toContain('对话审批')
+    button('对话审批').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('连接 #19')
+    expect(mocks.issueReview).not.toHaveBeenCalled()
+    const generate = button('生成配对码')
+    generate.click()
+    generate.click()
+    await flushPromises()
+    expect(mocks.issueReview).toHaveBeenCalledTimes(1)
+    expect(mocks.issueReview).toHaveBeenCalledWith(19)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(document.body.innerHTML).not.toContain(code)
+    button('复制配对码').click()
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith(code)
+    button('显示配对码').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain(code)
+    expect(JSON.stringify([localStorage, sessionStorage, router.currentRoute.value.fullPath])).not.toContain(code)
+    button('断开对话审批').click()
+    await flushPromises()
+    expect(mocks.revokeReview).toHaveBeenCalledWith(19)
+    expect(mocks.revoke).not.toHaveBeenCalled()
+    expect(document.body.innerHTML).not.toContain(code)
+    expect(document.body.textContent).toContain('已断开对话审批')
+  })
+
+  it('keeps the code available on return after 29 minutes and checks expiry after tab suspension', async () => {
+    mocks.list.mockResolvedValue({ data: [connection] })
+    const code = 'rpc_' + 'z'.repeat(32)
+    mocks.issueReview.mockResolvedValue({ data: { code, ttlSeconds: 1800 } })
+    await mountPage()
+    await openTab('访问凭据')
+    button('对话审批').click()
+    await flushPromises()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const start = new Date(2026, 11, 27, 23, 45, 0)
+    vi.setSystemTime(start)
+    button('生成配对码').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('配对码最长有效 30 分钟')
+    expect(document.body.textContent).toContain('00:15:00')
+    await vi.advanceTimersByTimeAsync(29 * 60_000)
+    button('显示配对码').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain(code)
+    vi.setSystemTime(start.getTime() + 31 * 60_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(document.body.innerHTML).not.toContain(code)
+    expect(document.body.textContent).toContain('配对码已过期')
+  })
+
+  it('forgets the pairing code on expiry, close and session change', async () => {
+    mocks.list.mockResolvedValue({ data: [connection] })
+    const code = 'rpc_' + 'a'.repeat(32)
+    mocks.issueReview.mockResolvedValue({ data: { code, ttlSeconds: 2 } })
+    await mountPage()
+    await openTab('访问凭据')
+    button('对话审批').click()
+    await flushPromises()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    async function reveal() {
+      button('生成配对码').click()
+      await flushPromises()
+      button('显示配对码').click()
+      await flushPromises()
+      expect(document.body.textContent).toContain(code)
+    }
+    await reveal()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(document.body.innerHTML).not.toContain(code)
+    expect(document.body.textContent).toContain('配对码已过期')
+    await reveal()
+    button('关闭').click()
+    await flushPromises()
+    expect(document.body.innerHTML).not.toContain(code)
+    button('对话审批').click()
+    await flushPromises()
+    await reveal()
+    ;(platformSessionId as Ref<string>).value = 'new-session'
+    await flushPromises()
+    expect(document.body.innerHTML).not.toContain(code)
+  })
+
+  it('discards an in-flight code on account switch and never exposes response details', async () => {
+    const code = 'rpc_' + 'u'.repeat(32)
+    let resolveIssue!: (result: unknown) => void
+    mocks.list.mockResolvedValue({ data: [connection] })
+    mocks.issueReview.mockReturnValueOnce(new Promise(resolve => { resolveIssue = resolve }))
+    await mountPage()
+    await openTab('访问凭据')
+    button('对话审批').click()
+    await flushPromises()
+    button('生成配对码').click()
+    owner.value = { userId: 10, username: 'new' }
+    await flushPromises()
+    resolveIssue({ data: { code } })
+    await flushPromises()
+    expect(document.body.textContent).not.toContain('显示配对码')
+    mocks.issueReview.mockRejectedValueOnce(new Error(code))
+    button('对话审批').click()
+    await flushPromises()
+    button('生成配对码').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('生成结果未确认')
+    expect(document.body.innerHTML).not.toContain(code)
+    mocks.issueReview.mockRejectedValueOnce({ response: { status: 409 } })
+    button('生成配对码').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('在「消息与待办」中审核申请')
   })
 
   it('shows enable and delete for revoked credentials, and edit and delete for expired credentials', async () => {
@@ -301,7 +457,7 @@ describe('AI 工具接入 (console)', () => {
     const rows = [...document.querySelectorAll('[data-testid="credential-row"]')]
     expect(rows).toHaveLength(3)
     const rowButtons = (row: Element) => [...row.querySelectorAll('button')].map(item => item.textContent?.trim())
-    expect(rowButtons(rows[0])).toEqual(['停用'])
+    expect(rowButtons(rows[0])).toEqual(['对话审批', '停用'])
     expect(rowButtons(rows[1])).toEqual(['启用', '删除'])
     expect(rowButtons(rows[2])).toEqual(['编辑', '删除'])
 

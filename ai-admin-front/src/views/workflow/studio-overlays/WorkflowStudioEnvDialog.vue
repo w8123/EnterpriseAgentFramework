@@ -82,15 +82,7 @@
       <div v-for="(row, index) in reducerRows" :key="index" class="env-row">
         <el-input v-model="row.field" placeholder="业务变量名，如 tags / messages" :disabled="readOnly" />
         <el-select v-model="row.strategy" :disabled="readOnly" aria-label="归约策略">
-          <el-option label="列表追加 (append)" value="append" />
-          <el-option label="消息按 ID 归并 (add_messages)" value="add_messages" />
-          <el-option label="数值累加 (sum)" value="sum" />
-          <el-option label="取最小值 (min)" value="min" />
-          <el-option label="取最大值 (max)" value="max" />
-          <el-option label="字典浅合并 (merge_dict)" value="merge_dict" />
-          <el-option label="字典深合并 (deep_merge)" value="deep_merge" />
-          <el-option label="列表拼接 (concat_list)" value="concat_list" />
-          <el-option label="后写覆盖 (last_value)" value="last_value" />
+          <el-option v-for="opt in STATE_REDUCER_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
         <el-button v-if="!readOnly" text type="danger" @click="reducerRows.splice(index, 1)">删除</el-button>
       </div>
@@ -107,6 +99,7 @@
 </template>
 
 <script setup lang="ts">
+import { parseStateReducers, STATE_REDUCER_OPTIONS, NAME, RESERVED } from '../workflowStateReducers'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { ref } from 'vue'
 import type { WorkflowConversationVariable } from '@/types/agent'
@@ -125,12 +118,7 @@ const emit = defineEmits<{
   applyStateReducers: [reducers: Record<string, string>]
 }>()
 
-const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const SECRET_HINT = /(password|passwd|secret|token|api[_-]?key|密码|密钥)/i
-const RESERVED = new Set([
-  'input', 'message', 'params', 'sys', 'env', 'conversation', 'var',
-  'nodeOutput', 'lastOutput', 'previousOutput', 'route', 'lastRoute',
-])
 
 const activeTab = ref<'env' | 'conversation' | 'reducers'>('env')
 const rows = ref<Array<{ name: string; value: string }>>([])
@@ -163,13 +151,13 @@ function parseDefaultValue(raw: string, type: WorkflowConversationVariable['type
     return ''
   }
   if (type === 'integer') {
-    const n = Number.parseInt(trimmed, 10)
-    if (Number.isNaN(n)) throw new Error(`「${trimmed}」不是合法整数`)
+    const n = Number(trimmed)
+    if (!/^[+-]?\d+$/.test(trimmed) || !Number.isSafeInteger(n)) throw new Error('「' + trimmed + '」不是合法整数')
     return n
   }
   if (type === 'number') {
     const n = Number(trimmed)
-    if (Number.isNaN(n)) throw new Error(`「${trimmed}」不是合法数字`)
+    if (!Number.isFinite(n)) throw new Error('「' + trimmed + '」不是合法数字')
     return n
   }
   if (type === 'boolean') return trimmed.toLowerCase() === 'true'
@@ -263,19 +251,10 @@ function apply() {
     }
   }
 
-  const nextReducers: Record<string, string> = {}
-  for (const row of reducerRows.value) {
-    const cleanField = row.field.trim().replace(/^var\./, '')
-    if (!cleanField) continue
-    if (!NAME.test(cleanField) || RESERVED.has(cleanField)) {
-      error.value = `状态归约变量名「${cleanField}」不合法或使用了保留字`
-      return
-    }
-    if (cleanField in nextReducers) {
-      error.value = `状态归约变量名「${cleanField}」重复了`
-      return
-    }
-    nextReducers[cleanField] = row.strategy || 'append'
+  const { values: nextReducers, error: reducerError } = parseStateReducers(reducerRows.value)
+  if (reducerError) {
+    error.value = reducerError
+    return
   }
 
   emit('apply', nextEnv)

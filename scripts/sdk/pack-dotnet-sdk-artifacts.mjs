@@ -8,9 +8,17 @@ import { canonicalizeNuget } from './canonicalize-nuget.mjs'
 // Build the SDK first; Control consumes the exact resulting package and checksum.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const sourceRoot = resolve(root, 'sdks/dotnet', 'ReachAI.AspNetCore')
-const project = await readFile(resolve(sourceRoot, 'ReachAI.AspNetCore.csproj'), 'utf8')
-const sdkVersion = project.match(/<Version>(\d+\.\d+\.\d+)<\/Version>/)?.[1]
-if (!sdkVersion) throw new Error('Invalid .NET SDK package version')
+const project = resolve(sourceRoot, 'ReachAI.AspNetCore.csproj')
+const projectXml = await readFile(project, 'utf8')
+const sdkVersion = projectXml.match(/<Version>(\d+\.\d+\.\d+)<\/Version>/)?.[1]
+if (!sdkVersion || !/<PackageId>\s*ReachAI\.AspNetCore\s*<\/PackageId>/.test(projectXml)) {
+  throw new Error('Invalid .NET SDK package identity or version')
+}
+const globalJson = resolve(root, 'sdks/dotnet', 'global.json')
+const { sdk } = JSON.parse(await readFile(globalJson, 'utf8'))
+if (sdk?.rollForward !== 'disable' || !/^\d+\.\d+\.\d+$/.test(sdk.version)) {
+  throw new Error('Expected an exact .NET SDK version with rollForward disabled')
+}
 const name = `ReachAI.AspNetCore.${sdkVersion}.nupkg`
 const source = resolve(sourceRoot, 'bin', 'Release', 'reachai-package', name)
 const output = resolve(root, 'services/reachai-control-service', 'src', 'main', 'resources',
@@ -36,7 +44,7 @@ async function sourceFiles(directory) {
 }
 
 async function currentSourceDigest() {
-  const files = (await sourceFiles(sourceRoot))
+  const files = [...await sourceFiles(sourceRoot), resolve(sourceRoot, '../LICENSE')]
     .map(path => ({ path, name: relative(sourceRoot, path).replaceAll('\\', '/') }))
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
   if (!files.length) throw new Error('C# SDK source is missing')
@@ -56,7 +64,7 @@ async function currentSourceDigest() {
     .replaceAll('\r\n', '\n'), 'utf8')
   digest.update('@nuget-canonicalizer').update('\0').update(sha256(canonicalizer)).update('\0')
     .update(String(canonicalizer.length)).update('\n')
-  const sdkVersionBytes = Buffer.from((await readFile(resolve(root, 'sdks/dotnet', 'global.json'), 'utf8'))
+  const sdkVersionBytes = Buffer.from((await readFile(globalJson, 'utf8'))
     .replaceAll('\r\n', '\n'), 'utf8')
   digest.update('@global-json').update('\0').update(sha256(sdkVersionBytes)).update('\0')
     .update(String(sdkVersionBytes.length)).update('\n')
@@ -80,19 +88,13 @@ if (process.argv.slice(2).length === 1 && process.argv[2] === '--check') {
   if (storedSourceDigest !== sourceDigest) throw new Error('C# SDK packaged source is stale; rebuild and repack it')
   console.log(`[check-dotnet-sdk-artifacts] package=${storedPackageDigest} source=${sourceDigest}`)
 } else if (process.argv.length === 2) {
-  const project = resolve(sourceRoot, 'ReachAI.AspNetCore.csproj')
-  const projectXml = await readFile(project, 'utf8')
-  if (!/<PackageId>\s*ReachAI\.AspNetCore\s*<\/PackageId>/.test(projectXml) ||
-      !/<Version>\s*\d+\.\d+\.\d+\s*<\/Version>/.test(projectXml)) {
-    throw new Error('SDK package/version changed; update the distribution contract before packing')
-  }
   // Remove only this generated package so a successful pack cannot reuse old output.
   await unlink(source).catch(error => { if (error.code !== 'ENOENT') throw error })
   const executable = process.env.REACHAI_DOTNET_EXECUTABLE || 'dotnet'
   const version = spawnSync(executable, ['--version'], { cwd: sourceRoot, encoding: 'utf8' })
   if (version.error) throw version.error
-  if (version.status !== 0 || version.stdout.trim() !== '10.0.403') {
-    throw new Error('The release package requires the pinned .NET SDK 10.0.403')
+  if (version.status !== 0 || version.stdout.trim() !== sdk.version) {
+    throw new Error('The release package requires the pinned .NET SDK ' + sdk.version)
   }
   const flags = ['-p:Deterministic=true', '-p:DeterministicTimestamp=2026-01-01T00:00:00Z',
     '-p:SuppressImplicitGitSourceLink=true', '-p:EnableSourceControlManagerQueries=false',

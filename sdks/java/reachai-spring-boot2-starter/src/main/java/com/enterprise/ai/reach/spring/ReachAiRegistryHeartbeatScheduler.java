@@ -5,7 +5,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.TaskScheduler;
-import org.springframework.util.StringUtils;
 
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -23,15 +22,9 @@ public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle, Dispos
     private volatile boolean running;
     private ScheduledFuture<?> future;
 
-    public ReachAiRegistryHeartbeatScheduler(ReachAiRegistryProperties properties,
-                                             ReachAiRegistryClient registryClient,
-                                             TaskScheduler taskScheduler) {
-        this(properties, registryClient, taskScheduler, null);
-    }
-
     ReachAiRegistryHeartbeatScheduler(ReachAiRegistryProperties properties, ReachAiRegistryClient registryClient,
                                       TaskScheduler taskScheduler, ReachAiDefinitionRegistration definitions) {
-        this.definitions = definitions;
+        this.definitions = java.util.Objects.requireNonNull(definitions, "definitions");
         this.properties = properties;
         this.registryClient = registryClient;
         this.taskScheduler = taskScheduler;
@@ -115,7 +108,7 @@ public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle, Dispos
         }
         try {
             registryClient.heartbeatOrRetryRegistration();
-            if (definitions != null) definitions.afterHeartbeat();
+            definitions.afterHeartbeat();
         } catch (Exception ex) {
             if (isCredentialError(ex)) {
                 log.error("[ReachAI Registry] heartbeat rejected project={} registryUrl={} error={}",
@@ -132,8 +125,13 @@ public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle, Dispos
         return configured < MIN_HEARTBEAT_INTERVAL_MS ? MIN_HEARTBEAT_INTERVAL_MS : configured;
     }
 
-    private boolean isCredentialError(Exception ex) {
-        String message = ex == null ? null : ex.toString();
-        return StringUtils.hasText(message) && (message.contains("status=401") || message.contains("status=403"));
+    static boolean isCredentialError(Exception ex) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ReachAiRegistryHttpException) {
+                int status = ((ReachAiRegistryHttpException) cause).getStatus();
+                return status == 401 || status == 403;
+            }
+        }
+        return false;
     }
 }

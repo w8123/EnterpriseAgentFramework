@@ -16,6 +16,7 @@ body:
         - reachai-capability-service
         - reachai-knowledge-service
         - reachai-model-service
+        - reachai-document-service
         - ai-admin-front（管理端 / 嵌入助手）
         - Java SDK / Spring Boot Starter
         - Python / Node.js / PHP / Go / C# SDK

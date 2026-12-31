@@ -186,6 +186,7 @@ class PlatformPageActionClaimPolicyTransactionTest {
         var target = new PlatformEmbedPublicController(tokens, sessions, mock(PlatformEmbedChatEventService.class),
                 mock(CapabilityProxyClient.class), mock(RuntimeProxyClient.class), mock(RuntimeTrustedAgentExecutionGateway.class),
                 mock(PlatformEmbedStreamRelay.class), sql.getMapper(PlatformPageActionEventMapper.class));
+        PlatformEmbedPublicControllerTest.bindActiveEmployee(target);
         target.setPageCatalog(catalog);
         var manager = new DataSourceTransactionManager(source);
         var proxy = new ProxyFactory(target);

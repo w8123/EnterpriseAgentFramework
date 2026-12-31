@@ -288,25 +288,6 @@ class ReachCapabilityInvokerTest {
     }
 
     @Test
-    void hasTagTrimsDeclaredAndExpectedText() {
-        ReachCapabilityInvoker invoker = new ReachCapabilityInvoker(new Object[]{new TaggedCapability()});
-
-        assertTrue(invoker.hasTag("tagged.op", "  alpha  "));
-        assertTrue(invoker.hasTag("tagged.op", "beta"));
-    }
-
-    @Test
-    void hasTagReturnsFalseForUnknownBlankAndCaseMismatch() {
-        ReachCapabilityInvoker invoker = new ReachCapabilityInvoker(new Object[]{new TaggedCapability()});
-
-        assertFalse(invoker.hasTag("unknown.op", "alpha"));
-        assertFalse(invoker.hasTag("tagged.op", ""));
-        assertFalse(invoker.hasTag("tagged.op", "   "));
-        assertFalse(invoker.hasTag("tagged.op", null));
-        assertFalse(invoker.hasTag("tagged.op", "ALPHA"));
-    }
-
-    @Test
     void skipsInfrastructureBeansAndInvokesThroughCglibProxyTargetClass() {
         ProxyCapability target = new ProxyCapability();
         ProxyFactory factory = new ProxyFactory(target);
@@ -550,13 +531,6 @@ class ReachCapabilityInvokerTest {
 
         public void setId(String id) {
             this.id = id;
-        }
-    }
-
-    static class TaggedCapability {
-        @ReachCapability(name = "tagged.op", tags = {" alpha ", " beta "})
-        public String run() {
-            return "ok";
         }
     }
 

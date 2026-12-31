@@ -28,7 +28,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -54,10 +53,9 @@ class ProjectRetrofitRecordServiceTest {
         connectionService = mock(PlatformAiConnectionService.class);
 
         when(capabilityClient.getProjectByCode("newbee-mall")).thenReturn(Map.of(
-                "id", 42L,
+                "projectId", 42L,
                 "projectCode", "newbee-mall",
                 "name", "新蜂商城演示",
-                "sourceType", "SDK",
                 "sdkLanguage", "java"));
         when(capabilityClient.getReadinessFacts(42L)).thenReturn(Map.of(
                 "online", true,
@@ -101,7 +99,22 @@ class ProjectRetrofitRecordServiceTest {
                     .orElse(null);
         });
 
-        service = new ProjectRetrofitRecordService(mapper, capabilityClient, mcpRepository, connectionService, new ObjectMapper());
+        service = new ProjectRetrofitRecordService(mapper, capabilityClient, new ObjectMapper());
+        service.setMcpPublicationRepository(mcpRepository);
+        service.setConnectionService(connectionService);
+    }
+
+    @Test
+    void keepsOwnerRiskProjectionSeparateFromReportedValues() {
+        for (String owner : List.of("READ_ONLY", "NONE")) {
+            assertEquals("READ", ProjectRetrofitRecordService.ownerSideEffect(owner));
+            assertNull(ProjectRetrofitRecordContract.normalizeSideEffectValue(owner));
+        }
+        assertEquals("WRITE", ProjectRetrofitRecordService.ownerSideEffect("IDEMPOTENT_WRITE"));
+        assertNull(ProjectRetrofitRecordContract.normalizeSideEffectValue("IDEMPOTENT_WRITE"));
+        assertEquals("IRREVERSIBLE", ProjectRetrofitRecordService.ownerSideEffect("IRREVERSIBLE"));
+        assertNull(ProjectRetrofitRecordService.ownerSideEffect("UNKNOWN"));
+        assertFalse(ProjectRetrofitRecordContract.RELATED_ASSET_KINDS.contains("PAGE"));
     }
 
     @Test
@@ -109,7 +122,7 @@ class ProjectRetrofitRecordServiceTest {
         ConnectionIdentity actor = identity(10L, "alice", 88L, "OTHER");
         when(connectionService.list(actor.session())).thenReturn(List.of(
                 new ConnectionView(88L, "我的 WorkBuddy 研发连接", "OTHER", "rpi_12345678",
-                        "ACTIVE", LocalDateTime.now(), LocalDateTime.now().plusDays(30), null, null)));
+                        "ACTIVE", LocalDateTime.now(), LocalDateTime.now().plusDays(30), null, null, false)));
         when(capabilityClient.getBusinessMethodStates(eq(42L), anyList())).thenReturn(Map.of(
                 "items", List.of(Map.of("name", "erpReceivablePage", "state", "PENDING_REVIEW",
                         "title", "查询应收款", "sideEffect", "READ"))));
@@ -220,16 +233,28 @@ class ProjectRetrofitRecordServiceTest {
                         "title", "新建销售退货单",
                         "sideEffect", "WRITE",
                         "qualifiedName", "newbee-mall:erpSaleReturnCreate"))));
+        when(capabilityClient.listProjectTools(42L)).thenReturn(List.of(Map.of(
+                "name", "newbee_erpSaleReturnCreate", "projectCode", "newbee-mall", "assetType", "BUSINESS_METHOD",
+                "qualifiedName", "newbee-mall:erpSaleReturnCreate", "contractHash", "a".repeat(64),
+                "status", "ACTIVE", "sideEffect", "IDEMPOTENT_WRITE")));
         McpPublication pub = new McpPublication(7L, "新蜂商城员工助手服务", "员工日常服务",
                 McpPublicationStatus.PUBLISHED, 3L, LocalDateTime.now(), LocalDateTime.now());
         McpPublicationRevision rev = new McpPublicationRevision(3L, 7L, 1,
                 List.of(new McpToolProjection("newbee_erpSaleReturnCreate", "新建销售退货单",
                         "{\"type\":\"object\"}", McpPublicationItemKind.CAPABILITY,
-                        "newbee_erpSaleReturnCreate", null, "WRITE")),
+                        "newbee-mall:erpSaleReturnCreate", null, "WRITE", "a".repeat(64), "WRITE", 1)),
                 "{}", LocalDateTime.now());
         when(mcpRepository.findPage(isNull(), eq("PUBLISHED"), anyInt(), eq(0)))
                 .thenReturn(new McpPublicationRepository.Page(List.of(pub), 1));
-        when(mcpRepository.findRevision(7L, 3L)).thenReturn(Optional.of(rev));
+        for (String source : List.of("other:erpSaleReturnCreate", "newbee_erpSaleReturnCreate", "newbee-mall:erpSaleReturnCreate")) {
+            var mismatched = new McpToolProjection("newbee_erpSaleReturnCreate", "新建销售退货单", "{}",
+                    McpPublicationItemKind.CAPABILITY, source, null, "WRITE",
+                    source.startsWith("newbee-mall:") ? "b".repeat(64) : "a".repeat(64), "WRITE", 1);
+            when(mcpRepository.currentRevisions(List.of(7L))).thenReturn(List.of(
+                    new McpPublicationRevision(3L, 7L, 1, List.of(mismatched), "{}", LocalDateTime.now())));
+            assertNotEquals("LIVE", service.detailForConsole(actor.session(), "newbee-mall", recordCode).get("deliveryStatus"));
+        }
+        when(mcpRepository.currentRevisions(List.of(7L))).thenReturn(List.of(rev));
 
         Map<String, Object> detail = service.detailForConsole(actor.session(), "newbee-mall", recordCode);
         assertEquals(Boolean.FALSE, detail.get("hasRiskDowngrade"));
@@ -247,6 +272,34 @@ class ProjectRetrofitRecordServiceTest {
     }
 
     @Test
+    void catalogUsesOnlyCurrentToolNamesTitlesAndAssetTypes() {
+        var actor = identity(10L, "alice", 88L, "CODEX");
+        var ref = "http-api:newbee-mall:dev:" + "a".repeat(64);
+        var tool = new java.util.LinkedHashMap<String, Object>(Map.of(
+                "projectCode", "newbee-mall", "qualifiedName", ref, "toolId", 91L,
+                "keySlug", "orderQuery", "displayName", "过期标题", "capabilityType", "HTTP_TOOL",
+                "status", "ACTIVE", "sideEffect", "READ_ONLY"));
+        when(capabilityClient.listProjectTools(42L)).thenReturn(List.of(tool));
+        var command = new UpsertCommand("newbee-mall", null, null, null, "Codex",
+                "查询订单", "订单查询", "IMPLEMENTED", "OPENAPI_IMPORT", "按订单号查询",
+                List.of(Map.of("name", "orderQuery", "title", "查询订单", "sideEffect", "READ")),
+                List.of(), List.of(), List.of("openapi.json"), null, null, List.of(), false);
+        String code = service.upsertFromMcp(actor, command).get("recordCode").toString();
+        java.util.function.Supplier<com.fasterxml.jackson.databind.JsonNode> row = () -> new ObjectMapper().valueToTree(
+                service.detailForConsole(actor.session(), "newbee-mall", code)).at("/capabilities/0");
+        assertEquals("NOT_SYNCED", row.get().path("platformState").asText());
+        tool.put("assetType", "HTTP_API");
+        assertEquals("NOT_SYNCED", row.get().path("platformState").asText());
+        tool.put("name", "orderQuery");
+        var accepted = row.get();
+        assertEquals("ACCEPTED", accepted.path("platformState").asText());
+        assertEquals("orderQuery", accepted.path("catalogToolName").asText());
+        assertTrue(accepted.path("actualTitle").isNull());
+        tool.put("title", "正式标题");
+        assertEquals("正式标题", row.get().path("actualTitle").asText());
+    }
+
+    @Test
     void rejectsEmbeddedCredentialsInReportedFields() {
         ConnectionIdentity actor = identity(10L, "alice", 88L, "CODEX");
         UpsertCommand leaky = new UpsertCommand(
@@ -261,6 +314,66 @@ class ProjectRetrofitRecordServiceTest {
                 () -> service.upsertFromMcp(actor, leaky));
         assertTrue(rejected.getMessage().contains("脱敏"));
         assertTrue(store.isEmpty());
+    }
+
+    @Test
+    void reconcilesFrontendPagesAndPageActionsAgainstLivePageCatalog() {
+        ProjectRetrofitPageTruthPort pageTruthPort = mock(ProjectRetrofitPageTruthPort.class);
+        service.setPageTruthPort(pageTruthPort);
+        ConnectionIdentity actor = identity(10L, "alice", 88L, "CURSOR");
+
+        when(pageTruthPort.listActivePages("newbee-mall")).thenReturn(List.of(
+                new ProjectRetrofitPageTruthPort.PageTruth(
+                        101L,
+                        "nb2-admin-order",
+                        "运营订单",
+                        "/order",
+                        "SDK",
+                        List.of(new ProjectRetrofitPageTruthPort.ActionTruth(
+                                "filterOrders", "筛选订单", "ACTIVE", "PENDING", null)))));
+
+        UpsertCommand pageRetrofit = new UpsertCommand(
+                "newbee-mall", null, null, null, "Cursor",
+                "接入运营订单页筛选动作", "支持在运营订单页让助手按状态筛选列表",
+                "IMPLEMENTED", "SDK_DECLARATION",
+                "在订单列表页注册 PageBridge filterOrders 动作。",
+                List.of(),
+                List.of(),
+                List.of(
+                        Map.of("kind", "EMBED_PAGE", "key", "nb2-admin-order", "title", "运营订单页"),
+                        Map.of("kind", "PAGE_ACTION", "key", "nb2-admin-order:filterOrders", "title", "筛选订单")),
+                List.of("src/views/Order.vue"), null, null, List.of(), false);
+
+        Map<String, Object> created = service.upsertFromMcp(actor, pageRetrofit);
+        String recordCode = String.valueOf(created.get("recordCode"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> pendingView = (Map<String, Object>) created.get("record");
+        assertEquals("PENDING_REVIEW", pendingView.get("deliveryStatus"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> assets = (List<Map<String, Object>>) pendingView.get("relatedAssets");
+        assertEquals(2, assets.size());
+        assertEquals("EMBED_PAGE", assets.get(0).get("kind"));
+        assertEquals("PENDING_REVIEW", assets.get(0).get("platformState"));
+        assertEquals("PENDING_REVIEW", assets.get(1).get("platformState"));
+        assertEquals("nb2-admin-order", assets.get(1).get("matchedPageKey"));
+        assertEquals("filterOrders", assets.get(1).get("matchedActionKey"));
+
+        when(pageTruthPort.listActivePages("newbee-mall")).thenReturn(List.of(
+                new ProjectRetrofitPageTruthPort.PageTruth(
+                        101L,
+                        "nb2-admin-order",
+                        "运营订单",
+                        "/order",
+                        "SDK",
+                        List.of(new ProjectRetrofitPageTruthPort.ActionTruth(
+                                "filterOrders", "筛选订单", "ACTIVE", "APPROVED", "SUCCESS")))));
+
+        Map<String, Object> verifiedDetail = service.detailForConsole(actor.session(), "newbee-mall", recordCode);
+        assertEquals("LIVE", verifiedDetail.get("deliveryStatus"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> verifiedAssets = (List<Map<String, Object>>) verifiedDetail.get("relatedAssets");
+        assertEquals("VERIFIED", verifiedAssets.get(0).get("platformState"));
+        assertEquals("VERIFIED", verifiedAssets.get(1).get("platformState"));
     }
 
     private ConnectionIdentity identity(long userId, String username, long connectionId, String toolKind) {

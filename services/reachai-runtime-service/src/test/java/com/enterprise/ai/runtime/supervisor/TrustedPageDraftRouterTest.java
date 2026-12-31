@@ -15,7 +15,7 @@ import static org.mockito.Mockito.*;
 class TrustedPageDraftRouterTest {
     private final RuntimeControlCatalogClient control = mock(RuntimeControlCatalogClient.class);
     private final TrustedPageDraftRouter router = new TrustedPageDraftRouter(control, new ObjectMapper());
-    private final WorkflowExecutionIdentity identity = WorkflowExecutionIdentity.fromEmbedSession(7L, "p", "user");
+    private final WorkflowExecutionIdentity identity = WorkflowExecutionIdentity.fromEmbedSession("default", 7L, "p", "user");
 
     @Test void revokedOrUnavailableReviewNeverFallsBackForKnownTrustedWorkflow() {
         when(control.resolvePageEffect(any())).thenReturn(null).thenThrow(new IllegalStateException("Control unavailable"));
@@ -53,7 +53,7 @@ class TrustedPageDraftRouterTest {
         String env = marker == null ? "" : "\"env\":{\"reachaiTrustedPageDraft\":" + marker + "},";
         String graph = "{" + env + "\"entryNodeId\":\"action\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}},"
                 + "\"nodes\":[{\"id\":\"action\",\"type\":\"PAGE_ACTION\",\"config\":{\"pageKey\":\"page\",\"actionKey\":\"fill\","
-                + "\"route\":\"/page\",\"inputMapping\":{\"name\":\"params.name\"}}}],\"edges\":[]}";
+                + "\"routePattern\":\"/page\",\"inputMapping\":{\"name\":\"params.name\"}}}],\"edges\":[]}";
         return new RuntimeResolvedWorkflowTarget(null, RuntimeWorkflowExecutionView.builder().id("wf").projectCode("p").build(),
                 RuntimeWorkflowPublishedVersionView.builder().workflowId("wf").id(1L).version("v1").status("ACTIVE").graphSpecSnapshotJson(graph).build());
     }

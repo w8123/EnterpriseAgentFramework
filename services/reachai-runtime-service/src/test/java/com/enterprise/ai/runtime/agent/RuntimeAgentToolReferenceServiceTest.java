@@ -17,7 +17,7 @@ class RuntimeAgentToolReferenceServiceTest {
     void listsAgentToolReferencesFromActiveWorkflowToolCatalog() {
         RuntimeAgentMapper mapper = mock(RuntimeAgentMapper.class);
         RuntimeAgentConfigService configService = mock(RuntimeAgentConfigService.class);
-        RuntimeAgentToolReferenceService service = new RuntimeAgentToolReferenceService(mapper, configService);
+        RuntimeAgentToolReferenceService service = new RuntimeAgentToolReferenceService(mapper, configService, mock(RuntimeAgentSkillBindingMapper.class));
         RuntimeAgentEntity agent = agent("agent-1", "Team Assistant");
         when(mapper.selectList(any())).thenReturn(List.of(agent));
         RuntimeAgentConfigVersionEntity active = new RuntimeAgentConfigVersionEntity();
@@ -40,7 +40,7 @@ class RuntimeAgentToolReferenceServiceTest {
     void treatsAgentWithoutActiveConfigAsNoReferences() {
         RuntimeAgentMapper mapper = mock(RuntimeAgentMapper.class);
         RuntimeAgentConfigService configService = mock(RuntimeAgentConfigService.class);
-        RuntimeAgentToolReferenceService service = new RuntimeAgentToolReferenceService(mapper, configService);
+        RuntimeAgentToolReferenceService service = new RuntimeAgentToolReferenceService(mapper, configService, mock(RuntimeAgentSkillBindingMapper.class));
         when(mapper.selectList(any())).thenReturn(List.of(agent("agent-1", "Draft only")));
         when(configService.resolveActive("agent-1")).thenReturn(java.util.Optional.empty());
 

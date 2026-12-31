@@ -44,7 +44,7 @@ class OpenAiCompatibleRuntimeClientDeadlineTest {
     @Timeout(10)
     void slowBodyMustRespectCompleteDeadlineAndCancelExchange() throws Exception {
         try (ProviderFixture provider = new ProviderFixture(true)) {
-            OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(new ObjectMapper());
+            OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(new ObjectMapper());
             long started = System.nanoTime();
 
             BizException failure = assertThrows(BizException.class,
@@ -64,7 +64,7 @@ class OpenAiCompatibleRuntimeClientDeadlineTest {
     @Timeout(10)
     void completeBodyWithinBudgetStillReturnsContent() throws Exception {
         try (ProviderFixture provider = new ProviderFixture(false)) {
-            OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(new ObjectMapper());
+            OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(new ObjectMapper());
 
             ChatResponse response = client.chat(provider.runtime(), request(), Duration.ofSeconds(2));
 
@@ -76,7 +76,7 @@ class OpenAiCompatibleRuntimeClientDeadlineTest {
     @Timeout(10)
     void slowHeadersAlsoRespectDeadline() throws Exception {
         try (ProviderFixture provider = new ProviderFixture(false, true)) {
-            OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(new ObjectMapper());
+            OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(new ObjectMapper());
             long started = System.nanoTime();
 
             BizException failure = assertThrows(BizException.class,
@@ -167,7 +167,7 @@ class OpenAiCompatibleRuntimeClientDeadlineTest {
     private static ClientFixture clientWith(CompletableFuture<HttpResponse<String>> original) {
         HttpClient transport = mock(HttpClient.class);
         when(transport.<String>sendAsync(any(), any())).thenReturn(original);
-        OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(new ObjectMapper());
+        OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(new ObjectMapper());
         ReflectionTestUtils.setField(client, "httpClient", transport);
         return new ClientFixture(client, transport);
     }

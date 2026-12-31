@@ -52,8 +52,12 @@ function createPicker() {
 }
 
 describe('useWorkflowBusinessMethodPicker', () => {
+  function page(records: BusinessMethodInfo[]) {
+    return { current: 1, size: 10, pages: records.length ? 1 : 0, total: records.length, records }
+  }
+
   it('uses explicit IME-safe search and project-scoped pagination', async () => {
-    api.getBusinessMethods.mockResolvedValue({ data: { records: [method('query')], total: 1 } })
+    api.getBusinessMethods.mockResolvedValue({ data: page([method('query')]) })
     const state = createPicker()
     state.picker.openDialog()
     await nextTick()
@@ -70,6 +74,7 @@ describe('useWorkflowBusinessMethodPicker', () => {
     expect(api.getBusinessMethods).toHaveBeenLastCalledWith({
       projectId: 7, enabled: true, current: 1, size: 10, keyword: '订单',
     })
+    api.getBusinessMethods.mockResolvedValueOnce({ data: { current: 2, size: 10, pages: 2, total: 11, records: [method('next')] } })
     state.picker.changePage(2)
     await Promise.resolve()
     expect(api.getBusinessMethods).toHaveBeenLastCalledWith({
@@ -94,13 +99,13 @@ describe('useWorkflowBusinessMethodPicker', () => {
     state.requestScopeKey.value = 'account-a'
     await nextTick()
 
-    b.resolve({ data: { records: [method('from-b')], total: 1 } })
-    aFirst.resolve({ data: { records: [method('from-first-a')], total: 1 } })
+    b.resolve({ data: page([method('from-b')]) })
+    aFirst.resolve({ data: page([method('from-first-a')]) })
     await Promise.resolve()
     await Promise.resolve()
     expect(state.picker.rows.value).toEqual([])
     expect(state.picker.listStatus.value).toBe('loading')
-    aLatest.resolve({ data: { records: [method('from-latest-a')], total: 1 } })
+    aLatest.resolve({ data: page([method('from-latest-a')]) })
     await Promise.resolve()
     await Promise.resolve()
     expect(state.picker.rows.value.map((item) => item.name)).toEqual(['from-latest-a'])
@@ -111,7 +116,7 @@ describe('useWorkflowBusinessMethodPicker', () => {
     await Promise.resolve()
     expect(state.picker.listStatus.value).toBe('error')
     expect(state.picker.listError.value).toContain('无权')
-    api.getBusinessMethods.mockResolvedValueOnce({ data: { records: [], total: 0 } })
+    api.getBusinessMethods.mockResolvedValueOnce({ data: page([]) })
     state.picker.retryList()
     await Promise.resolve()
     await Promise.resolve()
@@ -136,7 +141,7 @@ describe('useWorkflowBusinessMethodPicker', () => {
 
   it('keeps an adopted business-method detail current after the picker closes', async () => {
     const detail = deferred<{ data: BusinessMethodInfo }>()
-    api.getBusinessMethods.mockResolvedValue({ data: { records: [], total: 0 } })
+    api.getBusinessMethods.mockResolvedValue({ data: page([]) })
     api.getBusinessMethod.mockReturnValueOnce(detail.promise)
     const state = createPicker()
     state.picker.openDialog()
@@ -150,6 +155,19 @@ describe('useWorkflowBusinessMethodPicker', () => {
 
     expect(state.picker.selectedSummary.value?.name).toBe('health')
     expect(state.picker.detailStatus.value).toBe('ready')
+    state.scope.stop()
+  })
+
+  it('reports a missing saved business method on the first load and rejects a reused name', async () => {
+    const state = createPicker()
+    api.getBusinessMethod.mockRejectedValueOnce({ response: { status: 404 } })
+      .mockResolvedValueOnce({ data: { ...method('query'), assetId: 102 } })
+    await state.picker.loadSelectedDetail('query', 101)
+    expect(state.picker.detailStatus.value).toBe('missing')
+    expect(state.picker.detailError.value).toContain('已有引用和映射未被修改')
+    await state.picker.loadSelectedDetail('query', 101)
+    expect(state.picker.detailStatus.value).toBe('inconsistent')
+    expect(state.picker.selectedSummary.value).toBeNull()
     state.scope.stop()
   })
 
@@ -170,6 +188,43 @@ describe('useWorkflowBusinessMethodPicker', () => {
     expect(state.picker.selectedSummary.value).toBeNull()
     expect(state.picker.detailStatus.value).toBe('idle')
     expect(state.picker.detailError.value).toBe('')
+    state.scope.stop()
+  })
+
+  it.each([
+    { ...page([method('wrong-page')]), current: 2 },
+    { ...page([method('wrong-size')]), size: 100 },
+    { ...page([method('incomplete')]), total: 2 },
+    page([{ ...method('disabled'), enabled: false }]),
+  ])('rejects an inconsistent page or disabled method %#', async data => {
+    api.getBusinessMethods.mockResolvedValueOnce({ data })
+    const state = createPicker()
+    state.picker.openDialog()
+    await nextTick()
+    await Promise.resolve()
+    expect(state.picker.listStatus.value).toBe('error')
+    expect(state.picker.rows.value).toEqual([])
+    state.scope.stop()
+  })
+
+  it('rejects a mixed catalog page and clears stale detail on removal or 404', async () => {
+    const removed = { ...method('query'), status: 'REMOVED' as const }
+    api.getBusinessMethods.mockResolvedValueOnce({ data: page([removed, method('active')]) })
+    const state = createPicker()
+    state.picker.openDialog()
+    await nextTick()
+    await Promise.resolve()
+    expect(state.picker.listStatus.value).toBe('error')
+    expect(state.picker.rows.value).toEqual([])
+    expect(state.picker.total.value).toBe(0)
+    expect(state.picker.adoptCandidate(removed)).toBe(false)
+    api.getBusinessMethod.mockResolvedValueOnce({ data: removed }).mockRejectedValueOnce({ response: { status: 404 } })
+    for (const status of ['inconsistent', 'missing']) {
+      expect(state.picker.adoptCandidate(method('query'))).toBe(true)
+      await state.picker.loadSelectedDetail('query')
+      expect(state.picker.selectedSummary.value).toBeNull()
+      expect(state.picker.detailStatus.value).toBe(status)
+    }
     state.scope.stop()
   })
 })

@@ -17,7 +17,10 @@ public class PlatformEmbedTokenIssueCommand {
     private String tenantId;
     private String appId;
     private String projectCode;
+    private String sdkInstanceBinding;
     private String agentId;
+    private Long hostUserId;
+    private String hostChannel;
     private String pageKey;
     private String pageInstanceId;
     private String route;

@@ -26,8 +26,6 @@ public interface A2aTaskRepository {
     Optional<TaskRecord> findTaskByRefId(
             A2aDirection direction, long principalId, String tenantScope, long taskRefId);
 
-    Optional<TaskRecord> findTaskByExecutionId(String executionId);
-
     Optional<TaskRecord> lockTaskByExecutionId(String executionId);
 
     Optional<TaskRecord> lockTaskByRefId(long taskRefId);
@@ -43,9 +41,9 @@ public interface A2aTaskRepository {
             A2aDirection direction, long principalId, String tenantScope,
             long taskRefId, int limit);
 
-    Optional<MessageRecord> findLatestMessage(
+    Optional<MessageRecord> findTaskInput(
             A2aDirection direction, long principalId, String tenantScope,
-            long taskRefId, String role);
+            long taskRefId, long messageRefId);
 
     List<ArtifactRecord> findArtifacts(
             A2aDirection direction, long principalId, String tenantScope, long taskRefId);
@@ -134,7 +132,6 @@ public interface A2aTaskRepository {
             Long taskRefId,
             String role,
             String payloadCiphertext,
-            String payloadObjectRef,
             String encryptionKeyId,
             String encryptionNonce,
             String payloadSha256,
@@ -155,7 +152,6 @@ public interface A2aTaskRepository {
             String name,
             String description,
             String payloadCiphertext,
-            String payloadObjectRef,
             String encryptionKeyId,
             String encryptionNonce,
             String payloadSha256,
@@ -163,8 +159,6 @@ public interface A2aTaskRepository {
             String mediaTypesJson,
             String contentClassification,
             String safeSummary,
-            int appendRevision,
-            boolean lastChunk,
             LocalDateTime retentionExpiresAt,
             LocalDateTime contentDeletedAt,
             LocalDateTime createdAt,
@@ -184,8 +178,6 @@ public interface A2aTaskRepository {
             String resourceType,
             String resourceId,
             String safeSummary,
-            String safePayloadJson,
-            Long runtimeSequence,
             String traceId,
             LocalDateTime createdAt) {
     }

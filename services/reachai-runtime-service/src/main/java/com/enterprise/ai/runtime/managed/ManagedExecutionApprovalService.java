@@ -19,6 +19,7 @@ import org.springframework.util.StringUtils;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -34,6 +35,31 @@ public class ManagedExecutionApprovalService {
     private final RuntimeManagedApprovalInteractionStore interactions;
     private final ManagedExecutionMapper executionMapper;
     private final ObjectMapper objectMapper;
+
+    boolean eligible(ManagedExecutionEntity execution, SanitizedEvent event) {
+        if (ManagedExecutionTiming.waitBudgetSeconds(execution.getExecutorProvider()) == 0) {
+            throw conflict("MANAGED_APPROVAL_UNSUPPORTED", "Executor cannot request interactive approval");
+        }
+        return !"PERMISSIONS".equalsIgnoreCase(data(event).path("approvalKind").asText().trim());
+    }
+
+    boolean matchesPending(ManagedExecutionEntity execution, SanitizedEvent event) {
+        var payload = data(event);
+        boolean matches = "WAITING_APPROVAL".equals(execution.getStatus())
+                && StringUtils.hasText(execution.getPendingApprovalRequestId())
+                && execution.getPendingApprovalRequestId().equals(payload.path("approvalRequestId").asText())
+                && !"PERMISSIONS".equalsIgnoreCase(payload.path("approvalKind").asText().trim());
+        if (!matches && "accept".equals(workerDecision(payload.path("decision").asText(null)))) {
+            throw conflict("MANAGED_APPROVAL_NOT_PENDING", "No matching pending approval");
+        }
+        return matches;
+    }
+
+    Long remainingMillis(ManagedExecutionEntity execution) {
+        var row = checkedInteraction(interactions.find(pendingScope(execution.getPendingInteractionId(), execution)));
+        if (row.expiresAt() == null || "EXPIRED".equals(row.status())) return 0L;
+        return Math.max(0L, Duration.between(LocalDateTime.now(), row.expiresAt()).toMillis());
+    }
 
     @Transactional
     public ApprovalOpened onRequested(ManagedExecutionEntity execution, SanitizedEvent event) {
@@ -53,12 +79,18 @@ public class ManagedExecutionApprovalService {
         if (!"WAITING_APPROVAL".equals(current.getStatus())) {
             throw conflict("MANAGED_APPROVAL_NOT_PENDING", "Managed Executor is not waiting for approval");
         }
+        Scope scope = scope(current, interactionId, requestId);
+        long budget = ManagedExecutionTiming.waitBudgetSeconds(current.getExecutorProvider()) * 1_000L;
+        if (budget == 0) throw conflict("MANAGED_APPROVAL_UNSUPPORTED", "Executor cannot request interactive approval");
+        long remaining = Math.max(0L, budget - interactions.previousWaitMillis(scope));
+        long timeoutMs = Math.min(remaining, current.getApprovalTimeoutSeconds() * 1_000L);
         LocalDateTime now = LocalDateTime.now();
-        var opened = interactions.open(new Start(scope(current, interactionId, requestId),
+        var opened = interactions.open(new Start(scope,
                 json(Map.of("schema", "reachai.managed-executor.approval-checkpoint.v1",
                         "executionId", current.getExecutionId(), "approvalRequestId", requestId, "approvalKind", kind)),
                 json(uiRequest(current, event, data, interactionId, requestId, kind)),
-                now.plusSeconds(Math.max(30, current.getApprovalTimeoutSeconds())),
+                // The persisted DATETIME has second precision. Never round an exhausted budget up.
+                now.plus(Duration.ofMillis(timeoutMs)).withNano(0),
                 new Event(json(Map.of("executionId", current.getExecutionId(), "approvalRequestId", requestId,
                         "approvalKind", kind)), "runtime", now)));
         boolean matchesExistingBinding = opened.created() ? !pending : pending;
@@ -99,7 +131,13 @@ public class ManagedExecutionApprovalService {
             throw conflict("MANAGED_APPROVAL_NOT_PENDING", "Managed approval interaction is already closed");
         }
         LocalDateTime now = LocalDateTime.now();
-        boolean expired = row.expiresAt() != null && !row.expiresAt().isAfter(now);
+        if (!"WAITING_APPROVAL".equals(current.getStatus()) || current.getCancelRequestedAt() != null
+                || !StringUtils.hasText(current.getLeaseOwner()) || current.getLeaseExpiresAt() == null
+                || !current.getLeaseExpiresAt().isAfter(now) || current.getWorkerTokenExpiresAt() == null
+                || !current.getWorkerTokenExpiresAt().isAfter(now)) {
+            throw conflict("MANAGED_APPROVAL_NOT_PENDING", "Execution is no longer waiting with a live worker");
+        }
+        boolean expired = row.expiresAt() == null || !row.expiresAt().isAfter(now);
         String effectiveDecision = expired ? "decline" : requestedDecision;
         long commandSequence = Math.addExact(current.getCommandSequence() == null ? 0L : current.getCommandSequence(), 1L);
         String submitted = json(Map.of("schema", "reachai.managed-executor.approval-decision.v1",
@@ -178,9 +216,15 @@ public class ManagedExecutionApprovalService {
             if ("accept".equals(workerDecision) && !"RESUMING".equals(row.status())) {
                 throw conflict("MANAGED_APPROVAL_CONFLICT", "Runtime approval interaction is not submitted");
             }
-            if (!interactions.complete(scope(current, row.id(), requestId), row.revision(),
-                    json(Map.of("decision", workerDecision)), new Event(json(Map.of("decision", workerDecision,
-                            "executionId", current.getExecutionId())), "worker", now))) {
+            Scope scope = scope(current, row.id(), requestId);
+            String result = json(Map.of("decision", workerDecision));
+            Event acknowledgement = new Event(json(Map.of("decision", workerDecision,
+                    "executionId", current.getExecutionId())), "worker", now);
+            boolean expired = "WAITING_USER".equals(row.status()) && row.expiresAt() != null && !row.expiresAt().isAfter(now);
+            boolean changed = expired
+                    ? interactions.expire(scope, row.revision(), result, acknowledgement)
+                    : interactions.complete(scope, row.revision(), result, acknowledgement);
+            if (!changed) {
                 throw conflict("MANAGED_APPROVAL_CONFLICT", "Managed approval changed concurrently");
             }
         } else if ("COMPLETED".equals(row.status())) {
@@ -306,8 +350,8 @@ public class ManagedExecutionApprovalService {
     private String decision(String value) {
         if (!StringUtils.hasText(value)) throw invalid("Managed approval decision is required");
         return switch (value.trim().toUpperCase(Locale.ROOT)) {
-            case "APPROVE", "ACCEPT" -> "accept";
-            case "REJECT", "DECLINE", "CANCEL" -> "decline";
+            case "APPROVE" -> "accept";
+            case "REJECT" -> "decline";
             default -> throw invalid("Managed approval decision is invalid");
         };
     }

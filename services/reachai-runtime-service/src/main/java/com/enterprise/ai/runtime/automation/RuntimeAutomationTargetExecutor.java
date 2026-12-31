@@ -54,6 +54,19 @@ final class RuntimeAutomationTargetExecutor {
     private final ScheduledExecutorService runtimeAutomationTimeoutScheduler;
     private final RuntimeAutomationRunAs runAs;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private RuntimeAutomationReportDelivery reports;
+    @org.springframework.beans.factory.annotation.Autowired
+    private RuntimeAutomationOccurrenceMapper occurrences;
+
+    void preflight(RuntimeAutomationEntity plan, RuntimeAutomationVersionEntity version) {
+        var validator = new RuntimeAutomationTargetValidator(agentTargets, workflowTargets, json);
+        var target = validator.validate(new RuntimeAutomationViews.TargetCommand(
+                version.getTargetType(), version.getTargetId(), version.getTargetVersionId()),
+                plan.getProjectId(), plan.getProjectCode());
+        RuntimeAutomationTargetValidator.requireStored(plan, version, target, json);
+    }
+
     ExecutionOutcome execute(RuntimeAutomationEntity automation,
                              RuntimeAutomationVersionEntity version,
                              RuntimeAutomationOccurrenceEntity occurrence,
@@ -63,16 +76,26 @@ final class RuntimeAutomationTargetExecutor {
         log.info("[Automation] {} occurrence {} runs as {} ({})", automation.getAutomationKey(),
                 occurrence == null ? null : occurrence.getId(), decision.mode(), decision.reason());
         WorkflowExecutionIdentity identity = decision.identity();
-        if (!RuntimeAutomationRunAs.EMPLOYEE.equals(decision.mode())
-                && (Boolean.TRUE.equals(version.getRequireEmployee())
-                || Boolean.TRUE.equals(json.readMap(version.getTargetSnapshotJson()).get("fileOutput")))) {
-            return ExecutionOutcome.beforeDispatch(traceId, "AUTOMATION_EMPLOYEE_REQUIRED",
-                    "员工身份校验未通过，请检查授权人的账号映射。未调用目标。",
+        if (identity == null || (!RuntimeAutomationRunAs.EMPLOYEE.equals(decision.mode())
+                && Boolean.TRUE.equals(json.readMap(version.getTargetSnapshotJson()).get("fileOutput")))) {
+            return ExecutionOutcome.beforeDispatch(traceId,
+                    Boolean.TRUE.equals(version.getRequireEmployee()) || identity != null
+                            ? "AUTOMATION_EMPLOYEE_REQUIRED" : "AUTOMATION_AUTHORIZATION_REQUIRED",
+                    "执行授权或目标账号校验未通过。未调用目标。",
                     "AUTOMATION_RUN_AS_UNAVAILABLE".equals(decision.reason())).withRunAs(decision);
         }
-        ExecutionOutcome outcome = "AGENT".equals(version.getTargetType())
+        if (occurrence != null && occurrence.getId() != null && occurrences.readyToDispatch(
+                occurrence.getId(), occurrence.getLeaseToken(), automation.getCurrentVersionId()) != 1) {
+            return ExecutionOutcome.beforeDispatch(traceId, "AUTOMATION_LEASE_EXPIRED",
+                    "授权核验期间执行租约或生效版本发生变化，未调用目标。", false).withRunAs(decision);
+        }
+        java.util.function.Supplier<ExecutionOutcome> dispatch = () -> "AGENT".equals(version.getTargetType())
                 ? executeAgent(version, traceId, input, identity)
                 : executeWorkflow(version, traceId, input, identity);
+        ExecutionOutcome outcome = RuntimeAutomationRunAs.EMPLOYEE.equals(decision.mode()) && reports != null
+                ? com.enterprise.ai.runtime.sandbox.OfficeReports.during(identity,
+                        reports.publisher(automation, version, occurrence, decision), dispatch)
+                : dispatch.get();
         return outcome.withRunAs(decision);
     }
 
@@ -100,7 +123,9 @@ final class RuntimeAutomationTargetExecutor {
             Map<String, Object> metadata = map(response.get("metadata"));
             String code = firstText(text(response.get("code")), text(metadata.get("code")));
             String answer = text(response.get("answer"));
-            boolean interaction = response.get("uiRequest") != null
+            boolean interaction = (response.get("uiRequest") != null && !completedDisplay(response))
+                    || Boolean.TRUE.equals(metadata.get("interactionPending"))
+                    || Boolean.TRUE.equals(response.get("waiting"))
                     || containsWaiting(code)
                     || containsWaiting(text(response.get("status")))
                     || containsWaiting(text(metadata.get("status")));
@@ -315,11 +340,20 @@ final class RuntimeAutomationTargetExecutor {
                 Math.max(10, Math.min(86_400, seconds)), TimeUnit.SECONDS);
     }
 
+    // Unattended delivery can use the text of a completed read. Unknown cards still require a human.
+    private boolean completedDisplay(Map<String, Object> response) {
+        return Boolean.TRUE.equals(response.get("success")) && StringUtils.hasText(text(response.get("answer")))
+                && response.get("uiRequest") instanceof Map<?, ?> ui
+                && "AGENT_DISPLAY".equals(ui.get("type")) && "a2ui".equals(ui.get("component"))
+                && ui.get("behavior") instanceof Map<?, ?> behavior && Boolean.FALSE.equals(behavior.get("blocking"));
+    }
+
     private boolean containsWaiting(String value) {
         if (!StringUtils.hasText(value)) return false;
         String normalized = value.toUpperCase(java.util.Locale.ROOT);
         return normalized.contains("WAITING_USER") || normalized.contains("INTERACTION_WAITING")
-                || normalized.contains("APPROVAL_REQUIRED");
+                || normalized.contains("APPROVAL_REQUIRED") || normalized.equals("AGENT_INPUT_REQUIRED")
+                || normalized.equals("SUPERVISOR_CONFIRMATION_REQUIRED");
     }
 
     @SuppressWarnings("unchecked")

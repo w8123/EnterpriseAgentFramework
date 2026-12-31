@@ -117,6 +117,7 @@ public class ReachAiRegistryProperties {
 
     public static class Project {
         private String code;
+        private String serviceCode;
         private String name;
         private String baseUrl;
         private String contextPath = "";
@@ -131,6 +132,14 @@ public class ReachAiRegistryProperties {
 
         public void setCode(String code) {
             this.code = code;
+        }
+
+        public String getServiceCode() {
+            return serviceCode;
+        }
+
+        public void setServiceCode(String serviceCode) {
+            this.serviceCode = serviceCode;
         }
 
         public String getName() {
@@ -194,9 +203,10 @@ public class ReachAiRegistryProperties {
         private boolean scanBeans = true;
         private ScanMode scanMode = ScanMode.ALL_CONTROLLERS;
         private Boolean syncOnStartup;
-        private boolean requireInvocationToken = true;
+        private boolean bridgeMvcInvocationToken = true;
         private List<String> scanPackages = new ArrayList<String>();
         private List<String> excludePackages = new ArrayList<String>();
+        private List<String> readOnlyPostPathPatterns = new ArrayList<String>();
 
         public boolean isScanBeans() {
             return scanBeans;
@@ -223,14 +233,6 @@ public class ReachAiRegistryProperties {
             this.scanMode = scanMode == null ? ScanMode.ALL_CONTROLLERS : scanMode;
         }
 
-        public boolean isRequireInvocationToken() {
-            return requireInvocationToken;
-        }
-
-        public void setRequireInvocationToken(boolean requireInvocationToken) {
-            this.requireInvocationToken = requireInvocationToken;
-        }
-
         public List<String> getScanPackages() {
             return scanPackages;
         }
@@ -245,6 +247,23 @@ public class ReachAiRegistryProperties {
 
         public void setExcludePackages(List<String> excludePackages) {
             this.excludePackages = excludePackages == null ? new ArrayList<String>() : excludePackages;
+        }
+
+        public boolean isBridgeMvcInvocationToken() {
+            return bridgeMvcInvocationToken;
+        }
+
+        public void setBridgeMvcInvocationToken(boolean bridgeMvcInvocationToken) {
+            this.bridgeMvcInvocationToken = bridgeMvcInvocationToken;
+        }
+
+        public List<String> getReadOnlyPostPathPatterns() {
+            return readOnlyPostPathPatterns;
+        }
+
+        public void setReadOnlyPostPathPatterns(List<String> readOnlyPostPathPatterns) {
+            this.readOnlyPostPathPatterns = readOnlyPostPathPatterns == null
+                    ? new ArrayList<String>() : readOnlyPostPathPatterns;
         }
     }
 

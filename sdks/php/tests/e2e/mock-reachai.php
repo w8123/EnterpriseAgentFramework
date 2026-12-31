@@ -21,6 +21,7 @@ $header = static function (string $name): string {
 $reply = static function (int $status, array $value) use (&$state, $stateFile): void {
     file_put_contents($stateFile, json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
     http_response_code($status);
+    if ($status === 204) { return; }
     header('Content-Type: application/json');
     echo json_encode($value, JSON_UNESCAPED_UNICODE);
 };
@@ -46,9 +47,9 @@ if ($path === '/__state') {
             return;
         }
         $state['enrolled'] = true;
-        $reply(200, ['code' => 200, 'data' => ['projectCode' => $json['projectCode'], 'appKey' => $state['appKey'], 'appSecret' => $state['appSecret']]]);
+        $reply(200, ['projectCode' => $json['projectCode'], 'appKey' => $state['appKey'], 'appSecret' => $state['appSecret']]);
     } elseif ($signed()) {
-        $reply(200, ['code' => 200, 'data' => ['projectCode' => $json['projectCode']]]);
+        $reply(200, ['projectCode' => $json['projectCode']]);
     } else {
         $reply(401, ['code' => 401]);
     }
@@ -57,19 +58,19 @@ if ($path === '/__state') {
 } elseif ($path === '/api/registry/projects/demo-php/instances/heartbeat') {
     $state['heartbeats']++;
     $state['instance'] = $json;
-    $reply(200, ['code' => 200, 'data' => ['instance' => ['instanceId' => $json['instanceId'], 'status' => 'ONLINE']]]);
+    $reply(200, ['instance' => ['instanceId' => $json['instanceId'], 'status' => 'ONLINE']]);
 } elseif ($path === '/api/registry/projects/demo-php/instances/offline') {
-    $reply(200, ['code' => 200, 'data' => true]);
+    $reply(204, []);
 } elseif ($path === '/api/registry/projects/demo-php/capabilities/sync') {
     $state['inventory'] = $json['capabilities'];
-    $reply(200, ['code' => 200, 'data' => ['syncId' => $json['syncId'], 'projectCode' => 'demo-php', 'received' => count($json['capabilities'])]]);
+    $reply(200, ['syncId' => $json['syncId'], 'projectCode' => 'demo-php', 'received' => count($json['capabilities'])]);
 } elseif ($path === '/api/embed/token/exchange' && $bodySigned('X-ReachAI-Body-Signature')) {
     $state['exchanges'][] = $json;
     $reply(200, ['code' => 200, 'data' => ['token' => 'emb_' . bin2hex(random_bytes(6)), 'expiresIn' => 900,
         'businessSessionBound' => !empty($json['businessSessionId']), 'businessSessionExpiryApplied' => isset($json['businessSessionExpiresAt'])]]);
 } elseif ($path === '/api/embed/token/business-session/revoke' && $bodySigned('X-ReachAI-Body-Signature')) {
     $state['revoked'][] = $json['businessSessionId'];
-    $reply(200, ['code' => 200, 'data' => true]);
+    $reply(200, ['code' => 200, 'data' => null]);
 } else {
     $reply(404, ['code' => 404, 'path' => $path]);
 }

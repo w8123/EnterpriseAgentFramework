@@ -3,6 +3,7 @@ package com.enterprise.ai.control.aiassist;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
+import com.enterprise.ai.control.runtime.AgentBusinessPublication;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,6 +26,7 @@ public class ControlAiCodingAgentDraftGateway {
     private final RuntimeProxyClient runtime;
     private final InternalServiceAuthSigner signer;
     private final ObjectMapper json;
+    private final AgentBusinessPublication publication;
 
     public Map<String, Object> context(Long projectId, String projectCode, String agentId) {
         return invoke("context", projectId, projectCode, agentId, null, null, null);
@@ -56,6 +58,17 @@ public class ControlAiCodingAgentDraftGateway {
         if (revision != null) command.put("expectedRevision", revision);
         if (changes != null) command.put("changes", changes);
         if (versionId != null) command.put("configVersionId", versionId);
+        if ("publish".equals(action)) {
+            var current = context(projectId, code, id);
+            var selected = publication.resolve(projectId, code, id, versionId, revision, current);
+            if (selected != null) {
+                if (!selected.systems().isEmpty() || !selected.review().writes().isEmpty() || !selected.scope().writes().isEmpty()) {
+                    throw new ControlAiCodingAgentException("AGENT_BUSINESS_WRITE_REQUIRES_CONSOLE",
+                            "该草稿包含真实写入选择，请在管理台核对业务范围并发布", HttpStatus.FORBIDDEN);
+                }
+                command.put("businessScope", selected.scope());
+            }
+        }
         byte[] body;
         try { body = json.writeValueAsBytes(command); }
         catch (Exception malformed) { throw invalid(); }

@@ -23,6 +23,8 @@ export function listDatasets() {
 export function listPages() {
   return controlRequest.get('/api/platform/embed/pages/catalog')
 }
+controlRequest.get('/api/skill-mining/list')
+controlRequest.get('/api/capability-mining/list')
 export function legacyBusinessIndex() {
   return request.post('/ai/biz-index/team/upsert')
 }
@@ -50,6 +52,10 @@ assert.match(forbiddenResult.stderr, /\/api\/runtime\/interactions/)
 assert.match(forbiddenResult.stderr, /\/api\/platform\/embed\/pages/)
 assert.match(forbiddenResult.stderr, /\/ai\/biz-index/)
 assert.match(forbiddenResult.stderr, /\/ai\/knowledge\/base\/list/)
+
+assert.match(forbiddenResult.stderr, /skill-mining/)
+assert.match(forbiddenResult.stderr, /capability-mining/)
+assert.match(forbiddenResult.stderr, /flow-evolution/)
 
 const allowedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-frontend-routes-allowed-'))
 writeFile(allowedRoot, 'ai-admin-front/src/api/workflow.ts', `

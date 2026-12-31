@@ -23,9 +23,9 @@ class CompositeMcpItemContractResolverTest {
         when(capabilityResolver.supportedKind()).thenReturn(McpPublicationItemKind.CAPABILITY);
         when(workflowResolver.supportedKind()).thenReturn(McpPublicationItemKind.WORKFLOW);
         McpToolProjection capabilityProjection = new McpToolProjection(
-                "order_cancel", "取消订单", "{}", McpPublicationItemKind.CAPABILITY, "orders:order.cancel", null, "WRITE");
+                "order_cancel", "取消订单", "{}", McpPublicationItemKind.CAPABILITY, "orders:order.cancel", null, "WRITE", "a".repeat(64), "WRITE", 1);
         McpToolProjection workflowProjection = new McpToolProjection(
-                "order_sync", "订单同步", "{}", McpPublicationItemKind.WORKFLOW, "wf-1", 9L, "WRITE");
+                "order_sync", "订单同步", "{}", McpPublicationItemKind.WORKFLOW, "wf-1", 9L, "WRITE", null, "WRITE", 1);
         when(capabilityResolver.resolve("orders:order.cancel")).thenReturn(capabilityProjection);
         when(workflowResolver.resolve("wf-1")).thenReturn(workflowProjection);
         CompositeMcpItemContractResolver composite =

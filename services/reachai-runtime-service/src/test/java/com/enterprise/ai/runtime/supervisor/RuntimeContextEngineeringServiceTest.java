@@ -8,7 +8,6 @@ import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelCha
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatResult;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelUsage;
 import com.enterprise.ai.runtime.memory.RuntimeSessionMemoryKey;
-import com.enterprise.ai.runtime.memory.RuntimeSessionMemoryProperties;
 import com.enterprise.ai.runtime.memory.RuntimeSessionMemoryService;
 import com.enterprise.ai.runtime.memory.RuntimeSessionBusyException;
 import com.enterprise.ai.runtime.memory.RuntimeToolResultArtifactService;
@@ -85,12 +84,7 @@ class RuntimeContextEngineeringServiceTest {
         };
 
         InMemoryAgentStateStore stateStore = new InMemoryAgentStateStore();
-        RuntimeSessionMemoryService sessionMemoryService = new RuntimeSessionMemoryService(
-                stateStore,
-                null,
-                null,
-                new RuntimeSessionMemoryProperties(
-                        true, "in-memory", "", "", "", false, 40, 65_535, 600));
+        RuntimeSessionMemoryService sessionMemoryService = sessionMemoryService(stateStore);
         RuntimeContextEngineeringProperties properties = new RuntimeContextEngineeringProperties(
                 true,
                 false,
@@ -131,7 +125,8 @@ class RuntimeContextEngineeringServiceTest {
                 "a:agent-hash:s:session-hash",
                 "AGENT");
         RuntimeContextEngineeringService.Invocation invocation =
-                service.begin("model-a", memoryKey, "trace-a");
+                service.beginTurn("model-a", memoryKey, "trace-a", "turn-owner",
+                        com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy.DEFAULT, null, false);
 
         Toolkit toolkit = new Toolkit();
         toolkit.registerAgentTool(new AgentTool() {
@@ -207,6 +202,16 @@ class RuntimeContextEngineeringServiceTest {
     }
 
     @Test
+    void countTriggerNeverExceedsTheActiveSessionWindow() {
+        for (int window : List.of(4, 5, 6, 40)) {
+            var policy = new com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy(true, window, false, "OFF", true);
+            int trigger = RuntimeContextEngineeringService.triggerMessages(60, policy);
+            assertEquals(Math.max(4, window - 2), trigger);
+            assertTrue(trigger <= window);
+        }
+    }
+
+    @Test
     void proactiveCompactionDoesNotRetryADownstreamModelFailure() {
         AtomicInteger compactionCalls = new AtomicInteger();
         AtomicInteger publicModelCalls = new AtomicInteger();
@@ -255,7 +260,8 @@ class RuntimeContextEngineeringServiceTest {
                 .maxIters(4)
                 .stateStore(stateStore);
         RuntimeContextEngineeringService.Invocation invocation =
-                service.begin("model-a", memoryKey, "trace-a");
+                service.beginTurn("model-a", memoryKey, "trace-a", "turn-owner",
+                        com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy.DEFAULT, null, false);
         invocation.configure(toolkit, builder);
         RuntimeContext context = runtimeContext(memoryKey);
 
@@ -323,7 +329,8 @@ class RuntimeContextEngineeringServiceTest {
                 artifactProvider);
         RuntimeSessionMemoryKey memoryKey = memoryKey();
         RuntimeContextEngineeringService.Invocation invocation =
-                service.begin("model-a", memoryKey, "trace-a");
+                service.beginTurn("model-a", memoryKey, "trace-a", "turn-owner",
+                        com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy.DEFAULT, null, false);
         Toolkit toolkit = new Toolkit();
         toolkit.registerAgentTool(new AgentTool() {
             @Override
@@ -426,7 +433,8 @@ class RuntimeContextEngineeringServiceTest {
                 sessionMemoryService,
                 artifactProvider);
         RuntimeContextEngineeringService.Invocation invocation =
-                service.beginTurn("model-a", memoryKey, "trace-a", "lost-owner");
+                service.beginTurn("model-a", memoryKey, "trace-a", "lost-owner",
+                        com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy.DEFAULT, null, false);
         Toolkit toolkit = new Toolkit();
         toolkit.registerAgentTool(new AgentTool() {
             @Override
@@ -509,7 +517,8 @@ class RuntimeContextEngineeringServiceTest {
                 artifactProvider);
         RuntimeSessionMemoryKey memoryKey = memoryKey();
         RuntimeContextEngineeringService.Invocation invocation =
-                service.begin("model-a", memoryKey, "trace-a");
+                service.beginTurn("model-a", memoryKey, "trace-a", "turn-owner",
+                        com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy.DEFAULT, null, false);
         Toolkit toolkit = new Toolkit();
         toolkit.registerAgentTool(new AgentTool() {
             @Override
@@ -563,12 +572,9 @@ class RuntimeContextEngineeringServiceTest {
     }
 
     private RuntimeSessionMemoryService sessionMemoryService(InMemoryAgentStateStore stateStore) {
-        return new RuntimeSessionMemoryService(
-                stateStore,
-                null,
-                null,
-                new RuntimeSessionMemoryProperties(
-                        true, "in-memory", "", "", "", false, 40, 65_535, 600));
+        var sessions = mock(RuntimeSessionMemoryService.class);
+        when(sessions.stateStoreForTurn(any(), org.mockito.ArgumentMatchers.eq("turn-owner"))).thenReturn(stateStore);
+        return sessions;
     }
 
     private RuntimeSessionMemoryKey memoryKey() {

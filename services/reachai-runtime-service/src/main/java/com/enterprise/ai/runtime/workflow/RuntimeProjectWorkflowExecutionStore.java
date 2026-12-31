@@ -1,10 +1,10 @@
 package com.enterprise.ai.runtime.workflow;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService.ExecutionException;
+import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService.ExecutionView;
+import com.enterprise.ai.runtime.execution.RuntimeWorkflowInteractionSessionService;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
@@ -13,27 +13,18 @@ import org.springframework.util.StringUtils;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Persistence and cross-instance idempotency store for project-driven workflow executions.
- *
- * <p>Uses {@code runtime_project_workflow_execution} when MyBatis mapper is wired so multiple
- * Runtime instances share execution state, {@code businessKey} lookups, OTLP traces, and atomic
- * unique-key idempotency deduplication. Falls back seamlessly to bounded in-memory maps in unit
- * tests where no database mapper is provided.</p>
+ * Runtime instances share claims, execution state and OTLP traces in runtime_project_workflow_execution.
  */
 @Component
 public class RuntimeProjectWorkflowExecutionStore {
 
     public static final String EXTERNAL_SCOPE_PREFIX = "wfapi:";
-    private static final Logger log = LoggerFactory.getLogger(RuntimeProjectWorkflowExecutionStore.class);
-    private static final int MAX_MEMORY_ENTRIES = 2_000;
 
     public static String externalWorkflowScope(String workflowId) {
         String id = workflowId == null ? "" : workflowId.trim();
@@ -53,15 +44,10 @@ public class RuntimeProjectWorkflowExecutionStore {
     private final RuntimeProjectWorkflowExecutionMapper mapper;
     private final ObjectMapper objectMapper;
 
-    private final ConcurrentHashMap<String, MemoryEntry> memory = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, IdempotencyEntry> memoryIdem = new ConcurrentHashMap<>();
-    private final AtomicBoolean dbFallbackWarned = new AtomicBoolean(false);
-
-    @Autowired
     public RuntimeProjectWorkflowExecutionStore(
-            @Autowired(required = false) RuntimeProjectWorkflowExecutionMapper mapper,
+            RuntimeProjectWorkflowExecutionMapper mapper,
             ObjectMapper objectMapper) {
-        this.mapper = mapper;
+        this.mapper = java.util.Objects.requireNonNull(mapper, "execution mapper");
         this.objectMapper = objectMapper;
     }
 
@@ -89,48 +75,26 @@ public class RuntimeProjectWorkflowExecutionStore {
                                         String idempotencyKey,
                                         String fingerprint,
                                         RuntimeProjectWorkflowExecutionService.ExecutionView initialView) {
-        if (mapper != null) {
+        try {
+            RuntimeProjectWorkflowExecutionEntity entity = toEntity(projectId, projectCode, initialView, fingerprint, null);
+            if (mapper.insert(entity) != 1) throw unavailable();
+            return ClaimOutcome.claimedNew();
+        } catch (DuplicateKeyException dup) {
             try {
-                RuntimeProjectWorkflowExecutionEntity entity = toEntity(projectId, projectCode, initialView, fingerprint, null);
-                mapper.insert(entity);
-                rememberInMemory(projectCode, initialView, fingerprint, null);
-                return ClaimOutcome.claimedNew();
-            } catch (DuplicateKeyException dup) {
-                try {
-                    RuntimeProjectWorkflowExecutionEntity existing = findByIdempotencyKeyDb(projectCode, idempotencyKey);
-                    if (existing != null) {
-                        if (!fingerprint.equals(existing.getRequestFingerprint())) {
-                            return ClaimOutcome.conflicted();
-                        }
-                        return ClaimOutcome.deduplicated(toView(existing));
+                RuntimeProjectWorkflowExecutionEntity existing = findByIdempotencyKeyDb(projectCode, idempotencyKey);
+                if (existing != null) {
+                    if (!fingerprint.equals(existing.getRequestFingerprint())) {
+                        return ClaimOutcome.conflicted();
                     }
-                } catch (DataAccessException ex) {
-                    logDbFallbackOnce("claimIdempotent.selectExisting", ex);
+                    return ClaimOutcome.deduplicated(toView(existing));
                 }
             } catch (DataAccessException ex) {
-                // If table has not been migrated yet in an older environment, degrade cleanly to local cache.
-                logDbFallbackOnce("claimIdempotent", ex);
+                throw unavailable();
             }
+            throw unavailable();
+        } catch (DataAccessException ex) {
+            throw unavailable();
         }
-        String key = projectCode + ":" + idempotencyKey;
-        if (memoryIdem.size() >= MAX_MEMORY_ENTRIES) {
-            memoryIdem.entrySet().removeIf(e -> !memory.containsKey(e.getValue().executionId()));
-        }
-        IdempotencyEntry existing = memoryIdem.putIfAbsent(key, new IdempotencyEntry(initialView.executionId(), fingerprint));
-        if (existing == null) {
-            rememberInMemory(projectCode, initialView, fingerprint, null);
-            return ClaimOutcome.claimedNew();
-        }
-        if (!fingerprint.equals(existing.fingerprint())) {
-            return ClaimOutcome.conflicted();
-        }
-        MemoryEntry mem = memory.get(existing.executionId());
-        if (mem != null && projectCode.equals(mem.projectCode())) {
-            return ClaimOutcome.deduplicated(mem.view());
-        }
-        memoryIdem.replace(key, existing, new IdempotencyEntry(initialView.executionId(), fingerprint));
-        rememberInMemory(projectCode, initialView, fingerprint, null);
-        return ClaimOutcome.claimedNew();
     }
 
     public void save(Long projectId,
@@ -138,13 +102,11 @@ public class RuntimeProjectWorkflowExecutionStore {
                      RuntimeProjectWorkflowExecutionService.ExecutionView view,
                      String fingerprint,
                      String otelTraceJson) {
-        rememberInMemory(projectCode, view, fingerprint, otelTraceJson);
-        if (mapper == null) return;
         try {
             RuntimeProjectWorkflowExecutionEntity entity = toEntity(projectId, projectCode, view, fingerprint, otelTraceJson);
             RuntimeProjectWorkflowExecutionEntity existing = mapper.selectById(view.executionId());
             if (existing == null) {
-                mapper.insert(entity);
+                if (mapper.insert(entity) != 1) throw unavailable();
             } else {
                 if (!StringUtils.hasText(entity.getRequestFingerprint())) {
                     entity.setRequestFingerprint(existing.getRequestFingerprint());
@@ -158,54 +120,155 @@ public class RuntimeProjectWorkflowExecutionStore {
                 if (!StringUtils.hasText(entity.getOtelTraceJson())) {
                     entity.setOtelTraceJson(existing.getOtelTraceJson());
                 }
-                mapper.updateById(entity);
+                if (mapper.updateById(entity) != 1) throw unavailable();
             }
         } catch (DataAccessException ex) {
-            // Preserve runtime availability even if the optional upgrade SQL has not been applied yet.
-            logDbFallbackOnce("save", ex);
+            throw unavailable();
+        }
+    }
+
+    private static ExecutionException unavailable() {
+        return new ExecutionException(503, "WORKFLOW_EXECUTION_STORE_UNAVAILABLE",
+                "Cannot confirm shared execution state. Check the original execution before retrying.");
+    }
+
+    // Dispatch and ownership decisions must never consult a stale process-local fallback.
+    private ExecutionView current(String scope, String id) {
+        try {
+            var entity = mapper.selectById(id);
+            if (entity == null || !scope.equals(entity.getProjectCode())) throw unavailable();
+            return toView(entity);
+        } catch (DataAccessException ex) {
+            throw unavailable();
+        }
+    }
+
+    boolean stopBeforeDispatch(String scope, String id) {
+        try {
+            // Only read the state, not the trace and structured output, once per attempt.
+            return mapper.selectCount(Wrappers.<RuntimeProjectWorkflowExecutionEntity>query()
+                    .eq("execution_id", id).eq("project_code", scope).eq("status", "RUNNING")) != 1L;
+        } catch (DataAccessException ex) {
+            throw unavailable();
+        }
+    }
+
+    private static ExecutionView cancellation(ExecutionView source, boolean pending) {
+        return new ExecutionView(source.executionId(), source.traceId(), source.projectCode(),
+                source.workflowId(), source.workflowCode(), source.versionId(), pending ? "CANCELLING" : "CANCELLED",
+                false, false, pending ? "WORKFLOW_CANCELLATION_REQUESTED" : "RUNTIME_GRAPH_CANCELLED",
+                null, null, source.nodeId(), source.nodeType(), null, null,
+                pending ? "Awaiting worker cancellation" : "Workflow execution cancelled",
+                source.startedAt(), Instant.now().toString(), source.idempotencyKey(), source.businessKey());
+    }
+
+    ExecutionView requestCancellation(Long projectId, String scope, ExecutionView source) {
+        var next = cancellation(source, "RUNNING".equals(source.status()));
+        return transition(projectId, scope, source.status(), next, null)
+                ? next : current(scope, source.executionId());
+    }
+
+    ExecutionView finishRunning(Long projectId, String scope, ExecutionView result, String trace) {
+        return finishRunning(projectId, scope, result, trace, null);
+    }
+
+    ExecutionView finishRunning(Long projectId, String scope, ExecutionView result, String trace,
+                                RuntimeWorkflowInteractionSessionService sessions) {
+        if (transition(projectId, scope, "RUNNING", result, trace)) return result;
+        var latest = current(scope, result.executionId());
+        // Cancellation may have arrived while this worker was registering a new durable wait.
+        if (sessions != null && result.waiting() && StringUtils.hasText(result.interactionId())
+                && !"WORKFLOW_BREAKPOINT_PAUSED".equals(result.code())) {
+            sessions.cancelWaiting(new RuntimeWorkflowInteractionSessionService.Cancellation(
+                    result.interactionId(), result.traceId(), "RUNTIME_GRAPH_CANCELLED",
+                    "Workflow cancelled while registering interaction", "runtime", LocalDateTime.now()));
+        }
+        if (!"CANCELLING".equals(latest.status())) return latest;
+        var cancelled = cancellation(result, false);
+        return transition(projectId, scope, "CANCELLING", cancelled, null)
+                ? cancelled : current(scope, result.executionId());
+    }
+
+    boolean transition(Long projectId, String scope, String expectedStatus, ExecutionView next, String trace) {
+        try {
+            var row = toEntity(projectId, scope, next, null, trace);
+            // MyBatis leaves null fields unchanged. Never retain old suspended output on completion.
+            var update = Wrappers.<RuntimeProjectWorkflowExecutionEntity>update()
+                    .eq("execution_id", next.executionId()).eq("project_code", scope).eq("status", expectedStatus)
+                    .set(row.getInteractionId() == null, "interaction_id", null)
+                    .set(row.getUiRequestJson() == null, "ui_request_json", null)
+                    .set(row.getAnswer() == null, "answer", null)
+                    .set(row.getStructuredOutputJson() == null, "structured_output_json", null)
+                    .set(row.getErrorMessage() == null, "error_message", null);
+            if (mapper.update(row, update) != 1) return false;
+            return true;
+        } catch (DataAccessException ex) {
+            throw unavailable();
+        }
+    }
+
+    record FeedbackTarget(ExecutionView view, String traceJson) { }
+
+    // Neither feedback ownership nor a trace read-modify-write may use a stale local snapshot.
+    FeedbackTarget requireFeedbackTarget(String scope, String id) {
+        try {
+            var row = mapper.selectById(id);
+            if (row != null && scope.equals(row.getProjectCode())) {
+                return new FeedbackTarget(toView(row), row.getOtelTraceJson());
+            }
+        } catch (DataAccessException ex) {
+            throw unavailable();
+        }
+        throw new ExecutionException(404, "WORKFLOW_EXECUTION_NOT_FOUND", "Workflow execution not found: " + id);
+    }
+
+    Optional<Map<String, Object>> traceForAppend(FeedbackTarget target) {
+        if (!StringUtils.hasText(target.traceJson())) return Optional.empty();
+        var trace = parseJsonMap(target.traceJson());
+        if (trace == null) throw unavailable();
+        return Optional.of(trace);
+    }
+
+    // Client spans can arrive long after the caller read an execution snapshot.
+    // Updating the whole row here could resurrect a cancelled or completed execution.
+    void updateTrace(String scope, String id, String trace) {
+        if (!StringUtils.hasText(trace)) throw unavailable();
+        try {
+            int updated = mapper.update(null, Wrappers.<RuntimeProjectWorkflowExecutionEntity>update()
+                    .eq("execution_id", id).eq("project_code", scope).set("otel_trace_json", trace));
+            if (updated != 1) throw unavailable();
+        } catch (DataAccessException ex) {
+            throw unavailable();
         }
     }
 
     public Optional<RuntimeProjectWorkflowExecutionService.ExecutionView> findById(String projectCode, String executionId) {
-        if (mapper != null) {
-            try {
-                RuntimeProjectWorkflowExecutionEntity entity = mapper.selectById(executionId);
-                if (entity != null) {
-                    if (!projectCode.equals(entity.getProjectCode())) {
-                        return Optional.empty();
-                    }
-                    return Optional.of(toView(entity));
+        try {
+            RuntimeProjectWorkflowExecutionEntity entity = mapper.selectById(executionId);
+            if (entity != null) {
+                if (!projectCode.equals(entity.getProjectCode())) {
+                    return Optional.empty();
                 }
-            } catch (DataAccessException ex) {
-                logDbFallbackOnce("findById", ex);
+                return Optional.of(toView(entity));
             }
-        }
-        MemoryEntry entry = memory.get(executionId);
-        if (entry != null && projectCode.equals(entry.projectCode())) {
-            return Optional.of(entry.view());
+        } catch (DataAccessException ex) {
+            throw unavailable();
         }
         return Optional.empty();
     }
 
     public Optional<RuntimeProjectWorkflowExecutionService.ExecutionView> findByWorkflowId(
             String storageScope, String workflowId, String executionId) {
-        if (mapper != null) {
-            try {
-                RuntimeProjectWorkflowExecutionEntity entity = mapper.selectById(executionId);
-                if (entity != null) {
-                    if (!storageScope.equals(entity.getProjectCode()) || !workflowId.equals(entity.getWorkflowId())) {
-                        return Optional.empty();
-                    }
-                    return Optional.of(toView(entity));
+        try {
+            RuntimeProjectWorkflowExecutionEntity entity = mapper.selectById(executionId);
+            if (entity != null) {
+                if (!storageScope.equals(entity.getProjectCode()) || !workflowId.equals(entity.getWorkflowId())) {
+                    return Optional.empty();
                 }
-            } catch (DataAccessException ex) {
-                logDbFallbackOnce("findByWorkflowId", ex);
+                return Optional.of(toView(entity));
             }
-        }
-        MemoryEntry entry = memory.get(executionId);
-        if (entry != null && storageScope.equals(entry.projectCode())
-                && workflowId.equals(entry.view().workflowId())) {
-            return Optional.of(entry.view());
+        } catch (DataAccessException ex) {
+            throw unavailable();
         }
         return Optional.empty();
     }
@@ -213,63 +276,33 @@ public class RuntimeProjectWorkflowExecutionStore {
     public List<RuntimeProjectWorkflowExecutionService.ExecutionView> listByBusinessKey(
             String projectCode, String businessKey, int limit) {
         int clamped = Math.max(1, Math.min(limit <= 0 ? 20 : limit, 100));
-        if (mapper != null) {
-            try {
-                List<RuntimeProjectWorkflowExecutionEntity> rows = mapper.selectList(
-                        Wrappers.<RuntimeProjectWorkflowExecutionEntity>lambdaQuery()
-                                .eq(RuntimeProjectWorkflowExecutionEntity::getProjectCode, projectCode)
-                                .eq(RuntimeProjectWorkflowExecutionEntity::getBusinessKey, businessKey)
-                                .orderByDesc(RuntimeProjectWorkflowExecutionEntity::getUpdatedAt)
-                                .last("LIMIT " + clamped));
-                if (rows != null) {
-                    return rows.stream().map(this::toView).toList();
-                }
-            } catch (DataAccessException ex) {
-                logDbFallbackOnce("listByBusinessKey", ex);
-            }
+        try {
+            List<RuntimeProjectWorkflowExecutionEntity> rows = mapper.selectList(
+                    Wrappers.<RuntimeProjectWorkflowExecutionEntity>lambdaQuery()
+                            .eq(RuntimeProjectWorkflowExecutionEntity::getProjectCode, projectCode)
+                            .eq(RuntimeProjectWorkflowExecutionEntity::getBusinessKey, businessKey)
+                            .orderByDesc(RuntimeProjectWorkflowExecutionEntity::getUpdatedAt)
+                            .last("LIMIT " + clamped));
+            if (rows == null) throw unavailable();
+            return rows.stream().map(this::toView).toList();
+        } catch (DataAccessException ex) {
+            throw unavailable();
         }
-        return memory.values().stream()
-                .filter(e -> projectCode.equals(e.projectCode()) && businessKey.equals(e.view().businessKey()))
-                .map(MemoryEntry::view)
-                .sorted(Comparator.comparing(
-                        (RuntimeProjectWorkflowExecutionService.ExecutionView v) -> v.updatedAt() == null ? "" : v.updatedAt())
-                        .reversed())
-                .limit(clamped)
-                .toList();
     }
 
     public Optional<Map<String, Object>> findOtelTrace(String projectCode, String executionId) {
-        if (mapper != null) {
-            try {
-                RuntimeProjectWorkflowExecutionEntity entity = mapper.selectById(executionId);
-                if (entity != null) {
-                    if (!projectCode.equals(entity.getProjectCode()) || !StringUtils.hasText(entity.getOtelTraceJson())) {
-                        return Optional.empty();
-                    }
-                    return Optional.ofNullable(parseJsonMap(entity.getOtelTraceJson()));
+        try {
+            RuntimeProjectWorkflowExecutionEntity entity = mapper.selectById(executionId);
+            if (entity != null) {
+                if (!projectCode.equals(entity.getProjectCode()) || !StringUtils.hasText(entity.getOtelTraceJson())) {
+                    return Optional.empty();
                 }
-            } catch (DataAccessException ex) {
-                logDbFallbackOnce("findOtelTrace", ex);
+                return Optional.ofNullable(parseJsonMap(entity.getOtelTraceJson()));
             }
-        }
-        MemoryEntry entry = memory.get(executionId);
-        if (entry != null && projectCode.equals(entry.projectCode()) && StringUtils.hasText(entry.otelTraceJson())) {
-            return Optional.ofNullable(parseJsonMap(entry.otelTraceJson()));
+        } catch (DataAccessException ex) {
+            throw unavailable();
         }
         return Optional.empty();
-    }
-
-    boolean hasLoggedDbFallbackWarning() {
-        return dbFallbackWarned.get();
-    }
-
-    private void logDbFallbackOnce(String operation, DataAccessException ex) {
-        if (dbFallbackWarned.compareAndSet(false, true)) {
-            log.warn("runtime_project_workflow_execution unavailable during {}; falling back to single-instance in-memory execution store (apply sql/upgrade-20261206-project-workflow-executions.sql per sql/README.md): {}: {}",
-                    operation,
-                    ex == null ? "DataAccessException" : ex.getClass().getSimpleName(),
-                    ex == null ? "" : ex.getMessage());
-        }
     }
 
     private RuntimeProjectWorkflowExecutionEntity findByIdempotencyKeyDb(String projectCode, String idempotencyKey) {
@@ -277,26 +310,6 @@ public class RuntimeProjectWorkflowExecutionStore {
                 .eq(RuntimeProjectWorkflowExecutionEntity::getProjectCode, projectCode)
                 .eq(RuntimeProjectWorkflowExecutionEntity::getIdempotencyKey, idempotencyKey)
                 .last("LIMIT 1"));
-    }
-
-    private void rememberInMemory(String projectCode,
-                                  RuntimeProjectWorkflowExecutionService.ExecutionView view,
-                                  String fingerprint,
-                                  String otelTraceJson) {
-        if (memory.size() >= MAX_MEMORY_ENTRIES) {
-            memory.entrySet().removeIf(e -> {
-                String status = e.getValue().view().status();
-                return "COMPLETED".equals(status) || "FAILED".equals(status) || "CANCELLED".equals(status);
-            });
-        }
-        MemoryEntry prev = memory.get(view.executionId());
-        String effectiveTrace = StringUtils.hasText(otelTraceJson)
-                ? otelTraceJson
-                : (prev == null ? null : prev.otelTraceJson());
-        String effectiveFp = StringUtils.hasText(fingerprint)
-                ? fingerprint
-                : (prev == null ? null : prev.fingerprint());
-        memory.put(view.executionId(), new MemoryEntry(projectCode, view, effectiveFp, effectiveTrace));
     }
 
     private RuntimeProjectWorkflowExecutionEntity toEntity(
@@ -400,14 +413,5 @@ public class RuntimeProjectWorkflowExecutionStore {
     private static String formatInstant(LocalDateTime ldt) {
         if (ldt == null) return null;
         return ldt.toInstant(ZoneOffset.UTC).toString();
-    }
-
-    private record MemoryEntry(String projectCode,
-                               RuntimeProjectWorkflowExecutionService.ExecutionView view,
-                               String fingerprint,
-                               String otelTraceJson) {
-    }
-
-    private record IdempotencyEntry(String executionId, String fingerprint) {
     }
 }

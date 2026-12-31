@@ -27,10 +27,6 @@ public final class ConnectionConfigSupport {
     /** 厂商账号持有的连接字段：地址与鉴权；请求路径仍由各模型实例决定。 */
     public static final Set<String> ACCOUNT_KEYS = Set.of(BASE_URL, API_KEY, AUTH_HEADER, AUTH_PREFIX);
 
-    /** ReachAI 平台自身内部服务端口（含 18601..18605 与沙箱 18608），任何目标 IP 上均禁止作为模型上游。 */
-    public static final Set<Integer> PLATFORM_INTERNAL_PORTS = Set.of(
-            18601, 18602, 18603, 18604, 18605, 18608);
-
     private static final Pattern SK_KEY = Pattern.compile("sk-[A-Za-z0-9_\\-]{8,}");
     private static final Pattern BEARER_TOKEN = Pattern.compile("(?i)Bearer\\s+[A-Za-z0-9._\\-+=/]{8,}");
     private static final int ERROR_MAX_LEN = 500;
@@ -102,6 +98,9 @@ public final class ConnectionConfigSupport {
     /** 只报告字段名；请求头校验的底层异常可能包含完整凭据，禁止透传。 */
     public static void validateAuthentication(Map<String, Object> connection) {
         if (connection == null) return;
+        if (connection.get(API_KEY) instanceof String key && isMaskedValue(key)) {
+            throw new IllegalArgumentException("connection.apiKey must be omitted or supplied in full");
+        }
         for (String field : Set.of(API_KEY, AUTH_HEADER, AUTH_PREFIX)) {
             Object value = connection.get(field);
             if (value == null) continue;
@@ -117,32 +116,14 @@ public final class ConnectionConfigSupport {
         }
     }
 
-    /**
-     * 合并编辑提交：敏感字段若为 ****** 掩码则保留原值。
-     */
-    public static Map<String, Object> mergeMasked(Map<String, Object> original, Map<String, Object> incoming) {
-        if (incoming == null) {
-            return original == null ? new LinkedHashMap<>() : new LinkedHashMap<>(original);
-        }
-        Map<String, Object> merged = new LinkedHashMap<>();
-        if (original != null) {
-            merged.putAll(original);
-        }
-        Map<String, Object> normalizedIncoming = normalize(incoming);
-        normalizedIncoming.forEach((key, value) -> {
-            if (value instanceof String s && isSensitive(key) && isMaskedValue(s)
-                    && original != null && original.containsKey(key)) {
-                merged.put(key, original.get(key));
-            } else {
-                merged.put(key, value);
-            }
-        });
-        return normalize(merged);
+    /** 账号托管的实例只保存并合并各请求路径。 */
+    static Map<String, Object> mergePaths(Map<String, Object> original, Map<String, Object> incoming) {
+        var paths = withoutAccountKeys(original);
+        paths.putAll(withoutAccountKeys(incoming));
+        return paths;
     }
 
-    /**
-     * 编辑合并：同 authority 走 {@link #mergeMasked}；authority 变更时禁止复用原密钥。
-     */
+    /** 同一服务地址省略密钥时保留原值，换域必须重新填写。 */
     public static Map<String, Object> mergeForEdit(Map<String, Object> original, Map<String, Object> incoming) {
         Map<String, Object> orig = normalize(original);
         Map<String, Object> in = normalize(incoming);
@@ -151,35 +132,14 @@ public final class ConnectionConfigSupport {
         validateBaseUrl(newBaseUrl);
 
         String originalBaseUrl = stringValue(orig.get(BASE_URL));
-        if (originalBaseUrl == null || originalBaseUrl.isBlank()) {
-            Map<String, Object> merged = mergeMasked(orig, incoming == null ? in : incoming);
-            merged.put(BASE_URL, newBaseUrl);
-            return normalize(merged);
+        if (originalBaseUrl == null || originalBaseUrl.isBlank() || !sameAuthority(originalBaseUrl, newBaseUrl)) {
+            assertCredentialsReenteredOnAuthorityChange(orig, in);
+            stripSecrets(orig);
         }
-
-        if (sameAuthority(originalBaseUrl, newBaseUrl)) {
-            Map<String, Object> merged = mergeMasked(orig, incoming == null ? in : incoming);
-            merged.put(BASE_URL, newBaseUrl);
-            return normalize(merged);
-        }
-
-        assertCredentialsReenteredOnAuthorityChange(orig, in);
-
-        Map<String, Object> merged = new LinkedHashMap<>();
-        orig.forEach((key, value) -> {
-            if (!isSensitive(key)) {
-                merged.put(key, value);
-            }
-        });
-        merged.put(BASE_URL, newBaseUrl);
-        in.forEach((key, value) -> {
-            if (value instanceof String s && isSensitive(key) && isMaskedValue(s)) {
-                return;
-            }
-            merged.put(key, value);
-        });
-        merged.put(BASE_URL, newBaseUrl);
-        return normalize(merged);
+        validateAuthentication(in);
+        orig.putAll(in);
+        orig.put(BASE_URL, newBaseUrl);
+        return orig;
     }
 
     public static void stripSecrets(Map<String, Object> map) {
@@ -190,7 +150,7 @@ public final class ConnectionConfigSupport {
     }
 
     public static boolean isDeniedPlatformPort(int port) {
-        return PLATFORM_INTERNAL_PORTS.contains(port) || EgressIpPolicy.isReachAiInternalPort(port);
+        return EgressIpPolicy.isReachAiInternalPort(port);
     }
 
     public static void validateBaseUrl(String baseUrl) {
@@ -259,7 +219,7 @@ public final class ConnectionConfigSupport {
         return redacted;
     }
 
-    public static boolean isMaskedValue(String value) {
+    private static boolean isMaskedValue(String value) {
         return value != null && value.contains("******");
     }
 

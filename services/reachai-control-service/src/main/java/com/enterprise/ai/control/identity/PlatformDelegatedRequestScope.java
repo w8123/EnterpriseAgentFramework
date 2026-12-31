@@ -28,19 +28,15 @@ public final class PlatformDelegatedRequestScope {
         }
         HttpServletRequest request = attributes.getRequest();
         String sessionKey = PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE;
-        String userKey = PlatformConsoleAuthInterceptor.USER_REQUEST_ATTRIBUTE;
         String actorKey = InternalServiceAuthRequestAttributes.PLATFORM_SESSION_ACTOR_ID;
         Object oldSession = request.getAttribute(sessionKey);
-        Object oldUser = request.getAttribute(userKey);
         Object oldActor = request.getAttribute(actorKey);
         try {
             request.setAttribute(sessionKey, actor);
-            request.setAttribute(userKey, actor.user());
             request.setAttribute(actorKey, String.valueOf(actor.user().getId()));
             return action.apply(new ConsoleRequest(request));
         } finally {
             restore(request, sessionKey, oldSession);
-            restore(request, userKey, oldUser);
             restore(request, actorKey, oldActor);
         }
     }

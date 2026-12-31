@@ -18,7 +18,7 @@ export const destinations: Record<ExtensionKind, string> = {
   tool: '管理员可试运行。Workflow → 添加节点 → 从插件选择',
   agentTool: 'Agent → 插件扩展 → 绑定工具，保存并发布版本',
   messageEvent: 'Agent → 插件扩展 → 选择消息事件，在运行轨迹中查看标签',
-  page: '平台管理员可在此打开页面，核对输入并运行计算。',
+  page: '启用后可在此打开页面，填写参数并运行计算。',
 }
 
 export function pluginCodeConfig({ extension, content }: Contribution): CodeNodeConfig {

@@ -21,13 +21,13 @@ class RuntimeKnowledgeWriteSafetyTest {
     private final RuntimeKnowledgeWriteClient client = mock(RuntimeKnowledgeWriteClient.class);
     private final RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(new ObjectMapper(),
             mock(RuntimeModelServiceClient.class), mock(RuntimeCapabilityCatalogClient.class),
-            mock(RuntimeControlCatalogClient.class));
+            mock(RuntimeControlCatalogClient.class), null, null, null);
 
     private static final String GRAPH = """
             {"schemaVersion":2,"entryNodeId":"loop","exitNodeIds":["answer"],"nodes":[
               {"id":"loop","type":"LOOP","config":{"mode":"FOREACH","collection":"var.items",
                "parallelism":2,"errorMode":"SKIP","bodyEntry":"write","bodyExit":"write","bodyNodeIds":["write"]}},
-              {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","content":"{{ var.item }}"}},
+              {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","contentExpression":"{{ var.item }}"}},
               {"id":"answer","type":"ANSWER","config":{"template":"done"}}],
              "edges":[{"from":"loop","to":"answer","condition":"always"}]}
             """;
@@ -79,7 +79,7 @@ class RuntimeKnowledgeWriteSafetyTest {
         });
         String graph = """
                 {"schemaVersion":2,"entryNodeId":"write","exitNodeIds":["answer"],"nodes":[
-                  {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","content":"one"}},
+                  {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","contentExpression":"one"}},
                   {"id":"approval","type":"HUMAN_APPROVAL","config":{}},
                   {"id":"answer","type":"ANSWER","config":{"template":"done"}}],
                  "edges":[{"from":"write","to":"approval","condition":"always"},
@@ -100,5 +100,16 @@ class RuntimeKnowledgeWriteSafetyTest {
         assertEquals(3, keys.size());
         assertEquals(keys.get(0), keys.get(1));
         assertNotEquals(keys.get(0), keys.get(2));
+
+        var broken = new java.util.LinkedHashMap<>(decoded.state());
+        broken.remove("__workflowInvocationScope");
+        var missing = executor.executeFromCheckpoint(graph, broken, "write", decoded.schemaVersion(),
+                decoded.engineVersion(), identity);
+        assertEquals("RUNTIME_CHECKPOINT_SCOPE_INVALID", missing.code());
+        broken.put("__workflowInvocationScope", Map.of("runId", "invalid", "path", ""));
+        var invalid = executor.executeFromCheckpoint(graph, broken, "write", decoded.schemaVersion(),
+                decoded.engineVersion(), identity);
+        assertEquals("RUNTIME_CHECKPOINT_SCOPE_INVALID", invalid.code());
+        assertEquals(3, keys.size());
     }
 }

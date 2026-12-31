@@ -9,6 +9,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TrustedPageDraftIntentTest {
     @Test
+    void aPairedQuoteDelimitsAReviewedReadFilterBeforeTheVerbOnly() throws Exception {
+        var schema = new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+                "{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\"}}}");
+        var labels = Map.of("field", "名称");
+        var args = Map.<String, Object>of("field", "东区");
+        for (String message : List.of("按名称“东区”筛选。", "名称为‘东区’进行筛选", "名称\"东区\"筛选列表。")) {
+            assertTrue(TrustedPageDraftIntent.readArgumentsMatch(message, args, labels, schema), message);
+            assertFalse(TrustedPageDraftIntent.valuesAppearInMessage(message, args, labels), message);
+        }
+        for (String message : List.of("名称“东区一部”筛选", "名称东区筛选", "名称“东区'筛选",
+                "名称“东区”筛选器", "名称“东区”筛选，名称“西区”筛选", "不按名称“东区”筛选",
+                "不要按名称“东区”筛选", "位置“东区”筛选")) {
+            assertFalse(TrustedPageDraftIntent.readArgumentsMatch(message, args, labels, schema), message);
+        }
+    }
+
+    @Test
     void onlyExplicitAndUnambiguousReviewedReadOptionsCanSupplyCodes() throws Exception {
         var schema = new com.fasterxml.jackson.databind.ObjectMapper().readTree("""
                 {"properties":{"status":{"type":"integer","enum":[0,1],"x-enumLabels":["待支付","已支付"]}}}

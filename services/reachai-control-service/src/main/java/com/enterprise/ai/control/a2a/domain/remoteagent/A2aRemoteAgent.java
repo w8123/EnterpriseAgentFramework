@@ -100,7 +100,9 @@ public record A2aRemoteAgent(
             next = A2aRemoteAgentStatus.REVIEW_REQUIRED;
         } else if (existingReviewStatus == A2aRemoteRevisionReviewStatus.APPROVED
                 && currentRevisionId != null) {
+            // Interrupted rediscovery can lose the prior disabled flag. A retry must not grant trust.
             next = statusBeforeVerification == A2aRemoteAgentStatus.DISABLED
+                    || statusBeforeVerification == A2aRemoteAgentStatus.VERIFYING
                     ? A2aRemoteAgentStatus.DISABLED : A2aRemoteAgentStatus.TRUSTED;
         } else {
             next = A2aRemoteAgentStatus.QUARANTINED;

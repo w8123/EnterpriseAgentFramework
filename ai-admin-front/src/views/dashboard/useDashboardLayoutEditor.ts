@@ -49,7 +49,6 @@ export function useDashboardLayoutEditor(options: {
   const editing = computed(() => draftLayout.value != null)
   const canUndo = computed(() => undoStack.value.length > 0)
   const canRedo = computed(() => redoStack.value.length > 0)
-  const savedRevision = computed(() => savedLayout.value.revision)
   const layoutForRender = computed(() => draftLayout.value ?? savedLayout.value)
   /** 保存失败信息；非空时编辑会话与草稿保留，用户可重试或取消。 */
   const saveError = ref<string | null>(null)
@@ -123,7 +122,7 @@ export function useDashboardLayoutEditor(options: {
     return items.map((item) => (item.instanceId === id ? { ...item, rect } : item))
   }
 
-  function addWidgetInstance(widgetKey: string, config?: DashboardWidgetConfig) {
+  function addWidgetInstance(widgetKey: string) {
     if (draftLayout.value == null) return
     const definition = getWidgetDefinition(widgetKey)
     if (!definition || definition.availability.state !== 'AVAILABLE') return
@@ -137,7 +136,7 @@ export function useDashboardLayoutEditor(options: {
       instanceId: nextInstanceId(widgetKey),
       widgetKey,
       rect,
-      config: { ...definition.defaultConfig, ...config },
+      config: { ...definition.defaultConfig },
     }
     applyChange(resolveCollisions([...draftLayout.value.items, ...sanitizeLayoutItems([created])], created.instanceId))
   }
@@ -145,26 +144,6 @@ export function useDashboardLayoutEditor(options: {
   function removeWidgetInstance(id: string) {
     if (draftLayout.value == null) return
     applyChange(draftLayout.value.items.filter((item) => item.instanceId !== id))
-  }
-
-  function duplicateWidgetInstance(id: string) {
-    if (draftLayout.value == null) return
-    const source = draftLayout.value.items.find((item) => item.instanceId === id)
-    if (!source) return
-    const definition = getWidgetDefinition(source.widgetKey)
-    if (!definition || definition.availability.state !== 'AVAILABLE') return
-    const rect = clampRect(
-      { ...source.rect, x: source.rect.x + 1, y: source.rect.y + 1 },
-      definition.grid,
-      DASHBOARD_GRID_COLUMNS,
-    )
-    const copy: DashboardWidgetInstance = {
-      instanceId: nextInstanceId(source.widgetKey),
-      widgetKey: source.widgetKey,
-      rect,
-      config: JSON.parse(JSON.stringify(source.config)) as DashboardWidgetConfig,
-    }
-    applyChange(resolveCollisions([...draftLayout.value.items, copy], copy.instanceId))
   }
 
   function moveWidgetInstanceBy(id: string, dx: number, dy: number) {
@@ -227,10 +206,6 @@ export function useDashboardLayoutEditor(options: {
     )
   }
 
-  function saveWidgetConfig(id: string, patch: Partial<DashboardWidgetConfig>) {
-    updateWidgetConfig(id, patch)
-  }
-
   function tidyLayout() {
     if (draftLayout.value == null) return
     applyChange(
@@ -248,7 +223,6 @@ export function useDashboardLayoutEditor(options: {
   }
 
   return {
-    savedRevision,
     editing,
     canUndo,
     canRedo,
@@ -262,12 +236,10 @@ export function useDashboardLayoutEditor(options: {
     redo,
     addWidgetInstance,
     removeWidgetInstance,
-    duplicateWidgetInstance,
     moveWidgetInstanceBy,
     resizeWidgetInstanceBy,
     commitWidgetRect,
     updateWidgetConfig,
-    saveWidgetConfig,
     tidyLayout,
     resetToDefault,
   }

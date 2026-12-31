@@ -311,15 +311,6 @@
   background-image: var(--liquid-specular-dark);
 }
 
-// 临时交互层：按压反馈短促、轻微，只用 transform。
-.glass-press {
-  transition: transform var(--motion-duration-fast) var(--motion-easing-emphasized);
-
-  &:active:not(:disabled):not(.is-disabled) {
-    transform: scale(0.97);
-  }
-}
-
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   :root,
   :root:not([data-theme='dark'])[data-brand]:not([data-reduce-transparency='true']) .glass-workspace-adaptive { @include solid-material-tokens; }
@@ -461,9 +452,5 @@
     --motion-duration-fast: 0.01ms;
     --motion-duration-normal: 0.01ms;
     --motion-duration-slow: 0.01ms;
-  }
-
-  .glass-press:active:not(:disabled):not(.is-disabled) {
-    transform: none;
   }
 }

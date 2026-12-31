@@ -13,6 +13,10 @@ import java.util.List;
 @Mapper
 public interface ControlWorkflowApiKeyMapper extends BaseMapper<ControlWorkflowApiKeyEntity> {
 
+    @Select("SELECT COUNT(*) FROM control_workflow_api_key WHERE workflow_id = #{workflowId} "
+            + "AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > #{now})")
+    int countActive(@Param("workflowId") String workflowId, @Param("now") LocalDateTime now);
+
     @Select("SELECT * FROM control_workflow_api_key WHERE workflow_id = #{workflowId} ORDER BY created_at DESC, id DESC")
     List<ControlWorkflowApiKeyEntity> listByWorkflow(@Param("workflowId") String workflowId);
 
@@ -25,7 +29,10 @@ public interface ControlWorkflowApiKeyMapper extends BaseMapper<ControlWorkflowA
                                                        @Param("keyId") String keyId);
 
     @Update("UPDATE control_workflow_api_key SET last_used_at = #{now} "
-            + "WHERE key_id = #{keyId} AND secret_hash = #{secretHash} AND revoked_at IS NULL")
+            + "WHERE key_id = #{keyId} AND secret_hash = #{secretHash} AND revoked_at IS NULL "
+            + "AND (expires_at IS NULL OR expires_at > #{now}) "
+            + "AND EXISTS (SELECT 1 FROM control_workflow_api_access a "
+            + "WHERE a.workflow_id = control_workflow_api_key.workflow_id AND a.enabled = 1)")
     int touchLastUsed(@Param("keyId") String keyId,
                       @Param("secretHash") String secretHash,
                       @Param("now") LocalDateTime now);

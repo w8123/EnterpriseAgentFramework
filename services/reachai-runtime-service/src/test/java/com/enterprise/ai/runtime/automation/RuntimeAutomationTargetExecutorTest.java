@@ -62,9 +62,9 @@ class RuntimeAutomationTargetExecutorTest {
         published.setStatus("ACTIVE");
         published.setGraphSpecSnapshotJson("""
                 {"entryNodeId":"llm","exitNodeIds":["llm"],
-                 "nodes":[{"id":"llm","type":"LLM","config":{"userPrompt":"hello"}}]}
+                 "nodes":[{"id":"llm","type":"LLM","config":{"messages":[{"role":"user","content":"hello"}]}}]}
                 """);
-        published.setSnapshotJson("{\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":\"published-model\"}");
+        published.setSnapshotJson("{\"id\":\"wf-orders\",\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":\"published-model\"}");
         when(releases.selectBatchIds(any())).thenReturn(List.of(published));
         automation.setTenantId("tenant-a");
         automation.setProjectId(8L);
@@ -72,7 +72,13 @@ class RuntimeAutomationTargetExecutorTest {
         target.setTargetType("WORKFLOW");
         target.setTargetId("wf-orders");
         target.setTargetVersionId(44L);
-        target.setPrincipalId("automation-a");
+        automation.setAutomationKey("a");
+        target.setRunAsUserId("platform-user:7");
+        target.setRequireEmployee(false);
+        target.setPrincipalType("SERVICE_ACCOUNT");
+        target.setPrincipalId("automation:a");
+        when(runAsControl.resolveAutomationRunAs(any())).thenReturn(
+                new RuntimeControlCatalogClient.AutomationRunAsResolution("SERVICE_AUTHORIZED", "tenant-a", null, List.of()));
         var data = new RuntimeModelServiceClient.ModelChatData();
         data.setContent("answer");
         var response = new RuntimeModelServiceClient.ModelChatResult();
@@ -81,9 +87,10 @@ class RuntimeAutomationTargetExecutorTest {
         when(model.chat(any())).thenReturn(response);
         var json = new ObjectMapper();
         var engine = new RuntimeGraphSpecExecutor(json, model,
-                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class), null, null, null);
         executor = new RuntimeAutomationTargetExecutor(
-                new RuntimeAgentPublishedConfigReader(agents, agentVersions),
+                new RuntimeAgentPublishedConfigReader(agents, agentVersions,
+                        mock(com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolMapper.class)),
                 agentExecution,
                 new RuntimeWorkflowExecutionReader(workflows, releases),
                 engine,
@@ -119,7 +126,7 @@ class RuntimeAutomationTargetExecutorTest {
 
     @Test
     void explicitNullDefaultCannotFallBackToScheduledInput() {
-        published.setSnapshotJson("{\"defaultModelInstanceId\":null}");
+        published.setSnapshotJson("{\"id\":\"wf-orders\",\"defaultModelInstanceId\":null}");
         var result = run(Map.of("modelInstanceId", "caller-model"));
         assertFalse(result.success());
         assertEquals("RUNTIME_GRAPH_MODEL_REQUIRED", result.code());
@@ -165,6 +172,20 @@ class RuntimeAutomationTargetExecutorTest {
     }
 
     @Test
+    void completedReadHasATextFallbackButWaitingOrUnrecognizedCardsStillStopAutomation() {
+        agentTarget(true, "ACTIVE");
+        var display = Map.of("component", "a2ui", "type", "AGENT_DISPLAY", "behavior", Map.of("blocking", false));
+        when(agentExecution.executePublishedConfig(eq("agent-a"), eq(11L), anyMap(), eq(true), any(), any(), any()))
+                .thenReturn(Map.of("success", true, "answer", "3 rooms", "uiRequest", display))
+                .thenReturn(Map.of("success", true, "answer", "pick", "uiRequest", display,
+                        "metadata", Map.of("code", "AGENT_INPUT_REQUIRED")))
+                .thenReturn(Map.of("success", true, "answer", "pick", "uiRequest", Map.of("component", "unknown")));
+        assertTrue(run(Map.of()).success());
+        assertEquals("AUTOMATION_INTERACTION_REQUIRED", run(Map.of()).code());
+        assertEquals("AUTOMATION_INTERACTION_REQUIRED", run(Map.of()).code());
+    }
+
+    @Test
     void disabledAgentStopsBeforeEnteringTheExecutionService() {
         agentTarget(false, "ACTIVE");
 
@@ -178,9 +199,9 @@ class RuntimeAutomationTargetExecutorTest {
     @Test
     void runsAsTheEmployeeWhoSavedTheVersionWhenControlConfirmsTheirAccount() {
         agentTarget(true, "ACTIVE");
-        target.setCreatedBy("platform-user:7");
+        pinEmployee();
         when(runAsControl.resolveAutomationRunAs(any())).thenReturn(
-                new RuntimeControlCatalogClient.AutomationRunAsResolution("RESOLVED", "default", "staff01", List.of("sales")));
+                new RuntimeControlCatalogClient.AutomationRunAsResolution("RESOLVED", "tenant-a", "staff01", List.of("sales")));
 
         var result = run(Map.of());
 
@@ -200,11 +221,8 @@ class RuntimeAutomationTargetExecutorTest {
     }
 
     @Test
-    void keepsTheServiceAccountAndExplainsWhyWhenNoEmployeeIsMapped() {
+    void explicitServiceAccountCannotBorrowAnEmployeeIdentity() {
         agentTarget(true, "ACTIVE");
-        target.setCreatedBy("platform-user:7");
-        when(runAsControl.resolveAutomationRunAs(any())).thenReturn(
-                new RuntimeControlCatalogClient.AutomationRunAsResolution("AUTOMATION_RUN_AS_NO_MAPPING", null, null, List.of()));
         when(agentExecution.executePublishedConfig(eq("agent-a"), eq(11L), anyMap(), eq(true), any(), any(), any()))
                 .thenReturn(Map.of("success", false, "code", "CAPABILITY_BUSINESS_IDENTITY_REQUIRED",
                         "answer", "该业务方法要求经过验证的业务用户身份和签名调用"));
@@ -213,7 +231,7 @@ class RuntimeAutomationTargetExecutorTest {
 
         assertFalse(result.success());
         assertEquals("SERVICE_ACCOUNT", result.metadata().get("automationRunAs"));
-        assertTrue(result.message().contains("运行时用户映射"), result.message());
+        assertTrue(result.message().contains("服务账号"), result.message());
         var identity = ArgumentCaptor.forClass(com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.class);
         verify(agentExecution).executePublishedConfig(eq("agent-a"), eq(11L), anyMap(), eq(true), any(), any(), identity.capture());
         assertEquals(com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.Source.AUTOMATION, identity.getValue().source());
@@ -235,8 +253,7 @@ class RuntimeAutomationTargetExecutorTest {
     @Test
     void employeeOnlyPolicyBlocksBeforeDispatchWhenControlCannotVerifyIdentity() {
         agentTarget(true, "ACTIVE");
-        target.setRunAsUserId("platform-user:7");
-        target.setRequireEmployee(true);
+        pinEmployee();
         when(runAsControl.resolveAutomationRunAs(any())).thenThrow(new IllegalStateException("down"));
 
         var result = run(Map.of());
@@ -249,15 +266,37 @@ class RuntimeAutomationTargetExecutorTest {
     }
 
     @Test
-    void controlOutageFallsBackToTheServiceAccountInsteadOfFailingTheRun() {
+    void serviceAccountAlsoStopsWhenTheAuthorizerCannotBeVerified() {
         agentTarget(true, "ACTIVE");
         target.setCreatedBy("platform-user:7");
         when(runAsControl.resolveAutomationRunAs(any())).thenThrow(new IllegalStateException("down"));
 
         var result = run(Map.of());
 
-        assertTrue(result.success(), result.code());
-        assertEquals("SERVICE_ACCOUNT", result.metadata().get("automationRunAs"));
+        assertFalse(result.success());
+        assertEquals("BLOCKED", result.metadata().get("automationRunAs"));
+        verifyNoInteractions(agentExecution);
+    }
+
+    private void pinEmployee() {
+        target.setRequireEmployee(true);
+        target.setPrincipalType("EMPLOYEE");
+        target.setPrincipalId("employee:" + RuntimeAutomationWebhookSupport.sha256Hex("tenant-a\norders\nstaff01"));
+    }
+
+    @Test
+    void detachedReboundOrUnpinnedAccountsStopBeforeDispatch() {
+        agentTarget(true, "ACTIVE");
+        pinEmployee();
+        when(runAsControl.resolveAutomationRunAs(any())).thenReturn(
+                new RuntimeControlCatalogClient.AutomationRunAsResolution("AUTOMATION_RUN_AS_NO_MAPPING", null, null, List.of()),
+                new RuntimeControlCatalogClient.AutomationRunAsResolution("RESOLVED", "tenant-a", "staff02", List.of()));
+        assertTrue(run(Map.of()).beforeDispatch());
+        assertEquals("AUTOMATION_ACCOUNT_CHANGED", run(Map.of()).metadata().get("automationRunAsReason"));
+        target.setCreatedBy("platform-user:7");
+        target.setRunAsUserId(null);
+        assertTrue(run(Map.of()).beforeDispatch());
+        verifyNoInteractions(agentExecution);
     }
 
     private void agentTarget(boolean enabled, String status) {

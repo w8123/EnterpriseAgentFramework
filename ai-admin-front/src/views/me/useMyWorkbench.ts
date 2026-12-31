@@ -1,13 +1,14 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { usePersonalWork } from '@/store/personalWork'
 import { useRoute, useRouter } from 'vue-router'
 import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import { getScanProjects } from '@/api/scanProject'
 import {
   employeePortalRequest, EmployeePortalError,
-  type EmployeeProfile, type EmployeeCapabilities, type EmployeeCall, type EmployeeApproval,
+  type EmployeeProfile, type EmployeeCapabilities,
 } from '@/api/employeePortal'
 import {
-  businessSystemUrl, isWorkbenchAssistantEnabled, readPortalToken, readWorkbenchConnections, writeWorkbenchConnections,
+  businessSystemUrl, readPortalToken, readWorkbenchConnections, writeWorkbenchConnections,
   readWorkbenchPreferences, writeWorkbenchPreferences, MAX_WORKBENCH_SYSTEMS,
   type WorkbenchConnection,
 } from './myWorkbench'
@@ -22,7 +23,7 @@ export interface WorkbenchSystem {
 const catalogReaders = new Set(['*', 'platform:read', 'agent:read', 'workflow:read', 'runops:read',
   'automation:read', 'knowledge:read', 'model:read', 'tool-acl:read', 'embed:read', 'skill:read', 'mcp-hub:read'])
 
-export function useMyWorkbench() {
+export function useMyWorkbench(withSuggestions = true) {
   const route = useRoute()
   const router = useRouter()
   const catalog = ref<WorkbenchSystem[]>([])
@@ -34,11 +35,6 @@ export function useMyWorkbench() {
   const connectionNotice = ref('')
   const busy = ref(false)
   const capabilities = ref<EmployeeCapabilities[]>([])
-  const calls = ref<EmployeeCall[]>([])
-  const approvals = ref<EmployeeApproval[]>([])
-  const activityLoading = ref(false)
-  const activityError = ref('')
-  const capabilitiesError = ref('')
   let controller: AbortController | undefined
   let activityController: AbortController | undefined
   let generation = 0
@@ -55,22 +51,19 @@ export function useMyWorkbench() {
     }
     return [...merged.values()].sort((a, b) => Number(pinned.value.includes(b.code)) - Number(pinned.value.includes(a.code)))
   })
+  const work = usePersonalWork()
+  // Only verified business connections become shortcuts. A catalog entry alone grants no access.
+  watch(systems, rows => {
+    work.systems = rows.filter(row => row.connection && !row.connection.expired)
+      .map(({ code, name }) => ({ code, name }))
+  }, { deep:true })
   const selected = computed(() => systems.value.find(system => system.code === selectedCode.value))
-  const visibleSystems = computed(() => {
-    const visible = systems.value.slice(0, 6)
-    if (selected.value && !visible.some(system => system.code === selectedCode.value)) visible.splice(5, 1, selected.value)
-    return visible
-  })
   const suggestions = computed(() => {
     const current = capabilities.value.find(system => system.projectCode === selectedCode.value)
     // Queries explain real published capabilities; clicking only fills the input, never runs a write.
     return (current?.tools ?? []).filter(tool => tool.readOnly && tool.description?.trim())
       .slice(0, 3).map(tool => ({ label: tool.description!.trim(), prompt: `请帮我${tool.description!.trim()}` }))
   })
-  const toolLabels = computed(() => new Map(capabilities.value.flatMap(system =>
-    system.tools.map(tool => [tool.name, tool.description || tool.name] as const))))
-  const pendingApprovals = computed(() => approvals.value.filter(approval => approval.approvalStatus === 'PENDING'))
-
   function persist() { writeWorkbenchConnections(owner.value, connections.value) }
   function savePreferences() {
     if (userId.value) writeWorkbenchPreferences(userId.value, { selected: selectedCode.value, pinned: pinned.value })
@@ -80,9 +73,6 @@ export function useMyWorkbench() {
     controller?.abort()
     activityController?.abort()
     ++activityGeneration
-    activityLoading.value = false
-    calls.value = []
-    approvals.value = []
     capabilities.value = []
     controller = new AbortController()
     const signal = controller.signal
@@ -145,43 +135,24 @@ export function useMyWorkbench() {
       ?? systems.value.find(system => system.connection)?.code ?? systems.value[0]?.code ?? ''
     loading.value = false
     savePreferences()
-    void loadActivity()
+    if (withSuggestions) void loadSuggestions()
   }
 
-  async function loadActivity() {
+  async function loadSuggestions() {
     activityController?.abort()
     activityController = new AbortController()
     const signal = activityController.signal
     const current = ++activityGeneration
     capabilities.value = []
-    calls.value = []
-    approvals.value = []
-    activityError.value = ''
-    capabilitiesError.value = ''
-    if (!isWorkbenchAssistantEnabled()) {
-      activityLoading.value = false
-      return
-    }
     const token = selected.value?.connection?.expired ? undefined : selected.value?.connection?.token
-    activityLoading.value = Boolean(token)
     if (!token) return
-    const results = await Promise.allSettled([
-      employeePortalRequest<EmployeeCapabilities[]>(token, '/capabilities', signal),
-      employeePortalRequest<EmployeeCall[]>(token, '/calls', signal),
-      employeePortalRequest<EmployeeApproval[]>(token, '/ai-tool-connections/approvals', signal),
-    ])
-    if (signal.aborted || current !== activityGeneration) return
-    if (results.some(result => result.status === 'rejected' && result.reason instanceof EmployeePortalError && result.reason.status === 401)) {
-      expireConnection(token)
-    } else {
-      const [capabilityResult, callResult, approvalResult] = results
-      if (capabilityResult.status === 'fulfilled') capabilities.value = capabilityResult.value
-      else capabilitiesError.value = '推荐办事内容暂时无法加载。'
-      if (callResult.status === 'fulfilled') calls.value = callResult.value
-      if (approvalResult.status === 'fulfilled') approvals.value = approvalResult.value
-      if (callResult.status === 'rejected' || approvalResult.status === 'rejected') activityError.value = '部分办事记录暂时无法加载，请重试。'
+    try {
+      const result = await employeePortalRequest<EmployeeCapabilities[]>(token, '/capabilities', signal)
+      if (!signal.aborted && current === activityGeneration) capabilities.value = result
+    } catch (error) {
+      if (signal.aborted || current !== activityGeneration) return
+      if (error instanceof EmployeePortalError && error.status === 401) expireConnection(token)
     }
-    activityLoading.value = false
   }
 
   function expireConnection(token: string) {
@@ -189,8 +160,6 @@ export function useMyWorkbench() {
     // Keep the mounted conversation/draft readable, but never restore an expired credential.
     if (connection) connection.expired = true
     persist()
-    calls.value = []
-    approvals.value = []
     capabilities.value = []
     busy.value = false
     connectionNotice.value = '业务登录已过期，请从业务系统重新连接。'
@@ -200,7 +169,7 @@ export function useMyWorkbench() {
     if (busy.value || loading.value || code === selectedCode.value || !systems.value.some(system => system.code === code)) return
     selectedCode.value = code
     savePreferences()
-    void loadActivity()
+    if (withSuggestions) void loadSuggestions()
   }
 
   function togglePinned(code: string) {
@@ -214,19 +183,17 @@ export function useMyWorkbench() {
     selectedCode.value = ''
     activityController?.abort()
     ++activityGeneration
-    calls.value = []; approvals.value = []; capabilities.value = []
+    capabilities.value = []
     if (owner.value && userId.value) void load()
     else {
       controller?.abort(); ++generation
       loading.value = false
-      activityLoading.value = false
       connections.value = []; catalog.value = []
       writeWorkbenchConnections('', [])
     }
   }, { immediate: true })
   onBeforeUnmount(() => { controller?.abort(); activityController?.abort() })
 
-  return { systems, selected, selectedCode, visibleSystems, pinned, loading, loadError, connectionNotice,
-    busy, capabilities, suggestions, calls, approvals, pendingApprovals, toolLabels, activityLoading,
-    activityError, capabilitiesError, connections, load, loadActivity, selectSystem, togglePinned, expireConnection }
+  return { systems, selected, selectedCode, pinned, loading, loadError, connectionNotice,
+    busy, suggestions, connections, load, selectSystem, togglePinned, expireConnection }
 }

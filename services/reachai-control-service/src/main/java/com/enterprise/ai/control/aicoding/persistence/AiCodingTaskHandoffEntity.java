@@ -19,7 +19,6 @@ public class AiCodingTaskHandoffEntity {
     private Integer activationAttempts;
     private LocalDateTime lastActivationAttemptAt;
     private LocalDateTime activationExpiresAt;
-    private String taskTokenHash;
     private LocalDateTime tokenExpiresAt;
     private String clientProvider;
     private String clientSessionRef;

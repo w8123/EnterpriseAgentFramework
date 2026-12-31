@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { LiquidGlassButton, LiquidGlassEmptyState, LiquidGlassFilterBar, LiquidGlassInput, LiquidGlassSelect, LiquidGlassTable } from '@/components/common/liquid-glass'
@@ -8,6 +8,7 @@ import { listMcpEmployeeConnections, revokeMcpEmployeeConnection } from '@/api/m
 import type { McpEmployeeConnection } from '@/types/mcp'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 import { PLATFORM_PERMISSION_MCP_CREDENTIAL_MANAGE, PLATFORM_PERMISSION_MCP_EMPLOYEE_CONNECTION_MANAGE } from '@/auth/platformAccess'
+import { formatToolKind } from '@/components/personal-work/mcpApproval'
 const { canAny } = usePlatformCan()
 const canRevoke = computed(() => canAny(PLATFORM_PERMISSION_MCP_EMPLOYEE_CONNECTION_MANAGE, PLATFORM_PERMISSION_MCP_CREDENTIAL_MANAGE))
 
@@ -16,7 +17,8 @@ const loading = ref(false)
 const loadError = ref('')
 const rows = ref<McpEmployeeConnection[]>([])
 const total = ref(0)
-const query = reactive({ keyword: '', projectCode: '', state: 'ACTIVE', limit: 20, offset: 0 })
+const initialProject = useRoute().query.projectCode
+const query = reactive({ keyword: '', projectCode: typeof initialProject === 'string' ? initialProject : '', state: 'ACTIVE', limit: 20, offset: 0 })
 const hasFilters = computed(() => Boolean(query.keyword.trim() || query.projectCode.trim() || query.state !== 'ACTIVE'))
 
 const stateOptions = [
@@ -26,8 +28,6 @@ const stateOptions = [
 ]
 const stateLabels: Record<string, string> = { ACTIVE: '使用中', REVOKED: '已断开', EXPIRED: '已过期' }
 const stateTones: Record<string, 'success' | 'info' | 'warning'> = { ACTIVE: 'success', REVOKED: 'info', EXPIRED: 'warning' }
-const toolLabels: Record<string, string> = { CLAUDE_CODE: 'Claude Code', CODEX: 'Codex', WORKBUDDY: 'WorkBuddy', OTHER: '其他 AI 工具', ASSISTANT: '业务系统内的助手' }
-
 function systemNames(row: McpEmployeeConnection) {
   return row.systems.map((system) => system.name).join('、') || '-'
 }
@@ -89,7 +89,7 @@ function changePage(page: number, size: number) {
 async function revoke(row: McpEmployeeConnection) {
   try {
     await ElMessageBox.confirm(
-      `确认断开「${row.userName || row.externalUserId}」的 ${toolLabels[row.toolKind] ?? row.toolKind} 连接？断开后对方的 AI 工具立即无法再调用业务系统，需要的话可以在对话面板里重新生成。`,
+      `确认断开「${row.userName || row.externalUserId}」的 ${formatToolKind(row.toolKind)} 连接？断开后对方的 AI 工具立即无法再调用业务系统，需要的话可以在对话面板里重新生成。`,
       '断开员工连接',
       { type: 'warning', confirmButtonText: '断开' },
     )
@@ -168,7 +168,7 @@ onMounted(reload)
           </template>
         </el-table-column>
         <el-table-column label="AI 工具" width="120">
-          <template #default="{ row }">{{ toolLabels[row.toolKind] ?? row.toolKind }}</template>
+          <template #default="{ row }">{{ formatToolKind(row.toolKind) }}</template>
         </el-table-column>
         <el-table-column label="接入的系统" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ systemNames(row) }}</template>

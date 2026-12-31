@@ -20,17 +20,11 @@ final class A2aApiKeyHash {
         return PREFIX + encoder.encode(prehash(raw));
     }
 
-    static boolean matches(PasswordEncoder encoder, String raw, String stored) {
-        String candidate = raw == null ? "" : raw;
-        if (stored.startsWith(PREFIX)) {
-            return encoder.matches(prehash(candidate), stored.substring(PREFIX.length()));
-        }
-        // Existing HASHED API keys used raw BCrypt and remain usable without rotation.
-        // An oversized untrusted candidate still takes one bounded hash comparison,
-        // then fails generically instead of throwing or truncating its secret suffix.
-        boolean legacyInputFits = candidate.getBytes(StandardCharsets.UTF_8).length <= 72;
-        boolean matched = encoder.matches(legacyInputFits ? candidate : prehash(candidate), stored);
-        return legacyInputFits && matched;
+    static boolean matches(PasswordEncoder encoder, String raw, String stored, String dummyHash) {
+        boolean supported = stored != null && stored.startsWith(PREFIX);
+        String hash = supported ? stored : dummyHash;
+        boolean matched = encoder.matches(prehash(raw == null ? "" : raw), hash.substring(PREFIX.length()));
+        return supported && matched;
     }
 
     private static String prehash(String raw) {

@@ -4,6 +4,8 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type Loca
 import DocumentHome from './DocumentHome.vue'
 import { controlRequest } from '@/api/request'
 import { listAgents } from '@/api/workflow'
+import { platformSessionUser } from '@/auth/platformSession'
+import { hasPlatformPermission, PLATFORM_PERMISSION_AGENT_READ } from '@/auth/platformAccess'
 import type { Answer, Command, WorkspaceClient, ResponseBody } from '@/documents/client'
 
 const router = useRouter()
@@ -52,6 +54,9 @@ const client: WorkspaceClient = {
     ).data
   },
   async agents() {
+    if (!hasPlatformPermission(platformSessionUser.value?.permissions, PLATFORM_PERMISSION_AGENT_READ)) {
+      return []
+    }
     const agents = (await listAgents(undefined, { errorFeedback: 'local' })).data
     return agents
       .filter((a) => a.enabled !== false && a.activeConfigVersionId)

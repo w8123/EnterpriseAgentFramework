@@ -1,22 +1,38 @@
 package com.enterprise.ai.runtime.execution;
 
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** GraphSpec 执行取消标记；支持节点间检查与进行中异步/流式调用的硬中断回调。 */
 public final class RuntimeGraphSpecExecutionCancellation {
 
+    private final BooleanSupplier sharedStop;
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private final RuntimeGraphSpecExecutionCancellation parent;
     private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
 
     public RuntimeGraphSpecExecutionCancellation() {
-        this(null);
+        this(null, null);
     }
 
-    private RuntimeGraphSpecExecutionCancellation(RuntimeGraphSpecExecutionCancellation parent) {
+    public static RuntimeGraphSpecExecutionCancellation withDispatchGuard(BooleanSupplier sharedStop) {
+        return new RuntimeGraphSpecExecutionCancellation(null, sharedStop);
+    }
+
+    private RuntimeGraphSpecExecutionCancellation(RuntimeGraphSpecExecutionCancellation parent, BooleanSupplier sharedStop) {
         this.parent = parent;
+        this.sharedStop = sharedStop;
+    }
+
+    // Deliberately separate from isCancelled(): streamed deltas must not generate database reads.
+    public boolean stopBeforeDispatch() {
+        if (isCancelled()) return true;
+        if ((parent != null && parent.stopBeforeDispatch()) || (sharedStop != null && sharedStop.getAsBoolean())) {
+            cancel();
+        }
+        return isCancelled();
     }
 
     public boolean isCancelled() {
@@ -24,12 +40,8 @@ public final class RuntimeGraphSpecExecutionCancellation {
     }
 
     public void cancel() {
-        if (cancelled.compareAndSet(false, true)) {
-            fireListeners();
-        } else {
-            // Drain any listener that raced during cancellation.
-            fireListeners();
-        }
+        cancelled.set(true);
+        fireListeners();
     }
 
     /**
@@ -46,17 +58,18 @@ public final class RuntimeGraphSpecExecutionCancellation {
             return () -> {
             };
         }
-        listeners.add(listener);
+        Runnable registration = listener::run;
+        listeners.add(registration);
         AutoCloseable parentHandle = parent != null ? parent.onCancel(this::cancel) : null;
         if (isCancelled()) {
-            listeners.remove(listener);
+            boolean pending = listeners.remove(registration);
             closeQuietly(parentHandle);
-            runQuietly(listener);
+            if (pending) runQuietly(registration);
             return () -> {
             };
         }
         return () -> {
-            listeners.remove(listener);
+            listeners.remove(registration);
             closeQuietly(parentHandle);
         };
     }
@@ -93,6 +106,6 @@ public final class RuntimeGraphSpecExecutionCancellation {
     }
 
     public static RuntimeGraphSpecExecutionCancellation childOf(RuntimeGraphSpecExecutionCancellation parent) {
-        return new RuntimeGraphSpecExecutionCancellation(parent);
+        return new RuntimeGraphSpecExecutionCancellation(parent, null);
     }
 }

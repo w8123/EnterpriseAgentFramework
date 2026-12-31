@@ -31,7 +31,7 @@ class ModelCatalogStructuredParser {
             List<ModelCatalogCandidate> candidates = new ArrayList<>();
             for (JsonNode item : models) {
                 if (!item.isObject()) continue;
-                String modelName = firstText(item, "id", "model_name", "modelName", "name");
+                String modelName = firstText(item, "id", "model", "model_name", "modelName", "name");
                 if (!StringUtils.hasText(modelName)) continue;
                 if (modelName.startsWith("models/")) modelName = modelName.substring("models/".length());
                 String displayName = firstText(item, "display_name", "displayName", "displayNameZh");
@@ -71,7 +71,7 @@ class ModelCatalogStructuredParser {
             if (root.path(field).isArray()) return root.path(field);
         }
         if (root.path("output").path("models").isArray()) return root.path("output").path("models");
-        return objectMapper.createArrayNode();
+        return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
     }
 
     private String inferType(String modelName, JsonNode item) {
@@ -111,6 +111,7 @@ class ModelCatalogStructuredParser {
             JsonNode flag = item.has(key) ? item.get(key) : item.path("capabilities").path(key);
             if (flag.isBoolean()) result.put(key, flag.booleanValue());
         }
+        result.putAll(com.enterprise.ai.model.runtime.UpstreamModelListParser.metadata(item));
         return result;
     }
 

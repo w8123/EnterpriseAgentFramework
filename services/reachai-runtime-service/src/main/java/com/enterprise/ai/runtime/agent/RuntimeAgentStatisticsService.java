@@ -48,12 +48,10 @@ public class RuntimeAgentStatisticsService {
                 : workflowToolMapper.selectList(Wrappers.<RuntimeAgentWorkflowToolEntity>lambdaQuery()
                         .in(RuntimeAgentWorkflowToolEntity::getAgentId, agentIds)
                         .in(RuntimeAgentWorkflowToolEntity::getAgentConfigVersionId, activeConfigVersionIds)
-                        .and(query -> query.isNull(RuntimeAgentWorkflowToolEntity::getEnabled)
-                                .or()
-                                .eq(RuntimeAgentWorkflowToolEntity::getEnabled, true)));
+                        .eq(RuntimeAgentWorkflowToolEntity::getEnabled, true));
 
         long enabledAgents = agents.stream()
-                .filter(agent -> !Boolean.FALSE.equals(agent.getEnabled()))
+                .filter(agent -> Boolean.TRUE.equals(agent.getEnabled()))
                 .count();
         Set<String> workflowToolAgentIds = activeWorkflowTools.stream()
                 .map(RuntimeAgentWorkflowToolEntity::getAgentId)

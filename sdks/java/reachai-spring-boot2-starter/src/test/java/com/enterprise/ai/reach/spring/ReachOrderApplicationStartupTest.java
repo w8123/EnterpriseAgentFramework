@@ -46,7 +46,12 @@ class ReachOrderApplicationStartupTest {
         registry.createContext("/", exchange -> {
             byte[] body = StreamUtils.copyToByteArray(exchange.getRequestBody());
             received.add(new Request(exchange.getRequestURI().getPath(), exchange.getRequestHeaders(), body));
-            byte[] response = "{}".getBytes(StandardCharsets.UTF_8);
+            String result = "{}";
+            if (exchange.getRequestURI().getPath().equals(PATH + "capabilities/sync")) {
+                JsonNode scan = json.readTree(body);
+                result = ReachAiRegistryClientTest.receipt(PROJECT, scan.path("capabilities").size(), scan.path("httpApis").size());
+            }
+            byte[] response = result.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, response.length);
             try { exchange.getResponseBody().write(response); } finally { exchange.close(); }
             if (exchange.getRequestURI().getPath().endsWith("/agents/sync")) registered.release();
@@ -149,7 +154,7 @@ class ReachOrderApplicationStartupTest {
         properties.getCapability().setScanBeans(true);
         org.mockito.Mockito.when(registry.scanAndSyncCapabilities())
                 .thenThrow(new IllegalStateException(new ReachAiRegistryHttpException(503)))
-                .thenReturn(new ReachAiRegistryClient.ManualCapabilitySyncResponse("orders", 1, "{}"));
+                .thenReturn(new ReachAiRegistryClient.ManualCapabilitySyncResponse("orders", 1, 0, "{}"));
         jobs.start(Collections.emptyList(), Collections.emptyList(), registry);
         org.mockito.Mockito.verify(registry, org.mockito.Mockito.never()).scanAndSyncCapabilities();
         jobs.afterHeartbeat();

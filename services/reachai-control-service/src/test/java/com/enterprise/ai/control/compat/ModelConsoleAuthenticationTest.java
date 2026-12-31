@@ -84,6 +84,7 @@ class ModelConsoleAuthenticationTest {
             doReturn(ResponseEntity.ok(Map.of("data", Map.of("id", "m-orders", "projectCode", "orders"))))
                     .when(catalog).get(session, "m-orders");
             controller.setModelScope(catalog);
+        controller.setResources(org.mockito.Mockito.mock(com.enterprise.ai.control.identity.ResourceAccessService.class));
             MockHttpServletRequest servletRequest = new MockHttpServletRequest("POST", "/model/chat/stream/events");
             servletRequest.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session);
             var response = controller.modelStream(RequestEntity.post(URI.create(base + "/model/chat/stream/events"))

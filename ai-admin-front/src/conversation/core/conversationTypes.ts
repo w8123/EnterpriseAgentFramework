@@ -33,7 +33,6 @@ export interface UiFieldOptionPayload {
   route?: string
 }
 
-export type UiFieldOption = UiFieldOptionPayload
 
 export interface UiFieldPayload {
   key: string
@@ -91,7 +90,6 @@ export interface UiRequestV1 {
   }
 }
 
-export type NormalizedUiRequest = UiRequestV1
 
 export interface ConversationTextBlock {
   id: string
@@ -211,6 +209,11 @@ export interface ConversationTurnInput {
   message?: string
   /** Explicit request for this turn only. Never inferred from text or session state. */
   managedExecutorRequested?: boolean
+  /** Per-turn only. A skip narrows access, a debug opt-in never grants permissions. */
+  skipMemory?: boolean
+  /** Embed only. New turns use a model from the published assistant's options. */
+  modelInstanceId?: string
+  usePersonalMemory?: boolean
   values?: Record<string, unknown>
   interactionId?: string
   uiSubmit?: {
@@ -218,11 +221,6 @@ export interface ConversationTurnInput {
     values?: Record<string, unknown>
   }
   metadata?: Record<string, unknown>
-}
-
-export interface UiSubmitPayload {
-  action: string
-  values?: Record<string, unknown>
 }
 
 let idCounter = 0

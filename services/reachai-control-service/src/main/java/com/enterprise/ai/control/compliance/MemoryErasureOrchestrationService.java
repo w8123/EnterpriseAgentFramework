@@ -138,6 +138,12 @@ public class MemoryErasureOrchestrationService {
         return view(requireRequest(requestId), false);
     }
 
+    public List<RequestView> listRecent(int limit) {
+        return store.recent(limit).stream()
+                .map(entity -> view(entity, false))
+                .toList();
+    }
+
     public RequestView attest(String requestId,
                               String domainCode,
                               EvidenceCommand command) {
@@ -258,7 +264,7 @@ public class MemoryErasureOrchestrationService {
             PersonalMemoryService.EraseAllView result =
                     personalMemoryService.eraseAll(
                             new PersonalMemoryPrincipal(tenant, user, null, null, null),
-                            new PersonalMemoryService.EraseAllCommand(PersonalMemoryService.ERASE_ALL_CONFIRMATION),
+                            new PersonalMemoryService.EraseAllCommand(PersonalMemoryService.ERASE_ALL_CONFIRMATION, null),
                             request.getRequestId());
             store.updateDomain(request.getId(), CONTROL_PERSONAL_MEMORY,
                     "COMPLETED", result.idempotent() ? "ALREADY_ERASED" : "ERASED",
@@ -315,7 +321,7 @@ public class MemoryErasureOrchestrationService {
                 || completed(domains.get(KNOWLEDGE_PERSONAL_PROJECTION))) return;
         try {
             PersonalMemoryKnowledgeErasureClient.OwnerProjectionStatus status =
-                    knowledgeClient.status(tenant, user);
+                    knowledgeClient.status(new PersonalMemoryPrincipal(tenant, user, null, null, null));
             String expectedHash = identity.hash(tenant, user);
             if (!expectedHash.equals(status.runtimeUserHash())) {
                 throw new IllegalStateException("Knowledge owner proof identity mismatch");
@@ -565,21 +571,15 @@ public class MemoryErasureOrchestrationService {
     private static boolean booleanValue(Map<String, Object> body, String key) {
         Object value = body.get(key);
         if (value instanceof Boolean result) return result;
-        if (value instanceof String text
-                && ("true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text))) {
-            return Boolean.parseBoolean(text);
-        }
         throw new IllegalStateException("Runtime owner erasure response is missing " + key);
     }
 
     private static long longValue(Map<String, Object> body, String key) {
         Object value = body.get(key);
-        long result;
-        if (value instanceof Number number) result = number.longValue();
-        else try { result = Long.parseLong(String.valueOf(value)); }
-        catch (Exception failure) {
-            throw new IllegalStateException("Runtime owner erasure response is missing " + key);
+        if (!(value instanceof Integer || value instanceof Long)) {
+            throw new IllegalStateException("Runtime owner erasure requires an integer count for " + key);
         }
+        long result = ((Number) value).longValue();
         if (result < 0) {
             throw new IllegalStateException("Runtime owner erasure response contains a negative count");
         }

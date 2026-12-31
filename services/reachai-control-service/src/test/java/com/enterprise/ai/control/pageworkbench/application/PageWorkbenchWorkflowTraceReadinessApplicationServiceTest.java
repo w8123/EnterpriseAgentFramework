@@ -395,7 +395,7 @@ class PageWorkbenchWorkflowTraceReadinessApplicationServiceTest {
                 "embed-session",
                 "page-instance",
                 traceId,
-                LocalDateTime.of(2026, 7, 27, 10, 5));
+                LocalDateTime.of(2026, 7, 27, 10, 5), false, null);
     }
 
     private WorkflowExecutionReadinessView observed(

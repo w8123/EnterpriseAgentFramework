@@ -107,7 +107,7 @@ public class ReachAiRegistryAutoConfiguration {
                 resources, workflowClient);
     }
 
-    private static ReachAiClientConfig buildClientConfig(ReachAiRegistryProperties properties) {
+    static ReachAiClientConfig buildClientConfig(ReachAiRegistryProperties properties) {
         return ReachAiClientConfig.builder()
                 .endpoint(properties.getRegistry().getUrl())
                 .projectCode(properties.getProject().getCode())
@@ -209,7 +209,7 @@ public class ReachAiRegistryAutoConfiguration {
     }
 
     /** 主动感知: only when {@code reachai.activity.enabled=true} in a Spring MVC application. */
-    @Configuration(proxyBeanMethods = false)
+    @Configuration
     @ConditionalOnProperty(prefix = "reachai.activity", name = "enabled", havingValue = "true")
     @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     @ConditionalOnClass(name = "org.springframework.web.servlet.config.annotation.WebMvcConfigurer")
@@ -270,6 +270,30 @@ public class ReachAiRegistryAutoConfiguration {
         @Bean
         public ReachAiActivityWebMvcConfigurer reachAiActivityWebMvcConfigurer(ReachAiActivityInterceptor interceptor) {
             return new ReachAiActivityWebMvcConfigurer(interceptor);
+        }
+    }
+
+    /** Zero-intrusion Spring MVC signed invocation token verification and security context bridge. */
+    @Configuration
+    @ConditionalOnProperty(prefix = "reachai.capability", name = "bridge-mvc-invocation-token",
+            havingValue = "true", matchIfMissing = true)
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnClass(name = "org.springframework.web.servlet.config.annotation.WebMvcConfigurer")
+    static class MvcInvocationBridgeConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        public ReachAiMvcInvocationInterceptor reachAiMvcInvocationInterceptor(
+                ReachCapabilityInvocationVerifier invocationVerifier,
+                List<ReachAiSecurityContextBridge> securityContextBridges) {
+            return new ReachAiMvcInvocationInterceptor(invocationVerifier, securityContextBridges);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean
+        public ReachAiMvcInvocationWebMvcConfigurer reachAiMvcInvocationWebMvcConfigurer(
+                ReachAiMvcInvocationInterceptor interceptor) {
+            return new ReachAiMvcInvocationWebMvcConfigurer(interceptor);
         }
     }
 }

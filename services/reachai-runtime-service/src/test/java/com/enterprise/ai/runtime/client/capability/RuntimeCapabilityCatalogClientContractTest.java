@@ -35,22 +35,13 @@ class RuntimeCapabilityCatalogClientContractTest {
         assertArrayEquals(new String[] {"/internal/capability/tools/{qualifiedName}"}, mapping.value());
         assertEquals(Map.class, getToolDefinition.getReturnType());
 
-        Method invokeTool = RuntimeCapabilityCatalogFeignClient.class
-                .getMethod("invokeTool", String.class, Map.class, byte[].class);
-        PostMapping executeMapping = invokeTool.getAnnotation(PostMapping.class);
-        assertArrayEquals(new String[] {"/internal/capability/tools/{qualifiedName}/execute"}, executeMapping.value());
-        assertArrayEquals(new String[] {"application/json"}, executeMapping.consumes());
-        assertEquals(RequestHeader.class,
-                invokeTool.getParameterAnnotations()[1][0].annotationType());
-        assertEquals(RequestBody.class,
-                invokeTool.getParameterAnnotations()[2][0].annotationType());
-        assertEquals(CapabilityInvocationResponse.class, invokeTool.getReturnType());
-
         Method invokeCapability = RuntimeCapabilityCatalogFeignClient.class
                 .getMethod("invokeCapability", Map.class, byte[].class);
         PostMapping invocationMapping = invokeCapability.getAnnotation(PostMapping.class);
         assertArrayEquals(new String[] {"/internal/capability/invocations"}, invocationMapping.value());
         assertArrayEquals(new String[] {"application/json"}, invocationMapping.consumes());
+        assertEquals(RequestHeader.class, invokeCapability.getParameterAnnotations()[0][0].annotationType());
+        assertEquals(RequestBody.class, invokeCapability.getParameterAnnotations()[1][0].annotationType());
         assertEquals(CapabilityInvocationResponse.class, invokeCapability.getReturnType());
 
         org.junit.jupiter.api.Assertions.assertThrows(NoSuchMethodException.class,

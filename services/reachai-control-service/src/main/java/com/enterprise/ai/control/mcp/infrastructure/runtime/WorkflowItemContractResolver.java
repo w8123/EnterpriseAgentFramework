@@ -22,8 +22,7 @@ import static com.enterprise.ai.common.util.Texts.firstText;
  * WORKFLOW contract resolution: reads the Workflow definition and its version
  * history through the Runtime public API (never Control-side table reads),
  * requires an ACTIVE published version, pins that version id into the
- * projection, and mirrors the Workflow-as-Tool schema precedence (version
- * snapshot first, working copy last).
+ * projection, and derives the schema and risk exclusively from the published version.
  */
 @Component
 public class WorkflowItemContractResolver implements McpItemContractResolver {
@@ -52,7 +51,12 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
         }
         Map<String, Object> workflow = lookupWorkflow(workflowId);
         Map<String, Object> activeVersion = activeVersion(workflowId);
-        String inputSchemaJson = inputSchemaJson(workflow, activeVersion, workflowId);
+        Long versionId = positiveId(activeVersion.get("id"));
+        if (versionId == null) {
+            throw failure("MCP_WORKFLOW_VERSION_NOT_ACTIVE", workflowId,
+                    "workflow ACTIVE version has no valid identifier: " + workflowId);
+        }
+        String inputSchemaJson = inputSchemaJson(activeVersion, workflowId);
         String description = firstText(text(workflow.get("description")), text(workflow.get("name")));
         // The default tool name stays machine-safe: keySlug first, workflowId as the
         // final fallback; the human-readable workflow name only feeds the description.
@@ -60,11 +64,11 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
                 text(workflow.get("keySlug")),
                 workflowId));
         String floor = trustedRiskFloor(activeVersion, workflowId, 0);
-        String declaredRisk = riskLevel(workflow, activeVersion);
+        String declaredRisk = riskLevel(activeVersion);
         if ("UNKNOWN".equals(declaredRisk)) declaredRisk = floor;
         return new McpToolProjection(toolName, description, inputSchemaJson,
                 McpPublicationItemKind.WORKFLOW, workflowId,
-                longValue(activeVersion.get("id")), declaredRisk, null, floor, 1,
+                versionId, declaredRisk, null, floor, 1,
                 sdkWorkflow(workflowId, activeVersion));
     }
 
@@ -77,11 +81,11 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
         var input = readMap(text(snapshot.get("inputSchemaJson")));
         var graph = readMap(text(version.get("graphSpecSnapshotJson")));
         var source = mapValue(readMap(text(snapshot.get("extraJson"))).get("sdkGraph"));
-        Long projectId = longValue(snapshot.get("projectId"));
+        Long projectId = positiveId(snapshot.get("projectId"));
         String project = text(snapshot.get("projectCode"));
         String code = text(source.get("graphCode"));
         if (!workflowId.equals(version.get("workflowId")) || !workflowId.equals(snapshot.get("id"))
-                || projectId == null || projectId <= 0 || project == null || code == null
+                || projectId == null || project == null || code == null
                 || !"SDK".equals(source.get("source")) || !project.equals(source.get("projectCode"))
                 || !input.equals(graph.get("inputSchema")) || !"object".equals(input.get("type"))
                 || !(output.get("type") instanceof String)) return null;
@@ -102,7 +106,7 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
     /** Classify only a pinned graph and owner-written release facts, never an editable draft. */
     private String trustedRiskFloor(Map<String, Object> version, String workflowId, int depth) {
         Map<String, Object> snapshot = readMap(text(version.get("snapshotJson")));
-        String graphJson = firstText(text(version.get("graphSpecSnapshotJson")), text(snapshot.get("graphSpec")));
+        String graphJson = text(version.get("graphSpecSnapshotJson"));
         Object rawNodes = readMap(graphJson).get("nodes");
         if (!(rawNodes instanceof List<?> nodes)) throw unclassified(workflowId);
         boolean business = false;
@@ -182,13 +186,10 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
     }
 
     private boolean isDisplayOnlyPresentOutput(Map<?, ?> node) {
-        Map<String, Object> config = new java.util.LinkedHashMap<>(mapValue(node.get("config")));
-        Map<String, Object> nested = mapValue(config.get("interactionConfig"));
-        nested.forEach(config::putIfAbsent);
-        String rawType = firstText(
-                text(config.get("interactionType")),
-                text(config.get("mode")),
-                text(config.get("type")));
+        Map<String, Object> config = mapValue(node.get("config"));
+        if (config.containsKey("mode") || config.containsKey("type")
+                || config.containsKey("renderer") || config.containsKey("actionKey")) return false;
+        String rawType = text(config.get("interactionType"));
         if (rawType == null) {
             return false;
         }
@@ -208,18 +209,11 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
     }
 
     private String subWorkflowFloor(Map<String, Object> config, String parentWorkflowId, int depth) {
-        Map<String, Object> nested = mapValue(config.get("subWorkflowConfig"));
-        String nestedId = text(nested.get("workflowId"));
-        String topId = text(config.get("workflowId"));
-        Long nestedVersion = longValue(nested.get("versionId"));
-        Long topVersion = longValue(config.get("versionId"));
-        if (nestedId != null && topId != null && !nestedId.equals(topId)
-                || nested.get("versionId") != null && config.get("versionId") != null
-                && !java.util.Objects.equals(nestedVersion, topVersion)) {
-            throw unclassified(parentWorkflowId);
-        }
-        String childId = firstText(topId, nestedId);
-        Long versionId = config.get("versionId") != null ? topVersion : nestedVersion;
+        // Match the persisted SUB_WORKFLOW config. Never infer the pinned child from an editor shape.
+        if (config.containsKey("subWorkflowConfig") || config.containsKey("workflowCode")
+                || config.containsKey("inputMapping")) throw unclassified(parentWorkflowId);
+        String childId = config.get("workflowId") instanceof String raw ? text(raw) : null;
+        Long versionId = positiveId(config.get("versionId"));
         if (childId == null || versionId == null || depth + 1 > MAX_SUB_WORKFLOW_DEPTH
                 || childId.equals(parentWorkflowId)) {
             throw unclassified(parentWorkflowId);
@@ -242,7 +236,7 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
                             + ": " + exception.getMessage());
         }
         return versions.stream()
-                .filter(version -> versionId.equals(longValue(version.get("id"))))
+                .filter(version -> versionId.equals(positiveId(version.get("id"))))
                 .filter(version -> Set.of("ACTIVE", "RETIRED").contains(
                         String.valueOf(text(version.get("status"))).toUpperCase(Locale.ROOT)))
                 .findFirst()
@@ -256,15 +250,13 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
     }
 
     /** Risk is version-pinned when present; an absent contract fails publish unless explicitly overridden. */
-    private String riskLevel(Map<String, Object> workflow, Map<String, Object> version) {
+    private String riskLevel(Map<String, Object> version) {
         Map<String, Object> snapshot = readMap(text(version.get("snapshotJson")));
-        Map<String, Object> graph = readMap(firstText(
-                text(version.get("graphSpecSnapshotJson")), text(snapshot.get("graphSpec"))));
+        Map<String, Object> graph = readMap(text(version.get("graphSpecSnapshotJson")));
         Map<String, Object> metadata = mapValue(graph.get("metadata"));
         String value = firstText(
                 text(snapshot.get("riskLevel")),
-                text(metadata.get("riskLevel")),
-                text(workflow.get("riskLevel")));
+                text(metadata.get("riskLevel")));
         if (value == null) return "UNKNOWN";
         String normalized = value.toUpperCase(Locale.ROOT);
         return Set.of("READ", "WRITE", "PAGE_ACTION", "IRREVERSIBLE").contains(normalized)
@@ -311,38 +303,20 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
                         "workflow has no ACTIVE published version: " + workflowId));
     }
 
-    /**
-     * Mirrors {@code RuntimeWorkflowSchemaResolver} precedence so an MCP tool
-     * always exposes the contract pinned to the ACTIVE Workflow version:
-     * version snapshot {@code inputSchemaJson}, then the version's GraphSpec
-     * snapshot {@code inputSchema}, then the working copy's explicit schema,
-     * then the working copy's GraphSpec.
-     */
-    private String inputSchemaJson(Map<String, Object> workflow,
-                                   Map<String, Object> version,
-                                   String workflowId) {
+    /** A tool contract comes from the same published version as its execution target. */
+    private String inputSchemaJson(Map<String, Object> version, String workflowId) {
         Map<String, Object> snapshot = readMap(text(version.get("snapshotJson")));
         String explicitPublishedSchema = schemaJson(snapshot.get("inputSchemaJson"));
         if (explicitPublishedSchema != null) {
             return explicitPublishedSchema;
         }
-        String publishedGraph = firstText(
-                text(version.get("graphSpecSnapshotJson")),
-                text(snapshot.get("graphSpec")));
+        String publishedGraph = text(version.get("graphSpecSnapshotJson"));
         String publishedGraphSchema = graphSchemaJson(publishedGraph);
         if (publishedGraphSchema != null) {
             return publishedGraphSchema;
         }
-        String explicitWorkingSchema = schemaJson(workflow.get("inputSchemaJson"));
-        if (explicitWorkingSchema != null) {
-            return explicitWorkingSchema;
-        }
-        String workingGraphSchema = graphSchemaJson(text(workflow.get("graphSpecJson")));
-        if (workingGraphSchema != null) {
-            return workingGraphSchema;
-        }
         throw failure("MCP_WORKFLOW_SCHEMA_UNRESOLVABLE", workflowId,
-                "workflow has no resolvable input schema: " + workflowId);
+                "Workflow " + workflowId + " 发布版本缺少输入契约，请补充后重新发布。无参流程也需声明空对象。");
     }
 
     private String graphSchemaJson(String graphJson) {
@@ -391,8 +365,14 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
                 new TypeReference<List<Map<String, Object>>>() { });
     }
 
-    private static Long longValue(Object value) {
-        return value instanceof Number number ? number.longValue() : null;
+    private static Long positiveId(Object value) {
+        if (!(value instanceof Number)) return null;
+        try {
+            long id = Long.parseLong(value.toString());
+            return id > 0 ? id : null;
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
     }
 
     private McpContractResolutionException failure(String code, String sourceRef, String message) {

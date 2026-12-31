@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.agent;
 
+import com.enterprise.ai.runtime.client.ResourceUseClient;
 import com.enterprise.ai.runtime.client.control.RuntimeAgentSkillCatalogClient;
 import com.enterprise.ai.runtime.client.control.RuntimeAgentSkillCatalogClient.ExecutionReference;
 import com.enterprise.ai.runtime.client.control.RuntimeAgentSkillCatalogClient.ExecutionResolution;
@@ -58,6 +59,13 @@ public class RuntimeAgentSkillRepositoryFactory {
     private static final Object[] DIGEST_LOCKS = digestLocks(64);
 
     private final RuntimeAgentSkillCatalogClient controlClient;
+    private ResourceUseClient resourceUse;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setResourceUse(ResourceUseClient resourceUse) {
+        this.resourceUse = resourceUse;
+    }
+
     private final ObjectMapper objectMapper;
     private final Path cacheRoot;
     private final long maxPackageBytes;
@@ -86,11 +94,12 @@ public class RuntimeAgentSkillRepositoryFactory {
         this.maxFiles = maxFiles;
     }
 
-    public PreparedSkills prepare(List<RuntimeAgentSkillBindingSnapshot> bindings) {
-        return prepare(bindings, null);
+    public PreparedSkills prepare(List<RuntimeAgentSkillBindingSnapshot> bindings, String agentProjectCode) {
+        return prepareForApplication(bindings, agentProjectCode, null, null);
     }
 
-    public PreparedSkills prepare(List<RuntimeAgentSkillBindingSnapshot> bindings, String agentProjectCode) {
+    public PreparedSkills prepareForApplication(List<RuntimeAgentSkillBindingSnapshot> bindings, String agentProjectCode,
+                                                String appKind, String appId) {
         if (bindings == null || bindings.isEmpty()) {
             return PreparedSkills.empty();
         }
@@ -117,6 +126,16 @@ public class RuntimeAgentSkillRepositoryFactory {
                     }
                     skipped.add(skipped(binding, "BINDING_IDENTITY_INVALID"));
                 }
+            }
+            // Always recheck revocable grants, including when a verified package is already in the local cache.
+            for (RuntimeAgentSkillBindingSnapshot binding : executableCandidates) {
+                if (!"INDEPENDENT".equalsIgnoreCase(binding.getVisibility())) continue;
+                if (resourceUse == null || StringUtils.hasText(agentProjectCode) || StringUtils.hasText(binding.getProjectCode())
+                        || !StringUtils.hasText(appId) || !("AGENT".equals(appKind) || "WORKFLOW".equals(appKind))
+                        || ("AGENT".equals(appKind) && !appId.equals(binding.getAgentId()))) {
+                    throw new IllegalStateException("Independent Skill requires a trusted application identity");
+                }
+                resourceUse.require(appKind, appId, "SKILL", binding.getSkillId().toString());
             }
             ExecutionStatusBatch executionStatus = resolveExecutionStatus(executableCandidates);
             for (RuntimeAgentSkillBindingSnapshot binding : executableCandidates) {
@@ -194,7 +213,8 @@ public class RuntimeAgentSkillRepositoryFactory {
         if (bindings == null || bindings.isEmpty()) return ExecutionStatusBatch.empty();
         List<ExecutionReference> references = bindings.stream()
                 .map(binding -> new ExecutionReference(
-                        binding.getSkillId(), binding.getSkillVersionId(), binding.getSourceSha256()))
+                        binding.getSkillId(), binding.getSkillVersionId(), binding.getSourceSha256(),
+                        "INDEPENDENT".equalsIgnoreCase(binding.getVisibility())))
                 .toList();
         List<ExecutionResolution> resolutions;
         try {

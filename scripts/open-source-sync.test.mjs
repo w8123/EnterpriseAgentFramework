@@ -132,6 +132,22 @@ test('snapshot sync previews then stages public files without website content or
   assert.equal(git(target, ['rev-list', '--count', 'HEAD']), '3')
 }))
 
+test('personal Codex permissions stay local even if force-added in development', () => fixture(root => {
+  const { source, target, args } = syncFixture(root)
+  const file = '.codex/config.toml'
+  for (const checkout of [source, target]) {
+    write(checkout, file, '# local permissions\n')
+    commit(checkout, 'legacy local config')
+  }
+  assert.equal(run(target, 'check-open-source.mjs').status, 1)
+  const result = run(target, 'sync-open-source.mjs', [...args, '--apply'])
+  assert.equal(result.status, 0, result.output)
+  assert.equal(fs.existsSync(path.join(target, file)), false)
+  assert.equal(run(target, 'check-open-source.mjs').status, 0)
+  commit(target, 'remove local permissions')
+  assert.equal(run(target, 'check-open-source.mjs').status, 0)
+}))
+
 test('sync rejects a dirty target and preserves its work', () => fixture(root => {
   const { target, args } = syncFixture(root)
   write(target, 'README.md', '# Pending public change\n')

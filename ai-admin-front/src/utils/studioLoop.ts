@@ -1,5 +1,8 @@
 import type { CanvasNode, CanvasNodeKind, LoopNodeConfig } from '@/types/studio'
 
+import { defaultLoopConfig } from './studio/defaults'
+export { defaultLoopConfig }
+
 export interface LoopBodyCandidate {
   id: string
   label: string
@@ -8,6 +11,7 @@ export interface LoopBodyCandidate {
 
 const FORBIDDEN_BODY_KINDS = new Set<CanvasNodeKind>([
   'start',
+  'userInput',
   'end',
   'loop',
   'interaction',
@@ -119,21 +123,6 @@ export function loopOwnerByBodyNodeId(nodes: CanvasNode[]): Map<string, string> 
   return owner
 }
 
-export function defaultLoopConfig(): LoopNodeConfig {
-  return {
-    mode: 'FOREACH',
-    collection: '',
-    itemAlias: 'item',
-    indexAlias: 'index',
-    outputAlias: 'loop_results',
-    bodyOutput: 'lastOutput',
-    maxIterations: 100,
-    bodyEntry: '',
-    bodyExit: '',
-    bodyNodeIds: [],
-  }
-}
-
 export interface LoopNodeBox {
   width: number
   height: number
@@ -172,7 +161,7 @@ function resolveNodeBox(node: CanvasNode, measurements?: Record<string, LoopNode
 export function canAddNodeToLoopBody(node: CanvasNode, loopNodeId: string, nodes: CanvasNode[]): boolean {
   if (!node?.id || node.id === loopNodeId) return false
   const kind = node.data?.kind
-  if (!kind || FORBIDDEN_BODY_KINDS.has(kind) || kind === 'userInput') return false
+  if (!kind || FORBIDDEN_BODY_KINDS.has(kind)) return false
   const occupied = occupiedLoopBodyNodeIds(nodes, loopNodeId)
   return !occupied.has(node.id)
 }

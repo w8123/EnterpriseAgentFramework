@@ -255,7 +255,7 @@ describe('文档工作台', () => {
     expect(run.mock.calls[1][0]).toMatchObject({ agentId: 'a', sessionId: undefined })
     w.agentId.value = ''
     expect(w.replies.value.map(r => r.answer)).toEqual(['个人'])
-    w.skill.value = { name: '润色', instruction: '使用短句', scripts: false }
+    w.skill.value = { name: '润色', instruction: '使用短句' }
     await w.run('改写')
     expect(run.mock.calls[2][0].message).toContain('使用短句')
     expect(run.mock.calls[2][0].sessionId).toBeUndefined()
@@ -467,6 +467,15 @@ describe('文档工作台', () => {
     expect(JSON.stringify(local)).not.toContain('sensitive')
     expect(() => snapshot(d, 'suggest')).toThrow('超过本轮智能体')
   })
+  it.each([{ code: 0, data: {} }, { code: '200', data: {} }, { answer: 'bare' }, { code: 200 }])('拒绝未确认的嵌入回复 %j', async payload => {
+    const client = createEmbedClient({
+      baseUrl: 'https://example.test', session: () => ({ sessionId: 's1', token: 't' }),
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload))))
+    await expect(client.run!({ agentId: 'bound', message: 'x', files: [], workspace: snapshot(fixture(), 'suggest') }, new AbortController().signal))
+      .rejects.toThrow('文档请求失败')
+  })
+
   it('上下文不带原文件和图片，切换嵌入会话后拒绝复用', async () => {
     const d = fixture()
     d.content.originalDocx = 'raw'
@@ -557,7 +566,7 @@ describe('文档工作台', () => {
     })
     const skill = await readSkill(new File([new Uint8Array(zip)], 'skill.zip'))
     expect(skill.name).toBe('校对')
-    expect(skill.scripts).toBe(true)
+    expect(Object.keys(skill).sort()).toEqual(['instruction', 'name'])
     expect(skill.instruction).not.toContain('never run')
   })
 })

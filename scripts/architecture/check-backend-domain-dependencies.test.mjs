@@ -56,16 +56,21 @@ public class RegistryContracts {}
   writeFile(root, 'services/reachai-knowledge-service/src/main/java/com/enterprise/ai/service/KnowledgeOk.java', `
 package com.enterprise.ai.service;
 
-import com.enterprise.ai.runtime.contract.bizindex.BusinessIndexReference;
+import com.enterprise.ai.runtime.contract.workspace.DocumentWorkspace;
 
 class KnowledgeOk {
-    private BusinessIndexReference reference;
+    private DocumentWorkspace workspace;
 }
 `)
   writeFile(root, 'services/reachai-model-service/src/main/java/com/enterprise/ai/model/ModelOk.java', `
 package com.enterprise.ai.model;
 
 class ModelOk {}
+`)
+  writeFile(root, 'services/reachai-document-service/src/main/java/com/enterprise/ai/document/DocumentOk.java', `
+package com.enterprise.ai.document;
+import com.enterprise.ai.runtime.contract.workspace.WorkspaceComponents;
+class DocumentOk {}
 `)
 }
 
@@ -84,6 +89,7 @@ writeFile(forbiddenRoot, 'services/reachai-control-service/src/main/java/com/ent
 package com.enterprise.ai.control;
 
 import com.enterprise.ai.runtime.supervisor.RuntimeAgentExecutionService;
+import com.enterprise.ai.document.DocumentCommandController;
 
 class BadControl {
     private RuntimeAgentExecutionService service;
@@ -136,6 +142,7 @@ const forbiddenResult = spawnSync(process.execPath, [scriptPath], {
 
 assert.notStrictEqual(forbiddenResult.status, 0, forbiddenResult.stderr || forbiddenResult.stdout)
 assert.match(forbiddenResult.stderr, /imports runtime implementation package/)
+assert.match(forbiddenResult.stderr, /imports document implementation package/)
 assert.match(forbiddenResult.stderr, /imports capability implementation package/)
 assert.match(forbiddenResult.stderr, /imports control implementation package/)
 assert.match(forbiddenResult.stderr, /imports retired agent package/)

@@ -153,7 +153,7 @@ class RuntimeModelStreamHttpClientTest {
         RuntimeModelStreamHttpClient client = new RuntimeModelStreamHttpClient(objectMapper, baseUrl);
         client.configureModelServiceSecret("stream-unit-test-secret");
         List<RuntimeModelStreamHttpClient.ModelStreamEventDto> events = new ArrayList<>();
-        client.streamChatEvents(minimalRequest(), events::add);
+        client.streamChatEvents(minimalRequest(), events::add, new ModelStreamSubscription());
         assertEquals(3, events.size());
         assertEquals("hel", events.get(0).text);
         assertEquals("lo", events.get(1).text);
@@ -178,7 +178,7 @@ class RuntimeModelStreamHttpClientTest {
         RuntimeModelStreamHttpClient client = new RuntimeModelStreamHttpClient(objectMapper, baseUrl);
         client.configureModelServiceSecret("stream-unit-test-secret");
         List<RuntimeModelStreamHttpClient.ModelStreamEventDto> events = new ArrayList<>();
-        client.streamChatEvents(minimalRequest(), events::add);
+        client.streamChatEvents(minimalRequest(), events::add, new ModelStreamSubscription());
         assertEquals(1, events.size());
         assertEquals("ok", events.get(0).text);
     }

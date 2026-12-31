@@ -4,7 +4,6 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanModuleMapper;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper;
 import com.enterprise.ai.agent.registry.CapabilityApplyRecordMapper;
 import com.enterprise.ai.agent.registry.CapabilityDiffItemMapper;
@@ -35,18 +34,9 @@ import com.enterprise.ai.capability.catalog.scan.ScannerHttpApiContractAdapter;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryIntakeService;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceKind;
 import com.enterprise.ai.capability.catalog.scan.CapabilityScanProjectReadinessService;
-import com.enterprise.ai.capability.catalog.enrichment.CatalogSubjectResolver;
-import com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberMapper;
-import com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper;
-import com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationEditorService;
-import com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationService;
-import com.enterprise.ai.capability.catalog.enrichment.CatalogGroupSelection;
-import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService;
-import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogEnrichmentController;
 import com.enterprise.ai.capability.catalog.scan.CapabilityScanProjectBlockerService;
 import com.enterprise.ai.capability.catalog.scan.CapabilityScanProjectCatalogController;
 import com.enterprise.ai.capability.catalog.scan.CapabilityScanProjectCatalogService;
-import com.enterprise.ai.capability.catalog.scan.CapabilityScannerClient;
 import com.enterprise.ai.capability.catalog.tool.CapabilityToolCatalogService;
 import com.enterprise.ai.capability.catalog.tool.CapabilityToolCatalogController;
 import com.enterprise.ai.capability.internalauth.CapabilityInternalAuthFilter;
@@ -107,14 +97,12 @@ import com.enterprise.ai.control.identity.PlatformBearerAuthService;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthAvailability;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
 import com.enterprise.ai.control.identity.PlatformConsoleRoutePolicy;
-import com.enterprise.ai.control.identity.PlatformAccountRoleController;
 import com.enterprise.ai.control.identity.PlatformIdentityController;
 import com.enterprise.ai.control.identity.PlatformLoginSessionEntity;
 import com.enterprise.ai.control.identity.PlatformLoginSessionMapper;
 import com.enterprise.ai.control.identity.PlatformPermissionEntity;
 import com.enterprise.ai.control.identity.PlatformPermissionMapper;
 import com.enterprise.ai.control.identity.PlatformPermissions;
-import com.enterprise.ai.control.identity.PlatformPasswordConfiguration;
 import com.enterprise.ai.control.identity.PlatformRequestAuthorization;
 import com.enterprise.ai.control.identity.PlatformRoleEntity;
 import com.enterprise.ai.control.identity.PlatformRoleMapper;
@@ -224,6 +212,7 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowReleaseValidationServic
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingMapper;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowStudioService;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowImprovementReview;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionMapper;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionService;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowHttpApiPinMapper;
@@ -239,8 +228,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.enterprise.ai.capability.catalog.scan.openapi.HttpApiOperation;
-import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiToolManifestScanner;
-import com.enterprise.ai.capability.catalog.scan.openapi.ProjectMetadata;
+import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiHttpApiInventoryExtractor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -542,14 +530,14 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
     void normalSourceRowsReconcileReadOnlyWithoutLegacyToolBindings() throws Exception {
         fixture.prepareMultiSourceBrowserSurface();
         assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
-        fixture.selectMultiSourceOpenApi();
+        fixture.observeStarterReport();
         assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
         var sourceRows = fixture.database.jdbc().queryForList("SELECT * FROM capability_scan_project_tool ORDER BY id");
         var projections = fixture.database.jdbc().queryForList("SELECT * FROM capability_tool_definition ORDER BY id");
         var api = fixture.httpApiCatalog.detail(1L);
         int upstreamCalls = fixture.controllerOrderBridge.requestCount();
-        assertEquals(1, sourceRows.size(), "only the uploaded document keeps a legacy observation row; the starter report does not");
-        assertTrue(sourceRows.stream().allMatch(row -> row.get("global_tool_definition_id") == null));
+        assertTrue(sourceRows.isEmpty(), "OpenAPI and Starter HTTP observations must not create scan tools");
+        assertEquals(2, api.summary().activeSourceCount());
 
         var response = fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/tools/reconcile", Map.of());
 
@@ -564,13 +552,12 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
     @Test
     void normalMultiSourceScansConsoleGetAndConflictBlockNewCallsAndPublication() throws Exception {
         fixture.prepareMultiSourceBrowserSurface();
-        for (String path : List.of("/api/business-capabilities/projects/41/groups",
-                "/api/business-capabilities/projects/41/classification/HTTP_API")) {
-            assertEquals(200, fixture.multiSourcePublicRequest("GET", path, null).statusCode(),
-                    "the normal scanning page must read its current auxiliary owner services: " + path);
+        for (String retired : List.of("groupId=5", "ungrouped=true")) {
+            var response = fixture.multiSourcePublicRequest("GET", "/api/apis?projectId=41&" + retired, null);
+            assertEquals(400, response.statusCode(), "retired filters must not expand the result set");
         }
         assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
-        fixture.selectMultiSourceOpenApi();
+        fixture.observeStarterReport();
         assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
         var owner = fixture.httpApiCatalog.detail(1L);
         assertTrue(owner.summary().sourceConfirmed());
@@ -597,7 +584,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         String beforeSnapshot = fixture.workflowVersions.selectById(published.versionId()).getGraphSpecSnapshotJson();
 
         fixture.changeMultiSourceSpec("conflict");
-        assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
+        assertEquals(200, fixture.rescanOpenApi().statusCode());
         assertEquals("CONFLICT", fixture.httpApiCatalog.detail(1L).summary().sourceStatus());
         assertEquals(accepted, fixture.httpApiCatalog.detail(1L).summary().acceptedContractHash());
         var denied = fixture.multiSourcePublicRequest("POST", "/api/apis/1/invocations", fixture.multiSourceInvocationBody(accepted));
@@ -605,7 +592,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         String revision = Fixture.requiredText(fixture.responseMap(fixture.runtimeRequest("GET",
                 "/api/workflows/" + published.workflowId() + "/working-copy", null, Map.of())), "revision");
         var publish = fixture.multiSourcePublicRequest("POST", "/api/workflows/" + published.workflowId() + "/versions/publish",
-                Map.of("version", "1.0.1", "rolloutPercent", 100, "note", "conflicting source must be rejected", "baseRevision", revision));
+                Map.of("version", "1.0.1", "note", "conflicting source must be rejected", "baseRevision", revision));
         assertEquals(400, publish.statusCode(), "new release must be rejected at owner validation");
         assertEquals("HTTP_API_SOURCE_NOT_READY", fixture.json.readTree(publish.body()).path("message").asText());
         assertEquals(beforeSnapshot, fixture.workflowVersions.selectById(published.versionId()).getGraphSpecSnapshotJson());
@@ -619,7 +606,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
     void projectDefaultConnectionIsInheritedOverriddenAndRestoredThroughPublicRoutes() throws Exception {
         fixture.prepareMultiSourceBrowserSurface();
         assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
-        fixture.selectMultiSourceOpenApi();
+        fixture.observeStarterReport();
         assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
         var owner = fixture.httpApiCatalog.detail(1L);
         assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/apis/1/accept",
@@ -678,9 +665,10 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
     void retiredPublicAndDirectEntriesCannotWriteDispatchOrChangeHistoricalDraft() throws Exception {
         fixture.prepareRetirementBrowserSurface();
         assertEquals(200, fixture.rescanOpenApi().statusCode());
-        Long scanId = fixture.database.jdbc().queryForObject(
-                "SELECT id FROM capability_scan_project_tool WHERE project_id=41 ORDER BY id LIMIT 1", Long.class);
-        // This is deliberately historical data, not a shortcut for normal API discovery/acceptance.
+        assertEquals(0, fixture.database.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM capability_scan_project_tool WHERE project_id=41", Integer.class));
+        // Seed a historical pair explicitly so retired routes are exercised against an existing row.
+        long scanId = 701L;
         var legacy = new com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity();
         legacy.setName("orders_legacy_query"); legacy.setQualifiedName("orders:legacy-query");
         legacy.setTitle("Historical manual scan projection"); legacy.setDescription("Historical fixture only");
@@ -690,8 +678,10 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         legacy.setHttpMethod("GET"); legacy.setBaseUrl(fixture.controllerOrderBridge.baseUrl());
         legacy.setEndpointPath("/orders/O-5A"); legacy.setResponseType("JSON");
         fixture.sessionUnchecked().getMapper(ToolDefinitionMapper.class).insert(legacy);
-        fixture.database.jdbc().update("UPDATE capability_scan_project_tool SET global_tool_definition_id=? WHERE id=?",
-                legacy.getId(), scanId);
+        fixture.database.jdbc().update("INSERT INTO capability_scan_project_tool "
+                + "(id,project_id,name,title,description,asset_type,source,source_location,global_tool_definition_id) "
+                + "VALUES (?,41,?,?,?,'HTTP_API','scanner',?,?)",
+                scanId, legacy.getName(), legacy.getTitle(), legacy.getDescription(), legacy.getSourceLocation(), legacy.getId());
         var beforeDefinitions = fixture.database.jdbc().queryForList("SELECT * FROM capability_tool_definition ORDER BY id");
         var beforeSources = fixture.database.jdbc().queryForList("SELECT * FROM capability_scan_project_tool ORDER BY id");
         String rowPath = "/api/scan-projects/41/scan-tools/" + scanId;
@@ -1276,10 +1266,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     "capability_http_api_source_binding", "capability_http_api_inventory_state",
                     "capability_http_api_inventory_member", "capability_http_api_acceptance",
                     "runtime_http_api_connection", "runtime_http_api_project_connection", "runtime_workflow_http_api_pin", "runtime_console_capability_invocation",
-                    "capability_scan_module", "capability_catalog_group_member", "capability_catalog_classification_state",
                     "capability_external_api_source", "capability_external_api_provider", "capability_external_api_entry",
-                    "capability_external_api_version", "capability_external_api_operation", "capability_external_api_verification",
-                    "capability_project_external_api", "capability_project_external_api_operation")) {
+                    "capability_external_api_version", "capability_external_api_operation", "capability_external_api_verification")) {
                 createH2Table(table);
             }
             closers.add(database);
@@ -1308,19 +1296,18 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             transactions.registerBean(BusinessMethodAssetStore.class, () -> new BusinessMethodAssetStore(
                     session.getMapper(BusinessMethodAssetMapper.class), session.getMapper(BusinessMethodRevisionMapper.class),
                     snapshots, differences, policy, json));
-            var grouping = transactional(new CapabilityCatalogGroupingService(session.getMapper(ScanModuleMapper.class),
-                    projects, session.getMapper(ScanProjectToolMapper.class), session.getMapper(CatalogGroupMemberMapper.class),
-                    session.getMapper(CatalogClassificationStateMapper.class), json));
             transactions.registerBean(CapabilityCatalogProjectionStore.class, () -> new CapabilityCatalogProjectionStore(
                     session.getMapper(ScanProjectToolMapper.class), session.getMapper(ToolDefinitionMapper.class), json, policy,
-                    transactions.getBean(BusinessMethodAssetStore.class), grouping));
+                    transactions.getBean(BusinessMethodAssetStore.class),
+                    new com.enterprise.ai.capability.registry.CapabilityMethodRemoval(database.jdbc(),
+                            org.mockito.Mockito.mock(com.enterprise.ai.capability.registry.MethodSemanticCleanup.class))));
             transactions.registerBean(RegistryInstanceLifecycleService.class, () -> new RegistryInstanceLifecycleService(
                     session.getMapper(ProjectInstanceMapper.class), json));
             transactions.registerBean(CapabilityReviewEvidenceStore.class, () -> new CapabilityReviewEvidenceStore(
                     snapshots, differences, session.getMapper(CapabilityApplyRecordMapper.class)));
             HttpApiSourceBindingMapper apiBindings = session.getMapper(HttpApiSourceBindingMapper.class);
             HttpApiAssetService apiAssets = transactional(new HttpApiAssetService(session.getMapper(HttpApiAssetMapper.class),
-                    apiBindings, new HttpApiContractCanonicalizer(json), grouping));
+                    apiBindings, new HttpApiContractCanonicalizer(json), projects));
             var apiInventory = new HttpApiInventoryStateService(session.getMapper(HttpApiInventoryStateMapper.class),
                     session.getMapper(HttpApiInventoryMemberMapper.class));
             transactions.registerBean(StarterMvcHttpApiIntakeService.class, () -> new StarterMvcHttpApiIntakeService(
@@ -1329,12 +1316,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     apiBindings, session.getMapper(HttpApiInventoryStateMapper.class),
                     session.getMapper(HttpApiInventoryMemberMapper.class),
                     session.getMapper(HttpApiAcceptanceMapper.class), projects, json, new HttpApiContractCanonicalizer(json)));
-            transactions.registerBean(CatalogSubjectResolver.class, () -> new CatalogSubjectResolver(
-                    projects, session.getMapper(ScanProjectToolMapper.class), session.getMapper(BusinessMethodAssetMapper.class),
-                    transactions.getBean(BusinessMethodAssetStore.class), session.getMapper(HttpApiAssetMapper.class),
-                    apiBindings, httpApiCatalog, grouping, json));
             transactions.registerBean(CapabilitySourceIntakeService.class, () -> new CapabilitySourceIntakeService(
-                    projects, session.getMapper(ScanProjectToolMapper.class), session.getMapper(ToolDefinitionMapper.class),
+                    session.getMapper(ScanProjectToolMapper.class), session.getMapper(ToolDefinitionMapper.class),
                     session.getMapper(CapabilitySyncLogMapper.class), snapshots, differences, json, policy, lifecycle,
                     transactions.getBean(CapabilityCatalogProjectionStore.class),
                     transactions.getBean(CapabilityReviewEvidenceStore.class),
@@ -1348,41 +1331,23 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     transactions.getBean(CapabilityReviewEvidenceStore.class)));
             transactions.refresh();
             registry = transactions.getBean(CapabilityRegistryService.class);
-            catalog = new CapabilityToolCatalogService(session.getMapper(ToolDefinitionMapper.class), projects,
-                    session.getMapper(ScanProjectToolMapper.class), json);
-            CapabilityScannerClient scanner = org.mockito.Mockito.mock(CapabilityScannerClient.class);
-            org.mockito.Mockito.when(scanner.scanOpenApi(org.mockito.ArgumentMatchers.any())).thenAnswer(call ->
-                    actualScannerManifest(call.getArgument(0)));
+            catalog = new CapabilityToolCatalogService(session.getMapper(ToolDefinitionMapper.class), projects, json);
             var apiScannerIntake = transactional(scannerIntake(apiAssets, apiBindings, apiInventory));
-            var subjects = transactions.getBean(CatalogSubjectResolver.class);
-            var classification = transactional(new CatalogClassificationService(subjects, grouping, session.getMapper(CatalogGroupMemberMapper.class)));
-            var groupSelection = new CatalogGroupSelection(grouping, classification);
             CapabilityScanProjectCatalogService scanProjects = transactional(new CapabilityScanProjectCatalogService(
                     projects,
                     session.getMapper(ScanProjectToolMapper.class),
-                    session.getMapper(ScanModuleMapper.class),
                     session.getMapper(RegistryCredentialMapper.class),
                     enrollment,
                     registrySecurity,
                     org.mockito.Mockito.mock(CapabilityScanProjectBlockerService.class),
-                    session.getMapper(ToolDefinitionMapper.class),
-                    scanner,
-                    json,
+                    session.getMapper(HttpApiAssetMapper.class),
+                    new OpenApiHttpApiInventoryExtractor(),
                     apiScannerIntake,
-                    new CapabilityScanProjectReadinessService(session.getMapper(ProjectInstanceMapper.class), snapshots,
-                            registrySecurity, json, session.getMapper(CapabilitySyncLogMapper.class)), grouping));
+                    new CapabilityScanProjectReadinessService(session.getMapper(ProjectInstanceMapper.class),
+                            registrySecurity, json, session.getMapper(CapabilitySyncLogMapper.class))));
             scanProjects.setScanTransactions(manager, new com.enterprise.ai.capability.catalog.scan.CapabilityScanRevisionService(
                     session.getMapper(ScanProjectToolMapper.class), session.getMapper(HttpApiInventoryStateMapper.class),
                     session.getMapper(HttpApiInventoryMemberMapper.class), apiBindings));
-            var marketBindings = new com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService(apiAssets,
-                    session.getMapper(HttpApiAssetMapper.class), apiBindings,
-                    session.getMapper(com.enterprise.ai.capability.externalapi.ProjectExternalApiMapper.class),
-                    session.getMapper(com.enterprise.ai.capability.externalapi.ProjectExternalApiOperationMapper.class),
-                    session.getMapper(com.enterprise.ai.capability.externalapi.ExternalApiEntryMapper.class),
-                    session.getMapper(com.enterprise.ai.capability.externalapi.ExternalApiVersionMapper.class),
-                    session.getMapper(com.enterprise.ai.capability.externalapi.ExternalApiOperationMapper.class),
-                    new HttpApiContractCanonicalizer(json), json);
-            httpApiCatalog.setMarketBindings(marketBindings);
             var market = transactional(new com.enterprise.ai.capability.externalapi.ExternalApiCatalogService(
                     session.getMapper(com.enterprise.ai.capability.externalapi.ExternalApiSourceMapper.class),
                     session.getMapper(com.enterprise.ai.capability.externalapi.ExternalApiProviderMapper.class),
@@ -1390,12 +1355,12 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     session.getMapper(com.enterprise.ai.capability.externalapi.ExternalApiVersionMapper.class),
                     session.getMapper(com.enterprise.ai.capability.externalapi.ExternalApiOperationMapper.class),
                     session.getMapper(com.enterprise.ai.capability.externalapi.ExternalApiVerificationMapper.class),
-                    session.getMapper(com.enterprise.ai.capability.externalapi.ProjectExternalApiMapper.class),
-                    session.getMapper(com.enterprise.ai.capability.externalapi.ProjectExternalApiOperationMapper.class),
-                    projects, json, marketBindings));
+                    json, new com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService(
+                            new HttpApiContractCanonicalizer(json), json)));
 
             CapabilityInternalAuthProperties capabilityAuth = new CapabilityInternalAuthProperties(
-                    INTERNAL_SECRET, 300, 600, 10_000, 1_048_576);
+                    INTERNAL_SECRET, "", 300, 600, 10_000, 1_048_576,
+                            new org.springframework.mock.env.MockEnvironment());
             CapabilityInternalAuthVerifier capabilityVerifier = new CapabilityInternalAuthVerifier(
                     capabilityAuth, new JdbcCapabilityInternalAuthNonceStore(database.jdbc()), json);
             CapabilityInternalAuthFilter capabilityFilter = new CapabilityInternalAuthFilter(
@@ -1407,7 +1372,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             sdkProperties.getProject().setEnvironment("test");
             sdkProperties.getProject().setInstanceId("bmapi-2d-fixture");
             sdkProperties.getCapability().setScanMode(ReachAiRegistryProperties.ScanMode.ANNOTATED_ONLY);
-            sdkProperties.getCapability().setRequireInvocationToken(true);
             AnnotationConfigApplicationContext sdkContext = new AnnotationConfigApplicationContext();
             if (writeFixture) {
                 sdkProperties.getProject().setName("BMAPI 2E isolated order notes");
@@ -1434,32 +1398,32 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     new RestTemplateBuilder().messageConverters(
                             new ByteArrayHttpMessageConverter(), new MappingJackson2HttpMessageConverter(json)),
                     new CapabilityOutboundTransportPolicy(
-                    "DEVELOPMENT_PLAINTEXT", sdkBridge.baseUrl(), sdkBridge.baseUrl(),
+                    "DEVELOPMENT_PLAINTEXT", sdkBridge.baseUrl(),
                     new MockEnvironment()),
                     json);
             var businessMethods = new BusinessMethodCatalogService(session.getMapper(BusinessMethodAssetMapper.class),
                     transactions.getBean(BusinessMethodAssetStore.class), projects, lifecycle);
             capabilityExecution = new CapabilityToolExecutionService(businessMethods, httpInvoker, registrySecurity, guard);
             CapabilityInvocationApplicationService invocationApplication = new CapabilityInvocationApplicationService(
-                    new CapabilityInvocationAssetResolver(businessMethods),
+                    new CapabilityInvocationAssetResolver(businessMethods, httpApiCatalog),
                     new CapabilityInvocationPolicyChain(),
                     new CapabilityInvokerRegistry(List.of(new CatalogHttpCapabilityInvoker(capabilityExecution))));
             MockMvc capabilityMvc = MockMvcBuilders.standaloneSetup(
                     new CapabilityRegistryCompatibilityController(registry),
                     new CapabilityRegistryOperationsCompatibilityController(registry),
-                    new BusinessMethodCatalogInternalController(businessMethods, groupSelection),
+                    new BusinessMethodCatalogInternalController(businessMethods),
                     new com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodInvocationContextInternalController(
                             new com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodInvocationContextService(
                                     businessMethods, lifecycle, registrySecurity, json)),
-                    new HttpApiCatalogInternalController(httpApiCatalog, groupSelection),
+                    new HttpApiCatalogInternalController(httpApiCatalog),
                     new com.enterprise.ai.capability.externalapi.ExternalApiCatalogController(market),
                     new CapabilityToolCatalogController(catalog, guard),
-                    new CapabilityScanProjectCatalogController(scanProjects),
-                    new CapabilityCatalogEnrichmentController(subjects, grouping, classification, transactional(new CatalogClassificationEditorService(subjects, grouping, projects))),
+                    new CapabilityScanProjectCatalogController(scanProjects,
+                            org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.scan.CapabilitySdkSyncTriggerService.class)),
                     new CapabilityProjectInternalController(new CapabilityProjectLookupService(projects)),
                     new CapabilityToolInternalController(
                             new CapabilityToolLookupService(businessMethods, registrySecurity),
-                            capabilityExecution, invocationApplication))
+                            invocationApplication))
                     .addFilters(capabilityFilter)
                     .addInterceptors(new CapabilityCatalogReadAuthorizationInterceptor(projects,
                             session.getMapper(ToolDefinitionMapper.class), session.getMapper(BusinessMethodAssetMapper.class),
@@ -1477,7 +1441,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             RegistryEnrollmentService.IssuedEnrollment issued = tx.execute(status -> enrollment.create(
                     new RegistryEnrollmentService.EnrollmentProject(PROJECT_CODE,
                             sdkProperties.getProject().getName(), "test", null, "PRIVATE",
-                            sdkBridge.baseUrl(), "", "java", true, null), 1L));
+                            sdkBridge.baseUrl(), "", "java", true, null, null), 1L));
             assertNotNull(issued);
             sdkProperties.getRegistry().setEnrollmentToken(issued.enrollmentToken());
             starter = new ReachAiRegistryClient(sdkProperties,
@@ -1659,19 +1623,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             starter.scanAndSyncCapabilities();
         }
 
-        private com.enterprise.ai.common.dto.ApiResult<CapabilityScannerClient.ManifestData> actualScannerManifest(
-                CapabilityScannerClient.ScanRequest input) {
-            var metadata = new ProjectMetadata(input.projectName(), input.baseUrl(), input.contextPath());
-            var options = input.options() == null ? null : json.convertValue(input.options(),
-                    com.enterprise.ai.capability.catalog.scan.openapi.ScanOptions.class);
-            // The parser only sees the uploaded document carried by the request.
-            var manifest = new OpenApiToolManifestScanner().scan(input.specFileName(), input.specContent(), metadata, options);
-            // Match the normal scanner wire boundary: actual facts are serialized, not copied contracts.
-            return com.enterprise.ai.common.dto.ApiResult.ok(json.copy()
-                    .disable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
-                    .convertValue(manifest, CapabilityScannerClient.ManifestData.class));
-        }
-
         WriteApiBrowserSurface prepareWriteApiBrowserSurface() throws Exception {
             return prepareWriteApiBrowserSurface("order-notes.yaml");
         }
@@ -1732,7 +1683,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             var connected = multiSourcePublicRequest("PUT", "/api/apis/1/connection", Map.of(
                     "origin", writeApiBridge.baseUrl(), "authMode", "API_KEY_HEADER", "credentialRef", writeApiCredentialRef));
             assertEquals(200, connected.statusCode(), "safe connection refusal: " + responseMap(connected).get("code")
-                    + "; console policy: " + com.enterprise.ai.common.capability.HttpApiConsolePolicy.unsupportedReason(httpApiCatalog.detail(1L).acceptedContract()));
+                    + "; console policy: " + com.enterprise.ai.common.capability.HttpApiRequestPolicy.unsupportedReason(httpApiCatalog.detail(1L).acceptedContract()));
         }
 
         Map<String, Object> writeApiBody() throws Exception {
@@ -1858,10 +1809,26 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         Map<String, Object> callWriteWorkflowMcp(Map<String, Object> arguments) throws Exception {
             var called = mcpRequest(changeMcp.bridge, changeMcp.apiKey, Map.of("jsonrpc", "2.0", "id", "explicit-new-write-run",
                     "method", "tools/call", "params", Map.of("name", changeMcp.toolName, "arguments", arguments)), true);
-            if (called.containsKey("error")) return Map.of("success", false, "code", "MCP_OUTER_POLICY_DENIED");
-            var result = map(called.get("result"), "MCP result"); var structured = map(result.get("structuredContent"), "MCP structured result");
-            var outcome = new LinkedHashMap<String, Object>(); outcome.put("success", Boolean.FALSE.equals(result.get("isError")));
-            outcome.put("code", structured.getOrDefault("errorCode", "RUNTIME_HTTP_API_EXECUTED"));
+            if (called.containsKey("error")) {
+                assertNull(called.get("result"));
+                var rpcCode = map(called.get("error"), "MCP error").get("code");
+                if (Integer.valueOf(-32001).equals(rpcCode)) {
+                    return Map.of("success", false, "code", "MCP_AUTH_DENIED");
+                }
+                assertEquals(-32002, rpcCode, "Unexpected MCP protocol failure");
+                assertEquals("POLICY", database.jdbc().queryForObject(
+                        "SELECT error_category FROM control_mcp_call_log WHERE method = 'tools/call' "
+                                + "ORDER BY id DESC LIMIT 1", String.class));
+                return Map.of("success", false, "code", "MCP_OUTER_POLICY_DENIED");
+            }
+            var result = map(called.get("result"), "MCP result");
+            var structured = map(result.get("structuredContent"), "MCP structured result");
+            assertInstanceOf(Boolean.class, result.get("isError"));
+            boolean failed = Boolean.TRUE.equals(result.get("isError"));
+            var outcome = new LinkedHashMap<String, Object>();
+            outcome.put("success", !failed);
+            if (failed) outcome.put("code", requiredText(structured, "errorCode"));
+            else assertFalse(structured.containsKey("errorCode"));
             if (structured.containsKey("answer")) outcome.put("answer", structured.get("answer"));
             if (result.get("_meta") instanceof Map<?, ?> meta) {
                 outcome.put("runId", meta.get("reachai/runId")); outcome.put("traceId", meta.get("reachai/traceId"));
@@ -1880,6 +1847,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         void changeWriteApiSource() throws Exception {
             Path spec = writeApiRoot.resolve("order-notes.yaml");
             Files.writeString(spec, Files.readString(spec).replace("maxLength: 120", "maxLength: 121"), StandardCharsets.UTF_8);
+            uploadDocument(spec);
             assertEquals(200, multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
         }
         void acceptWriteApiCandidate() throws Exception {
@@ -1890,11 +1858,13 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         void removeWriteWorkflowApiSource() throws Exception {
             Files.writeString(writeApiRoot.resolve("order-notes.yaml"),
                     "openapi: 3.0.3\ninfo:\n  title: Isolated empty source\n  version: 1.0.0\npaths: {}\n", StandardCharsets.UTF_8);
+            uploadDocument(writeApiRoot.resolve("order-notes.yaml"));
             assertEquals(200, multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
         }
         void restoreWriteWorkflowApiSource() throws Exception {
             Files.writeString(writeApiRoot.resolve("order-notes.yaml"),
                     Files.readString(Path.of("src/test/resources/bmapi3b4/order-notes-workflow.yaml"), StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+            uploadDocument(writeApiRoot.resolve("order-notes.yaml"));
             discoverWriteApi(); acceptWriteApiCandidate();
         }
         void restoreWriteWorkflowCredential() throws Exception {
@@ -1934,6 +1904,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             Path spec = writeApiRoot.resolve("order-notes.yaml");
             Files.writeString(spec, Files.readString(spec, StandardCharsets.UTF_8)
                     .replace(", format: password", "").replace(", writeOnly: true", ""), StandardCharsets.UTF_8);
+            uploadDocument(spec);
             discoverWriteApi();
             var owner = httpApiCatalog.detail(1L);
             assertEquals(200, multiSourcePublicRequest("POST", "/api/apis/1/accept",
@@ -1943,12 +1914,9 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             var connection = responseMap(multiSourcePublicRequest("GET", "/api/apis/1/connection", null));
             var save = new LinkedHashMap<String, Object>(Map.of("origin", writeApiBridge.baseUrl(),
                     "authMode", "API_KEY_HEADER", "credentialRef", writeApiCredentialRef));
-            save.put("expectedRevision", overrideRevision(connection));
+            assertTrue(connection.containsKey("overrideRevision"));
+            save.put("expectedRevision", connection.get("overrideRevision"));
             assertEquals(200, multiSourcePublicRequest("PUT", "/api/apis/1/connection", save).statusCode());
-        }
-        /** 保存单 API 覆盖用 overrideRevision；revision 是调用时钉住的生效修订（行修订*2，覆盖 +1），不能拿来做乐观锁。 */
-        static Object overrideRevision(Map<String, Object> connection) {
-            return connection.containsKey("overrideRevision") ? connection.get("overrideRevision") : connection.get("revision");
         }
         void changeWriteApiCredential() throws Exception {
             // Simulate a privileged concurrent edit through Runtime's actual credential API.
@@ -1978,7 +1946,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             var validation = multiSourcePublicRequest("POST", "/api/workflows/" + draft.workflowId() + "/versions/validate", Map.of());
             assertEquals(200, validation.statusCode()); // This endpoint validates graph structure, not owner execution support.
             var release = multiSourcePublicRequest("POST", "/api/workflows/" + draft.workflowId() + "/versions/publish",
-                    Map.of("version", "write-published-debug", "baseRevision", draft.revision(), "rolloutPercent", 100));
+                    Map.of("version", "write-published-debug", "baseRevision", draft.revision()));
             assertEquals(200, release.statusCode(), () -> runtimeBridge.lastResponseSummary());
             assertEquals("WRITE", json.readTree(String.valueOf(responseMap(release).get("snapshotJson"))).path("httpApiRiskFloor").asText());
             assertEquals(1, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_workflow_version WHERE workflow_id=?", Integer.class, draft.workflowId()));
@@ -2103,11 +2071,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         }
 
         private MultiSourceBrowserSurface prepareMultiSourceBrowserSurface(String name, String keySlug) throws Exception {
-            return prepareMultiSourceBrowserSurface(name, keySlug, true);
-        }
-
-        private MultiSourceBrowserSurface prepareMultiSourceBrowserSurface(String name, String keySlug,
-                                                                          boolean seedEditableDraft) throws Exception {
             multiSourceRoot = Files.createTempDirectory("bmapi-3b3-sources-");
             // orders.yaml is the uploaded OpenAPI document; starter-orders.yaml stands in for the SDK starter's
             // MVC report of the same real upstream controller, so the asset keeps two independent sources.
@@ -2141,23 +2104,20 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     LocalDateTime.now().plusMinutes(90), platformUserId);
             controllerOrderBridge = LoopbackBridge.start(MockMvcBuilders.standaloneSetup(controllerOrder).build());
             closers.add(controllerOrderBridge);
-            // Selection-based flows need an editable draft. The market creator owns its own draft.
-            if (seedEditableDraft) {
-                var graph = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(controllerApiBrowserGraph("graphSpecJson"));
-                var node = (com.fasterxml.jackson.databind.node.ObjectNode) graph.path("nodes").get(0);
-                node.remove("ref"); node.set("config", json.createObjectNode()); node.put("name", "Choose API");
-                Map<String, Object> create = new LinkedHashMap<>();
-                create.put("projectId", 41L); create.put("projectCode", "orders"); create.put("name", name);
-                create.put("keySlug", keySlug); create.put("workflowKind", "GENERAL");
-                create.put("executionEngine", "GRAPH_SPEC"); create.put("graphSpecJson", json.writeValueAsString(graph));
-                create.put("canvasJson", controllerApiBrowserGraph("canvasJson"));
-                create.put("inputSchemaJson", "{\"type\":\"object\",\"properties\":{\"orderId\":{\"type\":\"string\"},\"detailLevel\":{\"type\":\"string\"}},\"required\":[\"orderId\"]}");
-                create.put("outputSchemaJson", "{\"type\":\"object\"}"); create.put("status", "DRAFT");
-                create.put("definitionAuthority", "USER"); create.put("creationChannel", "STUDIO");
-                var created = runtimeRequest("POST", "/api/workflows", json.writeValueAsBytes(create), Map.of());
-                assertEquals(200, created.statusCode(), runtimeBridge.lastResponseSummary());
-                multiSourceWorkflowId = requiredText(responseMap(created), "id");
-            }
+            var graph = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(controllerApiBrowserGraph("graphSpecJson"));
+            var node = (com.fasterxml.jackson.databind.node.ObjectNode) graph.path("nodes").get(0);
+            node.remove("ref"); node.set("config", json.createObjectNode()); node.put("name", "Choose API");
+            Map<String, Object> create = new LinkedHashMap<>();
+            create.put("projectId", 41L); create.put("projectCode", "orders"); create.put("name", name);
+            create.put("keySlug", keySlug); create.put("workflowKind", "GENERAL");
+            create.put("executionEngine", "GRAPH_SPEC"); create.put("graphSpecJson", json.writeValueAsString(graph));
+            create.put("canvasJson", controllerApiBrowserGraph("canvasJson"));
+            create.put("inputSchemaJson", "{\"type\":\"object\",\"properties\":{\"orderId\":{\"type\":\"string\"},\"detailLevel\":{\"type\":\"string\"}},\"required\":[\"orderId\"]}");
+            create.put("outputSchemaJson", "{\"type\":\"object\"}"); create.put("status", "DRAFT");
+            create.put("definitionAuthority", "USER"); create.put("creationChannel", "STUDIO");
+            var created = runtimeRequest("POST", "/api/workflows", json.writeValueAsBytes(create), Map.of());
+            assertEquals(200, created.statusCode(), runtimeBridge.lastResponseSummary());
+            multiSourceWorkflowId = requiredText(responseMap(created), "id");
             Path auth = Files.createTempFile("bmapi-3b3-browser-auth-", ".json");
             closers.add(() -> Files.deleteIfExists(auth));
             Files.writeString(auth, json.writeValueAsString(Map.of("cookies", List.of(Map.of(
@@ -2172,26 +2132,11 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         }
 
         HttpResponse<byte[]> multiSourcePublicRequest(String method, String path, Map<String, Object> body) throws Exception {
-            if ("POST".equals(method) && path.equals("/api/scan-projects/41/rescan")) syncEditedDocument();
             var request = HttpRequest.newBuilder(URI.create(controlBridge.baseUrl() + path)).timeout(Duration.ofSeconds(20))
                     .header("Authorization", "Bearer " + platformBearer).header("Accept", "application/json");
             if (body != null) request.header("Content-Type", "application/json");
             return HttpClient.newHttpClient().send(request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                     : HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build(), HttpResponse.BodyHandlers.ofByteArray());
-        }
-
-        /**
-         * Fixtures edit their OpenAPI file on disk; before a rescan the edited bytes become the stored upload,
-         * as if the user had uploaded the new document. The platform itself never reads these files.
-         */
-        private void syncEditedDocument() throws Exception {
-            Path document = writeApiRoot != null ? writeApiRoot.resolve("order-notes.yaml")
-                    : multiSourceRoot != null ? multiSourceRoot.resolve("orders.yaml") : null;
-            if (document == null || !Files.exists(document)) return;
-            String content = Files.readString(document, StandardCharsets.UTF_8);
-            database.jdbc().update("UPDATE capability_scan_project SET openapi_document=?, openapi_document_sha256=? "
-                    + "WHERE id=41 AND (openapi_document_sha256 IS NULL OR openapi_document_sha256<>?)",
-                    content, sha256(content), sha256(content));
         }
 
         static String sha256(String value) {
@@ -2204,18 +2149,10 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         }
 
         MultiSourceBrowserSurface prepareMarketSurface() throws Exception {
-            return prepareMarketSurface(true);
-        }
-
-        MultiSourceBrowserSurface prepareMarketBrowserSurface() throws Exception {
-            return prepareMarketSurface(false);
-        }
-
-        private MultiSourceBrowserSurface prepareMarketSurface(boolean seedEditableDraft) throws Exception {
             // Use the existing production paging plugin; the catalog's real total is part of browser evidence.
             database.addInterceptor(new com.enterprise.ai.capability.config.CapabilityMybatisPlusConfiguration()
                     .capabilityMybatisPlusInterceptor());
-            var surface = prepareMultiSourceBrowserSurface("BMAPI 3D market API Workflow", "bmapi-3d-market-workflow", seedEditableDraft);
+            var surface = prepareMultiSourceBrowserSurface("BMAPI 3D market API Workflow", "bmapi-3d-market-workflow");
             database.jdbc().update("INSERT INTO capability_external_api_source (id,source_key,name,source_type,trust_level,status) "
                     + "VALUES (11,'bmapi-3d-official','Isolated official catalog','OFFICIAL','HIGH','ACTIVE')");
             database.jdbc().update("INSERT INTO capability_external_api_provider (id,provider_key,name,status) "
@@ -2245,63 +2182,10 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("assets", database.jdbc().queryForList("SELECT id,qualified_name,project_code,environment,http_method,route_template,status,accepted_contract_hash FROM capability_http_api_asset ORDER BY id"));
             out.put("bindings", database.jdbc().queryForList("SELECT id,asset_id,source_kind,source_key,source_revision,status FROM capability_http_api_source_binding ORDER BY id"));
-            out.put("integrations", database.jdbc().queryForList("SELECT id,project_id,project_code,entry_id,version_id,environment,status,selection_revision FROM capability_project_external_api ORDER BY id"));
             out.put("pins", database.jdbc().queryForList("SELECT id,workflow_id,workflow_version_id,api_id,qualified_name,accepted_contract_hash,source_set_revision,connection_revision,credential_revision FROM runtime_workflow_http_api_pin ORDER BY id"));
             out.put("apiConsoleRuns", database.jdbc().queryForList("SELECT id,run_type,status,trace_id,snapshot_json FROM runtime_run WHERE run_type='CONSOLE_HTTP_API' ORDER BY id"));
             out.put("upstreamRequests", controllerOrderBridge.requestCount());
             return out;
-        }
-
-        HttpApiCatalogService.ApiDetail marketDetail(long id) { return httpApiCatalog.detail(id); }
-
-        Map<String, Object> marketConnection(long id) throws Exception {
-            var response = multiSourcePublicRequest("GET", "/api/apis/" + id + "/connection", null);
-            assertEquals(200, response.statusCode()); return responseMap(response);
-        }
-
-        Map<String, Object> marketInvocationBody(long id) throws Exception {
-            var owner = marketDetail(id); var connection = marketConnection(id);
-            Map<String, Object> body = new LinkedHashMap<>(); body.put("invocationId", UUID.randomUUID().toString());
-            body.put("expectedContractHash", owner.summary().acceptedContractHash());
-            body.put("expectedSourceSetRevision", owner.summary().sourceSetRevision());
-            body.put("connectionRevision", connection.get("revision"));
-            body.put("expectedCredentialRevision", connection.get("credentialRevision"));
-            body.put("pathParams", Map.of("orderId", "O-3D")); body.put("queryParams", Map.of());
-            return body;
-        }
-
-        void marketSaveDraft(long apiId) throws Exception {
-            marketSaveDraft(apiId, null);
-        }
-
-        void marketSaveDraft(long apiId, String authorKey) throws Exception {
-            var working = changeWorkingCopy();
-            var graph = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(controllerApiBrowserGraph("graphSpecJson"));
-            var api = (com.fasterxml.jackson.databind.node.ObjectNode) graph.path("nodes").get(0);
-            var owner = marketDetail(apiId);
-            ((com.fasterxml.jackson.databind.node.ObjectNode)api.path("ref")).put("qualifiedName", owner.summary().qualifiedName());
-            ((com.fasterxml.jackson.databind.node.ObjectNode)api.path("config")).put("httpApiAssetId", apiId);
-            ((com.fasterxml.jackson.databind.node.ObjectNode)api.path("config").path("inputMapping")).remove("queryParams.detailLevel");
-            ((com.fasterxml.jackson.databind.node.ObjectNode)api.path("config").path("toolConfig")).put("qualifiedName", owner.summary().qualifiedName());
-            ((com.fasterxml.jackson.databind.node.ObjectNode)api.path("config").path("toolConfig")).put("ref", owner.summary().qualifiedName());
-            ((com.fasterxml.jackson.databind.node.ObjectNode)api.path("config").path("toolConfig").path("inputMapping")).remove("queryParams.detailLevel");
-            Map<String, Object> save = new LinkedHashMap<>();
-            for (String key : List.of("name", "keySlug", "description", "workflowKind", "executionEngine", "inputSchemaJson", "outputSchemaJson", "extraJson")) save.put(key, working.get(key));
-            if (authorKey != null) save.put("keySlug", authorKey);
-            save.put("graphSpecJson", json.writeValueAsString(graph)); save.put("canvasJson", controllerApiBrowserGraph("canvasJson"));
-            save.put("baseRevision", working.get("revision"));
-            var saved = multiSourcePublicRequest("PUT", "/api/workflows/" + multiSourceWorkflowId + "/working-copy", save);
-            assertEquals(200, saved.statusCode(), "normal market API draft save");
-            if (authorKey != null) assertEquals(authorKey, changeWorkingCopy().get("keySlug"));
-            assertFalse(json.writeValueAsString(graph).contains("marketRef"));
-            assertFalse(json.writeValueAsString(graph).contains(controllerOrderBridge.baseUrl()));
-        }
-
-        Map<String, Object> marketTrial() throws Exception {
-            var response = multiSourcePublicRequest("POST", "/api/workflows/studio/read-only-trials", Map.of(
-                    "workflowId", multiSourceWorkflowId, "expectedRevision", changeWorkingCopy().get("revision"),
-                    "inputParams", Map.of("orderId", "O-3D")));
-            return Map.of("httpStatus", response.statusCode(), "body", responseMap(response));
         }
 
         Map<String, Object> marketValidate() throws Exception {
@@ -2311,12 +2195,12 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
 
         Map<String, Object> marketPublishAttempt(String version) throws Exception {
             var response = multiSourcePublicRequest("POST", "/api/workflows/" + multiSourceWorkflowId + "/versions/publish", Map.of(
-                    "version", version, "rolloutPercent", 100, "note", "explicit isolated market release",
+                    "version", version, "note", "explicit isolated market release",
                     "baseRevision", changeWorkingCopy().get("revision")));
             return Map.of("httpStatus", response.statusCode(), "body", responseMap(response));
         }
 
-        void marketSaveRawDraft(String placement) throws Exception {
+        String marketSaveRawDraft(String placement) throws Exception {
             var working = changeWorkingCopy();
             var graph = (com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(controllerApiBrowserGraph("graphSpecJson"));
             var api = (com.fasterxml.jackson.databind.node.ObjectNode)graph.path("nodes").get(0);
@@ -2330,185 +2214,59 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             for (String key : List.of("name", "keySlug", "workflowKind", "executionEngine", "inputSchemaJson", "outputSchemaJson")) save.put(key, working.get(key));
             save.put("baseRevision", working.get("revision")); save.put("graphSpecJson", json.writeValueAsString(graph));
             save.put("canvasJson", controllerApiBrowserGraph("canvasJson"));
-            assertEquals(200, multiSourcePublicRequest("PUT", "/api/workflows/" + multiSourceWorkflowId + "/working-copy", save).statusCode(), "legacy WIP remains saveable");
+            var response = multiSourcePublicRequest("PUT", "/api/workflows/" + multiSourceWorkflowId + "/working-copy", save);
+            if ("nested".equals(placement)) {
+                assertEquals(400, response.statusCode(), new String(response.body(), StandardCharsets.UTF_8));
+                assertEquals("GRAPH_NODE_CONFIG_UNSUPPORTED", responseMap(response).get("code"));
+                assertEquals(working.get("revision"), changeWorkingCopy().get("revision"));
+            } else {
+                assertEquals(200, response.statusCode());
+            }
+            return json.writeValueAsString(graph);
         }
 
-        Map<String, Object> marketRawDebug() throws Exception {
-            var working = changeWorkingCopy();
+        Map<String, Object> marketRawDebug(String graph) throws Exception {
             var response = multiSourcePublicRequest("POST", "/api/workflows/studio/debug-run", Map.of("workflowId", multiSourceWorkflowId,
-                    "graphSpecJson", working.get("graphSpecJson"), "inputParams", Map.of("orderId", "O-3D")));
+                    "graphSpecJson", graph, "inputParams", Map.of("orderId", "O-3D")));
             var body = responseMap(response);
             if ("BMAPI_TEST_BRIDGE_FAILURE".equals(body.get("code"))) return Map.of("httpStatus", response.statusCode(), "body", body,
                     "controlDiagnostic", controlBridge.lastResponseSummary(), "runtimeDiagnostic", runtimeBridge.lastResponseSummary());
             return Map.of("httpStatus", response.statusCode(), "body", body);
         }
 
-        Map<String, Object> marketCallPublished() throws Exception {
-            var version = database.jdbc().queryForMap("SELECT id,version,graph_spec_snapshot_json FROM runtime_workflow_version WHERE workflow_id=? AND status='ACTIVE'", multiSourceWorkflowId);
-            var release = new WorkflowRelease(multiSourceWorkflowId, number(version.get("id")), String.valueOf(version.get("version")), String.valueOf(version.get("graph_spec_snapshot_json")));
-            // Isolated MCP setup uses the existing owning services; no GLOBAL platform role is granted.
-            String authorKey = requiredText(changeWorkingCopy(), "keySlug");
-            changeMcp = publishMcpWorkflow(release, "orders", 41L, authorKey);
-            var invocation = callMcpWorkflow(changeMcp, Map.of("orderId", "O-3D"));
-            assertTrue(invocation.answer().contains("PAID"));
-            assertPublicRunOps(invocation); assertBrowserFixtureHasNoGlobalRole();
-            return Map.of("runId", invocation.runId(), "traceId", invocation.traceId(), "versionId", release.versionId(), "answer", invocation.answer());
-        }
-
-        String marketRejectPublished() throws Exception {
-            int before = controllerOrderBridge.requestCount();
-            String code = callMcpWorkflowError(changeMcp, Map.of("orderId", "O-3D"));
-            assertTrue(code.startsWith("HTTP_API_"), code); assertEquals(before, controllerOrderBridge.requestCount()); return code;
-        }
-
-        void marketCatalogMutation(String mutation) {
-            switch (mutation) {
-                case "new-version" -> {
-                    database.jdbc().update("INSERT INTO capability_external_api_version (id,entry_id,version_key,base_url,spec_hash,publication_status,published_at) SELECT 41,entry_id,'v2',base_url,?,'PUBLISHED',? FROM capability_external_api_version WHERE id=21", "b".repeat(64), LocalDateTime.now());
-                    database.jdbc().update("INSERT INTO capability_external_api_operation (id,version_id,operation_key,operation_id,title,http_method,path,side_effect,auth_required,request_schema_json,response_schema_json,response_content_type,response_status,status) SELECT 41,41,operation_key,operation_id,title,http_method,path,side_effect,auth_required,request_schema_json,response_schema_json,response_content_type,response_status,status FROM capability_external_api_operation WHERE id=31");
-                }
-                case "entry-off" -> database.jdbc().update("UPDATE capability_external_api_entry SET publication_status='DRAFT' WHERE id=11");
-                case "entry-on" -> database.jdbc().update("UPDATE capability_external_api_entry SET publication_status='PUBLISHED' WHERE id=11");
-                case "version-off" -> database.jdbc().update("UPDATE capability_external_api_version SET publication_status='DRAFT' WHERE id=21");
-                case "version-on" -> database.jdbc().update("UPDATE capability_external_api_version SET publication_status='PUBLISHED' WHERE id=21");
-                case "operation-off" -> database.jdbc().update("UPDATE capability_external_api_operation SET status='REMOVED' WHERE id=31");
-                case "operation-on" -> database.jdbc().update("UPDATE capability_external_api_operation SET status='ACTIVE' WHERE id=31");
-                case "auth-required" -> database.jdbc().update("UPDATE capability_external_api_operation SET auth_required=1 WHERE id=31");
-                case "auth-none" -> database.jdbc().update("UPDATE capability_external_api_operation SET auth_required=0 WHERE id=31");
-                case "write-method" -> database.jdbc().update("UPDATE capability_external_api_operation SET http_method='POST',side_effect='WRITE' WHERE id=31");
-                case "read-method" -> database.jdbc().update("UPDATE capability_external_api_operation SET http_method='GET',side_effect='READ_ONLY' WHERE id=31");
-                case "missing-media" -> database.jdbc().update("UPDATE capability_external_api_operation SET response_content_type=NULL WHERE id=31");
-                case "media-on" -> database.jdbc().update("UPDATE capability_external_api_operation SET response_content_type='application/json' WHERE id=31");
-                case "missing-status" -> database.jdbc().update("UPDATE capability_external_api_operation SET response_status=NULL WHERE id=31");
-                case "status-on" -> database.jdbc().update("UPDATE capability_external_api_operation SET response_status=200 WHERE id=31");
-                case "unsupported-schema" -> database.jdbc().update("UPDATE capability_external_api_operation SET request_schema_json=? WHERE id=31", "{\"type\":\"object\",\"oneOf\":[]}");
-                case "wrong-project-role" -> database.jdbc().update("UPDATE control_platform_user_role SET scope_value='blocked' WHERE user_id=? AND scope_type='PROJECT' AND scope_value='orders'", platformUserId);
-                case "restore-project-role" -> database.jdbc().update("UPDATE control_platform_user_role SET scope_value='orders' WHERE user_id=? AND scope_type='PROJECT' AND scope_value='blocked'", platformUserId);
-                default -> throw new IllegalArgumentException("unsupported isolated catalog mutation");
-            }
-        }
-
-        void marketDropNextUpstream() { controllerOrderBridge.dropNextResponseAfterEndpoint(); }
-        void marketFailUpstream(boolean fail) { controllerOrder.requireDetailLevel(fail); }
-
-        String marketBrowserAdoptCreatedWorkflow() throws Exception {
-            var rows = database.jdbc().queryForList("SELECT id FROM runtime_workflow WHERE project_id=41 AND key_slug LIKE 'api-isolated-orders-alpha-get-order-%'");
-            assertEquals(1, rows.size(), "browser must create a new real Workflow from the fixed owner API");
-            multiSourceWorkflowId = String.valueOf(rows.get(0).get("id"));
-            var working = changeWorkingCopy(); assertEquals("DRAFT", working.get("status"));
-            var graph = json.readTree(String.valueOf(working.get("graphSpecJson")));
-            assertEquals(1L, graph.at("/nodes/0/config/httpApiAssetId").asLong());
-            assertEquals(marketDetail(1).summary().qualifiedName(), graph.at("/nodes/0/ref/qualifiedName").asText());
-            assertEquals("params.orderId", graph.at("/nodes/0/config/inputMapping/pathParams.orderId").asText());
-            assertEquals("nodeOutput.api-node.state", graph.at("/nodes/1/config/assignments/api_result").asText());
-            assertEquals("variable_output", graph.at("/nodes/1/config/outputAlias").asText(),
-                    "node output must not overwrite the scalar assignment target api_result");
-            assertFalse(String.valueOf(working.get("graphSpecJson")).contains("marketRef"));
-            assertFalse(String.valueOf(working.get("graphSpecJson")).contains(controllerOrderBridge.baseUrl()));
-            assertEquals(0, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_workflow_version WHERE workflow_id=?", Integer.class, multiSourceWorkflowId));
-            return multiSourceWorkflowId;
-        }
-
-        byte[] marketReadOnlyTrialResponse() { return controlBridge.lastReadOnlyTrialResponse(); }
-
-        void marketCreateAuthorDraft() throws Exception {
-            String qualifiedName = marketDetail(1).summary().qualifiedName();
-            Map<String, Object> graph = Map.of("schemaVersion", 2,
-                    "nodes", List.of(
-                            Map.of("id", "api-node", "type", "TOOL", "name", "GET /orders/{orderId}",
-                                    "ref", Map.of("kind", "TOOL", "name", qualifiedName, "qualifiedName", qualifiedName, "projectCode", "orders"),
-                                    "config", Map.of("configVersion", 2, "httpApiAssetId", 1L,
-                                            "inputMapping", Map.of("pathParams.orderId", "params.orderId"), "outputAlias", "api_output")),
-                            Map.of("id", "api-variable", "type", "VARIABLE_ASSIGN", "name", "API result variable",
-                                    "config", Map.of("assignments", Map.of("api_result", "nodeOutput.api-node.state"), "outputAlias", "variable_output"))),
-                    "edges", List.of(Map.of("id", "api-to-variable", "from", "api-node", "to", "api-variable", "condition", "always")),
-                    "entryNodeId", "api-node", "exitNodeIds", List.of("api-variable"));
-            Map<String, Object> create = new LinkedHashMap<>();
-            create.put("projectId", 41L); create.put("projectCode", "orders"); create.put("name", "Market author API Workflow");
-            create.put("keySlug", "api-isolated-orders-alpha-get-order-http-author"); create.put("workflowKind", "GENERAL");
-            create.put("executionEngine", "GRAPH_SPEC"); create.put("graphSpecJson", json.writeValueAsString(graph));
-            create.put("canvasJson", "{\"schemaVersion\":1,\"layoutVersion\":1,\"nodes\":[],\"edges\":[]}");
-            create.put("inputSchemaJson", "{\"type\":\"object\",\"properties\":{\"orderId\":{\"type\":\"string\"}},\"required\":[\"orderId\"],\"additionalProperties\":false}");
-            create.put("outputSchemaJson", "{\"type\":\"object\"}"); create.put("status", "DRAFT");
-            create.put("definitionAuthority", "USER"); create.put("creationChannel", "STUDIO");
-            assertEquals(200, multiSourcePublicRequest("POST", "/api/workflows", create).statusCode());
-            marketBrowserAdoptCreatedWorkflow();
-        }
-
-        Map<String, Object> marketBrowserTrialCompleted() throws Exception {
-            // Observe the actual safe Control HTTP response, not an invented business payload in Trace.
-            var response = json.readTree(controlBridge.lastReadOnlyTrialResponse());
-            assertTrue(response.path("success").asBoolean());
-            assertEquals("PAID", response.at("/steps/0/output/state").asText());
-            assertTrue(response.at("/variables/api_result").isTextual(), "assignment must remain a scalar after output-alias writes");
-            assertEquals("PAID", response.at("/variables/api_result").asText());
-            var rows = database.jdbc().queryForList("SELECT id,trace_id,status FROM runtime_run WHERE workflow_id=? AND entry_type='STUDIO_READ_ONLY_TRIAL'", multiSourceWorkflowId);
-            assertEquals(1, rows.size()); var run = rows.get(0); assertEquals("COMPLETED", run.get("status"));
-            String traceId = String.valueOf(run.get("trace_id"));
-            var metadata = json.readTree(database.jdbc().queryForObject("SELECT metadata_json FROM runtime_trace_span WHERE trace_id=? AND span_type='WORKFLOW'", String.class, traceId));
-            assertEquals(String.valueOf(platformUserId), metadata.path("platformActorId").asText());
-            assertEquals(1L, metadata.at("/targets/0/apiId").asLong());
-            assertEquals(marketDetail(1).summary().qualifiedName(), metadata.at("/targets/0/qualifiedName").asText());
-            assertEquals(0, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_workflow_version WHERE workflow_id=?", Integer.class, multiSourceWorkflowId));
-            assertEquals(0, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_workflow_http_api_pin WHERE workflow_id=?", Integer.class, multiSourceWorkflowId));
-            assertPublicRunOps(new McpInvocation("", String.valueOf(run.get("id")), traceId));
-            return Map.of("runId", run.get("id"), "traceId", traceId, "draftRevision", metadata.path("draftRevision").asText(),
-                    "apiState", response.at("/steps/0/output/state").asText(), "assignedScalar", response.at("/variables/api_result").asText(),
-                    "variableNode", marketBrowserVariableTrace(traceId));
-        }
-
-        private Map<String, Object> marketBrowserVariableTrace(String traceId) {
-            var spans = database.jdbc().queryForList("SELECT status,output_summary FROM runtime_trace_span WHERE trace_id=? AND node_id='api-variable'", traceId);
-            assertEquals(1, spans.size()); var span = spans.get(0); assertEquals("SUCCESS", span.get("status"));
-            return span;
-        }
-
-        Map<String, Object> marketBrowserPublished() throws Exception {
-            var working = changeWorkingCopy();
-            var rows = database.jdbc().queryForList("SELECT id,published_by FROM runtime_workflow_version WHERE workflow_id=? AND status='ACTIVE'", multiSourceWorkflowId);
-            assertEquals(1, rows.size()); assertEquals("platform:" + platformUserId, rows.get(0).get("published_by"));
-            var call = marketCallPublished();
-            assertFalse(String.valueOf(working.get("graphSpecJson")).contains(controllerOrderBridge.baseUrl()));
-            assertEquals(3, controllerOrderBridge.requestCount(), "browser Console, browser trial and actual published call");
-            var references = responseMap(multiSourcePublicRequest("GET", "/api/apis/1/references", null));
-            assertEquals("COMPLETE", references.get("runtimeEvidence")); assertTrue(json.writeValueAsString(references).contains("PUBLISHED"));
-            return Map.of("call", call, "references", references, "persistence", marketEvidence(),
-                    "variableNode", marketBrowserVariableTrace(String.valueOf(call.get("traceId"))));
-        }
-
         /** Adds the second, independent source: the SDK starter's MVC report for the same upstream. */
-        void selectMultiSourceOpenApi() throws Exception {
-            observeStarterReport();
-        }
-
         void observeStarterReport() throws Exception {
             var project = sessionUnchecked().getMapper(ScanProjectMapper.class).selectById(41L);
-            var manifest = new OpenApiToolManifestScanner().scan(multiSourceRoot.resolve("starter-orders.yaml"),
-                    new ProjectMetadata("orders", project.getBaseUrl(), ""), null);
+            var manifest = scanFixture(multiSourceRoot.resolve("starter-orders.yaml"));
             var bindings = sessionUnchecked().getMapper(HttpApiSourceBindingMapper.class);
             var assets = new HttpApiAssetService(sessionUnchecked().getMapper(HttpApiAssetMapper.class), bindings,
-                    new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+                    new HttpApiContractCanonicalizer(json),
+                    sessionUnchecked().getMapper(ScanProjectMapper.class));
             var inventory = new com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryIntakeService(assets, bindings,
                     new HttpApiInventoryStateService(sessionUnchecked().getMapper(HttpApiInventoryStateMapper.class),
                             sessionUnchecked().getMapper(HttpApiInventoryMemberMapper.class)));
             var adapter = new com.enterprise.ai.capability.catalog.scan.ScannerHttpApiContractAdapter();
             var scope = new com.enterprise.ai.capability.catalog.httpapi.HttpApiServiceScope(41L, "orders", project.getEnvironment());
             var prepared = inventory.prepare(scope, HttpApiSourceKind.STARTER_MVC,
-                    manifest.httpApis().stream().map(Fixture::scannerData).toList(), "Starter HTTP API 清单",
+                    manifest.operations(), "Starter HTTP API 清单",
                     item -> new HttpApiAssetService.ObserveRequest(scope, HttpApiSourceKind.STARTER_MVC, "mvc:" + item.sourceKey(),
                             "mvc:ControllerOrderFixtureController", item.sourceRevision(), adapter.contract(project, item), item.businessGroups()));
-            boolean complete = manifest.httpApiInventoryComplete();
+            boolean complete = manifest.complete();
             tx.execute(status -> inventory.observe(scope, HttpApiSourceKind.STARTER_MVC, true, complete,
                     prepared.stream().map(item -> item.request()).toList(),
                     complete ? null : "本次 HTTP API 清单不完整；未报告的旧来源尚未重新确认"));
         }
 
         /** Simulates a user re-uploading the edited OpenAPI document before rescanning. */
-        void uploadMultiSourceDocument() throws Exception {
+        void uploadCurrentOpenApi() throws Exception {
+            uploadDocument(multiSourceRoot.resolve("orders.yaml"));
+        }
+
+        private void uploadDocument(Path document) throws Exception {
             var updated = multiSourcePublicRequest("PUT", "/api/scan-projects/41", Map.of(
                     "name", "Orders", "projectCode", "orders", "environment", "dev", "projectKind", "SCAN",
-                    "baseUrl", "https://not-an-execution-origin.invalid", "contextPath", "", "specFile", "orders.yaml",
-                    "specContent", Files.readString(multiSourceRoot.resolve("orders.yaml"), StandardCharsets.UTF_8)));
+                    "baseUrl", "https://not-an-execution-origin.invalid", "contextPath", "", "specFile", document.getFileName().toString(),
+                    "specContent", Files.readString(document, StandardCharsets.UTF_8)));
             assertEquals(200, updated.statusCode(), new String(updated.body(), StandardCharsets.UTF_8));
         }
 
@@ -2518,24 +2276,27 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             return multiSourcePublicRequest("PUT", "/api/apis/1/connection", body);
         }
 
-        Map<String, Object> multiSourceInvocationBody(String accepted) {
+        Map<String, Object> multiSourceInvocationBody(String accepted) throws Exception {
+            var connection = multiSourcePublicRequest("GET", "/api/apis/1/connection", null);
+            assertEquals(200, connection.statusCode());
             return Map.of("invocationId", UUID.randomUUID().toString(), "expectedContractHash", accepted,
-                    "connectionRevision", 3L, "pathParams", Map.of("orderId", "O-3B3"),
+                    "expectedSourceSetRevision", multiSourceDetail().summary().sourceSetRevision(),
+                    "connectionRevision", responseMap(connection).get("revision"), "pathParams", Map.of("orderId", "O-3B3"),
                     "queryParams", Map.of("detailLevel", "full"));
         }
 
         void grantExpectedMultiSourceBrowserAcl() {
             var project = sessionUnchecked().getMapper(ScanProjectMapper.class).selectById(41L);
-            var manifest = new OpenApiToolManifestScanner().scan(multiSourceRoot.resolve("orders.yaml"),
-                    new ProjectMetadata("orders", project.getBaseUrl(), ""), null);
+            var manifest = scanFixture(multiSourceRoot.resolve("orders.yaml"));
             var assets = new HttpApiAssetService(sessionUnchecked().getMapper(HttpApiAssetMapper.class),
-                    sessionUnchecked().getMapper(HttpApiSourceBindingMapper.class), new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+                    sessionUnchecked().getMapper(HttpApiSourceBindingMapper.class), new HttpApiContractCanonicalizer(json),
+                    sessionUnchecked().getMapper(ScanProjectMapper.class));
             var plan = scannerIntake(assets,
                     sessionUnchecked().getMapper(HttpApiSourceBindingMapper.class),
                     new HttpApiInventoryStateService(sessionUnchecked().getMapper(HttpApiInventoryStateMapper.class),
                             sessionUnchecked().getMapper(HttpApiInventoryMemberMapper.class))).prepare(HttpApiSourceKind.OPENAPI_SCAN, project,
-                    manifest.httpApis().stream().map(Fixture::scannerData).toList(), manifest.httpApiInventoryComplete());
-            String target = assets.validate(plan.operations().get(0).request()).qualifiedName();
+                    manifest.operations(), manifest.complete());
+            String target = assets.validate(plan.operations().get(0)).qualifiedName();
             var allow = new ControlToolAclEntity(); allow.setRoleCode("bmapi-fixture-role"); allow.setProjectId(41L);
             allow.setProjectCode("orders"); allow.setTargetKind("TOOL"); allow.setTargetName(target);
             allow.setPermission("ALLOW"); allow.setEnabled(true); allow.setNote("explicit isolated browser authorization");
@@ -2586,7 +2347,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
 
         /** Re-uploads the current OpenAPI document and rescans it through the public route. */
         HttpResponse<byte[]> rescanOpenApi() throws Exception {
-            uploadMultiSourceDocument();
+            uploadCurrentOpenApi();
             return multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of());
         }
 
@@ -2643,7 +2404,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             var validate = multiSourcePublicRequest("POST", "/api/workflows/" + multiSourceWorkflowId + "/versions/validate", Map.of());
             assertEquals(200, validate.statusCode()); assertEquals(Boolean.TRUE, responseMap(validate).get("valid"));
             var published = multiSourcePublicRequest("POST", "/api/workflows/" + multiSourceWorkflowId + "/versions/publish",
-                    Map.of("version", version, "rolloutPercent", 100, "note", "explicit API change-impact release",
+                    Map.of("version", version, "note", "explicit API change-impact release",
                             "baseRevision", changeWorkingCopy().get("revision")));
             assertEquals(200, published.statusCode(), "normal Workflow publication: " + new String(published.body(), StandardCharsets.UTF_8));
             return responseMap(published);
@@ -2697,7 +2458,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             var outcome = gateway.execute(new com.enterprise.ai.control.mcp.application.port.McpRuntimeExecutionGateway.ToolExecutionCommand(
                     "WORKFLOW", multiSourceWorkflowId, changeOriginalVersionId, "bmapi-4a-api-workflow",
                     Map.of("orderId", "O-4A", "detailLevel", "full"), changeClientId, "Isolated 4A MCP client",
-                    41L, "orders", "dev", "orders", changePublicationId, 1));
+                    41L, "orders", "dev", "orders", changePublicationId, 1, null));
             assertFalse(outcome.success()); assertTrue(outcome.code().startsWith("HTTP_API_"), outcome.code());
             assertEquals(before, controllerOrderBridge.requestCount()); return outcome.code();
         }
@@ -2849,22 +2610,21 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     + "(id,name,project_code,environment,base_url,status) "
                     + "VALUES (41,'Orders','orders','dev','https://not-an-execution-origin.invalid','scanned')");
             Path source = Path.of("src/test/resources/bmapi3b3/orders.yaml");
-            var manifest = new OpenApiToolManifestScanner().scan(source,
-                    new ProjectMetadata("orders", "https://not-an-execution-origin.invalid", ""), null);
-            assertTrue(manifest.httpApiInventoryComplete());
-            assertEquals(1, manifest.httpApis().size());
-            HttpApiOperation operation = manifest.httpApis().get(0);
+            var manifest = scanFixture(source);
+            assertTrue(manifest.complete());
+            assertEquals(1, manifest.operations().size());
+            HttpApiOperation operation = manifest.operations().get(0);
             SqlSessionTemplate session = session(database);
             HttpApiSourceBindingMapper bindings = session.getMapper(HttpApiSourceBindingMapper.class);
             HttpApiAssetService assets = new HttpApiAssetService(session.getMapper(HttpApiAssetMapper.class),
-                    bindings, new HttpApiContractCanonicalizer(json), org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class));
+                    bindings, new HttpApiContractCanonicalizer(json), session.getMapper(ScanProjectMapper.class));
             ScannerHttpApiIntakeService intake = scannerIntake(assets, bindings,
                     new HttpApiInventoryStateService(session.getMapper(HttpApiInventoryStateMapper.class),
                             session.getMapper(HttpApiInventoryMemberMapper.class)));
             var project = new com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity();
             project.setId(41L); project.setProjectCode("orders"); project.setEnvironment("dev");
             project.setContextPath("");
-            var plan = intake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, List.of(scannerData(operation)), true);
+            var plan = intake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, List.of(operation), true);
             var observed = tx.execute(status -> intake.observe(plan));
             assertNotNull(observed);
             assertTrue(observed.supported() && observed.inventoryComplete());
@@ -2951,20 +2711,12 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     HttpResponse.BodyHandlers.ofByteArray());
         }
 
-        private static CapabilityScannerClient.HttpApiData scannerData(HttpApiOperation operation) {
-            return new CapabilityScannerClient.HttpApiData(operation.sourceKey(), operation.sourceLocation(),
-                    operation.sourceRevision(), operation.httpMethod(), operation.contextPath(), operation.endpointPath(),
-                    operation.consumes(), operation.produces(), operation.mappingConditions().stream().map(item ->
-                    new CapabilityScannerClient.HttpApiMappingConditionData(item.kind(), item.name(),
-                            item.operator(), item.value())).toList(), operation.parameters().stream().map(item ->
-                    new CapabilityScannerClient.HttpApiParameterData(item.name(), item.location(), item.required(),
-                            item.schema(), item.contentTypes())).toList(), operation.requestBody() == null ? null
-                    : new CapabilityScannerClient.HttpApiRequestBodyData(operation.requestBody().location(),
-                            operation.requestBody().required(), operation.requestBody().schema(),
-                            operation.requestBody().contentTypes()), operation.responses().stream().map(item ->
-                    new CapabilityScannerClient.HttpApiResponseData(item.status(), item.schema(),
-                            item.contentTypes())).toList(), operation.authenticationState(),
-                    operation.authenticationSchemes(), operation.requiredHeaderNames(), operation.sideEffect());
+        private static OpenApiHttpApiInventoryExtractor.Result scanFixture(Path source) {
+            try {
+                return new OpenApiHttpApiInventoryExtractor().scan(source.getFileName().toString(), Files.readString(source), "");
+            } catch (IOException ex) {
+                throw new AssertionError(ex);
+            }
         }
 
         private String controllerApiBrowserGraph(String field) throws IOException {
@@ -3242,7 +2994,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     "the Runtime release validator must accept the saved TOOL-only GraphSpec");
 
             Map<String, Object> publish = Map.of(
-                    "version", "1.0.0", "rolloutPercent", 100, "note", "isolated acceptance", "baseRevision", savedRevision);
+                    "version", "1.0.0", "note", "isolated acceptance", "baseRevision", savedRevision);
             byte[] publishBody = json.writeValueAsBytes(publish);
             String publishPath = "/api/workflows/" + workflowId + "/versions/publish";
             Map<String, String> signatures = new InternalServiceAuthSigner(INTERNAL_SECRET).sign(
@@ -3267,7 +3019,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             assertEquals(200, validation.statusCode(), runtimeBridge.lastResponseSummary());
             assertTrue(Boolean.TRUE.equals(responseMap(validation).get("valid")),
                     "saved browser API graph must pass Runtime release validation: " + runtimeBridge.lastResponseSummary());
-            byte[] publishBody = json.writeValueAsBytes(Map.of("version", "1.0.0", "rolloutPercent", 100,
+            byte[] publishBody = json.writeValueAsBytes(Map.of("version", "1.0.0",
                     "note", "isolated API acceptance", "baseRevision", savedRevision));
             String publishPath = "/api/workflows/" + workflowId + "/versions/publish";
             Map<String, String> signatures = new InternalServiceAuthSigner(INTERNAL_SECRET).sign(
@@ -3426,12 +3178,18 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             return publishMcpWorkflow(release, PROJECT_CODE, projectId(), "bmapi-2d-workflow");
         }
 
+        private com.enterprise.ai.control.mcp.infrastructure.runtime.McpPublishedMethodAvailability workflowAvailability() {
+            return new com.enterprise.ai.control.mcp.infrastructure.runtime.McpPublishedMethodAvailability(
+                    org.mockito.Mockito.mock(CapabilityProjectOnboardingClient.class),
+                    org.mockito.Mockito.mock(com.enterprise.ai.control.client.capability.CapabilityProxyClient.class));
+        }
+
         private McpSurface publishMcpWorkflow(WorkflowRelease release, String projectCode,
                                               Long projectId, String toolName) throws Exception {
             SqlSessionTemplate session = session(database);
             MybatisMcpPublicationRepository publicationsRepository = new MybatisMcpPublicationRepository(
                     session.getMapper(McpPublicationMapper.class), session.getMapper(McpPublicationItemMapper.class),
-                    session.getMapper(McpPublicationRevisionMapper.class), json);
+                    session.getMapper(McpPublicationRevisionMapper.class), json, workflowAvailability());
             MybatisMcpClientRepository clientsRepository = new MybatisMcpClientRepository(
                     session.getMapper(McpClientMapper.class), json);
             MybatisMcpCallAuditRepository callAuditRepository = new MybatisMcpCallAuditRepository(
@@ -3477,7 +3235,9 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             McpProtocolApplicationService protocol = new McpProtocolApplicationService(
                     clientsRepository, publicationsRepository, callAuditRepository, acl, gateway, json);
             McpEndpointController endpoint = new McpEndpointController(new McpProtocolRequestGuard(properties), protocol,
-                    properties, json, new McpAuditPayloadSanitizer(json, properties), null, null);
+                    properties, json, new McpAuditPayloadSanitizer(json, properties), null, null,
+                                    new com.enterprise.ai.control.mcp.api.protocol.McpApprovalApp("", ""),
+                                    org.mockito.Mockito.mock(com.enterprise.ai.control.identity.PlatformAiManagedCardService.class));
             LoopbackBridge mcpBridge = LoopbackBridge.start(MockMvcBuilders.standaloneSetup(endpoint)
                     .setControllerAdvice(new McpProtocolExceptionHandler(protocol)).build());
             closers.add(mcpBridge);
@@ -3579,6 +3339,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                         case "createAgent" -> runtimeProxyResponse("POST", "/api/agents",
                                 json.writeValueAsBytes(arguments[0]), Map.of());
                         case "getAgent" -> runtimeProxyResponse("/api/agents/" + arguments[0]);
+                        case "agentVersion" -> runtimeProxyResponse("/api/agents/" + arguments[0]
+                                + "/config-versions/" + arguments[1]);
                         case "listAgentConfigVersions" -> runtimeProxyResponse("/api/agents/" + arguments[0] + "/config-versions");
                         case "readAgentDraftContext" -> runtimeProxyResponse("POST", "/internal/runtime/agent-config-drafts/context", (byte[]) arguments[1], (Map<String, String>) arguments[0]);
                         case "saveAgentDraftIfUnchanged" -> runtimeProxyResponse("POST", "/internal/runtime/agent-config-drafts/save", (byte[]) arguments[1], (Map<String, String>) arguments[0]);
@@ -3737,10 +3499,14 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                             .header("Authorization", "Bearer " + apiKey)
                             .POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build(),
                     HttpResponse.BodyHandlers.ofByteArray());
-            if (!allowAuthenticationDenial || response.statusCode() != 401) {
+            Map<String, Object> rpc = json.readValue(response.body(), new TypeReference<>() { });
+            if (allowAuthenticationDenial && response.statusCode() == 401) {
+                assertEquals(-32001, map(rpc.get("error"), "MCP authentication error").get("code"));
+            } else {
                 assertEquals(200, response.statusCode(), "MCP bridge=" + mcpBridge.lastResponseSummary());
+                if (rpc.containsKey("error")) assertNotEquals(-32001, map(rpc.get("error"), "MCP error").get("code"));
             }
-            return json.readValue(response.body(), new TypeReference<>() { });
+            return rpc;
         }
 
         private void assertMcpTrace(McpInvocation invocation) throws Exception {
@@ -3773,7 +3539,27 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             throw new AssertionError(description + " must be an object: " + value);
         }
 
-        private Map<String, Object> sourceToolDefinition(String qualifiedName) {
+        com.enterprise.ai.control.runtime.BusinessWriteGateway personalWriteGateway() {
+            return new com.enterprise.ai.control.runtime.BusinessWriteGateway(json,
+                    new InternalServiceAuthSigner(INTERNAL_SECRET), runtimeBridge.baseUrl());
+        }
+
+        ControlToolAclDecisionService personalWriteAcl() {
+            return new ControlToolAclDecisionService(sessionUnchecked().getMapper(ControlToolAclMapper.class));
+        }
+
+        void assertPersonalWrite(int count, String tenant, String employee, List<String> roles) {
+            assertEquals(count, writeBusiness.noteCount());
+            assertEquals(count, writeBusiness.methodHits.get());
+            assertEquals(count, sdkBridge.requestCount());
+            if (count == 0) return;
+            assertEquals(PROJECT_CODE, invocationEvidence.signedProject.get());
+            assertEquals(tenant, invocationEvidence.signedTenant.get());
+            assertEquals(employee, invocationEvidence.businessUser.get());
+            assertEquals(roles, invocationEvidence.businessRoles.get());
+        }
+
+        Map<String, Object> sourceToolDefinition(String qualifiedName) {
             return new LoopbackRuntimeCapabilityTransport(capabilityBridge.baseUrl(), json).getToolDefinition(qualifiedName);
         }
 
@@ -3867,6 +3653,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     new RuntimeWorkflowCredentialCipher(INTERNAL_SECRET), json);
             WorkflowHttpEgressPolicy egress = WorkflowHttpEgressPolicy.permissiveForTests();
             WorkflowHttpClient httpClient = new WorkflowHttpClient(json, egress, workflowCredentials);
+            closers.add(httpClient::close);
             httpApiConnections = new RuntimeHttpApiConnectionService(
                     session.getMapper(RuntimeHttpApiConnectionMapper.class),
                     session.getMapper(com.enterprise.ai.runtime.runops.consolehttpapi.RuntimeHttpApiProjectConnectionMapper.class), capabilityGateway,
@@ -3878,13 +3665,14 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     httpClient, json);
             RuntimeCapabilityContractPins pins = new RuntimeCapabilityContractPins(capabilityGateway, json,
                     apiProjection);
+            var review = org.mockito.Mockito.mock(RuntimeWorkflowImprovementReview.class);
             RuntimeWorkflowVersionService versions = transactional(new RuntimeWorkflowVersionService(
-                    workflowVersions, definitions, validation, json, pins, releaseEvents, workflowReferences));
+                    workflowVersions, definitions, validation, json, pins, releaseEvents, workflowReferences, review));
             RuntimeWorkflowManagementService management = transactional(new RuntimeWorkflowManagementService(
                     definitions, versions, validation));
-            RuntimeWorkflowStudioService studio = transactional(new RuntimeWorkflowStudioService(management, versions, json));
+            RuntimeWorkflowStudioService studio = transactional(new RuntimeWorkflowStudioService(management, versions, json, review));
             runtimeGraphExecutor = new RuntimeGraphSpecExecutor(json, null, capabilityGateway, null,
-                    null, httpClient, null, apiProjection);
+                    null, httpClient, apiProjection);
 
             RuntimeTraceSpanMapper traceSpans = session.getMapper(RuntimeTraceSpanMapper.class);
             RuntimeTraceRootService traceRoots = transactional(new RuntimeTraceRootService(traceSpans, json));
@@ -3920,28 +3708,33 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             });
             RuntimeMcpToolExecutionService mcpExecution = new RuntimeMcpToolExecutionService(
                     capabilityGateway, runtimeGraphExecutor, publishedSnapshots, traceRoots, traceEvidence,
-                    runs, json, mcpExecutor, mcpTimeouts);
+                    runs, json, mcpExecutor, mcpTimeouts, httpApiConnections, httpClient);
             RuntimeAgentWorkflowUsageReader agentUsage = transactional(new RuntimeAgentWorkflowUsageReader(
                     session.getMapper(RuntimeAgentMapper.class), session.getMapper(RuntimeAgentWorkflowToolMapper.class),
                     session.getMapper(RuntimeAgentConfigVersionMapper.class)));
             RuntimeCapabilityReferenceService capabilityReferences = transactional(
                     new RuntimeCapabilityReferenceService(workflowReferences, agentUsage));
             writeWorkflowAgent = new WriteWorkflowAgentFixture(session, database.jdbc().getDataSource(), json,
-                    runtimeGraphExecutor, traceEvidence, traceRoots, spanTermination, runs, apiProjection);
+                    runtimeGraphExecutor, traceEvidence, traceRoots, spanTermination, runs, apiProjection, pins);
 
             InternalServiceAuthProperties runtimeAuth = new InternalServiceAuthProperties(
-                    INTERNAL_SECRET, 300, 600, 10_000, 1_048_576);
+                    INTERNAL_SECRET, "", 300, 600, 10_000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
             InternalServiceAuthFilter runtimeFilter = new InternalServiceAuthFilter(
                     new InternalServiceAuthVerifier(runtimeAuth,
                             new JdbcInternalAuthNonceStore(database.jdbc())), runtimeAuth);
             MockMvc runtimeMvc = MockMvcBuilders.standaloneSetup(
-                            writeWorkflowAgent.identities, writeWorkflowAgent.configurations, writeWorkflowAgent.drafts, writeWorkflowAgent.executions,
-                            new RuntimeWorkflowPublicController(management, studio, debug),
+                            writeWorkflowAgent.identities, writeWorkflowAgent.targets, writeWorkflowAgent.configurations, writeWorkflowAgent.drafts, writeWorkflowAgent.executions,
+                            new RuntimeWorkflowPublicController(management, studio, debug,
+                            new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry()),
                             new RuntimeWorkflowVersionPublicController(management),
                             new RuntimeWorkflowCredentialPublicController(workflowCredentials),
                             new RuntimePublicController(traceQuery, null, null, runOpsQuery,
-                                    null, null, 8_000L),
+                                    org.mockito.Mockito.mock(com.enterprise.ai.runtime.api.SseHeartbeatSupport.class), 8_000L,
+                            org.mockito.Mockito.mock(com.enterprise.ai.runtime.api.AgentStreamExecutor.class)),
                             new McpToolExecutionInternalController(mcpExecution),
+                            new com.enterprise.ai.runtime.runops.RuntimeBusinessWriteController(
+                                    new com.enterprise.ai.runtime.runops.RuntimeBusinessWriteService(
+                                            capabilityGateway, httpApiConnections, httpClient, runs, json)),
                             new RuntimeCapabilityReferenceInternalController(capabilityReferences),
                             new RuntimeWorkflowReadOnlyTrialInternalController(readOnlyTrials),
                             new com.enterprise.ai.runtime.runops.consolecapability.ConsoleCapabilityInvocationInternalController(consoleMethodCalls),
@@ -4043,8 +3836,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     bearerAuth, sessionCookies);
             PlatformIdentityController identity = new PlatformIdentityController(
                     session.getMapper(PlatformUserMapper.class),
-                    session.getMapper(PlatformRoleMapper.class),
-                    session.getMapper(PlatformUserRoleMapper.class),
                     session.getMapper(PlatformLoginSessionMapper.class),
                     session.getMapper(PlatformAuthProviderMapper.class),
                     authProperties,
@@ -4053,10 +3844,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     authorization,
                     requestAuthorization,
                     new PlatformAuthAuditService(session.getMapper(PlatformAuthAuditEventMapper.class), json),
-                    tokenCodec,
-                    sessionCookies,
-                    new PlatformPasswordConfiguration().platformPasswordEncoder(),
-                    org.mockito.Mockito.mock(PlatformAccountRoleController.class));
+                    tokenCodec, sessionCookies,
+                    new com.enterprise.ai.control.identity.PlatformPasswordConfiguration().platformPasswordEncoder());
             CapabilityCatalogConsoleController controller = new CapabilityCatalogConsoleController(
                     reviewGateway, requestAuthorization);
             CapabilityChangeImpactService impact = new CapabilityChangeImpactService(runtimeProxy(),
@@ -4066,11 +3855,15 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     new A2aPublishedReferenceReader(session.getMapper(A2aPublicationMapper.class),
                             session.getMapper(A2aPublicationRevisionMapper.class)));
             CapabilityReviewConsoleController review = new CapabilityReviewConsoleController(
-                    reviewGateway, requestAuthorization, impact);
-            ControlRuntimePublicController runtime = new ControlRuntimePublicController(
-                    runtimeProxy(), null, null,
-                    new com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway(
-                            new InternalServiceAuthSigner(INTERNAL_SECRET), json, null, runtimeBridge.baseUrl()), bearerAuth);
+                    reviewGateway, requestAuthorization, impact,
+                    org.mockito.Mockito.mock(com.enterprise.ai.control.businessresources.BusinessMethodRevocation.class));
+            var skillAssembler = new com.enterprise.ai.control.agentskill.AgentSkillBindingSnapshotAssembler(
+                    org.mockito.Mockito.mock(com.enterprise.ai.control.agentskill.AgentSkillCatalogService.class),
+                    org.mockito.Mockito.mock(com.enterprise.ai.control.agentskill.AgentSkillAccessPolicy.class),
+                    authorization, json);
+            var mapping = org.mockito.Mockito.mock(com.enterprise.ai.control.identity.RuntimeUserMappingLookup.class);
+            var principals = new com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver(mapping, "default");
+            ControlRuntimePublicController runtime = runtimeController(skillAssembler, bearerAuth, principals, authorization);
             Object runtimeAccess = configureRuntimeControlSecurity(runtime, requestAuthorization);
             ControlToolAclDecisionService toolAcl = new ControlToolAclDecisionService(
                     session.getMapper(ControlToolAclMapper.class));
@@ -4095,7 +3888,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     new RestTemplateBuilder(), capabilityBridge.baseUrl());
             var publicationRepository = new MybatisMcpPublicationRepository(
                     session.getMapper(McpPublicationMapper.class), session.getMapper(McpPublicationItemMapper.class),
-                    session.getMapper(McpPublicationRevisionMapper.class), json);
+                    session.getMapper(McpPublicationRevisionMapper.class), json, workflowAvailability());
             var clientRepository = new MybatisMcpClientRepository(session.getMapper(McpClientMapper.class), json);
             var contracts = new CompositeMcpItemContractResolver(List.of(new WorkflowItemContractResolver(runtimeProxy(), json)));
             var publications = transactional(new McpPublicationApplicationService(publicationRepository, clientRepository,
@@ -4110,12 +3903,13 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             var audit = new PlatformAuthAuditService(session.getMapper(PlatformAuthAuditEventMapper.class), json);
             return MockMvcBuilders.standaloneSetup(identity, controller, review, runtime, readOnlyTrials,
                             capabilityProxy, httpApis,
-                            new com.enterprise.ai.control.capability.CatalogResourcesConsoleController(reviewGateway, requestAuthorization),
-                            new com.enterprise.ai.control.capability.ApiMarketConsoleController(reviewGateway, requestAuthorization),
+                                    new com.enterprise.ai.control.capability.ApiMarketConsoleController(reviewGateway, requestAuthorization),
                             new McpPublicationController(publications, managementAccess, audit),
                             new McpClientController(clients, managementAccess, audit),
                             new McpEndpointController(new McpProtocolRequestGuard(mcpProperties), protocol,
-                                    mcpProperties, json, new McpAuditPayloadSanitizer(json, mcpProperties), null, null),
+                                    mcpProperties, json, new McpAuditPayloadSanitizer(json, mcpProperties), null, null,
+                                    new com.enterprise.ai.control.mcp.api.protocol.McpApprovalApp("", ""),
+                                    org.mockito.Mockito.mock(com.enterprise.ai.control.identity.PlatformAiManagedCardService.class)),
                             new com.enterprise.ai.control.capability.CapabilityInvocationConsoleController(
                                     reviewGateway, new com.enterprise.ai.control.capability.RuntimeConsoleCapabilityInvocationGateway(
                                             runtimeProxy(), new InternalServiceAuthSigner(INTERNAL_SECRET), json),
@@ -4125,6 +3919,42 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                             new com.enterprise.ai.control.identity.PlatformOptionalSessionAuthInterceptor(interceptor, sessionCookies)))
                     .setControllerAdvice(new McpProtocolExceptionHandler(protocol), new McpHubManagementExceptionHandler())
                     .build();
+        }
+
+        // The binding guard is package-private in Control. Exercise its real publication checks.
+        private ControlRuntimePublicController runtimeController(
+                com.enterprise.ai.control.agentskill.AgentSkillBindingSnapshotAssembler skills,
+                PlatformBearerAuthService bearerAuth,
+                com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver principals,
+                PlatformAuthorizationService authorization) {
+            try {
+                var remote = new com.enterprise.ai.control.a2a.application.remoteagent.A2aRemoteBindingSnapshotAssembler(
+                        org.mockito.Mockito.mock(com.enterprise.ai.control.a2a.api.management.A2aHubManagementAccess.class),
+                        org.mockito.Mockito.mock(com.enterprise.ai.control.a2a.application.port.A2aPrincipalRepository.class),
+                        org.mockito.Mockito.mock(com.enterprise.ai.control.a2a.application.port.A2aRemoteAgentRepository.class),
+                        org.mockito.Mockito.mock(com.enterprise.ai.control.a2a.application.port.A2aTrustProfileRepository.class));
+                var plugins = new com.enterprise.ai.control.market.AgentPluginCatalog(
+                        org.mockito.Mockito.mock(com.enterprise.ai.control.market.PluginRegistry.class));
+                var constructor = Class.forName("com.enterprise.ai.control.runtime.RuntimeAgentBindingGuard")
+                        .getDeclaredConstructor(RuntimeProxyClient.class,
+                                com.enterprise.ai.control.agentskill.AgentSkillBindingSnapshotAssembler.class,
+                                remote.getClass(), plugins.getClass());
+                constructor.setAccessible(true);
+                Object bindingGuard = constructor.newInstance(runtimeProxy(), skills, remote, plugins);
+                var controller = ControlRuntimePublicController.class.getDeclaredConstructor(
+                        RuntimeProxyClient.class, com.enterprise.ai.control.identity.ControlAiCodingAccessGuard.class,
+                        com.enterprise.ai.control.runtime.RuntimeAgentStreamProxy.class,
+                        com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway.class,
+                        PlatformBearerAuthService.class, principals.getClass(), bindingGuard.getClass(),
+                        com.enterprise.ai.control.runtime.WorkflowSandboxBindingGuard.class);
+                return controller.newInstance(runtimeProxy(), null, null,
+                        new com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway(
+                                new InternalServiceAuthSigner(INTERNAL_SECRET), json, null, runtimeBridge.baseUrl()),
+                        bearerAuth, principals, bindingGuard,
+                        new com.enterprise.ai.control.runtime.WorkflowSandboxBindingGuard(skills, authorization, json));
+            } catch (ReflectiveOperationException ex) {
+                throw new IllegalStateException("isolated Agent binding guard wiring failed", ex);
+            }
         }
 
         private Object configureRuntimeControlSecurity(
@@ -4158,7 +3988,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                 Object access = constructor.newInstance(requestAuthorization, projects);
                 setPrivateField(controller, "runtimeManagementAccess", access);
                 setPrivateField(controller, "agentDraftGateway", new com.enterprise.ai.control.runtime.RuntimeAgentDraftGateway(
-                        runtimeProxy(), new InternalServiceAuthSigner(INTERNAL_SECRET), json));
+                        runtimeProxy(), new InternalServiceAuthSigner(INTERNAL_SECRET), json,
+                        org.mockito.Mockito.mock(com.enterprise.ai.control.runtime.AgentBusinessPublication.class)));
                 setPrivateField(controller, "workflowReleaseGateway", new RuntimeWorkflowReleaseGateway(
                         runtimeProxy(), new InternalServiceAuthSigner(INTERNAL_SECRET), json));
                 return access;
@@ -4210,7 +4041,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             PlatformAuthProviderMapper providers = session.getMapper(PlatformAuthProviderMapper.class);
             PlatformUserEntity user = new PlatformUserEntity();
             user.setUsername(PlatformAuthProperties.DEVELOPMENT_ADMIN_USERNAME); user.setDisplayName("BMAPI Fixture");
-            user.setPasswordHash("{plain}" + PlatformAuthProperties.DEVELOPMENT_ADMIN_PASSWORD);
+            user.setPasswordHash(new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(4).encode(PlatformAuthProperties.DEVELOPMENT_ADMIN_PASSWORD));
             user.setStatus("ACTIVE"); user.setSourceProvider("LOCAL"); user.setExternalSubject("local:bmapi-fixture");
             user.setCreatedAt(LocalDateTime.now()); user.setUpdatedAt(LocalDateTime.now()); users.insert(user);
             platformUserId = user.getId();
@@ -4248,8 +4079,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             platformBearer = tokenCodec.issueRawToken();
             PlatformLoginSessionEntity login = new PlatformLoginSessionEntity();
             login.setSessionId("bmapi-2d-session"); login.setUserId(user.getId()); login.setProvider("LOCAL");
-            login.setAccessTokenId(tokenCodec.digest(platformBearer)); login.setIp("127.0.0.1");
-            login.setUserAgent("bmapi-2d-test"); login.setExpiresAt(LocalDateTime.now().plusMinutes(30));
+            login.setAccessTokenId(tokenCodec.digest(platformBearer));
+            login.setExpiresAt(LocalDateTime.now().plusMinutes(30));
             login.setCreatedAt(LocalDateTime.now()); sessions.insert(login);
         }
 
@@ -4271,7 +4102,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
 
         private static List<String> tables() {
             return List.of(
-                    "capability_scan_project", "capability_scan_project_tool", "capability_tool_definition",
+                    "capability_retired_project", "capability_scan_project", "capability_scan_project_tool", "capability_tool_definition",
                     "capability_project_instance", "capability_sync_log", "capability_snapshot",
                     "capability_sync_receipt", "capability_diff_item", "capability_apply_record",
                     "capability_source_state", "capability_business_method_asset", "capability_business_method_revision",
@@ -4289,8 +4120,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
 
         private static Class<?>[] mapperTypes() {
             return new Class<?>[] {
-                    ScanProjectMapper.class, ScanProjectToolMapper.class, ScanModuleMapper.class, ToolDefinitionMapper.class,
-                    CatalogGroupMemberMapper.class, CatalogClassificationStateMapper.class,
+                    ScanProjectMapper.class, ScanProjectToolMapper.class, ToolDefinitionMapper.class,
                     ProjectInstanceMapper.class, CapabilitySyncLogMapper.class, CapabilitySnapshotMapper.class,
                     CapabilityDiffItemMapper.class, CapabilityApplyRecordMapper.class, CapabilitySourceStateMapper.class,
                     BusinessMethodAssetMapper.class, BusinessMethodRevisionMapper.class,
@@ -4308,8 +4138,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     com.enterprise.ai.capability.externalapi.ExternalApiVersionMapper.class,
                     com.enterprise.ai.capability.externalapi.ExternalApiOperationMapper.class,
                     com.enterprise.ai.capability.externalapi.ExternalApiVerificationMapper.class,
-                    com.enterprise.ai.capability.externalapi.ProjectExternalApiMapper.class,
-                    com.enterprise.ai.capability.externalapi.ProjectExternalApiOperationMapper.class,
                     ConsoleCapabilityInvocationMapper.class,
                     RuntimeWorkflowHttpApiPinMapper.class,
                     RuntimeWorkflowDefinitionMapper.class, RuntimeWorkflowVersionMapper.class,
@@ -4389,7 +4217,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         private final ExecutorService bridgeExecutor = Executors.newCachedThreadPool();
         private final AtomicReference<String> lastResponse = new AtomicReference<>("none");
         // Fixture-only observation of the already-redacted trial DTO; never captures headers or credentials.
-        private final AtomicReference<byte[]> readOnlyTrialResponse = new AtomicReference<>();
         private final AtomicReference<String> lastIdentitySource = new AtomicReference<>();
         private final AtomicInteger requests = new AtomicInteger();
         private final java.util.concurrent.ConcurrentHashMap<String, AtomicInteger> routeRequests = new java.util.concurrent.ConcurrentHashMap<>();
@@ -4423,10 +4250,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             return lastResponse.get();
         }
 
-        byte[] lastReadOnlyTrialResponse() {
-            return java.util.Objects.requireNonNull(readOnlyTrialResponse.get(), "actual read-only trial HTTP response missing").clone();
-        }
-
         String lastIdentitySource() {
             return lastIdentitySource.get();
         }
@@ -4435,7 +4258,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         public void close() {
             server.stop(0);
             bridgeExecutor.shutdownNow();
-            readOnlyTrialResponse.set(null);
         }
 
         private void forward(MockMvc mvc, HttpExchange exchange) throws IOException {
@@ -4475,10 +4297,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     }
                 });
                 byte[] responseBody = response.getContentAsByteArray();
-                if ("POST".equals(exchange.getRequestMethod()) && response.getStatus() == 200
-                        && "/api/workflows/studio/read-only-trials".equals(uri.getPath())) {
-                    readOnlyTrialResponse.set(responseBody.clone());
-                }
                 String contentType = response.getContentType();
                 String rendered = new String(responseBody, java.nio.charset.StandardCharsets.UTF_8)
                         .replace('\r', ' ').replace('\n', ' ');
@@ -4572,13 +4390,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         }
 
         @Override
-        public CapabilityInvocationResponse invokeTool(String qualifiedName,
-                                                        Map<String, String> internalAuthHeaders,
-                                                        byte[] exactBody) {
-            return post("/internal/capability/tools/" + qualifiedName + "/execute", internalAuthHeaders, exactBody);
-        }
-
-        @Override
         public CapabilityInvocationResponse invokeCapability(Map<String, String> internalAuthHeaders,
                                                              byte[] exactBody) {
             return post("/internal/capability/invocations", internalAuthHeaders, exactBody);
@@ -4627,6 +4438,32 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                 throw new IllegalStateException("Capability HTTP API owner loopback interrupted", interrupted);
             } catch (IOException failure) {
                 throw new IllegalStateException("Capability HTTP API owner loopback failed", failure);
+            }
+        }
+
+        @Override
+        public com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpExecutionContext httpApiMcpExecutionContext(
+                Map<String, String> headers, byte[] body) {
+            try {
+                HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(baseUrl
+                                + RuntimeCapabilityInternalAuthSigner.HTTP_API_MCP_EXECUTION_PATH))
+                        .timeout(Duration.ofSeconds(10))
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+                headers.forEach(request::header);
+                HttpResponse<byte[]> response = HttpClient.newHttpClient().send(
+                        request.build(), HttpResponse.BodyHandlers.ofByteArray());
+                if (response.statusCode() != 200) {
+                    throw new IllegalStateException("Capability HTTP API MCP owner returned HTTP " + response.statusCode());
+                }
+                return json.readValue(response.body(),
+                        com.enterprise.ai.common.capability.HttpApiConsoleContracts.McpExecutionContext.class);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Capability HTTP API MCP owner loopback interrupted", interrupted);
+            } catch (IOException failure) {
+                throw new IllegalStateException("Capability HTTP API MCP owner loopback failed", failure);
             }
         }
 

@@ -37,9 +37,8 @@ public class AgentPluginCatalog {
             throw invalid("Agent 扩展配置不是有效的 JSON");
         }
         if (refs == null || refs.isArray() && refs.isEmpty()) return;
-        if (session == null || !(session.hasGlobalPermission(PlatformPermissions.PLATFORM_ADMIN)
-                || session.hasGlobalPermission(PlatformPermissions.PLATFORM_READ))) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "绑定插件需要全局插件读取权限");
+        if (session == null || !canBindPlugins(session)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "绑定插件需要插件或 Agent 读取权限");
         }
         try {
             if (resolve(refs).size() != refs.size()) {
@@ -48,6 +47,21 @@ public class AgentPluginCatalog {
         } catch (IOException ex) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "插件目录不可用，请稍后重试");
         }
+    }
+
+    private static boolean canBindPlugins(PlatformAuthenticatedSession session) {
+        if (session.hasGlobalPermission(PlatformPermissions.PLATFORM_ADMIN)
+                || session.hasGlobalPermission(PlatformPermissions.PLATFORM_READ)) {
+            return true;
+        }
+        List<String> permissions = session.permissions();
+        if (permissions == null) return false;
+        return List.of(
+                PlatformPermissions.PLATFORM_READ,
+                PlatformPermissions.AGENT_READ,
+                PlatformPermissions.AGENT_WRITE,
+                PlatformPermissions.WORKFLOW_READ,
+                PlatformPermissions.ALL).stream().anyMatch(permissions::contains);
     }
 
     List<Resolved> resolve(JsonNode refs) throws IOException {

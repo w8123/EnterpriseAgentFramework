@@ -186,7 +186,6 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
-  input: [value: string]
   focus: [event: FocusEvent]
   'variable-inserted': [path: string]
 }>()
@@ -241,17 +240,22 @@ function isKnownVariablePath(expr: string): boolean {
   return false
 }
 
+const templateMatches = computed(() =>
+  Array.from(currentValue.value.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g), match => ({
+    match,
+    promptRef: props.allowPromptReferences && parsePromptReferenceExpr(match[1]),
+  })),
+)
+
 const highlightedSegments = computed(() => {
   const text = currentValue.value
   const out: Array<{ kind: 'plain' | 'var' | 'prompt'; text: string; known?: boolean }> = []
-  const re = /\{\{\s*([^{}]+?)\s*\}\}/g
   let lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = re.exec(text)) !== null) {
+  for (const { match, promptRef } of templateMatches.value) {
     if (match.index > lastIndex) {
       out.push({ kind: 'plain', text: text.slice(lastIndex, match.index) })
     }
-    if (props.allowPromptReferences && parsePromptReferenceExpr(match[1])) {
+    if (promptRef) {
       out.push({
         kind: 'prompt',
         text: match[0],
@@ -286,10 +290,7 @@ const referencedVariables = computed(() => {
     known: boolean
     isPrompt: boolean
   }> = []
-  const re = /\{\{\s*([^{}]+?)\s*\}\}/g
-  let match: RegExpExecArray | null
-  while ((match = re.exec(currentValue.value)) !== null) {
-    const promptRef = props.allowPromptReferences && parsePromptReferenceExpr(match[1])
+  for (const { match, promptRef } of templateMatches.value) {
     if (promptRef) {
       const dedupeKey = promptRef.raw
       if (seen.has(dedupeKey)) continue
@@ -402,9 +403,9 @@ function refreshAutocomplete(overrideText?: string) {
 }
 
 function handleNativeInput(event: Event) {
+  if (effectiveDisabled.value || composing.value) return
   const value = (event.target as HTMLTextAreaElement).value
   emit('update:modelValue', value)
-  emit('input', value)
   refreshAutocomplete(value)
   void nextTick(() => {
     syncScroll()
@@ -427,7 +428,7 @@ function handleBlur() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (!autocompleteOpen.value) return
+  if (composing.value || event.isComposing || effectiveDisabled.value || !autocompleteOpen.value) return
   const list = flatAutocompleteOptions.value
   if (event.key === 'Escape') {
     event.preventDefault()
@@ -455,6 +456,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 function applyAutocompleteOption(path: string) {
+  if (effectiveDisabled.value || composing.value) return
   const el = textareaRef.value
   const text = el?.value ?? currentValue.value
   const range = triggerRange.value || {
@@ -472,7 +474,6 @@ function applyAutocompleteOption(path: string) {
   triggerRange.value = null
   autocompleteQuery.value = ''
   emit('update:modelValue', nextText)
-  emit('input', nextText)
   emit('variable-inserted', path)
   void nextTick(() => {
     if (el) {
@@ -511,8 +512,7 @@ function syncScroll() {
 }
 
 function handleFullscreenUpdate(value: string) {
-  emit('update:modelValue', value)
-  emit('input', value)
+  if (!effectiveDisabled.value) emit('update:modelValue', value)
 }
 </script>
 

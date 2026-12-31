@@ -25,7 +25,7 @@ class ControlRuntimeRunOpsReplayAuthorizationTest {
         var proxy = mock(RuntimeProxyClient.class);
         var authorization = mock(PlatformRequestAuthorization.class);
         var gateway = mock(RuntimeTrustedRunOpsReplayGateway.class);
-        var controller = new ControlRuntimePublicController(proxy);
+        var controller = new RuntimeControllerFixture(proxy).build();
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(authorization, mock(CapabilityProjectOnboardingClient.class)));
         controller.setRunOpsReplayGateway(gateway);
         var user = new PlatformUserEntity(); user.setId(7L);
@@ -40,16 +40,15 @@ class ControlRuntimeRunOpsReplayAuthorizationTest {
                 "sessionId","new-session","userId","original-business-user","roles",List.of("ADMIN"),
                 "tenantId","forged-tenant","trustedIdentity",Map.of("userTrusted",true))).getStatusCode().value());
         ArgumentCaptor<Map<String,Object>> body = ArgumentCaptor.forClass(Map.class);
-        verify(gateway).replay(eq("trace-1"),body.capture(),eq("7"));
+        verify(gateway).replay(eq("trace-1"),body.capture(),eq("mapped-7"));
         assertEquals(Map.of("messageOverride","只读查询","sessionId","new-session","roles",List.of("PROJECT_OWNER")),body.getValue());
-        verify(proxy,never()).runOpsReplay(anyString(),anyMap());
     }
 
     @Test void anotherProjectIsDeniedBeforeAnyReplayDispatch() {
         var proxy = mock(RuntimeProxyClient.class);
         var authorization = mock(PlatformRequestAuthorization.class);
         var gateway = mock(RuntimeTrustedRunOpsReplayGateway.class);
-        var controller = new ControlRuntimePublicController(proxy);
+        var controller = new RuntimeControllerFixture(proxy).build();
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(authorization, mock(CapabilityProjectOnboardingClient.class)));
         controller.setRunOpsReplayGateway(gateway);
         var user = new PlatformUserEntity(); user.setId(7L);
@@ -62,6 +61,5 @@ class ControlRuntimeRunOpsReplayAuthorizationTest {
         assertEquals(403,assertThrows(ResponseStatusException.class,
                 ()->controller.runOpsReplay("trace-1",Map.of("messageOverride","query"))).getStatusCode().value());
         verifyNoInteractions(gateway);
-        verify(proxy,never()).runOpsReplay(anyString(),anyMap());
     }
 }

@@ -56,7 +56,9 @@ class RuntimeWaveAHardeningTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private RuntimeWorkflowReleaseValidationService newValidator() {
-        return new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), objectMapper);
+        return new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), objectMapper,
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class));
     }
 
     private RuntimeGraphSpecExecutor newExecutor(WorkflowHttpClient httpClient) {
@@ -66,7 +68,7 @@ class RuntimeWaveAHardeningTest {
                 mock(RuntimeCapabilityCatalogClient.class),
                 mock(RuntimeControlCatalogClient.class),
                 null,
-                httpClient);
+                httpClient, null);
     }
 
     private static RuntimeWorkflowDefinitionEntity workflow(String graphJson) {
@@ -429,7 +431,7 @@ class RuntimeWaveAHardeningTest {
                           "config": {
                             "method": "POST",
                             "url": "%s",
-                            "bodyType": "multipart/form-data",
+                            "bodyType": "form-data",
                             "formFields": [
                               {"key": "doc", "type": "file", "value": "{{ params.fileRef }}"},
                               {"key": "tag", "type": "text", "value": "wave-a"}
@@ -532,7 +534,7 @@ class RuntimeWaveAHardeningTest {
                             "mimeType", "text/plain\r\nX-Injected: pwned",
                             "base64", Base64.getEncoder().encodeToString("hi".getBytes(StandardCharsets.UTF_8)))));
             HttpExecutionResult crlfResult = httpClient.execute(new HttpExecutionRequest(
-                    "POST", url, Map.of(), Map.of(), "multipart/form-data", crlfBody,
+                    "POST", url, Map.of(), Map.of(), "form-data", crlfBody,
                     5_000, null, WorkflowExecutionIdentity.untrustedDebug()));
             assertFalse(crlfResult.success());
             assertEquals("RUNTIME_HTTP_MULTIPART_INVALID", crlfResult.code());
@@ -669,59 +671,29 @@ class RuntimeWaveAHardeningTest {
     }
 
     @Test
-    void validatorEnforcesNullMergeGuardStrictNumericsRegexMetadataFiltersMultipartAndMcpRetry() throws Exception {
+    void validatorEnforcesFlatConfigStrictNumericsRegexMetadataFiltersMultipartAndMcpRetry() throws Exception {
         RuntimeWorkflowReleaseValidationService validator = newValidator();
 
-        // 1) m-2: Top-level null values must NOT overwrite valid nested *Config values
-        String nullOverrideGraph = """
+        String multipartGraph = """
                 {
-                  "schemaVersion": 2,
-                  "entryNodeId": "http_1",
-                  "exitNodeIds": ["ans"],
+                  "schemaVersion": 2, "entryNodeId": "http_1", "exitNodeIds": ["ans"],
                   "nodes": [
-                    {
-                      "id": "http_1",
-                      "type": "HTTP_REQUEST",
-                      "config": {
-                        "url": null,
-                        "bodyType": null,
-                        "httpConfig": {"url": "https://api.example.com/upload", "method": "POST", "bodyType": "multipart/form-data"}
-                      }
-                    },
-                    {
-                      "id": "ans",
-                      "type": "ANSWER",
-                      "config": {
-                        "template": null,
-                        "answerConfig": {"template": "OK={{ nodeOutput.http_1.statusCode }}"}
-                      }
-                    }
+                    {"id":"http_1","type":"HTTP_REQUEST","config":{
+                      "url":"https://api.example.com/upload","method":"POST","bodyType":"form-data"}},
+                    {"id":"ans","type":"ANSWER","config":{"template":"OK={{ nodeOutput.http_1.statusCode }}"}}
                   ],
-                  "edges": [{"from": "http_1", "to": "ans", "condition": "always"}]
+                  "edges":[{"from":"http_1","to":"ans","condition":"always"}]
                 }
                 """;
-        RuntimeWorkflowReleaseValidationResult nullGuardRes = validator.validate(workflow(nullOverrideGraph));
-        assertTrue(nullGuardRes.errors().isEmpty(), () -> nullGuardRes.errors().toString());
+        var multipart = validator.validate(workflow(multipartGraph));
+        assertTrue(multipart.errors().isEmpty(), () -> multipart.errors().toString());
+        var mime = validator.validate(workflow(multipartGraph.replace("form-data", "multipart/form-data; boundary=client")));
+        assertTrue(hasError(mime, "GRAPH_HTTP_BODY_TYPE_INVALID"), () -> mime.errors().toString());
 
-        // Also verify runtime deterministic ANSWER handler keeps answerConfig.template when top-level template is null
-        String answerNullOverrideGraph = """
-                {
-                  "schemaVersion": 2,
-                  "entryNodeId": "ans",
-                  "exitNodeIds": ["ans"],
-                  "nodes": [
-                    {
-                      "id": "ans",
-                      "type": "ANSWER",
-                      "config": {"template": null, "answerConfig": {"template": "PRESERVED_NESTED"}}
-                    }
-                  ],
-                  "edges": []
-                }
-                """;
-        RuntimeGraphSpecExecutionResult ansExec = newExecutor(null).execute(answerNullOverrideGraph, Map.of());
-        assertTrue(ansExec.success());
-        assertEquals("PRESERVED_NESTED", ansExec.answer());
+        String mixed = multipartGraph.replace("\"url\":", "\"httpConfig\":{},\"url\":")
+                .replace("\"template\":", "\"answerConfig\":{},\"template\":");
+        var rejected = validator.validate(workflow(mixed));
+        assertEquals(2, rejected.errors().stream().filter(e -> "GRAPH_NODE_CONFIG_UNSUPPORTED".equals(e.code())).count());
 
         // 2) m-3 & m-4 & MCP retry: non-numeric strings, bad regex, >512 regex, bad metadataFilters, MCP retry non-idempotent
         List<Map<String, Object>> twentyOneFilters = new ArrayList<>();
@@ -751,7 +723,7 @@ class RuntimeWaveAHardeningTest {
                                 "type", "HTTP_REQUEST",
                                 "config", Map.of(
                                         "url", "https://api.example.com",
-                                        "bodyType", "multipart",
+                                        "bodyType", "form-data",
                                         "timeoutMs", "abc")),
                         Map.of(
                                 "id", "mcp_bad",
@@ -779,7 +751,7 @@ class RuntimeWaveAHardeningTest {
 
         RuntimeWorkflowReleaseValidationResult badRes =
                 validator.validate(workflow(objectMapper.writeValueAsString(badGraphMap)));
-        assertFalse(hasError(badRes, "GRAPH_HTTP_BODY_TYPE_INVALID"), "bodyType='multipart' must be accepted");
+        assertFalse(hasError(badRes, "GRAPH_HTTP_BODY_TYPE_INVALID"), "bodyType='form-data' must be accepted");
         assertTrue(hasError(badRes, "GRAPH_KNOWLEDGE_TOPK_INVALID"), () -> badRes.errors().toString());
         assertTrue(hasError(badRes, "GRAPH_KNOWLEDGE_THRESHOLD_INVALID"), () -> badRes.errors().toString());
         assertTrue(hasError(badRes, "GRAPH_KNOWLEDGE_METADATA_LOGIC_INVALID"), () -> badRes.errors().toString());

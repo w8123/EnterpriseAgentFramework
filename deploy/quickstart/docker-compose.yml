@@ -43,7 +43,7 @@ x-reachai-env: &reachai-env
   REACHAI_AICODINGTASK_SECRETPEPPER: ${REACHAI_AI_CODING_TASK_SECRET_PEPPER:-quickstart-ai-coding-pepper-demo-only}
   # 演示「自动化中心」按计划运行 Agent / Workflow（演示库已包含自动化相关表）
   REACHAI_AUTOMATION_ENABLED: ${REACHAI_AUTOMATION_ENABLED:-true}
-  REACHAI_MCP_HUB_PUBLIC_BASE_URL: ${REACHAI_PUBLIC_URL:-http://localhost:18080}
+  REACHAI_MCP_HUB_PUBLIC_BASE_URL: &reachai-url ${REACHAI_PUBLIC_URL:-http://localhost:${REACHAI_PORT:-18080}}
   # 演示环境里芋道在 Docker 内网，HTTP API 需要访问内网地址
   RUNTIME_HTTP_EGRESS_ALLOW_PRIVATE: "true"
   REACHAI_DOCLING_ENABLED: "false"
@@ -111,7 +111,6 @@ services:
     environment:
       <<: *reachai-env
       JAVA_OPTS: -Xms96m -Xmx384m -XX:+UseSerialGC
-    # 五个服务共用 /app/data 里自动生成的内部签名密钥，缺了这个卷模型服务会拒绝其他服务的请求
     volumes:
       - reachai-data:/app/data
     healthcheck:
@@ -223,7 +222,10 @@ services:
       REACHAI_URL: http://reachai-control:18603
       REACHAI_ADMIN_USERNAME: admin
       REACHAI_ADMIN_PASSWORD: ${REACHAI_ADMIN_PASSWORD:-admin123}
-      YUDAO_PUBLIC_URL: ${YUDAO_PUBLIC_URL:-http://localhost:48080}
+      REACHAI_PUBLIC_URL: *reachai-url
+      YUDAO_PUBLIC_URL: ${YUDAO_PUBLIC_URL:-http://localhost:${YUDAO_PORT:-48080}}
+      REACHAI_PORT: ${REACHAI_PORT:-18080}
+      YUDAO_PORT: ${YUDAO_PORT:-48080}
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
@@ -268,7 +270,7 @@ services:
     depends_on:
       - yudao-server
     environment:
-      REACHAI_PUBLIC_URL: ${REACHAI_PUBLIC_URL:-http://localhost:18080}
+      REACHAI_PUBLIC_URL: *reachai-url
     ports:
       - "${YUDAO_PORT:-48080}:80"
 

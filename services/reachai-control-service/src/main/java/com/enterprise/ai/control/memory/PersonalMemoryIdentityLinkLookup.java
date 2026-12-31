@@ -1,22 +1,51 @@
 package com.enterprise.ai.control.memory;
 
 import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
-/** Resolves only explicitly confirmed, currently valid links; it never migrates memory. */
+/**
+ * Resolves cross-system personal-memory peers from two verified sources:
+ * 1. Explicit self-service or administrator-attested links ({@code control_personal_memory_identity_link});
+ * 2. Enterprise personnel directory bindings ({@code control_personnel_identity}), uniting an active
+ *    employee's platform personal space and active business-system accounts without copying rows.
+ */
 @Service
 public class PersonalMemoryIdentityLinkLookup {
-    private final JdbcTemplate jdbc;
+    public static final long PERSONNEL_BINDING_LINK_BASE = 1_000_000_000_000L;
+    public static final long PERSONNEL_PLATFORM_LINK_BASE = 2_000_000_000_000L;
 
-    public PersonalMemoryIdentityLinkLookup(JdbcTemplate jdbc) {
+    private final JdbcTemplate jdbc;
+    private final PersonalMemorySettingsService settings;
+    private final String defaultTenant;
+
+    public PersonalMemoryIdentityLinkLookup(JdbcTemplate jdbc, PersonalMemorySettingsService settings,
+            @Value("${reachai.context.personal-memory.default-tenant:default}") String defaultTenant) {
         this.jdbc = jdbc;
+        this.settings = settings;
+        this.defaultTenant = PersonalMemoryIdentityResolver.normalizeTenant(defaultTenant, "default");
+    }
+
+    private boolean sharing(PersonalMemoryPrincipal owner) {
+        return settings.get(owner).sharingEnabled();
+    }
+
+    public static boolean isPersonnelLink(long linkId) {
+        return linkId >= PERSONNEL_BINDING_LINK_BASE;
+    }
+
+    public static boolean isPersonnelPlatformLink(long linkId) {
+        return linkId >= PERSONNEL_PLATFORM_LINK_BASE;
     }
 
     public List<LinkedOwner> linkedOwners(PersonalMemoryPrincipal owner) {
@@ -29,9 +58,55 @@ public class PersonalMemoryIdentityLinkLookup {
     }
 
     private List<LinkedOwner> linkedOwners(PersonalMemoryPrincipal owner, Long lockedLinkId) {
-        if (owner == null || owner.ownerDomain() == null || !owner.ownerDomain().startsWith("BUSINESS:")) {
+        return linkedOwners(owner,lockedLinkId,null);
+    }
+
+    /** Preserve both authorization paths in the owner UI without returning a duplicate peer to retrieval. */
+    record SharingPath(LinkedOwner peer, boolean alsoInDirectory) {}
+    List<SharingPath> sharingPaths(PersonalMemoryPrincipal owner) {
+        var additional = new java.util.HashSet<Long>();
+        return linkedOwners(owner,null,additional).stream()
+                .map(peer -> new SharingPath(peer,additional.contains(peer.linkId()))).toList();
+    }
+
+    private List<LinkedOwner> linkedOwners(PersonalMemoryPrincipal owner, Long lockedLinkId,
+                                           java.util.Set<Long> additional) {
+        if (owner == null || owner.ownerDomain() == null || !sharing(owner)) {
             return List.of();
         }
+        Map<String, LinkedOwner> peers = new LinkedHashMap<>();
+        if (owner.ownerDomain().startsWith("BUSINESS:")) {
+            if (lockedLinkId == null || !isPersonnelLink(lockedLinkId)) {
+                explicitBusinessLinks(owner, lockedLinkId)
+                        .forEach(peer -> peers.putIfAbsent(peerKey(peer.owner()), peer));
+            }
+            if (lockedLinkId == null || isPersonnelLink(lockedLinkId)) {
+                for (var peer : personnelLinksForBusinessOwner(owner, lockedLinkId)) {
+                    var existing = peers.putIfAbsent(peerKey(peer.owner()), peer);
+                    if (additional != null && existing != null && !isPersonnelLink(existing.linkId()))
+                        additional.add(existing.linkId());
+                }
+            }
+            return sharedPeers(peers);
+        }
+        if (PersonalMemoryPrincipal.PLATFORM_DOMAIN.equals(owner.ownerDomain())
+                && owner.platformUserId() != null && owner.platformUserId() > 0
+                && (lockedLinkId == null || isPersonnelLink(lockedLinkId))) {
+            personnelLinksForPlatformOwner(owner, lockedLinkId)
+                    .forEach(peer -> peers.putIfAbsent(peerKey(peer.owner()), peer));
+            return sharedPeers(peers);
+        }
+        return List.of();
+    }
+
+    private List<LinkedOwner> sharedPeers(Map<String, LinkedOwner> peers) {
+        if (peers.size() < 2)
+            return peers.values().stream().filter(peer -> sharing(peer.owner())).toList();
+        var allowed = settings.sharingOwners(peers.values().stream().map(LinkedOwner::owner).toList());
+        return peers.values().stream().filter(peer -> allowed.contains(peer.owner())).toList();
+    }
+
+    private List<LinkedOwner> explicitBusinessLinks(PersonalMemoryPrincipal owner, Long lockedLinkId) {
         String app = owner.ownerDomain().substring("BUSINESS:".length());
         List<LinkedOwner> peers = new ArrayList<>();
         String query = """
@@ -69,7 +144,111 @@ public class PersonalMemoryIdentityLinkLookup {
                         PersonalMemoryPrincipal.business(owner.tenantId(), peer.user(), peer.app())));
             }
         }, parameters);
-        return List.copyOf(peers);
+        return peers;
+    }
+
+    private List<LinkedOwner> personnelLinksForBusinessOwner(PersonalMemoryPrincipal owner, Long lockedLinkId) {
+        String app = owner.ownerDomain().substring("BUSINESS:".length());
+        List<PlatformPersonRow> people = jdbc.query("""
+                SELECT u.id, u.username, u.status, u.source_provider,
+                       e.tenant_id AS binding_tenant, e.app_id AS binding_app,
+                       e.external_user_id AS binding_user, e.status AS binding_status,
+                       b.tenant_id AS biz_tenant, b.status AS biz_status
+                FROM control_external_user_binding e
+                JOIN control_business_user b ON b.id = e.business_user_id
+                JOIN control_personnel_identity i ON i.business_user_id = b.id
+                JOIN control_platform_user u ON u.id = i.user_id
+                WHERE e.tenant_id = ? AND e.app_id = ? AND e.external_user_id = ?
+                """ + (lockedLinkId == null ? "" : " FOR UPDATE"), (rs, row) -> new PlatformPersonRow(
+                rs.getLong("id"), rs.getString("username"), rs.getString("status"),
+                rs.getString("source_provider"), rs.getString("binding_tenant"),
+                rs.getString("binding_app"), rs.getString("binding_user"),
+                rs.getString("binding_status"), rs.getString("biz_tenant"), rs.getString("biz_status")),
+                owner.tenantId(), app, owner.runtimeUserId());
+        List<PlatformPersonRow> matched = people.stream()
+                .filter(p -> p.validSourceFor(owner, app))
+                .toList();
+        if (matched.size() != 1) {
+            return List.of();
+        }
+        PlatformPersonRow person = matched.get(0);
+        List<LinkedOwner> peers = new ArrayList<>(personnelBusinessBindings(owner.tenantId(), person.userId(), app, lockedLinkId));
+        long platformLinkId = PERSONNEL_PLATFORM_LINK_BASE + person.userId();
+        if (lockedLinkId == null || lockedLinkId == platformLinkId) {
+            String platformRuntimeUserId = resolvePlatformRuntimeUser(owner.tenantId(), person.userId(), lockedLinkId != null);
+            if (StringUtils.hasText(platformRuntimeUserId)) {
+                peers.add(new LinkedOwner(platformLinkId, 0L,
+                        new PersonalMemoryPrincipal(owner.tenantId(), platformRuntimeUserId,
+                                person.userId(), person.username(), null)));
+            }
+        }
+        return peers;
+    }
+
+    private List<LinkedOwner> personnelLinksForPlatformOwner(PersonalMemoryPrincipal owner, Long lockedLinkId) {
+        List<Boolean> activePlatform = jdbc.query("""
+                SELECT status, source_provider FROM control_platform_user WHERE id = ?
+                """, (rs, row) -> "ACTIVE".equals(rs.getString("status"))
+                && !"ARCHIVED_SDK".equalsIgnoreCase(String.valueOf(rs.getString("source_provider"))),
+                owner.platformUserId());
+        if (activePlatform.size() != 1 || !Boolean.TRUE.equals(activePlatform.get(0))) {
+            return List.of();
+        }
+        return personnelBusinessBindings(owner.tenantId(), owner.platformUserId(), null, lockedLinkId);
+    }
+
+    private List<LinkedOwner> personnelBusinessBindings(String tenantId, long platformUserId,
+                                                        String excludedApp, Long lockedLinkId) {
+        List<LinkedOwner> result = new ArrayList<>();
+        jdbc.query("""
+                SELECT e.id, e.tenant_id, e.app_id, e.external_user_id, e.status,
+                       b.tenant_id AS biz_tenant, b.status AS biz_status
+                FROM control_personnel_identity i
+                JOIN control_business_user b ON b.id = i.business_user_id
+                JOIN control_external_user_binding e ON e.business_user_id = b.id
+                WHERE i.user_id = ? AND e.tenant_id = ?
+                ORDER BY e.id
+                """ + (lockedLinkId == null ? "" : " FOR UPDATE"), rs -> {
+            long bindingId = rs.getLong("id");
+            long syntheticLinkId = PERSONNEL_BINDING_LINK_BASE + bindingId;
+            if (lockedLinkId != null && lockedLinkId != syntheticLinkId) {
+                return;
+            }
+            String bindingTenant = rs.getString("tenant_id");
+            String bizTenant = rs.getString("biz_tenant");
+            String appId = rs.getString("app_id");
+            String externalUser = rs.getString("external_user_id");
+            if (!tenantId.equals(bindingTenant) || !tenantId.equals(bizTenant)
+                    || !"ACTIVE".equals(rs.getString("status"))
+                    || !"ACTIVE".equals(rs.getString("biz_status"))
+                    || !StringUtils.hasText(appId) || !StringUtils.hasText(externalUser)) {
+                return;
+            }
+            if (excludedApp != null && excludedApp.equalsIgnoreCase(appId.trim())) {
+                return;
+            }
+            result.add(new LinkedOwner(syntheticLinkId, bindingId,
+                    PersonalMemoryPrincipal.business(tenantId, externalUser, appId)));
+        }, platformUserId, tenantId);
+        return result;
+    }
+
+    private String resolvePlatformRuntimeUser(String tenantId, long platformUserId, boolean locked) {
+        List<String> mapped = jdbc.query("""
+                SELECT runtime_user_id FROM control_runtime_user_mapping
+                WHERE tenant_id = ? AND platform_user_id = ? AND status = 'ACTIVE' AND active_marker = 1
+                """ + (locked ? " FOR UPDATE" : ""), (rs, row) -> rs.getString(1), tenantId, platformUserId);
+        if (mapped.size() == 1 && StringUtils.hasText(mapped.get(0))) {
+            return mapped.get(0).trim();
+        }
+        if (!mapped.isEmpty()) {
+            return null;
+        }
+        return defaultTenant.equals(tenantId) ? String.valueOf(platformUserId) : null;
+    }
+
+    private static String peerKey(PersonalMemoryPrincipal principal) {
+        return principal.tenantId() + "\n" + principal.ownerDomain() + "\n" + principal.runtimeUserId();
     }
 
     private static Account account(ResultSet rs, String side) throws SQLException {
@@ -93,6 +272,22 @@ public class PersonalMemoryIdentityLinkLookup {
         boolean matches(PersonalMemoryPrincipal principal) {
             return principal.ownerDomain().equals("BUSINESS:" + app.toLowerCase(Locale.ROOT))
                     && principal.runtimeUserId().equals(user);
+        }
+    }
+
+    private record PlatformPersonRow(long userId, String username, String userStatus, String sourceProvider,
+                                     String bindingTenant, String bindingApp, String bindingUser,
+                                     String bindingStatus, String bizTenant, String bizStatus) {
+        boolean validSourceFor(PersonalMemoryPrincipal owner, String expectedApp) {
+            return userId > 0
+                    && "ACTIVE".equals(userStatus)
+                    && !"ARCHIVED_SDK".equalsIgnoreCase(String.valueOf(sourceProvider))
+                    && owner.tenantId().equals(bindingTenant)
+                    && owner.tenantId().equals(bizTenant)
+                    && "ACTIVE".equals(bindingStatus)
+                    && "ACTIVE".equals(bizStatus)
+                    && bindingApp != null && expectedApp.equalsIgnoreCase(bindingApp)
+                    && owner.runtimeUserId().equals(bindingUser);
         }
     }
 

@@ -43,15 +43,25 @@ public class McpPlatformMemoryErasureService {
         }
         Map<String, Object> frozen = new LinkedHashMap<>();
         frozen.put("contractVersion", 1);
-        for (String field : FIELDS) {
-            Object value = command.get(field);
-            if (!(value instanceof String text) || text.isBlank() || text.length() > 128) return ResponseEntity.badRequest().build();
-            frozen.put(field, text.strip());
-        }
+        try { frozen.putAll(target(command)); }
+        catch (ResponseStatusException invalid) { return ResponseEntity.badRequest().build(); }
         String key = (String) frozen.get("clientRequestId");
-        if (!key.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")) return ResponseEntity.badRequest().build();
         frozen.put("invocationId", invocationId);
         return ResponseEntity.ok(approvals.prepare(actor, PlatformAiApprovalService.MEMORY_ERASURE_REQUEST, subject(key), frozen));
+    }
+
+    private static Map<String, Object> target(Map<String, Object> values) {
+        Map<String, Object> target = new LinkedHashMap<>();
+        for (String field : FIELDS) {
+            if (!(values.get(field) instanceof String text) || text.isBlank() || text.length() > 128) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            }
+            target.put(field, text.strip());
+        }
+        if (!((String) target.get("clientRequestId")).matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        return target;
     }
 
     public ResponseEntity<?> execute(ConnectionIdentity actor, String approvalId) {
@@ -59,12 +69,13 @@ public class McpPlatformMemoryErasureService {
         Map<String, Object> frozen = claim.arguments();
         Map<String, Object> command = new LinkedHashMap<>();
         try {
-            if (((Number) frozen.get("contractVersion")).intValue() != 1
-                    || !subject(String.valueOf(frozen.get("clientRequestId"))).equals(claim.subject())) {
+            command.putAll(target(frozen));
+            if (!Integer.valueOf(1).equals(frozen.get("contractVersion"))
+                    || !frozen.entrySet().containsAll(command.entrySet())
+                    || !subject((String) command.get("clientRequestId")).equals(claim.subject())) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT);
             }
             command.put("confirmation", CONFIRMATION);
-            for (String field : FIELDS) command.put(field, String.valueOf(frozen.get(field)));
         } catch (RuntimeException denied) {
             approvals.finish(actor, approvalId, "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
             return ResponseEntity.status(denied instanceof ResponseStatusException status ? status.getStatusCode() : HttpStatus.BAD_REQUEST).build();

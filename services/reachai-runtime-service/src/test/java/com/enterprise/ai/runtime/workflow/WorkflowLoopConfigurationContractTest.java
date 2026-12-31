@@ -26,22 +26,19 @@ class WorkflowLoopConfigurationContractTest {
     private final ObjectMapper json = new ObjectMapper();
     private final RuntimeControlCatalogClient catalog = mock(RuntimeControlCatalogClient.class);
     private final RuntimeWorkflowReleaseValidationService validator =
-            new RuntimeWorkflowReleaseValidationService(catalog, json);
+            new RuntimeWorkflowReleaseValidationService(catalog, json,
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class));
     private final RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
-            json, mock(RuntimeModelServiceClient.class), mock(RuntimeCapabilityCatalogClient.class), catalog);
+            json, mock(RuntimeModelServiceClient.class), mock(RuntimeCapabilityCatalogClient.class), catalog, null, null, null);
 
     @Test
-    void publicationAndExecutionUseTheSameNestedConfigurationPrecedence() throws Exception {
+    void publicationAndExecutionUseTheSameLoopConfiguration() throws Exception {
         Map<String, Object> config = Map.of(
-                "collection", "var.missing",
-                "bodyEntry", "missing",
-                "maxIterations", 1,
-                "loopConfig", Map.of(
-                        "itemExpression", "var.items",
-                        "collection", "var.items",
-                        "loopKey", "results",
-                        "bodyEntry", "body",
-                        "maxIterations", 2));
+                "collection", "var.items",
+                "outputAlias", "results",
+                "bodyEntry", "body",
+                "maxIterations", 2);
 
         GraphSpec graph = graph(config);
         assertTrue(validator.validateProposed(workflow(), graph).valid());
@@ -54,8 +51,8 @@ class WorkflowLoopConfigurationContractTest {
 
     @Test
     void publicationAndExecutionRejectTheSameInvalidLimit() throws Exception {
-        GraphSpec graph = graph(Map.of("loopConfig", Map.of(
-                "collection", "var.items", "bodyEntry", "body", "maxIterations", "invalid")));
+        GraphSpec graph = graph(Map.of(
+                "collection", "var.items", "bodyEntry", "body", "maxIterations", "invalid"));
 
         assertTrue(validator.validateProposed(workflow(), graph).errors().stream()
                 .anyMatch(error -> "GRAPH_LOOP_MAX_ITERATIONS_INVALID".equals(error.code())));
@@ -67,8 +64,8 @@ class WorkflowLoopConfigurationContractTest {
     @ParameterizedTest
     @MethodSource("invalidNumericLimits")
     void publicationAndExecutionRejectOutOfRangeOrFractionalNumbers(Number limit) throws Exception {
-        GraphSpec graph = graph(Map.of("loopConfig", Map.of(
-                "collection", "var.items", "bodyEntry", "body", "maxIterations", limit)));
+        GraphSpec graph = graph(Map.of(
+                "collection", "var.items", "bodyEntry", "body", "maxIterations", limit));
 
         assertTrue(validator.validateProposed(workflow(), graph).errors().stream()
                 .anyMatch(error -> "GRAPH_LOOP_MAX_ITERATIONS_INVALID".equals(error.code())));

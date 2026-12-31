@@ -55,11 +55,13 @@ public class McpPlatformToolAclService {
         }
         Operation operation;
         Long id;
+        Map<String, Object> before;
         Map<String, Object> after;
         try {
             operation = Operation.valueOf(String.valueOf(frozen.get("operation")));
-            id = frozen.get("aclId") == null ? null : ((Number) frozen.get("aclId")).longValue();
+            id = positiveId(frozen.get("aclId"));
             if (!subject(id).equals(claim.subject())) throw changed();
+            before = frozen.get("before") == null ? null : json.convertValue(frozen.get("before"), MAP);
             after = frozen.get("after") == null ? null : json.convertValue(frozen.get("after"), MAP);
             var latest = snapshot(actor, operation, id, after);
             latest.put("invocationId", frozen.get("invocationId"));
@@ -69,7 +71,7 @@ public class McpPlatformToolAclService {
             return refusal(denied);
         }
         ResponseEntity<?> response;
-        try { response = acl.change(actor.session(), operation, id, after == null ? Map.of() : after); }
+        try { response = acl.change(actor.session(), operation, id, before, after == null ? Map.of() : after); }
         catch (RuntimeException failure) {
             var denied = refusal(failure);
             if (denied.getStatusCode().is4xxClientError()) {
@@ -101,8 +103,11 @@ public class McpPlatformToolAclService {
 
     private ResponseEntity<?> executeBatch(ConnectionIdentity actor, String approvalId, Map<String, Object> frozen) {
         Map<String, Object> command;
+        List<Map<String, Object>> overwritten;
         try {
             command = json.convertValue(frozen.get("after"), MAP);
+            if (!(frozen.get("overwritten") instanceof List<?>)) throw changed();
+            overwritten = json.convertValue(frozen.get("overwritten"), new TypeReference<>() { });
             var latest = batchSnapshot(actor, command);
             latest.put("invocationId", frozen.get("invocationId"));
             if (!json.valueToTree(latest).equals(json.valueToTree(frozen))) throw changed();
@@ -111,7 +116,7 @@ public class McpPlatformToolAclService {
             return refusal(denied);
         }
         ResponseEntity<?> response;
-        try { response = acl.grantBatch(actor.session(), command); }
+        try { response = acl.grantBatch(actor.session(), command, overwritten); }
         catch (RuntimeException failure) {
             var denied = refusal(failure);
             if (denied.getStatusCode().is4xxClientError()) {
@@ -136,11 +141,8 @@ public class McpPlatformToolAclService {
         if (command == null || !BATCH_FIELDS.containsAll(command.keySet())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("roleCode", required(command.get("roleCode"), 64));
-        Object projectId = command.get("projectId");
-        if (projectId != null && !(projectId instanceof Number number && number.longValue() > 0)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        after.put("projectId", projectId == null ? null : ((Number) projectId).longValue());
-        after.put("projectCode", optional(command.get("projectCode"), 64));
-        String permission = command.get("permission") == null ? "ALLOW" : required(command.get("permission"), 16).toUpperCase(Locale.ROOT);
+        putScope(after, command, null);
+        String permission = required(command.get("permission"), 16).toUpperCase(Locale.ROOT);
         if (!Set.of("ALLOW", "DENY").contains(permission)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         after.put("permission", permission);
         after.put("note", optional(command.get("note"), 500));
@@ -149,7 +151,7 @@ public class McpPlatformToolAclService {
         Set<String> seen = new java.util.HashSet<>();
         for (Object item : targets) {
             if (!(item instanceof Map<?, ?> target) || !Set.of("kind", "name").containsAll(target.keySet())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-            String kind = target.get("kind") == null ? "TOOL" : required(target.get("kind"), 16).toUpperCase(Locale.ROOT);
+            String kind = required(target.get("kind"), 16).toUpperCase(Locale.ROOT);
             if (!Set.of("TOOL", "ALL").contains(kind)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             String name = required(target.get("name"), 256);
             if (!seen.add(kind + "\n" + name)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -176,14 +178,15 @@ public class McpPlatformToolAclService {
                 throw new ResponseStatusException(response == null ? HttpStatus.SERVICE_UNAVAILABLE : response.getStatusCode());
             }
             JsonNode stored = json.valueToTree(response.getBody());
-            if (stored == null || stored.path("id").asLong() != id) throw changed();
+            if (stored == null || !stored.path("id").isIntegralNumber()
+                    || !stored.path("id").canConvertToLong() || stored.path("id").asLong() != id) throw changed();
             before = new LinkedHashMap<>();
             for (String field : FIELDS) before.put(field, json.convertValue(stored.get(field), Object.class));
             before.put("updatedAt", stored.path("updatedAt").isNull() ? null : stored.path("updatedAt").asText());
         }
         result.put("before", before);
         result.put("after", switch (operation) {
-            case CREATE, UPDATE -> normalized(rule);
+            case CREATE, UPDATE -> normalized(rule, before);
             case TOGGLE -> {
                 if (rule == null || !(rule.get("enabled") instanceof Boolean enabled) || rule.size() != 1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
                 if (enabled.equals(before.get("enabled"))) throw changed();
@@ -198,25 +201,43 @@ public class McpPlatformToolAclService {
         catch (Exception invalid) { throw changed(); }
     }
 
-    private Map<String, Object> normalized(Map<String, Object> rule) {
+    private static Long positiveId(Object value) {
+        if (value == null) return null;
+        if (value instanceof Number) {
+            try {
+                long id = Long.parseLong(value.toString());
+                if (id > 0) return id;
+            } catch (NumberFormatException invalid) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            }
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+    }
+
+    private static void putScope(Map<String, Object> result, Map<String, Object> rule, Map<String, Object> before) {
+        Object id = !rule.containsKey("projectId") && before != null ? before.get("projectId") : rule.get("projectId");
+        Object code = !rule.containsKey("projectCode") && before != null ? before.get("projectCode") : rule.get("projectCode");
+        result.put("projectId", positiveId(id));
+        result.put("projectCode", code == null ? null : required(code, 64));
+    }
+
+    private Map<String, Object> normalized(Map<String, Object> rule, Map<String, Object> before) {
         if (rule == null || !Set.copyOf(FIELDS).containsAll(rule.keySet())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("roleCode", required(rule.get("roleCode"), 64));
-        Object projectId = rule.get("projectId");
-        if (projectId != null && !(projectId instanceof Number number && number.longValue() > 0)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        result.put("projectId", projectId == null ? null : ((Number) projectId).longValue());
-        result.put("projectCode", optional(rule.get("projectCode"), 64));
-        String kind = rule.get("targetKind") == null ? "TOOL" : required(rule.get("targetKind"), 16).toUpperCase(Locale.ROOT);
+        putScope(result, rule, before);
+        String kind = required(rule.get("targetKind"), 16).toUpperCase(Locale.ROOT);
         if (!Set.of("TOOL", "ALL").contains(kind)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         result.put("targetKind", kind);
         result.put("targetName", required(rule.get("targetName"), 256));
-        String permission = rule.get("permission") == null ? "ALLOW" : required(rule.get("permission"), 16).toUpperCase(Locale.ROOT);
+        String permission = required(rule.get("permission"), 16).toUpperCase(Locale.ROOT);
         if (!Set.of("ALLOW", "DENY").contains(permission)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         result.put("permission", permission);
         result.put("note", optional(rule.get("note"), 500));
         Object enabled = rule.get("enabled");
-        if (enabled != null && !(enabled instanceof Boolean)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        result.put("enabled", enabled == null || (Boolean) enabled);
+        if (enabled == null && before != null) enabled = before.get("enabled");
+        if (!(enabled instanceof Boolean)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        result.put("enabled", enabled);
         return result;
     }
 
@@ -225,7 +246,7 @@ public class McpPlatformToolAclService {
         JsonNode result = json.valueToTree(response.getBody());
         if (result == null) return false;
         if (operation == Operation.DELETE) return result.path("ok").asBoolean(false);
-        if (!result.path("id").canConvertToLong() || result.path("id").asLong() < 1 || operation != Operation.CREATE && result.path("id").asLong() != id) return false;
+        if (!result.path("id").isIntegralNumber() || !result.path("id").canConvertToLong() || result.path("id").asLong() < 1 || operation != Operation.CREATE && result.path("id").asLong() != id) return false;
         for (var field : after.entrySet()) {
             JsonNode expected = json.valueToTree(field.getValue()), actual = result.path(field.getKey());
             if (expected.isNull() ? !(actual.isNull() || actual.isMissingNode()) : !expected.asText().equals(actual.asText())) return false;

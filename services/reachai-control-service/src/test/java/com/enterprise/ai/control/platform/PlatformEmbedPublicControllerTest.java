@@ -39,12 +39,38 @@ import static org.mockito.Mockito.when;
 
 class PlatformEmbedPublicControllerTest {
 
+    @Test
+    void embedPayloadsUseOnlyTheCurrentFieldNames() throws Exception {
+        var json = new ObjectMapper();
+        var principal = json.readValue("""
+                {"externalUserId":"u","userName":"employee","displayName":"ignored"}
+                """, PlatformEmbedPublicController.BusinessPrincipal.class);
+        assertEquals("employee", principal.userName());
+        var message = json.readValue("""
+                {"content":"not a message","text":"not a message"}
+                """, PlatformEmbedPublicController.EmbedChatMessageRequest.class);
+        assertEquals(null, message.message());
+        var mapping = PlatformEmbedPublicController.class
+                .getDeclaredMethods();
+        var rebind = java.util.Arrays.stream(mapping).filter(m -> m.getName().equals("rebindPageBridge"))
+                .findFirst().orElseThrow().getAnnotation(org.springframework.web.bind.annotation.PostMapping.class);
+        assertEquals(List.of("/chat/sessions/{sessionId}/page-bridge/rebind-v2"), List.of(rebind.value()));
+    }
+
+    static void bindActiveEmployee(PlatformEmbedPublicController controller) {
+        var directory = mock(BusinessUserSyncService.class);
+        when(directory.activeBusinessUserId(eq("default"), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString())).thenReturn(java.util.Optional.of(7L));
+        controller.setBusinessUserSyncService(directory);
+    }
+
     private static PlatformEmbedPublicController testController(
             PlatformEmbedTokenService tokens, PlatformEmbedSessionService sessions, PlatformEmbedChatEventService events,
             CapabilityProxyClient capability, RuntimeProxyClient runtime,
             com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway trusted,
             PlatformEmbedStreamRelay relay, PlatformPageActionEventMapper pageEvents) {
         var controller = new PlatformEmbedPublicController(tokens, sessions, events, capability, runtime, trusted, relay, pageEvents);
+        PlatformEmbedPublicControllerTest.bindActiveEmployee(controller);
         var leases = mock(PlatformEmbedTurnLeaseService.class);
         when(leases.admitMessage(any(), any())).thenAnswer(call -> {
             long epoch = events.recordUserMessage(call.getArgument(0), call.getArgument(1));
@@ -100,21 +126,77 @@ class PlatformEmbedPublicControllerTest {
                 mock(CapabilityProxyClient.class), mock(RuntimeProxyClient.class), gateway,
                 mock(PlatformEmbedStreamRelay.class), mock(PlatformPageActionEventMapper.class));
         String token = tokens.issue(PlatformEmbedTokenIssueCommand.builder()
-                .tenantId("tenant-a").appId("erp").projectCode("erp").agentId("bot")
+                .tenantId("default").appId("erp").projectCode("erp").agentId("bot")
                 .pageInstanceId("page-1").origin("http://localhost:5173")
                 .principal(new PlatformEmbedTokenIssueCommand.BusinessPrincipal(
                         "user-1", "user-1", "Employee", List.of(), Map.of())).build()).token();
         var session = new PlatformEmbedSessionEntity();
-        session.setSessionId("session-1"); session.setTenantId("tenant-a");
+        session.setSessionId("session-1"); session.setTenantId("default");
         session.setProjectCode("erp"); session.setExternalUserId("user-1");
         when(sessions.requireActiveSession(eq("session-1"), any())).thenReturn(session);
-        when(gateway.clearTrusted(eq("session-1"), eq("EMBED_SESSION"), eq("tenant-a"), eq("user-1"), any()))
+        when(gateway.clearTrusted(eq("session-1"), eq("EMBED_SESSION"), eq("default"), eq("user-1"), any()))
                 .thenReturn(ResponseEntity.status(HttpStatus.CONFLICT).build());
         assertEquals(HttpStatus.CONFLICT, controller.clearSessionContext("session-1", "Bearer " + token).getStatusCode());
-        verify(gateway).clearTrusted(eq("session-1"), eq("EMBED_SESSION"), eq("tenant-a"), eq("user-1"),
+        verify(gateway).clearTrusted(eq("session-1"), eq("EMBED_SESSION"), eq("default"), eq("user-1"),
                 argThat(owner -> "BUSINESS:erp".equals(owner.ownerDomain())));
         assertEquals(HttpStatus.UNAUTHORIZED, controller.clearSessionContext("session-1", "Bearer invalid").getStatusCode());
         verify(gateway, times(1)).clearTrusted(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void hostedExchangeUsesVerifiedProjectAndSendsOnlyTheTextWithoutProjectHistory() throws Exception {
+        var properties = new PlatformEmbedTokenProperties();
+        properties.setSecret("test-embed-token-secret");
+        var tokens = new PlatformEmbedTokenService(new ObjectMapper(), properties, mock(PlatformEmbedBusinessSessionRevocation.class));
+        var sessions = mock(PlatformEmbedSessionService.class);
+        var events = mock(PlatformEmbedChatEventService.class);
+        var capability = mock(CapabilityProxyClient.class);
+        var runtime = mock(RuntimeProxyClient.class);
+        var trusted = mock(com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway.class);
+        var relay = mock(PlatformEmbedStreamRelay.class);
+        var controller = testController(tokens, sessions, events, capability, runtime, trusted, relay, mock(PlatformPageActionEventMapper.class));
+        var hosted = mock(HostedAgentEntry.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "hosted", hosted);
+        var verifier = mock(CapabilityProjectRequestVerificationGateway.class);
+        controller.setProjectRequestVerifier(verifier);
+        when(capability.verifyEmbedTokenExchange(any(),any(),any(),any(),any())).thenReturn(ResponseEntity.ok(Map.of("tokenTtlSeconds",600)));
+        when(runtime.listEmbedAgentIdentities("erp","embed-identity")).thenReturn(ResponseEntity.ok(List.of()));
+        var grant = new EmbedApplicationGrants.Grant("a".repeat(32),1,"erp","bot",20,"EMBED","https://erp.example",
+                List.of(7L),List.of("WMS"),"ACTIVE",1,2L,List.of());
+        var login = "s".repeat(32);
+        when(hosted.permit("erp","EMBED",grant.origin(),"default","employee",login,"bot"))
+                .thenReturn(new HostedAgentEntry.Permit(grant,7,"Stock"));
+        var request = new PlatformEmbedPublicController.EmbedTokenExchangeRequest("erp","bot","page","page-1","/",
+                grant.origin(), new PlatformEmbedPublicController.BusinessPrincipal("employee","forged","Alice",
+                List.of("admin"),Map.of("userId",77)),login,java.time.Instant.now().plusSeconds(90).getEpochSecond());
+        var response = exchange(controller,"key",null,"1",null,"nonce",null,"signature",null,request);
+        verify(verifier).verify(any());
+        verify(capability).verifyEmbedTokenExchange(any(),any(),any(),any(),any());
+        assertEquals(HttpStatus.OK,response.getStatusCode());
+        var token = response.getBody().getData().token();
+        var claims = tokens.verifyHosted(token);
+        assertEquals(7L,claims.getHostUserId());
+        assertEquals(grant.appId(),claims.getAppId());
+        assertEquals("employee",claims.getGlobalUserId());
+        assertTrue(claims.getRoles().isEmpty() && claims.getAttributes().isEmpty());
+        var session = new PlatformEmbedSessionEntity();
+        session.setSessionId("session");
+        when(sessions.requireActiveSession(eq("session"),any())).thenReturn(session);
+        when(hosted.run(eq(session),any(),eq("stock"),org.mockito.ArgumentMatchers.isNull())).thenReturn("3 units");
+        var text = new PlatformEmbedPublicController.EmbedChatMessageRequest("stock",List.of(),null,
+                new ObjectMapper().valueToTree(Map.of("projectCode","forged")));
+        String auth = "Bearer " + token;
+        var answer = controller.sendMessage("session",auth,text).getBody().getData();
+        assertEquals("3 units",answer.answer());
+        assertTrue(answer.metadata().isEmpty() && answer.toolCalls().isEmpty());
+        var output = new ByteArrayOutputStream();
+        controller.streamMessage("session",auth,text).getBody().writeTo(output);
+        assertTrue(output.toString().contains("3 units"));
+        assertFalse(output.toString().contains("forged"));
+        assertEquals(HttpStatus.BAD_REQUEST,controller.sendMessage("session",auth,
+                new PlatformEmbedPublicController.EmbedChatMessageRequest("stock",List.of("other"))).getStatusCode());
+        assertTrue(controller.history("session",auth,null,null,20,null).getBody().getData().messages().isEmpty());
+        verifyNoInteractions(events,relay,trusted);
     }
 
     @Test
@@ -141,6 +223,7 @@ class PlatformEmbedPublicControllerTest {
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(30, response.getBody().getData().expiresIn());
         assertEquals(1030, tokens.verify(response.getBody().getData().token()).getExpiresAt());
+        assertEquals(null, tokens.verify(response.getBody().getData().token()).getSdkInstanceBinding());
     }
 
     @Test
@@ -249,7 +332,7 @@ class PlatformEmbedPublicControllerTest {
                 mock(CapabilityProxyClient.class), mock(RuntimeProxyClient.class), gateway,
                 mock(PlatformEmbedStreamRelay.class), mock(PlatformPageActionEventMapper.class));
         String token = tokens.issue(PlatformEmbedTokenIssueCommand.builder()
-                .tenantId("1").appId("erp").projectCode("erp").agentId("erp-bot")
+                .tenantId("default").appId("erp").projectCode("erp").agentId("erp-bot")
                 .pageInstanceId("page-1").origin("http://localhost:5173")
                 .principal(new PlatformEmbedTokenIssueCommand.BusinessPrincipal(
                         "user-1", "user-1", "Employee", List.of(), Map.of()))
@@ -257,6 +340,7 @@ class PlatformEmbedPublicControllerTest {
         PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
         session.setSessionId("session-1");
         session.setProjectCode("erp");
+        session.setTenantId("default"); session.setAppId("erp");
         session.setAgentId("erp-bot");
         session.setExternalUserId("user-1");
         when(sessions.requireActiveSession(eq("session-1"), any())).thenReturn(session);
@@ -275,6 +359,21 @@ class PlatformEmbedPublicControllerTest {
                 new PlatformEmbedPublicController.EmbedInteractionSubmitRequest("confirm", Map.of()));
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, interaction.getStatusCode());
         assertEquals(503, interaction.getBody().getCode());
+        for (var failure : Map.of("INTERACTIVE_PLANNER_BUDGET", 422, "INTERACTIVE_PLANNER_RESPONSE", 502,
+                "INTERACTIVE_PLANNER_TRANSPORT", 503, "INTERACTIVE_PLANNER_TIMEOUT", 504,
+                "AGENT_INPUT_RESULT_UNAVAILABLE", 502, "INTERACTIVE_PRESENTATION_INCOMPLETE", 502,
+                "SUPERVISOR_PUBLIC_FINAL_TOOL_CALL", 502).entrySet()) {
+            when(gateway.executeTrusted(any(), eq("EMBED_SESSION"), any(), eq("user-1"), any()))
+                    .thenReturn(ResponseEntity.ok(Map.of("success", false, "answer", "internal detail",
+                            "metadata", Map.of("code", failure.getKey(), "diagnostic", "internal detail"))));
+            var failed = controller.sendMessage("session-1", "Bearer " + token,
+                    new PlatformEmbedPublicController.EmbedChatMessageRequest("查询"));
+            assertEquals(failure.getValue(), failed.getStatusCode().value());
+            assertEquals(failure.getValue(), failed.getBody().getCode());
+            assertEquals(Map.of("code", failure.getKey()), failed.getBody().getData().metadata());
+            assertEquals(null, failed.getBody().getData().answer());
+            assertEquals(false, failed.getBody().getMessage().contains("internal detail"));
+        }
         when(gateway.executeTrusted(any(), eq("EMBED_SESSION"), any(), eq("user-1"), any()))
                 .thenReturn(ResponseEntity.ok(Map.of("success", false,
                         "answer", "internal detail", "metadata", Map.of("code", "HTTP_API_WORKFLOW_RESULT_UNCONFIRMED"))));
@@ -309,7 +408,7 @@ class PlatformEmbedPublicControllerTest {
                 mock(CapabilityProxyClient.class), mock(RuntimeProxyClient.class), gateway,
                 mock(PlatformEmbedStreamRelay.class), mock(PlatformPageActionEventMapper.class));
         String token = tokens.issue(PlatformEmbedTokenIssueCommand.builder()
-                .tenantId("1").appId("erp").projectCode("erp").agentId("erp-bot")
+                .tenantId("default").appId("erp").projectCode("erp").agentId("erp-bot")
                 .pageInstanceId("page-1").origin("http://localhost:5173")
                 .principal(new PlatformEmbedTokenIssueCommand.BusinessPrincipal(
                         "user-1", "user-1", "Employee", List.of(), Map.of()))
@@ -317,6 +416,7 @@ class PlatformEmbedPublicControllerTest {
         var session = new PlatformEmbedSessionEntity();
         session.setSessionId("session-1");
         session.setProjectCode("erp");
+        session.setTenantId("default"); session.setAppId("erp");
         session.setAgentId("erp-bot");
         session.setExternalUserId("user-1");
         when(sessions.requireActiveSession(eq("session-1"), any())).thenReturn(session);
@@ -451,9 +551,10 @@ class PlatformEmbedPublicControllerTest {
         PlatformEmbedTokenService tokenService = new PlatformEmbedTokenService(objectMapper, tokenProperties);
         CapabilityProxyClient capabilityProxyClient = mock(CapabilityProxyClient.class);
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
+        var sessions = mock(PlatformEmbedSessionService.class);
         PlatformEmbedPublicController controller = testController(
                 tokenService,
-                mock(PlatformEmbedSessionService.class),
+                sessions,
                 mock(PlatformEmbedChatEventService.class),
                 capabilityProxyClient,
                 runtimeProxyClient,
@@ -501,7 +602,7 @@ class PlatformEmbedPublicControllerTest {
                                         "global-1",
                                         "Alice",
                                         List.of("operator"),
-                                        Map.of("dept", "ops"))));
+                                        Map.of("dept", "ops")), null, null, "worker-1", "python"));
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(200, response.getBody().getCode());
@@ -511,6 +612,21 @@ class PlatformEmbedPublicControllerTest {
         assertEquals("orders-bot", data.sessionHint().get("agentId"));
         PlatformEmbedTokenClaims claims = tokenService.verify(data.token());
         assertEquals("bzjs12", claims.getProjectCode());
+        String binding = PlatformEmbedE2eEvidenceService.sdkInstanceBinding("bzjs12", "python", "worker-1");
+        assertEquals(binding, claims.getSdkInstanceBinding());
+        assertEquals(Map.of("dept", "ops"), claims.getAttributes());
+        assertFalse(objectMapper.valueToTree(claims).has("sdkInstanceBinding"));
+        assertFalse(data.sessionHint().containsKey("sdkInstanceBinding"));
+        var leases = mock(PlatformEmbedTurnLeaseService.class);
+        controller.setTurnLeaseService(leases);
+        when(businessUsers.activeBusinessUserId("default", "bzjs12", "user-1")).thenReturn(java.util.Optional.of(1L));
+        var session = activeSession();
+        when(sessions.create(any(), any(), any(), any(), any(), any())).thenReturn(session);
+        var created = controller.createSession("Bearer " + data.token(),
+                new PlatformEmbedPublicController.EmbedChatSessionCreateRequest(
+                        "orders.list", "page-1", "/orders", List.of(), "web"));
+        assertEquals(HttpStatus.OK, created.getStatusCode());
+        verify(leases).startTracking(session, binding);
         assertEquals("orders-bot", claims.getAgentId());
         assertEquals("user-1", claims.getExternalUserId());
         assertEquals("default", claims.getTenantId());
@@ -771,6 +887,37 @@ class PlatformEmbedPublicControllerTest {
     }
 
     @Test
+    void requiresAnExplicitActionBeforeResumingAnEmbedInteraction() {
+        var tokens = mock(PlatformEmbedTokenService.class);
+        var claims = mock(PlatformEmbedTokenClaims.class);
+        var sessions = mock(PlatformEmbedSessionService.class);
+        var session = new PlatformEmbedSessionEntity();
+        session.setSessionId("embed-1");
+        session.setExternalUserId("employee");
+        when(claims.getTenantId()).thenReturn("default");
+        when(claims.getProjectCode()).thenReturn("erp");
+        when(claims.getExternalUserId()).thenReturn("employee");
+        when(tokens.verify("valid")).thenReturn(claims);
+        when(sessions.requireActiveSession("embed-1", claims)).thenReturn(session);
+        var leases = mock(PlatformEmbedTurnLeaseService.class);
+        var trusted = mock(com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway.class);
+        var relay = mock(PlatformEmbedStreamRelay.class);
+        var controller = testController(tokens, sessions, mock(PlatformEmbedChatEventService.class),
+                mock(CapabilityProxyClient.class), mock(RuntimeProxyClient.class), trusted, relay,
+                mock(PlatformPageActionEventMapper.class));
+        controller.setTurnLeaseService(leases);
+
+        for (String action : new String[]{null, "", "  \t"}) {
+            var request = new PlatformEmbedPublicController.EmbedInteractionSubmitRequest(action, Map.of("confirm", true));
+            var sync = controller.submitInteraction("embed-1", "wfi_review", "Bearer valid", request);
+            var stream = controller.streamSubmitInteraction("embed-1", "wfi_review", "Bearer valid", request);
+            assertEquals(HttpStatus.BAD_REQUEST, sync.getStatusCode());
+            assertEquals(HttpStatus.BAD_REQUEST, stream.getStatusCode());
+        }
+        verifyNoInteractions(leases, trusted, relay);
+    }
+
+    @Test
     void submitsSupervisorConfirmationThroughTheAuthenticatedEmbedSession() {
         ObjectMapper objectMapper = new ObjectMapper();
         PlatformEmbedTokenProperties tokenProperties = new PlatformEmbedTokenProperties();
@@ -979,6 +1126,7 @@ class PlatformEmbedPublicControllerTest {
         event.setParentRequestId("bridge-t1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         event.setTitle("打开订单");
         event.setArgsJson("{\"orderId\":12}");
+        event.setTargetPageKey("orders.list");
         event.setTargetPageInstanceId("page-1");
         event.setConfirmRequired(true);
         event.setStatus("REQUESTED");
@@ -999,6 +1147,12 @@ class PlatformEmbedPublicControllerTest {
         event.setParentRequestId("bridge-00000000-0000-0000-0000-000000000000");
         var legacy = controller.listPendingPageActions("embed-1", "Bearer " + token, 10).getBody().getData().get(0);
         assertFalse(legacy.metadata().containsKey("traceId"));
+        event.setTargetPageInstanceId("PAGE-1");
+        assertTrue(controller.listPendingPageActions("embed-1", "Bearer " + token, 10).getBody().getData().isEmpty());
+        event.setTargetPageInstanceId("page-1");
+        event.setTargetPageKey("orders.other");
+        event.setCommandType("NAVIGATE");
+        assertTrue(controller.listPendingPageActions("embed-1", "Bearer " + token, 10).getBody().getData().isEmpty());
     }
 
     @Test
@@ -1028,6 +1182,61 @@ class PlatformEmbedPublicControllerTest {
         assertEquals(HttpStatus.NOT_FOUND, controller.claimPageAction("embed-1", "req-1", auth,
                 new PlatformEmbedPublicController.PageActionClaimRequest("req-1", "orders.open")).getStatusCode());
         verify(events, never()).update(any(), any());
+    }
+
+    @Test
+    void rejectsInvalidPageActionReceiptsAndAcknowledgesOnlyCanonicalTerminalResults() {
+        var properties = new PlatformEmbedTokenProperties();
+        properties.setSecret("test-embed-token-secret");
+        var mapper = new ObjectMapper();
+        var tokens = new PlatformEmbedTokenService(mapper, properties);
+        var sessions = mock(PlatformEmbedSessionService.class);
+        var events = mock(PlatformPageActionEventMapper.class);
+        var controller = testController(tokens, sessions, mock(PlatformEmbedChatEventService.class),
+                mock(CapabilityProxyClient.class), mock(RuntimeProxyClient.class),
+                mock(com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway.class),
+                mock(PlatformEmbedStreamRelay.class), events);
+        var auth = "Bearer " + embedToken(tokens);
+        when(sessions.requireActiveSession(eq("embed-1"), any())).thenReturn(activeSession());
+        var event = new PlatformPageActionEventEntity();
+        event.setId(42L);
+        event.setSessionId("embed-1");
+        bindEvent(event);
+        event.setRequestId("req-1");
+        event.setActionKey("orders.open");
+        event.setStatus("EXECUTING");
+        when(events.selectOne(any())).thenReturn(event);
+        for (String invalid : new String[]{null, "", "  ", "WARN", " error ", "CANCELLED", "OTHER", "EXECUTING", "REQUESTED"}) {
+            var response = controller.submitPageActionResult("embed-1", "req-1", auth,
+                    new PlatformEmbedPublicController.PageActionResultRequest("1.0", "page.action.result", "req-1",
+                            "orders.open", invalid, Map.of(), null, null, false));
+            assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode(), invalid);
+        }
+        event.setStatus("REQUESTED");
+        var success = new PlatformEmbedPublicController.PageActionResultRequest("1.0", "page.action.result", "req-1",
+                "orders.open", "SUCCESS", Map.of(), null, null, true);
+        assertEquals(HttpStatus.CONFLICT, controller.submitPageActionResult("embed-1", "req-1", auth, success).getStatusCode());
+        verify(events, never()).update(any(), any());
+
+        var cancellation = new PlatformEmbedPublicController.PageActionResultRequest("1.0", "page.action.result", "req-1",
+                "orders.open", " user_cancelled ", Map.of("status", "CANCELLED"), null, null, false);
+        when(events.update(any(), any())).thenAnswer(call -> {
+            com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<?> update = call.getArgument(1);
+            var values = update.getParamNameValuePairs().values();
+            assertTrue(values.contains("USER_CANCELLED"));
+            var json = mapper.readTree((String) values.stream()
+                    .filter(v -> v instanceof String text && text.startsWith("{")).findFirst().orElseThrow());
+            assertEquals("USER_CANCELLED", json.path("status").asText());
+            assertEquals("CANCELLED", json.path("data").path("status").asText());
+            return 1;
+        });
+        for (int i = 0; i < 2; i++) {
+            var response = controller.submitPageActionResult("embed-1", "req-1", auth, cancellation);
+            assertEquals(HttpStatus.OK, response.getStatusCode());
+            assertEquals("USER_CANCELLED", response.getBody().getData().status());
+            event.setStatus("USER_CANCELLED");
+        }
+        verify(events, times(1)).update(any(), any());
     }
 
     @Test
@@ -1270,12 +1479,14 @@ class PlatformEmbedPublicControllerTest {
         when(events.update(any(), any())).thenReturn(1);
         String authorization = "Bearer " + embedToken(tokens);
         var claim = new PlatformEmbedPublicController.PageActionClaimRequest("nav-1", PlatformPageBridgeCommandService.NAVIGATE_ACTION);
-        event.setRequestedAt(java.time.LocalDateTime.now().minusSeconds(121));
+        event.setRequestedAt(java.time.LocalDateTime.now().minusMinutes(30).minusSeconds(1));
+        assertEquals(HttpStatus.CONFLICT, controller.claimPageAction("embed-1", "nav-1", authorization, claim).getStatusCode());
+        event.setRequestedAt(java.time.LocalDateTime.now().plusMinutes(1));
         assertEquals(HttpStatus.CONFLICT, controller.claimPageAction("embed-1", "nav-1", authorization, claim).getStatusCode());
         event.setRequestedAt(null);
         assertEquals(HttpStatus.CONFLICT, controller.claimPageAction("embed-1", "nav-1", authorization, claim).getStatusCode());
         verify(events, never()).update(any(), any());
-        event.setRequestedAt(java.time.LocalDateTime.now().minusSeconds(30));
+        event.setRequestedAt(java.time.LocalDateTime.now().minusMinutes(29));
         assertEquals(HttpStatus.OK, controller.claimPageAction("embed-1", "nav-1", authorization, claim).getStatusCode());
         event.setArgsJson("{\"resumeActionKey\":\"orders.enable\"}");
         event.setRequestedAt(java.time.LocalDateTime.now().minusDays(1));

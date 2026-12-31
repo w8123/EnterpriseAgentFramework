@@ -65,20 +65,39 @@ class EmbedPersonalMemoryControllerTest {
         when(tokenService.verify("bad")).thenThrow(new PlatformEmbedTokenException("invalid"));
 
         assertEquals(HttpStatus.UNAUTHORIZED, controller.list(null, null, null, null, null, 50, 0).getStatusCode());
-        assertEquals(HttpStatus.UNAUTHORIZED, controller.forget("Bearer bad", 1L).getStatusCode());
+        assertEquals(HttpStatus.UNAUTHORIZED, controller.forget("Bearer bad", 1L, "rev-1").getStatusCode());
+        verifyNoInteractions(memoryService);
+    }
+
+    @Test
+    void neverSubstitutesGlobalUserAppOrDefaultTenant() {
+        var claims = new PlatformEmbedTokenClaims();
+        claims.setAppId("hosted:grant");
+        claims.setGlobalUserId("global");
+        claims.setTenantId("tenant");
+        claims.setProjectCode("erp");
+        when(tokenService.verify("tok")).thenReturn(claims);
+        assertEquals(HttpStatus.UNAUTHORIZED, controller.forget("Bearer tok", 7L, "rev").getStatusCode());
+        claims.setExternalUserId("employee");
+        claims.setProjectCode(null);
+        assertEquals(HttpStatus.UNAUTHORIZED, controller.forget("Bearer tok", 7L, "rev").getStatusCode());
+        claims.setProjectCode("erp");
+        claims.setTenantId(null);
+        assertEquals(HttpStatus.UNAUTHORIZED, controller.forget("Bearer tok", 7L, "rev").getStatusCode());
         verifyNoInteractions(memoryService);
     }
 
     @Test
     void anotherUsersMemoryStaysNotFound() {
         PlatformEmbedTokenClaims claims = new PlatformEmbedTokenClaims();
+        claims.setTenantId("default");
         claims.setExternalUserId("erp-42");
         claims.setProjectCode("yudao-erp");
         when(tokenService.verify("tok")).thenReturn(claims);
-        when(memoryService.forget(any(), eq(7L)))
+        when(memoryService.forget(any(), eq(7L), eq("rev-7")))
                 .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "personal memory not found"));
 
-        var response = controller.forget("Bearer tok", 7L);
+        var response = controller.forget("Bearer tok", 7L, "rev-7");
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
         assertEquals(404, response.getBody().getCode());

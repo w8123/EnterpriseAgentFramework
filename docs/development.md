@@ -13,9 +13,9 @@
 | [scripts/](../scripts/README.md) | 仓库级检查、SDK 打包、发布与专项验证工具 |
 | [ai-admin-front/](../ai-admin-front/README.md) | 管理端和浏览器嵌入 SDK |
 
-从旧目录结构切换后，在 IDE 中重新加载根 `pom.xml`。仓库外的脚本如果直接读源码或 `target/`，需同步调整路径。Maven 在根目录用 `-pl :artifactId` 选择模块，例如 `mvn -pl :reachai-control-service -am test`。
+Maven 在根目录用 `-pl :artifactId` 选择模块，例如 `mvn -pl :reachai-control-service -am test`。
 
-用平台安装包接入的项目保留原依赖和导入路径。直接引用本地 Git 检出目录的 Go 项目，将本地 `replace` 的目标改到 `sdks/go`，模块名保持不变。平台提供的 ZIP 仍解压为 `reachai-go/`。
+升级 Go SDK v2 时，模块名和导入路径增加 `/v2`。直接引用本地 Git 检出目录时，将 `replace` 的目标指向 `sdks/go`。平台提供的 ZIP 仍解压为 `reachai-go/`。
 
 ## 构建与启动
 
@@ -25,7 +25,22 @@
 mvn -pl :reachai-control-service,:reachai-runtime-service,:reachai-capability-service,:reachai-knowledge-service,:reachai-model-service -am -DskipTests compile
 ```
 
-本地一条命令启动用 `./dev.sh up`（Windows：`.\dev.ps1 up`），它生成 `reachai.env`、默认用 Docker 起 MySQL（填写 `REACHAI_DB_*` 则使用外部数据库）、编译并按 Model → Knowledge → Capability → Runtime → Control 启动服务和管理端。Windows 在 `REACHAI_DOCUMENT_ENABLED=true` 且文档服务 URL 指向回环地址时，会在 Runtime 之前启动 Document（默认端口 `18609`），远程地址由外部管理。已有数据库先按[安装说明](admin/install.md#按需开启文档工作台)升级。也可以使用仓库 `.run/` 配置或各模块的 `mvn spring-boot:run`。各服务都会读取当前目录、上一级或仓库根目录的 `reachai.env`（同名环境变量优先），空库按[目标引擎基线](../sql/README.md)初始化，本机密钥首次启动生成到 `reachai.env` 旁边的 `.reachai/secrets.properties`。只把需要用户决定的项写进 `reachai.env.example`；很少调整的参数直接写成 `application.yml` 的默认值。
+本地启动用 `./dev.sh up`（Windows 用 `.\dev.ps1 up`）。首次生成 `reachai.env`，默认用 Docker 起 MySQL，也可配置外部数据库。脚本按 Model → Knowledge → Capability → Runtime → Control 启动服务和管理端。Windows 在 `REACHAI_DOCUMENT_ENABLED=true` 且文档服务 URL 指向回环地址时，会在 Runtime 之前启动 Document（默认端口 `18609`）。远程文档服务由外部管理。
+
+也可以使用仓库 `.run/` 配置或各模块的 `mvn spring-boot:run`。各服务读取当前目录、上一级或仓库根目录的 `reachai.env`（同名环境变量优先）。启用首次初始化时，首个服务按[目标引擎基线](../sql/README.md#新环境)初始化专用空库或空模式，在 `reachai.env` 旁边的 `.reachai/secrets.properties` 生成本机密钥。已有表时不会重放初始化或补发密钥。只把需要用户决定的项写进 `reachai.env.example`，很少调整的参数直接写成 `application.yml` 的默认值。
+
+### Windows 开发环境自动更新
+
+改完代码再次运行 `.\dev.ps1 up` 即可，无需先停止服务。脚本检查本地文件内容，包括未提交修改、增删文件、共享模块、构建配置和数据库脚本。首次运行生成 `.reachai/run/build.json`。后端变化时清理重建并重启本工作区的 Java 服务，运行副本过旧时重新加载。管理端变化时重新构建前端和嵌入 SDK，重启 Vite。未变化时复用已有进程。`-Build` 强制构建，`-NoFront` 跳过管理端。可在 `reachai.env` 指定 `REACHAI_DEV_JAVA_HOME`，Maven、数据库工具与服务共用该 JDK。
+
+每次启动都用目标 Control JAR 做[数据库版本检查](../sql/README.md#版本检查与升级)。`EMPTY` 时启动服务，初始化后复查 `READY`。遇到旧版本链或未登记的非空库时，保留原库及配套文件，另建专用空库并更新本地配置。
+
+只有后续发布新增受管版本且检查结果为 `PENDING` 时，脚本才会对开发专用 MySQL 执行增量升级。脚本先试导出版本表，再停本工作区后端，备份数据库、配置和本机密钥至 `.reachai/backups/dev-*/`，复核计划摘要后升级。确认 `READY` 才启动服务。确保没有其他实例向该库写入。结构漂移、版本冲突、升级中断或备份失败时停止操作，按上述数据库手册核对。
+
+- 仅使用本项目文件中的数据库连接时，在 `reachai.env` 设置 `REACHAI_DEV_USE_FILE_DATA_SOURCES=true`，避免其他项目的环境变量覆盖。非回环地址还需在该文件明确指定 `REACHAI_DEV_AUTO_UPGRADE_TARGET=主机:端口/库名`，例如 `dev-db:3306/reach_ai_dev`。设置后目标必须完全匹配。
+- 本脚本管理的 Docker MySQL 使用容器内的 `mysqldump`。其他 MySQL 使用 `REACHAI_DEV_MYSQLDUMP` 指定的 MySQL 8 客户端绝对路径，或 `.reachai/tools/mysql/mysqldump.exe`、系统 PATH 中的工具。达梦、多主机 JDBC 连接及其他启动方式按数据库手册单独备份和升级。
+
+### 单独启动管理端
 
 ```powershell
 Set-Location ai-admin-front
@@ -61,7 +76,9 @@ Go SDK 在 `sdks/go/` 单独构建和测试，执行 `go test ./...`；更新 SD
 
 ### 选择版本
 
-先运行 `python scripts/sdk_release.py list`。在原生项目中维护版本和依赖，打包器读取这些配置。Control 和安装页读取[版本记录](../services/reachai-control-service/src/main/resources/ai-assist/sdk-releases.json)。版本号采用 `主版本.次版本.补丁版本`。兼容修复增加补丁版本，兼容新增功能增加次版本。提高最低运行环境、删除公开接口或要求调用方改代码前，评估影响并安排主版本迁移。发布过的同名安装包和历史记录保留原内容。
+先运行 `python scripts/sdk_release.py list`。在原生项目中维护版本和依赖，打包器读取这些配置。Control 和安装页读取[版本记录](../services/reachai-control-service/src/main/resources/ai-assist/sdk-releases.json)。版本号采用 `主版本.次版本.补丁版本`。兼容修复增加补丁版本，兼容新增功能增加次版本。提高最低运行环境、删除公开接口或要求调用方改代码前，评估影响并安排主版本迁移。同一轮开发的多次变更合并到一个待发布版本，完成验证后统一记录。已发布的同名安装包和历史记录保留原内容。
+
+[公开 1.x 清单](../sdks/releases-1.x.json)按公开提交 `7c31c979252e1785298dad4fd2ec5bad72d12b67` 的原始字节归档。旧版制品请从对应发布记录或自存备份恢复。版本检查固定归档和首批 2.0.0 记录的 SHA-256，2.x 清单只允许追加新版本。
 
 | 发布单元 | 修改版本时核对 | 验证安装包 |
 | --- | --- | --- |
@@ -84,10 +101,10 @@ python scripts/sdk_release.py record node --runtime "Node.js 20+，Express 4.18�
 python scripts/sdk_release.py check --base HEAD
 python -m unittest discover -s scripts -p "test_sdk_release.py"
 python scripts/sdk_release.py bundle node
-python scripts/sdk_release.py verify output/sdk-releases/reachai-node-1.0.0.zip
+python scripts/sdk_release.py verify output/sdk-releases/reachai-node-2.0.1.zip
 ```
 
-`verify` 的路径替换为实际输出。它只使用归档与本地可信记录。旧版本已从下载目录移除时，仍能核验留存包。`bundle all` 需要六种当前版本的下载文件全部就绪。`bundle java --version 1.0.0-SNAPSHOT` 仅适用于仍保留对应旧文件及摘要的检出。任何已有的同名归档内容不同时都会停止写入。
+`verify` 的路径替换为实际输出。它只使用归档与本地可信记录。旧版本已从下载目录移除时，仍能核验留存包。`bundle all` 需要六种当前版本的下载文件全部就绪。指定 `--version` 时，检出中必须有对应的版本记录、文件和摘要。任何已有的同名归档内容不同时都会停止写入。
 
 在 GitHub 手动运行 CI，选择 `sdk_bundle` 可以将指定语言或全部 SDK 的离线包保存为本次运行的构建产物。默认不导出。发布前还要核对整次运行的仓库、语言矩阵和应用测试结果。该操作不创建 GitHub Release，也不推送到公共包仓库。
 
@@ -97,7 +114,9 @@ python scripts/sdk_release.py verify output/sdk-releases/reachai-node-1.0.0.zip
 
 ## 开源同步
 
-开发库保留官网源码与版本历史；开源库排除 `reachai-website/`。排除目录统一维护在 [open-source-policy.json](../scripts/open-source-policy.json)，开源库的 `.gitignore` 作为防误添加措施。开发库不忽略官网。
+合入公开 main 后不会自动发布镜像。在 main 上手动触发 images 发布 `dev`，推送版本标签发布相应版本。仅标准稳定版标签（例如 `v2.0.1`）更新 `latest`。预发布标签不更新默认安装镜像。
+
+开发库保留官网源码与版本历史；开源库排除 `reachai-website/`。排除目录统一维护在 [open-source-policy.json](../scripts/open-source-policy.json)，开源库的 `.gitignore` 作为防误添加措施。开发库不忽略官网。个人的 `.codex/config.toml` 留在本机，快照也会过滤该文件。
 
 提交前在开发库根目录运行 `python scripts/check-release.py`。准备好 JDK 17、Maven、Python 3、Node.js 和 `ai-admin-front` 的 npm 依赖。脚本核对六种语言的 SDK 制品、SQL 迁移、页面布局、页头与弹层。它在临时目录构建 Java 模块并比较摘要，保留下载目录原样，最后汇总失败项。C# 源码变化时，先用 `sdks/dotnet/global.json` 指定的 .NET SDK 执行 `node scripts/sdk/pack-dotnet-sdk-artifacts.mjs`，检查 NuGet 包和两份摘要。
 
@@ -124,6 +143,10 @@ node --test scripts/open-source-sync.test.mjs
 
 ## 验证
 
+数据库测试只使用隔离的专用测试库。`REACHAI_DB_TEST_SCHEMA` 必须与实际连接的库名一致，并符合 `DatabaseFixture.SCHEMAS` 的白名单（`reachai_test_` 或 `ralab` 后接字母、数字或下划线，或 `reachai_fresh`）。禁止指向开发、业务或生产库。
+
+使用 `ClonedDevelopmentMysqlDatabase` 的 MySQL 测试还需显式开启对应测试的布尔开关，通过 `REACHAI_DB_*` 指定测试连接，设置 `REACHAI_DB_TEST_SERVER_UUID` 为已核实的目标实例 UUID。夹具在两个会话核验实例与库名，仅操作隔离克隆表并回读行数。任何校验不符都应停止。
+
 [贡献要求](../CONTRIBUTING.md)中的源码格式检查可在本地执行。下例检查相对当前提交的改动，新文件先加入暂存区。检查整个分支时将 `HEAD` 换为分支基准提交。
 
 ```sh
@@ -142,9 +165,20 @@ git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,tab-in-indent,
 | 数据库 | 按[数据库修改规则](../sql/README.md#修改规则)同步基线、版本和达梦脚本，在两种引擎验证结构、种子与中文 |
 | 文档与规则 | 按[文档维护](#文档维护)检查引用、服务清单与发布内容 |
 
-平台 MCP 改动先运行 `node scripts/evaluation/report-platform-ai-coverage.mjs` 和 `node --test scripts/evaluation/inventory-human-api-operations.test.mjs scripts/evaluation/report-platform-ai-coverage.test.mjs`。前端请求与工具关联只说明有相关能力，不能证明任务已跑通。
+新增或调整管理端操作时，同时核对页面和 AI Coding 的入口、权限与回读结果。决定由一端提交后，另一端应能恢复到同一对象与修订。保留给人工的操作标明原因，按[双端交互约定](ai-coding.md#在对话或工作台做决定)提供审核定位与结果查询。平台 MCP 改动先运行 `node scripts/evaluation/report-platform-ai-coverage.mjs` 和 `node --test scripts/evaluation/inventory-human-api-operations.test.mjs scripts/evaluation/report-platform-ai-coverage.test.mjs`。前端请求与工具关联只说明有相关能力，不能证明任务已跑通。
 
 本机已安装 Codex CLI 时，用 `mvn -pl :reachai-control-service -am "-Dtest=PlatformMcpCodexCompatibilityTest" "-Dsurefire.failIfNoSpecifiedTests=false" "-Dreachai.codex.mcp.smoke=true" test` 通过回环地址验证协议和固定操作序列。另加 `"-Dreachai.codex.mcp.model=true"` 切换为模型自主调用测试，使用已登录账号并消耗模型额度。两种模式都只连接临时测试服务，后端用模拟数据，不验证真实账号权限、部署或业务结果。
+
+验证[对话审批卡片](protocols.md#对话审批卡片)时，确保 Node 能加载 `playwright` 且已安装 Chromium，运行 `mvn -pl :reachai-control-service -am "-Dtest=PlatformAiCardTest" "-Dsurefire.failIfNoSpecifiedTests=false" "-Dreachai.review.browser=true" test`。可设置 `REACHAI_REVIEW_BROWSER=msedge` 使用本机 Edge，设置 `REACHAI_REVIEW_EVIDENCE` 指定截图目录。测试用回环地址模拟宿主，在跨域 iframe 中对临时 H2 申请进行配对和审批。客户端原生渲染需单独验收。
+
+验证[主引擎与流程策略](agent.md#智能体主引擎与流程策略)时，运行 `mvn -pl :reachai-runtime-service -am "-Dtest=AgentExecutionPoliciesTest,RuntimeAgentDraftEditPersistenceTest,PlatformEngineConfigurationTest,AgentScopeSupervisorRuntimeAdapterTest,Decision*Test,*Sop*Test,WorkflowTurnEvidenceTest,RuntimeInteractionResumeServiceTest,RuntimeFlowEvolution*Test,ClaudeCode*Test" "-Dsurefire.failIfNoSpecifiedTests=false" test`。默认使用隔离数据和固定决策。双流程集成测试使用真实 GraphSpec 内核。
+
+下列测试会用 [专用 CLI 配置](operations.md#智能体主引擎) 调用模型，消耗对应账号额度。只发送合成任务，不证明已接通真实业务系统。
+
+- Codex 选择工作流时追加 `"-Dreachai.codex.workflow.smoke=true"`、`"-Dreachai.codex.executable=/absolute/path/to/codex"` 和 `"-Dreachai.codex.home=/absolute/path/to/isolated-home"`。该测试使用模拟流程执行器。双轮协议测试使用 `"-Dreachai.codex.decision.smoke=true"`，传输可设 `"-Dreachai.codex.transport=exec"` 或 `app-server`。
+- Claude Code 双轮协议测试使用 `"-Dreachai.claude.decision.smoke=true"` 和 `"-Dreachai.claude.executable=/absolute/path/to/claude"`。模型密钥只从专用环境变量读取。
+
+验证[交互式查询引擎](agent.md#交互式查询引擎)时，运行 `mvn -pl :reachai-runtime-service -am "-Dtest=ReadPlanner*Test,InteractiveSupervisorRoutesTest,PlatformModelReadPlannerTest,Codex*Test,AgentScopeSupervisorRuntimeAdapterTest#codex*" "-Dsurefire.failIfNoSpecifiedTests=false" test`。默认使用固定决策。真实模型验收另加 `"-Dreachai.codex.a2ui.smoke=true"`、`"-Dreachai.codex.executable=/absolute/path/to/codex"`、`"-Dreachai.codex.home=/absolute/path/to/cli-home"`，可选 `"-Dreachai.codex.model=模型名"`。默认测试 app-server，可通过 `"-Dreachai.codex.transport=exec"` 对照兼容模式。仅在已确认的受信环境用 `"-Dreachai.codex.allowUnknownConfig=true"` 兼容未知的 CLI 配置字段。使用已登录账号，消耗模型额度。两条路径共用合成数据、隔离交互表和真实提交处理器，业务能力接口与 Workflow 执行器由测试替代。验收通过后在 Runtime 模块的 `target/codex-direct.json` 和 `target/codex-workflow.json` 检查卡片。
 
 Java SDK 跨平台安装器运行 `node --test scripts/sdk/install-java-sdk.test.mjs` 验证摘要失败阻断；设置 `REACHAI_TEST_REAL_MAVEN` 为 Maven 命令或绝对路径，并先构建 `reachai-capability-sdk`，可额外验证安装到隔离本地仓库。
 
@@ -152,7 +186,9 @@ Java SDK 跨平台安装器运行 `node --test scripts/sdk/install-java-sdk.test
 
 Starter 使用根 POM 管理的 Spring Boot 版本编译和测试。运行时的 Spring 环境由[接入项目](developer/java-starter.md#开始前你需要)提供。修改框架调用时，选择 Spring 5 和 6 都支持的方法签名，确保编译后的 JAR 能在两个版本上运行。
 
-验证 Java 8 接入时，保留 `JAVA_HOME` 指向 JDK 17，另设 `JAVA8_HOME` 指向 JDK 8。打包后运行 `python scripts/sdk/check-java8-consumer.py`。它校验下载的 JAR、独立 POM 和字节码，在临时 Maven 仓库解析依赖，再用 Java 8 启动 Spring Boot 2.7.18 订单样例，验证只读方法和 HTTP 错误响应。旧版框架仅用于兼容性测试。用同一份制品执行 `python scripts/sdk/check-java8-consumer.py --boot3`，在 Java 17 和平台所用的 Spring Boot 3 版本上执行同一组断言。样例仅监听回环地址，关闭平台注册。CI 在 Java SDK 打包后执行同一验证。
+验证 Java 接入时，保留 `JAVA_HOME` 指向 JDK 17，另设 `JAVA8_HOME` 指向 JDK 8。打包后运行 `python scripts/sdk/check-java8-consumer.py`，默认验证 Java 8 和 Spring Boot 2.7.18。加 `--boot21` 验证 [Java Starter 手册](developer/java-starter.md#开始前你需要)列出的旧框架组合，加 `--boot3` 验证 Java 17 和平台采用的 Boot 3 版本。可用 `--artifacts <目录>` 选择单独打包的 JAR、独立 POM 及其摘要。
+
+每次检查都核对制品摘要和字节码，使用临时 Maven 仓库启动仅监听回环地址的订单样例，验证自动装配、MVC 扫描、只读方法和 HTTP 错误响应。注册、心跳和同步使用内存传输替身，不向真实平台注册。旧版框架仅用于兼容性测试。
 
 ```powershell
 node scripts/verify-architecture.mjs
@@ -208,7 +244,7 @@ API 或数据库写入中文后回读。若出现连续问号或其他乱码，�
 
 1. 用同一接口、身份、数据或错误签名复现问题。
 2. 确认路由、owning service、运行制品和配置，再检查代码与数据库。
-3. SQL 缺表/缺列先比对 `initV2.sql` 和适用升级；不要直接改 Entity 掩盖结构漂移。
+3. 缺表或缺列时，先用目标版本的 `plan` 核对连接、版本历史和[结构清单](../sql/database/upgrade.schema)，再对照对应引擎的脚本排查。不要直接改 Entity 掩盖结构漂移。
 4. 前端核对 API 状态、响应体、作用域与迟到响应；空结果、无权限、加载失败和服务不可用分别处理。
 5. 发布或调用失败核对来源契约、执行修订、凭据、ACL 和已发布 pin；不把显示名称或曾经成功当作当前有效证据。
 

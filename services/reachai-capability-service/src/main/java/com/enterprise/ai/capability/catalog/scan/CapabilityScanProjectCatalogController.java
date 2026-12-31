@@ -2,14 +2,9 @@ package com.enterprise.ai.capability.catalog.scan;
 
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectBlockers;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanSettings;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanSettingsJson;
 import com.enterprise.ai.agent.registry.RegistryEnrollmentService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,13 +24,7 @@ public class CapabilityScanProjectCatalogController {
 
     private final CapabilityScanProjectCatalogService scanProjectCatalogService;
     private final CapabilitySdkSyncTriggerService sdkSyncTriggerService;
-    private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public CapabilityScanProjectCatalogController(CapabilityScanProjectCatalogService scanProjectCatalogService) {
-        this(scanProjectCatalogService, null);
-    }
-
-    @Autowired
     public CapabilityScanProjectCatalogController(CapabilityScanProjectCatalogService scanProjectCatalogService,
                                                   CapabilitySdkSyncTriggerService sdkSyncTriggerService) {
         this.scanProjectCatalogService = scanProjectCatalogService;
@@ -56,8 +45,10 @@ public class CapabilityScanProjectCatalogController {
                                                      @RequestParam(required = false) String projectKind,
                                                      @RequestParam(required = false) String status,
                                                      @RequestParam(required = false) String sdkRegistrationStatus) {
-        return ResponseEntity.ok(scanProjectCatalogService.list(keyword, projectKind, status, sdkRegistrationStatus).stream()
-                .map(this::toListDto)
+        var projects = scanProjectCatalogService.list(keyword, projectKind, status, sdkRegistrationStatus);
+        var counts = scanProjectCatalogService.apiCounts(projects);
+        return ResponseEntity.ok(projects.stream()
+                .map(project -> toDto(project, null, false, counts.getOrDefault(project.getId(), 0L)))
                 .toList());
     }
 
@@ -101,20 +92,6 @@ public class CapabilityScanProjectCatalogController {
         }
     }
 
-    @DeleteMapping("/{id}")
-    public ResponseEntity<?> delete(@PathVariable Long id) {
-        try {
-            scanProjectCatalogService.delete(id);
-            return ResponseEntity.noContent().build();
-        } catch (CapabilityScanProjectCatalogService.ScanProjectBlockedException ex) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(ex.blockers());
-        } catch (IllegalStateException ex) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).build();
-        } catch (IllegalArgumentException ex) {
-            return ResponseEntity.notFound().build();
-        }
-    }
-
     @PostMapping("/{id}/rescan")
     public ResponseEntity<?> rescan(@PathVariable Long id) {
         try {
@@ -131,10 +108,8 @@ public class CapabilityScanProjectCatalogController {
             if (isMissing(ex)) {
                 return ResponseEntity.notFound().build();
             }
-            scanProjectCatalogService.markFailed(id, ex.getMessage());
             return ResponseEntity.badRequest().body(new ApiErrorResponse(ex.getMessage()));
         } catch (RuntimeException ex) {
-            scanProjectCatalogService.markFailed(id, ex.getMessage());
             return ResponseEntity.badRequest().body(new ApiErrorResponse(ex.getMessage()));
         }
     }
@@ -170,21 +145,15 @@ public class CapabilityScanProjectCatalogController {
         return toDto(
                 entity,
                 scanProjectCatalogService.hasActiveRegistryCredential(entity.getProjectCode()),
-                true);
-    }
-
-    private ScanProjectDTO toListDto(ScanProjectEntity entity) {
-        return toDto(entity, null, false);
+                true, scanProjectCatalogService.apiCounts(List.of(entity)).getOrDefault(entity.getId(), 0L));
     }
 
     private ScanProjectDTO toDto(ScanProjectEntity entity,
                                  Boolean registryCredentialConfigured,
-                                 boolean includeProjectBackground) {
-        ScanSettings settings = ScanSettingsJson.parseOrDefault(entity.getScanSettings(), objectMapper);
+                                 boolean includeProjectBackground, long apiCount) {
         String lastScanned = entity.getLastScannedAt() == null
                 ? null
                 : entity.getLastScannedAt().atZone(ZoneId.systemDefault()).toInstant().toString();
-        int toolCount = entity.getToolCount() == null ? 0 : entity.getToolCount();
         return new ScanProjectDTO(
                 entity.getId(),
                 entity.getName(),
@@ -200,23 +169,14 @@ public class CapabilityScanProjectCatalogController {
                 entity.getContextPath(),
                 entity.getSpecFile(),
                 org.springframework.util.StringUtils.hasText(entity.getOpenapiDocumentSha256()),
-                toolCount,
                 entity.getStatus(),
                 entity.getErrorMessage(),
-                entity.getAuthType() == null || entity.getAuthType().isBlank() ? "none" : entity.getAuthType(),
-                entity.getAuthApiKeyIn(),
-                entity.getAuthApiKeyName(),
-                entity.getAuthApiKeyValue(),
-                settings,
                 resolveProjectDescription(entity),
                 includeProjectBackground ? entity.getProjectBackground() : null,
-                null,
-                toolCount,
+                apiCount,
                 resolveRegistryStatusSummary(entity),
                 lastScanned,
-                registryCredentialConfigured,
-                null,
-                null
+                registryCredentialConfigured
         );
     }
 
@@ -256,17 +216,6 @@ public class CapabilityScanProjectCatalogController {
             String businessPageUrl,
             String projectBackground
     ) {
-        ScanProjectUpsertRequest(String name, String projectCode, String projectKind, String environment, String owner,
-                                 String visibility, String baseUrl, String contextPath, String specFile, String specContent) {
-            this(name, projectCode, projectKind, environment, owner, visibility, baseUrl, contextPath, specFile, specContent, null, null);
-        }
-
-        ScanProjectUpsertRequest(String name, String projectCode, String projectKind, String environment, String owner,
-                                 String visibility, String baseUrl, String contextPath, String specFile, String specContent,
-                                 String businessPageUrl) {
-            this(name, projectCode, projectKind, environment, owner, visibility, baseUrl, contextPath, specFile, specContent, businessPageUrl, null);
-        }
-
         CapabilityScanProjectCatalogService.ScanProjectUpsertRequest toServiceRequest() {
             return new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
                     name,
@@ -291,9 +240,9 @@ public class CapabilityScanProjectCatalogController {
         }
     }
 
-    record ScanResultDTO(Long projectId, String projectName, int toolCount, List<String> toolNames) {
+    record ScanResultDTO(Long projectId, String projectName, int apiCount, boolean inventoryComplete, int removedCount) {
         static ScanResultDTO from(CapabilityScanProjectCatalogService.ScanResult result) {
-            return new ScanResultDTO(result.projectId(), result.projectName(), result.toolCount(), result.toolNames());
+            return new ScanResultDTO(result.projectId(), result.projectName(), result.apiCount(), result.inventoryComplete(), result.removedCount());
         }
     }
 
@@ -318,23 +267,14 @@ public class CapabilityScanProjectCatalogController {
             String contextPath,
             String specFile,
             boolean openapiDocumentUploaded,
-            int toolCount,
             String status,
             String errorMessage,
-            String authType,
-            String authApiKeyIn,
-            String authApiKeyName,
-            String authApiKeyValue,
-            ScanSettings scanSettings,
             String description,
             String projectBackground,
-            String sdkVersion,
-            int apiCount,
+            long apiCount,
             String registryStatusSummary,
             String lastScannedAt,
-            Boolean registryCredentialConfigured,
-            String registryAppKey,
-            String registryAppSecret
+            Boolean registryCredentialConfigured
     ) {
     }
 }

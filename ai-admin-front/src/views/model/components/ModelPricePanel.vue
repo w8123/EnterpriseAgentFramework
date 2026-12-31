@@ -3,7 +3,6 @@ import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import { getModelInstancePrice, saveModelInstancePrice, type ModelInstancePrice } from '@/api/model'
-import { readModelApiPayload } from '../modelCenterUi'
 
 const props = defineProps<{ modelId: string; canManage: boolean }>()
 
@@ -31,7 +30,7 @@ async function load() {
   loadError.value = ''
   try {
     const { data } = await getModelInstancePrice(props.modelId)
-    price.value = readModelApiPayload<ModelInstancePrice>(data)
+    price.value = data
   } catch (error) {
     price.value = null
     loadError.value = error instanceof Error ? error.message : '价格加载失败'
@@ -57,7 +56,7 @@ async function save() {
       outputPricePerMillion: draft.value.output,
       currency: draft.value.currency,
     })
-    price.value = readModelApiPayload<ModelInstancePrice>(data)
+    price.value = data
     editing.value = false
     ElMessage.success('价格已保存，「AI 使用情况」的费用会按新价格计算')
   } catch (error) {
@@ -74,7 +73,7 @@ watch(() => props.modelId, load, { immediate: true })
   <WorkbenchPanel
     class="glass-workspace-adaptive model-detail__panel"
     title="价格"
-    description="填写供应商的每百万 Token 价格，「AI 使用情况」用它估算费用；不影响调用。"
+    description="填写供应商的每百万 Token 价格，用于调用费用核算与项目月度预算核对；开启超限拦截后达到月预算将阻断调用。"
     density="comfortable"
   >
     <div v-if="loading" v-loading="true" class="price-loading" aria-label="正在加载价格" />

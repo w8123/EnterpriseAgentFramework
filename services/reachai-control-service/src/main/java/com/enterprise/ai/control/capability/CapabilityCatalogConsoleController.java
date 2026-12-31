@@ -18,11 +18,8 @@ import java.math.BigInteger;
 import java.util.Map;
 
 /**
- * Platform-session facade for the Capability catalog compatibility routes.
- *
- * <p>The Capability service owns the catalog data. Control resolves project
- * identity through the owner before applying a project grant and never lets
- * the legacy catch-all proxy decide whether a catalog read is allowed.</p>
+ * Control resolves the project through the Capability catalog owner before
+ * checking the platform session's project grant for each catalog read.
  */
 @RestController
 @RequiredArgsConstructor
@@ -58,18 +55,17 @@ public class CapabilityCatalogConsoleController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Boolean enabled,
             @RequestParam(required = false) Long projectId) {
-        Long groupId = CatalogGroupQuery.parse(request, projectId);
-        boolean ungrouped = CatalogGroupQuery.ungrouped(request, projectId);
         return listCatalog(request, current, size, keyword, enabled, projectId,
                 (page, pageSize, term, enabledOnly, selectedProjectId, actor, grant) ->
                         capabilityReviewGateway.listBusinessMethods(page, pageSize, term, enabledOnly,
-                                selectedProjectId, actor, groupId, ungrouped, grant));
+                                selectedProjectId, actor, grant));
     }
 
     private ResponseEntity<Object> listCatalog(HttpServletRequest request, int current, int size,
                                                String keyword, Boolean enabled, Long projectId,
                                                CatalogListReader reader) {
         PlatformAuthenticatedSession session = requestAuthorization.requirePermission(request, PlatformPermissions.PLATFORM_READ);
+        CatalogReadAuthorization.rejectRetiredFilters(request);
         String actor = actorId(session);
         if (projectId != null && projectId <= 0) {
             return error(HttpStatus.BAD_REQUEST, "CAPABILITY_PROJECT_ID_INVALID", "projectId must be positive");
@@ -79,20 +75,8 @@ public class CapabilityCatalogConsoleController {
         return CatalogReadAuthorization.verifyResponse(request, projectId, response, requestAuthorization);
     }
 
-    @GetMapping("/api/tools/{name}")
-    public ResponseEntity<Object> get(HttpServletRequest request, @PathVariable String name) {
-        return getCatalog(request, name, capabilityReviewGateway::getCapability);
-    }
-
     @GetMapping("/api/business-methods/{name}")
     public ResponseEntity<Object> getBusinessMethod(HttpServletRequest request, @PathVariable String name) {
-        return getCatalog(request, name, capabilityReviewGateway::getBusinessMethod);
-    }
-
-    private ResponseEntity<Object> getCatalog(
-            HttpServletRequest request,
-            String name,
-            CatalogItemReader reader) {
         PlatformAuthenticatedSession authenticated = requestAuthorization.requirePermission(
                 request, PlatformPermissions.PLATFORM_READ);
         String actor = actorId(authenticated);
@@ -102,7 +86,7 @@ public class CapabilityCatalogConsoleController {
                     "capability name is required");
         }
 
-        ResponseEntity<Object> response = reader.read(requestedName, actor,
+        ResponseEntity<Object> response = capabilityReviewGateway.getBusinessMethod(requestedName, actor,
                 CatalogReadAuthorization.resourceBody(authenticated, PlatformPermissions.PLATFORM_READ));
         if (response == null || !response.getStatusCode().is2xxSuccessful()) {
             return forwardCatalogResponse(response);
@@ -231,10 +215,5 @@ public class CapabilityCatalogConsoleController {
                 Boolean enabled,
                 Long projectId,
                 String actorId, Map<String, Object> grantBody);
-    }
-
-    @FunctionalInterface
-    private interface CatalogItemReader {
-        ResponseEntity<Object> read(String name, String actorId, Map<String, Object> grantBody);
     }
 }

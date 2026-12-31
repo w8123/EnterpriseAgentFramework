@@ -175,6 +175,57 @@ class RuntimeAuditAttributionPersistenceTest {
         assertAllSpans("trace-resume", "orders", "tenant-one", "orders-app", 2);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"AGENTSCOPE", "PLATFORM_MODEL", "CODEX_CLI"})
+    void supervisorEngineIsRecordedFromTheAdapterAndSurvivesAgentInputResume(String actual) throws Exception {
+        boolean external = !"AGENTSCOPE".equals(actual);
+        String forged = external ? "AGENTSCOPE" : "CODEX_CLI";
+        var agent = agent(7L, "orders");
+        var config = config().toBuilder().modelInstanceId("configured-model").build();
+        var caller = WorkflowExecutionIdentity.fromEmbedSession("tenant-one", 7L, "orders", "member");
+        var input = forgedInput("trace-engine");
+        input.put("runtimeType", forged);
+        input.put("engine", forged);
+        input.put("metadata", Map.of("engine", forged, "runtimeType", forged));
+        var trace = external
+                ? supervisor.beginOrResume(agent, config, List.of(), input, caller, actual)
+                : supervisor.beginOrResume(agent, config, List.of(), input, caller);
+        supervisor.plan(trace, agent, config, input, 1, Map.of());
+        var counts = Map.<String, Object>of("toolCallCount", 0, "guardDenyCount", 0, "approvalCount", 0);
+        supervisor.finish(trace, false, "AGENT_INPUT_REQUIRED", "choose", counts, caller);
+        assertEquals("SUSPENDED", run(trace.traceId()).getStatus());
+
+        input.put("__resumeExistingTrace", true);
+        var resumed = supervisor.beginOrResume(agent, config, List.of(), input, caller, actual);
+        assertEquals(trace.rootId(), resumed.rootId());
+        assertEquals(actual, resumed.runtimeType());
+        supervisor.plan(resumed, agent, config, input, 2, Map.of());
+        var finalCounts = new java.util.LinkedHashMap<>(counts);
+        if (external) finalCounts.put("model", Map.of("plannerProfile", "read-only", "usage",
+                Map.of("requests", 3, "processStarts", "CODEX_CLI".equals(actual) ? 2 : 0, "phases", 2,
+                        "inputTokens", 157, "outputTokens", 37, "cachedInputTokens", 90, "detail", "private-prompt")));
+        supervisor.finish(resumed, true, "OK", "done", finalCounts, caller);
+
+        var completed = run(trace.traceId());
+        assertEquals("COMPLETED", completed.getStatus());
+        assertEquals(actual, completed.getRuntimeType());
+        if (external) {
+            assertEquals(194, completed.getTokenCost().intValue());
+            var usage = new ObjectMapper().readTree(completed.getMetadataJson()).path("plannerUsage");
+            assertEquals(3, usage.path("requests").intValue());
+            assertEquals(90, usage.path("cachedInputTokens").intValue());
+            assertFalse(usage.has("detail"));
+        }
+        assertEquals(actual, new ObjectMapper().readTree(completed.getSnapshotJson()).path("runtimeType").asText());
+        var spans = database.jdbc().queryForList(
+                "SELECT runtime_type, model_instance_id FROM runtime_trace_span WHERE trace_id = ?", trace.traceId());
+        assertEquals(3, spans.size());
+        for (var span : spans) {
+            assertEquals(actual, span.get("runtime_type"));
+            assertEquals("CODEX_CLI".equals(actual) ? null : "configured-model", span.get("model_instance_id"));
+        }
+    }
+
     @Test
     void resumingAnUnscopedRootDoesNotFillNullsFromLaterInputOrDefinitions() {
         roots.start(RuntimeTraceRootService.Start.builder()
@@ -204,7 +255,7 @@ class RuntimeAuditAttributionPersistenceTest {
 
     @Test
     void missingBusinessInputStillCreatesAnOwnedRun() {
-        var handle = supervisor.begin(agent(7L, "orders"), config(), List.of(), null);
+        var handle = supervisor.begin(agent(7L, "orders"), config(), List.of(), null, null);
         assertEquals("orders", run(handle.traceId()).getProjectCode());
         assertNull(run(handle.traceId()).getTenantId());
         assertAllSpans(handle.traceId(), "orders", null, "orders", 1);
@@ -212,7 +263,7 @@ class RuntimeAuditAttributionPersistenceTest {
 
     @Test
     void aLaterCompletionCannotPromoteAnUntrustedStartingUser() {
-        var handle = supervisor.begin(agent(7L, "orders"), config(), List.of(), forgedInput("trace-no-user"));
+        var handle = supervisor.begin(agent(7L, "orders"), config(), List.of(), forgedInput("trace-no-user"), null);
         runs.finishAgent(handle.traceId(), true, "OK", "done",
                 Map.of("toolCallCount", 0, "guardDenyCount", 0, "approvalCount", 0), LocalDateTime.now(),
                 WorkflowExecutionIdentity.fromAgent("tenant-one", 7L, "orders", "member"));

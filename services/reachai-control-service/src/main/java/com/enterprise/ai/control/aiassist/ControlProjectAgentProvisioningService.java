@@ -1,8 +1,12 @@
 package com.enterprise.ai.control.aiassist;
 
+import com.enterprise.ai.common.agent.AgentBusinessSystem;
+import com.enterprise.ai.common.agent.AgentCapabilityScope;
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.client.model.ControlModelCatalogClient;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -37,16 +41,19 @@ public class ControlProjectAgentProvisioningService {
     private final RuntimeProxyClient runtimeClient;
     private final ControlModelCatalogClient modelCatalogClient;
     private final ControlProjectAgentProvisioningDraftGateway drafts;
+    private final ObjectMapper json;
 
     public ControlProjectAgentProvisioningService(
             CapabilityProjectOnboardingClient capabilityClient,
             RuntimeProxyClient runtimeClient,
             ControlModelCatalogClient modelCatalogClient,
-            ControlProjectAgentProvisioningDraftGateway drafts) {
+            ControlProjectAgentProvisioningDraftGateway drafts,
+            ObjectMapper json) {
         this.capabilityClient = capabilityClient;
         this.runtimeClient = runtimeClient;
         this.modelCatalogClient = modelCatalogClient;
         this.drafts = drafts;
+        this.json = json;
     }
 
     public Map<String, Object> provision(
@@ -72,7 +79,8 @@ public class ControlProjectAgentProvisioningService {
         RuntimeObject supervisorConfig = ensureActiveSupervisorConfig(
                 agent.id(),
                 modelInstanceId,
-                access);
+                access,
+                request != null && Boolean.TRUE.equals(request.get("embeddedChatOnly")));
 
         Map<String, Object> provisionedAgent =
                 new LinkedHashMap<>(agent.body());
@@ -90,7 +98,33 @@ public class ControlProjectAgentProvisioningService {
         body.put(
                 "createdSupervisorConfig",
                 supervisorConfig.created());
+        describeScope(projectCode, supervisorConfig.body(), body);
         return body;
+    }
+
+    // A successfully provisioned Agent can still have no direct tools. Never republish it on retry.
+    private void describeScope(String projectCode, Map<String, Object> active, Map<String, Object> result) {
+        if (!"PROJECT_CAPABILITIES".equals(active.get("toolCatalogMode"))) return;
+        var config = stringValue(active.get("configJson"));
+        try {
+            var root = json.readTree(StringUtils.hasText(config) ? config : "{}");
+            var discovery = root.path("businessDiscovery");
+            if (!root.isObject() || !discovery.isMissingNode() && !discovery.isObject()) {
+                result.put("businessScopeStatus", "UNKNOWN");
+                return;
+            }
+            var scope = AgentCapabilityScope.selection(discovery, projectCode);
+            var pins = AgentBusinessSystem.ownerEnabled(discovery) ? scope.pins() : null;
+            int size = pins == null ? 0 : pins.size();
+            result.put("businessScopeStatus", size == 0 ? "EMPTY" : "PINNED");
+            result.put("businessScopeSize", size);
+            if (size == 0) {
+                result.put("businessScopeNotice", "助手已创建，当前未固定任何本项目业务工具。请在「业务能力 → 更多 → 内部应用工具」中勾选「允许内部应用使用」和「授权本系统助手」，"
+                        + "保存所需范围，按需审核页面操作，再到 Agent 能力管理按当前目录重新选择，保存草稿并发布。");
+            }
+        } catch (JsonProcessingException | IllegalArgumentException malformed) {
+            result.put("businessScopeStatus", "UNKNOWN");
+        }
     }
 
     public static String pageCopilotKeySlug(
@@ -142,7 +176,8 @@ public class ControlProjectAgentProvisioningService {
     private RuntimeObject ensureActiveSupervisorConfig(
             String agentId,
             String modelInstanceId,
-            ControlProjectAgentProvisioningDraftGateway.Drafts access) {
+            ControlProjectAgentProvisioningDraftGateway.Drafts access,
+            boolean embeddedChatOnly) {
         if (!StringUtils.hasText(agentId)) {
             throw new IllegalArgumentException(
                     "Runtime did not return an Agent id");
@@ -171,11 +206,12 @@ public class ControlProjectAgentProvisioningService {
                 DEFAULT_PAGE_COPILOT_SYSTEM_PROMPT);
         draftRequest.put("modelInstanceId", modelInstanceId);
         draftRequest.put("policyProfile", "STANDARD");
-        // The assistant of a newly connected system can use what that system already opened to employees.
-        draftRequest.put("toolCatalogMode", "PROJECT_CAPABILITIES");
+        // An initial chat integration must not pin the project's existing resources.
+        draftRequest.put("toolCatalogMode", embeddedChatOnly ? "ALLOW_LIST" : "PROJECT_CAPABILITIES");
         draftRequest.put(
                 "configJson",
-                "{\"source\":\"project-onboarding\",\"purpose\":\"page-copilot\",\"routing\":\"supervisor-workflow-tools\",\"businessDiscovery\":{\"interfaces\":true,\"pages\":true,\"actions\":true,\"strategy\":\"AUTO\",\"threshold\":12}}");
+                embeddedChatOnly ? "{\"source\":\"project-onboarding\",\"purpose\":\"page-copilot\"}"
+                        : "{\"source\":\"project-onboarding\",\"purpose\":\"page-copilot\",\"routing\":\"supervisor-workflow-tools\",\"businessDiscovery\":{\"interfaces\":true,\"pages\":true,\"actions\":true,\"strategy\":\"AUTO\",\"threshold\":12}}");
         Map<String, Object> saved = access.save(agentId, stringValue(context.get("revision")), draftRequest);
         Map<String, Object> draft = stringMap((Map<?, ?>) saved.get("base"));
         Long configVersionId = nullableLongValue(draft.get("id"));
@@ -292,28 +328,20 @@ public class ControlProjectAgentProvisioningService {
     private static List<Map<String, Object>> responseList(
             ResponseEntity<Object> response) {
         Object body = response == null ? null : response.getBody();
-        if (response == null || !response.getStatusCode().is2xxSuccessful() || !(body instanceof Collection<?>))
+        if (response == null || !response.getStatusCode().is2xxSuccessful() || !(body instanceof Collection<?> collection))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_GATEWAY, "Runtime Agent list is unavailable");
-        if (body instanceof Collection<?> collection) {
-            if (collection.stream().anyMatch(item -> !(item instanceof Map<?, ?>)))
-                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_GATEWAY, "Runtime returned a malformed Agent list");
-            return collection.stream()
-                    .filter(Map.class::isInstance)
-                    .map(item -> (Map<String, Object>) item)
-                    .toList();
-        }
-        return List.of();
+        if (collection.stream().anyMatch(item -> !(item instanceof Map<?, ?>)))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_GATEWAY, "Runtime returned a malformed Agent list");
+        return collection.stream().map(item -> (Map<String, Object>) item).toList();
     }
 
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> modelDataList(
             ResponseEntity<Map<String, Object>> response) {
         Object body = response == null ? null : response.getBody();
-        if (response == null || !response.getStatusCode().is2xxSuccessful() || !(body instanceof Map<?, ?>))
+        if (response == null || !response.getStatusCode().is2xxSuccessful() || !(body instanceof Map<?, ?> map))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_GATEWAY, "Model catalog is unavailable");
-        Object data = body instanceof Map<?, ?> map
-                ? map.get("data")
-                : null;
+        Object data = map.get("data");
         if (data instanceof Collection<?> collection) {
             return collection.stream()
                     .filter(Map.class::isInstance)
@@ -329,9 +357,7 @@ public class ControlProjectAgentProvisioningService {
         Object body = response == null ? null : response.getBody();
         if (response == null || !response.getStatusCode().is2xxSuccessful() || !(body instanceof Map<?, ?>))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_GATEWAY, "Runtime Agent result is unconfirmed; read current state before retrying");
-        return body instanceof Map<?, ?> map
-                ? (Map<String, Object>) map
-                : Map.of();
+        return (Map<String, Object>) body;
     }
 
     private static List<?> listValue(Object value) {

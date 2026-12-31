@@ -53,47 +53,31 @@ String dictType() default "";
 boolean sensitive() default false;
 ```
 
-`@ReachOutput` targets response DTO fields only and exposes:
-
-```java
-String description() default "";
-String example() default "";
-boolean sensitive() default false;
-```
+Return a dedicated response DTO with only explicitly approved fields. Remove secrets and unauthorized business data in the host before returning the result.
 
 Always set an explicit `@ReachParam(name = "...")` for simple parameters in
 JDK 8 builds. Keep business authorization inside the business method; metadata
 does not replace it.
 
-## Business-index resolver API
+## Business index search
 
-An Agent-enabled Knowledge business index must point to a read-only resolver
-Capability. Use the public JDK 8 DTOs:
+Expose a read-only business method such as `orders.search` with
+`businessIdentityRequired = true`. Grant the Agent access to that method.
+The backend selects the index and uses the verified employee identity to
+load the latest visible records.
 
 ```java
-ReachBusinessIndexResolverRequest request;
-ReachBusinessIndexResolution resolution;
+ReachAiInvocationContext employee = ReachAiInvocationContextHolder.getRequired();
+ReachBusinessIndex orders = client.businessIndex("orders");
+List<OrderView> visible = orders.searchVisible(query, 5,
+    ids -> repository.loadVisibleById(employee, ids));
 ```
 
-`ReachBusinessIndexResolverRequest` exposes `resourceType`, `resourceId`, and
-`expectedSourceVersion`; its fields already carry `@ReachParam` metadata.
-Use `ReachBusinessIndexAccessScope.authorizeRow(...)` with the signed tenant,
-the tenant read from the authoritative business row (or an explicitly configured
-single-tenant deployment binding), the signed current user, and the actual row
-id/visibility result. Then call
-`ReachBusinessIndexResolution.createAuthorized(...)` with source system,
-current source version, and a map containing only fields visible to the signed
-current user. The compatibility `create(...)` factory is rejected by the Starter
-for capabilities tagged `business-index-resolver` or using the standard
-resolver request/return types because it carries no row-authorization proof.
-Resolution fields carry `@ReachOutput` metadata.
-
-Inside the resolver, read `ReachAiInvocationContextHolder.getRequired()` from
-the starter, enforce the business application's tenant predicate and normal
-current-user row-level ACL, and re-read the source row. The version in the
-request is only an index hint. For a
-deleted, forbidden, or unavailable row, return the normal business failure;
-never fall back to Knowledge projection text.
+Implement `loadVisibleById` in the host application. Apply its tenant,
+row and field permissions and return a `Map<String, OrderView>` keyed by
+business ID. Omit deleted or inaccessible rows. The SDK preserves the
+candidate order. Source versions are hints. If the lookup fails, report
+the failure without returning cached index text or unverified candidates.
 
 ## Spring Boot Starter Embed API
 

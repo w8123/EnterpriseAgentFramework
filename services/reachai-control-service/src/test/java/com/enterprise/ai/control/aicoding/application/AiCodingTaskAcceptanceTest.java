@@ -57,7 +57,7 @@ class AiCodingTaskAcceptanceTest {
         when(tasks.selectById("task-1")).thenReturn(task);
         when(tasks.updateById(any(AiCodingTaskEntity.class))).thenReturn(1);
         when(providers.require(task.getTaskKind())).thenReturn(provider);
-        when(provider.acceptanceReadinessKeys()).thenReturn(List.of("E2E_READY"));
+        when(provider.acceptanceReadinessKeys(org.mockito.ArgumentMatchers.any())).thenReturn(List.of("E2E_READY"));
     }
 
     @ParameterizedTest
@@ -76,7 +76,7 @@ class AiCodingTaskAcceptanceTest {
 
     @Test
     void everyMatchingObservationMustPassWhileUnrequiredWarningsDoNotBlock() {
-        when(provider.acceptanceReadinessKeys()).thenReturn(List.of(" e2e_ready ", "E2E_READY"));
+        when(provider.acceptanceReadinessKeys(org.mockito.ArgumentMatchers.any())).thenReturn(List.of(" e2e_ready ", "E2E_READY"));
         var evidence = json.createObjectNode().put("token", "test-placeholder").put("traceId", "trace-1");
         when(provider.readiness(any(), any())).thenReturn(List.of(
                 new ReadinessItem("E2E_READY", "End-to-end", " pass ", "verified", evidence),
@@ -126,7 +126,7 @@ class AiCodingTaskAcceptanceTest {
 
     @Test
     void aTaskWithoutDeclaredAcceptanceGatesCannotBeManuallyVerified() {
-        when(provider.acceptanceReadinessKeys()).thenReturn(List.of());
+        when(provider.acceptanceReadinessKeys(org.mockito.ArgumentMatchers.any())).thenReturn(List.of());
         assertThrows(IllegalStateException.class, () -> service.verifyAcceptanceReadiness("task-1"));
         verify(provider, never()).readiness(any(), any());
     }

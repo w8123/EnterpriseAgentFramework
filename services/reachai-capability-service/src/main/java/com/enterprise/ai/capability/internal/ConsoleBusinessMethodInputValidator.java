@@ -97,8 +97,8 @@ final class ConsoleBusinessMethodInputValidator {
             Object nullable = metadata(node.metadata()).get("nullable");
             if (Boolean.TRUE.equals(nullable)) return;
             if (node.required()) fail(path, "REQUIRED");
-            if (Boolean.FALSE.equals(nullable)) fail(path, "NULL_NOT_ALLOWED");
-            return; // Legacy declarations did not distinguish optional from nullable.
+            fail(path, "NULL_NOT_ALLOWED");
+            return;
         }
         String type = normalizedType(node.type());
         if (!recognized(type)) fail(path, "UNSUPPORTED_DECLARATION_TYPE");
@@ -456,30 +456,7 @@ final class ConsoleBusinessMethodInputValidator {
         }
 
         static Declaration from(List<ToolDefinitionParameter> parameters) {
-            Map<String, Node> roots = new LinkedHashMap<>();
-            for (ToolDefinitionParameter parameter : parameters) {
-                if (parameter == null || !StringUtils.hasText(parameter.name())) continue;
-                String[] path = parameter.name().trim().split("\\.");
-                if (path.length == 0 || !StringUtils.hasText(path[0])) continue;
-                Node current = roots.computeIfAbsent(path[0], Node::synthetic);
-                for (int index = 1; index < path.length; index++) {
-                    if (!StringUtils.hasText(path[index])) continue;
-                    current = current.children.computeIfAbsent(path[index], Node::synthetic);
-                }
-                current.parameter = parameter;
-                attachDeclaredChildren(current, parameter.children());
-            }
-            return new Declaration(List.copyOf(roots.values()));
-        }
-
-        private static void attachDeclaredChildren(Node parent, List<ToolDefinitionParameter> parameters) {
-            if (parameters == null) return;
-            for (ToolDefinitionParameter parameter : parameters) {
-                if (parameter == null || !StringUtils.hasText(parameter.name())) continue;
-                Node child = parent.children.computeIfAbsent(parameter.name().trim(), Node::synthetic);
-                child.parameter = parameter;
-                attachDeclaredChildren(child, parameter.children());
-            }
+            return new Declaration(parameters.stream().map(Node::new).toList());
         }
 
         List<Node> roots() {
@@ -492,33 +469,30 @@ final class ConsoleBusinessMethodInputValidator {
     }
 
     private static final class Node {
-        private final String name;
-        private ToolDefinitionParameter parameter;
+        private final ToolDefinitionParameter parameter;
         private final Map<String, Node> children = new LinkedHashMap<>();
 
-        private Node(String name, ToolDefinitionParameter parameter) {
-            this.name = name;
+        private Node(ToolDefinitionParameter parameter) {
             this.parameter = parameter;
-        }
-
-        static Node synthetic(String name) {
-            return new Node(name, new ToolDefinitionParameter(name, "object", null, false, null, List.of(), null));
+            if (parameter.children() != null) {
+                for (var child : parameter.children()) children.put(child.name(), new Node(child));
+            }
         }
 
         String name() {
-            return name;
+            return parameter.name();
         }
 
         String type() {
-            return parameter == null ? "object" : parameter.type();
+            return parameter.type();
         }
 
         boolean required() {
-            return parameter != null && parameter.required();
+            return parameter.required();
         }
 
         Object metadata() {
-            return parameter == null ? null : parameter.metadata();
+            return parameter.metadata();
         }
 
         Map<String, Node> children() {

@@ -48,22 +48,14 @@ public class WorkflowEphemeralFileService {
         this(artifactBackend, lifecycleStore, objectMapper, Clock.systemUTC());
     }
 
-    public WorkflowEphemeralFileService(DocumentArtifactBackend artifactBackend, ObjectMapper objectMapper) {
-        this(artifactBackend, null, objectMapper, Clock.systemUTC());
-    }
-
-    WorkflowEphemeralFileService(DocumentArtifactBackend artifactBackend, ObjectMapper objectMapper, Clock clock) {
-        this(artifactBackend, null, objectMapper, clock);
-    }
-
     WorkflowEphemeralFileService(DocumentArtifactBackend artifactBackend,
                                  DocumentArtifactLifecycleStore lifecycleStore,
                                  ObjectMapper objectMapper,
                                  Clock clock) {
         this.artifactBackend = artifactBackend;
-        this.lifecycleStore = lifecycleStore;
+        this.lifecycleStore = java.util.Objects.requireNonNull(lifecycleStore);
         this.objectMapper = objectMapper;
-        this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.clock = java.util.Objects.requireNonNull(clock);
     }
 
     public UploadedFileView upload(String workflowId, String fileName, String contentType, byte[] bytes) {
@@ -93,19 +85,15 @@ public class WorkflowEphemeralFileService {
         meta.put("createdAt", now.toString());
         meta.put("expiresAt", expiresAt.toString());
 
-        if (lifecycleStore != null) {
-            lifecycleStore.registerEphemeral(storageId, blobKey);
-            lifecycleStore.registerEphemeral(storageId, metaKey);
-        }
+        lifecycleStore.registerEphemeral(storageId, blobKey);
+        lifecycleStore.registerEphemeral(storageId, metaKey);
 
         try {
             byte[] metaBytes = objectMapper.writeValueAsBytes(meta);
             artifactBackend.put(blobKey, new ByteArrayInputStream(bytes), bytes.length, safeMime);
             artifactBackend.put(metaKey, new ByteArrayInputStream(metaBytes), metaBytes.length, "application/json");
-            if (lifecycleStore != null) {
-                lifecycleStore.acknowledgeEphemeral(storageId, blobKey);
-                lifecycleStore.acknowledgeEphemeral(storageId, metaKey);
-            }
+            lifecycleStore.acknowledgeEphemeral(storageId, blobKey);
+            lifecycleStore.acknowledgeEphemeral(storageId, metaKey);
         } catch (Exception ex) {
             try {
                 artifactBackend.delete(blobKey);
@@ -113,13 +101,11 @@ public class WorkflowEphemeralFileService {
             } catch (Exception ignored) {
                 // Best effort cleanup; durable lifecycle sweep will reclaim any remaining object.
             }
-            if (lifecycleStore != null) {
-                try {
-                    lifecycleStore.scheduleImmediateCleanup(storageId, blobKey);
-                    lifecycleStore.scheduleImmediateCleanup(storageId, metaKey);
-                } catch (RuntimeException cleanupEx) {
-                    ex.addSuppressed(cleanupEx);
-                }
+            try {
+                lifecycleStore.scheduleImmediateCleanup(storageId, blobKey);
+                lifecycleStore.scheduleImmediateCleanup(storageId, metaKey);
+            } catch (RuntimeException cleanupEx) {
+                ex.addSuppressed(cleanupEx);
             }
             throw new IllegalStateException("写入临时文件存储失败：" + ex.getMessage(), ex);
         }
@@ -193,19 +179,17 @@ public class WorkflowEphemeralFileService {
             artifactBackend.delete(key);
             deleted = true;
         } catch (Exception ignored) {
-            // Best-effort delete; schedule immediate reclaimer retry if lifecycle is active.
+            // Schedule an immediate retry when deletion fails.
         }
-        if (lifecycleStore != null) {
-            try {
-                String storageId = artifactBackend.storageId();
-                if (deleted) {
-                    lifecycleStore.markReclaimed(storageId, key);
-                } else {
-                    lifecycleStore.scheduleImmediateCleanup(storageId, key);
-                }
-            } catch (RuntimeException ignored) {
-                // Lifecycle row remains scheduled for TTL cleanup.
+        try {
+            String storageId = artifactBackend.storageId();
+            if (deleted) {
+                lifecycleStore.markReclaimed(storageId, key);
+            } else {
+                lifecycleStore.scheduleImmediateCleanup(storageId, key);
             }
+        } catch (RuntimeException ignored) {
+            // Lifecycle row remains scheduled for TTL cleanup.
         }
     }
 

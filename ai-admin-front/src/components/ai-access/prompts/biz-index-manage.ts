@@ -1,21 +1,28 @@
 import type { AiPromptScenario } from '../aiPromptScenarios'
-import { PLATFORM_PREAMBLE } from '../promptHelpers'
 
 const scenario: AiPromptScenario = {
   key: 'biz-index-manage',
-  title: '查看与管理业务索引',
-  category: 'knowledge',
-  audience: ['developer', 'manager'],
-  connection: 'platform',
-  summary: '让 AI 查看业务索引定义与统计，按需新建空索引、重建向量或申请变更。',
-  order: 20,
-  variables: [],
-  template: `${PLATFORM_PREAMBLE}
-
-请先读取 reachai_guide（topic="biz-index-manage"），按指南核对目标、权限与实际影响。
-
-任务：查看或管理业务索引
-我的需求：<请在这里补充真实需求>`,
+  title: '用一句话接入或管理业务数据索引',
+  variables: [
+    { name: 'projectCode', label: '项目编码', defaultValue: 'orders' },
+    { name: 'tenantId', label: '租户标识', defaultValue: 'default' },
+    { name: 'indexCode', label: '索引编码', defaultValue: 'items' },
+    { name: 'language', label: 'SDK 语言', defaultValue: 'Java' },
+  ],
+  examples: [
+    {
+      title: '核对索引状态与同步失败项',
+      description: '帮我查看项目 {{projectCode}}（租户 {{tenantId}}）的业务数据索引状态、字段配置与同步失败记录。',
+    },
+    {
+      title: '生成 SDK 同步与权限回源示例',
+      description: '帮我按 {{language}} SDK 为项目 {{projectCode}} 的索引 {{indexCode}} 生成增量同步和按员工权限回源的检索代码。',
+    },
+    {
+      title: '验证语义检索召回效果',
+      description: '帮我在项目 {{projectCode}} 测试检索业务数据索引 {{indexCode}}，检查召回候选是否符合预期。',
+    },
+  ],
 }
 
 export default scenario

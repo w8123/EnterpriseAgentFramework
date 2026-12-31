@@ -78,6 +78,14 @@ final class RuntimeAutomationWebhookSupport {
         }
     }
 
+    static String storedAuthMode(RuntimeAutomationVersionEntity version) {
+        String mode = version.getWebhookAuthMode();
+        if (mode == null || !RuntimeAutomationTypes.WEBHOOK_AUTH_MODES.contains(mode)) {
+            throw unauthorized("Invalid webhook auth mode");
+        }
+        return mode;
+    }
+
     static String normalizeAuthMode(String raw) {
         String mode = StringUtils.hasText(raw) ? raw.trim().toUpperCase(Locale.ROOT) : "BEARER";
         if (!RuntimeAutomationTypes.WEBHOOK_AUTH_MODES.contains(mode)) {
@@ -123,9 +131,10 @@ final class RuntimeAutomationWebhookSupport {
         }
         try {
             Map<String, String> parsed = mapper.readValue(json, STRING_MAP);
-            return parsed == null ? Map.of() : parsed;
-        } catch (Exception ex) {
-            return Map.of();
+            if (parsed == null) throw new IllegalArgumentException("Expected webhook payload mapping object");
+            return normalizePayloadMapping(parsed);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException | IllegalArgumentException ex) {
+            throw new IllegalStateException("Invalid stored webhook payload mapping", ex);
         }
     }
 
@@ -143,17 +152,15 @@ final class RuntimeAutomationWebhookSupport {
     }
 
     static void verifyAuthentication(RuntimeAutomationVersionEntity version,
-                                     String rawBody,
+                                     String rawBody, String deliveryId,
                                      Map<String, String> rawHeaders,
                                      RuntimeWorkflowCredentialCipher cipher,
                                      Clock clock) {
         Map<String, String> headers = lowercaseHeaders(rawHeaders);
-        String authMode = StringUtils.hasText(version.getWebhookAuthMode())
-                ? version.getWebhookAuthMode().trim().toUpperCase(Locale.ROOT)
-                : "BEARER";
+        String authMode = storedAuthMode(version);
 
         if ("HMAC_SHA256".equals(authMode)) {
-            verifyHmac(version, rawBody, headers, cipher, clock == null ? Clock.systemUTC() : clock);
+            verifyHmac(version, rawBody, deliveryId, headers, cipher, clock == null ? Clock.systemUTC() : clock);
             return;
         }
         verifyBearer(version, headers);
@@ -177,7 +184,7 @@ final class RuntimeAutomationWebhookSupport {
     }
 
     private static void verifyHmac(RuntimeAutomationVersionEntity version,
-                                   String rawBody,
+                                   String rawBody, String deliveryId,
                                    Map<String, String> headers,
                                    RuntimeWorkflowCredentialCipher cipher,
                                    Clock clock) {
@@ -193,7 +200,7 @@ final class RuntimeAutomationWebhookSupport {
             throw unauthorized("Invalid X-ReachAI-Timestamp header");
         }
         long nowSeconds = clock.instant().getEpochSecond();
-        if (Math.abs(nowSeconds - timestamp) > MAX_TIMESTAMP_SKEW_SECONDS) {
+        if (timestamp < nowSeconds - MAX_TIMESTAMP_SKEW_SECONDS || timestamp > nowSeconds + MAX_TIMESTAMP_SKEW_SECONDS) {
             throw new RuntimeAutomationException(
                     HttpStatus.UNAUTHORIZED,
                     "AUTOMATION_WEBHOOK_TIMESTAMP_EXPIRED",
@@ -218,7 +225,8 @@ final class RuntimeAutomationWebhookSupport {
         if (!StringUtils.hasText(secret)) {
             throw unauthorized("Webhook secret is unavailable");
         }
-        String signingInput = tsHeader.trim() + "." + (rawBody == null ? "" : rawBody);
+        if (!StringUtils.hasText(deliveryId)) throw unauthorized("X-Delivery-Id is required");
+        String signingInput = tsHeader.trim() + "." + deliveryId.trim() + "." + (rawBody == null ? "" : rawBody);
         String expected = hmacSha256Hex(secret, signingInput);
         if (!MessageDigest.isEqual(
                 expected.getBytes(StandardCharsets.UTF_8),
@@ -250,6 +258,7 @@ final class RuntimeAutomationWebhookSupport {
             }
         }
         Map<String, Object> webhookMeta = new LinkedHashMap<>();
+        webhookMeta.put("bodyDigest", sha256Hex(rawBody));
         webhookMeta.put("receivedAt", receivedAt.toString());
         if (deliveryId != null) {
             webhookMeta.put("deliveryId", deliveryId);

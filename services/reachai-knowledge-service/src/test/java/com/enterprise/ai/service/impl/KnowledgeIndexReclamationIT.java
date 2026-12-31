@@ -1,7 +1,5 @@
 package com.enterprise.ai.service.impl;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.document.job.*;
 import com.enterprise.ai.pipeline.step.VectorStoreStep;
@@ -11,7 +9,6 @@ import com.enterprise.ai.vector.impl.MilvusVectorService;
 import io.milvus.client.MilvusServiceClient;
 import io.milvus.param.ConnectParam;
 import io.milvus.param.collection.FlushParam;
-import org.mybatis.spring.SqlSessionTemplate;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -40,10 +37,7 @@ class KnowledgeIndexReclamationIT {
                 var jdbc = new JdbcTemplate(source);
                 jdbc.update("INSERT INTO knowledge_base(id,name,code,vector_collection_name) VALUES (7,'reclamation target',?,?)", collection, collection);
                 jdbc.update("INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,file_name,file_type,source_object_key,provider_type,status,stage,lease_owner,lease_until,vector_collection_name) VALUES ('job','file',7,?,'a.pdf','pdf','source','DOCLING','INDEXING','INDEXING','lease','2099-01-01 00:00:00',?)", collection, collection);
-                var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
-                config.addMapper(DocumentImportJobRepository.class); config.addMapper(DocumentIndexExecutionRepository.class);
-                var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(source); factory.setConfiguration(config);
-                var session = new SqlSessionTemplate(factory.getObject());
+                var session = KnowledgeIndexTestSupport.session(source);
                 var jobs = session.getMapper(DocumentImportJobRepository.class);
                 var executions = session.getMapper(DocumentIndexExecutionRepository.class);
                 var manager = new DataSourceTransactionManager(source);

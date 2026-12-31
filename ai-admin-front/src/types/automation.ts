@@ -74,6 +74,7 @@ export interface AutomationUpsertCommand {
 }
 
 export interface AutomationSummary {
+  reauthorizationRequired?: boolean
   automationKey: string
   name: string
   description?: string
@@ -151,7 +152,17 @@ export interface AutomationAttempt {
   endedAt?: string
 }
 
+export interface AutomationReportDelivery {
+  id: string
+  status: 'GENERATED' | 'SUBMITTED' | 'DELIVERED' | 'FAILED' | 'UNKNOWN' | 'UNAVAILABLE'
+  channel: 'EMPLOYEE_REPORT_BOX'
+  recipient: string
+  attempts: number
+  retryAllowed: boolean
+}
+
 export interface AutomationOccurrence {
+  deliveries?: AutomationReportDelivery[]
   id: number
   occurrenceKey: string
   automationKey: string
@@ -206,6 +217,7 @@ export interface AutomationPreview {
     inputFields?: Record<string, string>
     requiredFields?: string[]
     fileOutput?: boolean
+    employeeOnly?: boolean
     hasInteraction?: boolean
   }
 }

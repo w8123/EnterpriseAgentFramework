@@ -61,6 +61,7 @@ public class McpPlatformKnowledgeChunkService {
         Operation operation;
         long chunkId;
         Map<String, Object> after;
+        Map<String, Object> update;
         try {
             operation = Operation.valueOf(String.valueOf(frozen.get("operation")));
             if (operation == Operation.REEMBED) throw changed();
@@ -70,12 +71,18 @@ public class McpPlatformKnowledgeChunkService {
             var latest = snapshot(actor, operation, (String) frozen.get("fileId"), chunkId, after);
             latest.put("invocationId", frozen.get("invocationId"));
             if (!json.valueToTree(latest).equals(json.valueToTree(frozen))) throw changed();
+            var before = json.convertValue(frozen.get("before"), MAP);
+            update = new LinkedHashMap<>(after);
+            if (operation == Operation.TOGGLE) update.put("enabled", Boolean.TRUE.equals(after.get("enabled")) ? 1 : 0);
+            update.put("expectedEnabled", Boolean.TRUE.equals(before.get("enabled")) ? 1 : 0);
+            update.put("expectedVectorId", java.util.Objects.toString(before.get("vectorId"), ""));
+            update.put("expectedTitle", java.util.Objects.toString(before.get("title"), ""));
         } catch (RuntimeException denied) {
             approvals.finish(actor, approvalId, "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
             return refusal(denied);
         }
         ResponseEntity<?> response;
-        try { response = chunks.change(operation, chunkId, after); }
+        try { response = chunks.change(operation, chunkId, update); }
         catch (RuntimeException lost) { return unknown(actor, approvalId, chunkId); }
         if (response != null && response.getStatusCode().is4xxClientError()) {
             approvals.finish(actor, approvalId, "FAILED", "PLATFORM_APPROVAL_KNOWLEDGE_CHUNK_REJECTED");
@@ -99,7 +106,9 @@ public class McpPlatformKnowledgeChunkService {
         before.put("title", json.convertValue(chunk.get("title"), Object.class));
         before.put("content", content);
         before.put("contentSha256", sha256(content));
-        before.put("enabled", chunk.path("enabled").asInt(1) == 1);
+        if (!chunk.path("enabled").canConvertToInt() || !chunk.path("enabled").isIntegralNumber()
+                || (chunk.path("enabled").asInt() != 0 && chunk.path("enabled").asInt() != 1)) throw changed();
+        before.put("enabled", chunk.path("enabled").asInt() == 1);
         before.put("vectorId", json.convertValue(chunk.get("vectorId"), Object.class));
         result.put("before", before);
         Map<String, Object> after = new LinkedHashMap<>();
@@ -147,7 +156,7 @@ public class McpPlatformKnowledgeChunkService {
         if (response == null || !response.getStatusCode().is2xxSuccessful()) return false;
         JsonNode result = json.valueToTree(response.getBody());
         if (result == null || result.path("id").asLong() != chunkId) return false;
-        if (after.containsKey("enabled")) return (result.path("enabled").asInt(-1) == 1) == (Boolean) after.get("enabled");
+        if (after.containsKey("enabled")) return result.path("enabled").asInt(-1) == (Boolean.TRUE.equals(after.get("enabled")) ? 1 : 0);
         return String.valueOf(after.get("content")).equals(result.path("content").asText());
     }
 

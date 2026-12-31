@@ -1,15 +1,11 @@
+import { isAbortError } from './parseSseStream'
+
 /**
  * 仅在明确“流式不支持”且尚未消费任何响应体时允许 fallback。
  * Abort / 断流 / 业务错误禁止自动重发有副作用的 POST。
  */
 export function isSafeStreamUnsupportedStatus(status: number): boolean {
   return status === 404 || status === 405 || status === 415 || status === 501
-}
-
-export function isAbortLikeError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false
-  const name = (error as { name?: string }).name
-  return name === 'AbortError'
 }
 
 export class StreamFallbackForbiddenError extends Error {
@@ -33,7 +29,7 @@ export function canFallbackFromStreamFailure(options: {
   aborted?: boolean
   error?: unknown
 }): boolean {
-  if (options.aborted || isAbortLikeError(options.error)) return false
+  if (options.aborted || isAbortError(options.error)) return false
   if (options.bytesOrEventsConsumed) return false
   if (options.status == null) return false
   return isSafeStreamUnsupportedStatus(options.status)

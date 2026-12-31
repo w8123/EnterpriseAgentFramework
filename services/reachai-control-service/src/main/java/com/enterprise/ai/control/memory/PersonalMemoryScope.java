@@ -34,7 +34,7 @@ public record PersonalMemoryScope(String key, String projectCode) {
         if (PERSONAL_KEY.equalsIgnoreCase(trimmed)) {
             return PERSONAL;
         }
-        if (trimmed.startsWith(PROJECT_PREFIX)) {
+        if (trimmed.startsWith(PROJECT_PREFIX) && trimmed.length() > PROJECT_PREFIX.length()) {
             return of(trimmed.substring(PROJECT_PREFIX.length()));
         }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "scope must be personal or project:<code>");
@@ -42,9 +42,5 @@ public record PersonalMemoryScope(String key, String projectCode) {
 
     public boolean personal() {
         return projectCode == null;
-    }
-
-    public String layer() {
-        return personal() ? "PERSONAL" : "PROJECT";
     }
 }

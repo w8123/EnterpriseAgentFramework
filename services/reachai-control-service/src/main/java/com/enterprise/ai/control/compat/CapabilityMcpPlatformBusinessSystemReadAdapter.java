@@ -28,8 +28,8 @@ final class CapabilityMcpPlatformBusinessSystemReadAdapter implements McpPlatfor
     private final ObjectMapper json;
 
     @Override
-    public ResponseEntity<?> act(PlatformAuthenticatedSession actor, Action action, long projectId, Long scanToolId, Map<String, String> query) {
-        if (projectId < 1 || scanToolId != null || !query.isEmpty()) {
+    public ResponseEntity<?> act(PlatformAuthenticatedSession actor, Action action, long projectId) {
+        if (projectId < 1) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid business system action");
         }
         String path = "/api/scan-projects/" + projectId + switch (action) {
@@ -43,7 +43,7 @@ final class CapabilityMcpPlatformBusinessSystemReadAdapter implements McpPlatfor
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "business system write permission is required");
         }
         ResponseEntity<byte[]> response;
-        try { response = proxy.consolePost(path, query); }
+        try { response = proxy.consolePost(path, Map.of()); }
         catch (RuntimeException lost) { response = null; }
         if (response == null || response.getStatusCode().is5xxServerError()) {
             // Scans may still be running or may have completed; read the business system instead of resending.
@@ -111,7 +111,10 @@ final class CapabilityMcpPlatformBusinessSystemReadAdapter implements McpPlatfor
     public ResponseEntity<?> change(PlatformAuthenticatedSession actor, Change change, Long projectId, Object body) {
         if (!admits(actor, change, projectId)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "business system write permission is required");
         ResponseEntity<byte[]> response;
-        try { response = proxy.consoleSend(changeMethod(change), changePath(change, projectId), Map.of(), body); }
+        try {
+            response = change == Change.DELETE ? proxy.removal(actor, projectId, true)
+                    : proxy.consoleSend(changeMethod(change), changePath(change, projectId), Map.of(), body);
+        }
         catch (RuntimeException lost) { return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build(); }
         if (response == null || response.getStatusCode().is5xxServerError()) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         if (!response.getStatusCode().is2xxSuccessful()) {
@@ -147,8 +150,8 @@ final class CapabilityMcpPlatformBusinessSystemReadAdapter implements McpPlatfor
     }
 
     @Override
-    public ResponseEntity<?> read(PlatformAuthenticatedSession actor, Operation operation, long projectId, Long scanToolId, Map<String, String> query) {
-        if (projectId < 1 || scanToolId != null || !QUERY.get(operation).containsAll(query.keySet())) {
+    public ResponseEntity<?> read(PlatformAuthenticatedSession actor, Operation operation, long projectId, Map<String, String> query) {
+        if (projectId < 1 || !QUERY.get(operation).containsAll(query.keySet())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid business system read");
         }
         String path = "/api/scan-projects/" + projectId + switch (operation) {
@@ -160,7 +163,8 @@ final class CapabilityMcpPlatformBusinessSystemReadAdapter implements McpPlatfor
                 || !proxy.hasProjectPermission(actor, projectId, PlatformPermissions.PLATFORM_READ)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "business system read permission is required");
         }
-        ResponseEntity<byte[]> response = proxy.consoleGet(path, query);
+        ResponseEntity<byte[]> response = operation == Operation.OPERATION_BLOCKERS && "DELETE".equals(query.get("operation"))
+                ? proxy.removal(actor, projectId, false) : proxy.consoleGet(path, query);
         if (response == null) return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
         if (!response.getStatusCode().is2xxSuccessful()) return ResponseEntity.status(response.getStatusCode()).build();
         try {

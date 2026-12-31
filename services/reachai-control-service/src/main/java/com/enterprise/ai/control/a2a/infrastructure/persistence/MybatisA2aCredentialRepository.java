@@ -26,28 +26,13 @@ public class MybatisA2aCredentialRepository implements A2aCredentialRepository {
     }
 
     @Override
-    public Optional<A2aCredential> findUsableByKey(String credentialKey, LocalDateTime now) {
-        return Optional.ofNullable(mapper.selectOne(Wrappers.<A2aCredentialEntity>lambdaQuery()
-                        .eq(A2aCredentialEntity::getCredentialKey, credentialKey)
-                        .eq(A2aCredentialEntity::getDirection, A2aDirection.INBOUND.name())
-                        .in(A2aCredentialEntity::getStatus, "ACTIVE", "GRACE")
-                        .and(q -> q.isNull(A2aCredentialEntity::getNotBefore)
-                                .or().le(A2aCredentialEntity::getNotBefore, now))
-                        .and(q -> q.isNull(A2aCredentialEntity::getExpiresAt)
-                                .or().gt(A2aCredentialEntity::getExpiresAt, now))
-                        .orderByDesc(A2aCredentialEntity::getVersionNo)
-                        .last("LIMIT 1")))
-                .map(this::toDomain);
-    }
-
-    @Override
     public Optional<A2aCredential> findUsableByKeyAndVersion(
             String credentialKey, int versionNo, LocalDateTime now) {
         return Optional.ofNullable(mapper.selectOne(Wrappers.<A2aCredentialEntity>lambdaQuery()
                         .eq(A2aCredentialEntity::getCredentialKey, credentialKey)
                         .eq(A2aCredentialEntity::getDirection, A2aDirection.INBOUND.name())
                         .eq(A2aCredentialEntity::getVersionNo, versionNo)
-                        .in(A2aCredentialEntity::getStatus, "ACTIVE", "GRACE")
+                        .eq(A2aCredentialEntity::getStatus, "ACTIVE")
                         .and(q -> q.isNull(A2aCredentialEntity::getNotBefore)
                                 .or().le(A2aCredentialEntity::getNotBefore, now))
                         .and(q -> q.isNull(A2aCredentialEntity::getExpiresAt)
@@ -121,7 +106,7 @@ public class MybatisA2aCredentialRepository implements A2aCredentialRepository {
                 A2aDirection.parse(entity.getDirection()),
                 A2aCredentialType.parse(entity.getCredentialType()), entity.getMaterialMode(),
                 entity.getMaterialHash(), entity.getMaterialCiphertext(), entity.getEncryptionKeyId(),
-                entity.getEncryptionNonce(), entity.getExternalRef(), entity.getFingerprint(),
+                entity.getEncryptionNonce(), entity.getFingerprint(),
                 entity.getVersionNo(),
                 A2aCredentialStatus.parse(entity.getStatus()), entity.getNotBefore(),
                 entity.getExpiresAt(), entity.getLastUsedAt(), entity.getRotatedFromId(),
@@ -137,11 +122,9 @@ public class MybatisA2aCredentialRepository implements A2aCredentialRepository {
         entity.setCredentialType(credential.credentialType().name());
         entity.setMaterialMode(credential.materialMode());
         entity.setMaterialHash(credential.materialHash());
-        entity.setMaterialSalt(null);
         entity.setMaterialCiphertext(credential.materialCiphertext());
         entity.setEncryptionKeyId(credential.encryptionKeyId());
         entity.setEncryptionNonce(credential.encryptionNonce());
-        entity.setExternalRef(credential.externalRef());
         entity.setFingerprint(credential.fingerprint());
         entity.setVersionNo(credential.versionNo());
         entity.setStatus(credential.status().name());

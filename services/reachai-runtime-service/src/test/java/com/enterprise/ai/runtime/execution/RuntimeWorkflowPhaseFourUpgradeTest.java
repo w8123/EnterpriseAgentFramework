@@ -7,7 +7,7 @@ import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatData;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatResult;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelUsage;
-import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionEntity;
+import com.enterprise.ai.runtime.support.RuntimeQueryTestDatabase;
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionMapper;
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService;
 import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionStore;
@@ -23,15 +23,11 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowWebhookDispatcher;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DuplicateKeyException;
 
 import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,7 +50,7 @@ class RuntimeWorkflowPhaseFourUpgradeTest {
                 objectMapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         String diamondGraph = """
                 {
@@ -186,35 +182,15 @@ class RuntimeWorkflowPhaseFourUpgradeTest {
     }
 
     @Test
+    void persistentExecutionStoreSupportsCrossInstanceIdempotencyBusinessKeyAndOtelTrace() throws Exception {
+        try (var db = new RuntimeQueryTestDatabase(List.of("runtime_project_workflow_execution"),
+                RuntimeProjectWorkflowExecutionMapper.class)) {
+            verifyCrossInstanceExecution(db);
+        }
+    }
+
     @SuppressWarnings("unchecked")
-    void persistentExecutionStoreSupportsCrossInstanceIdempotencyBusinessKeyAndOtelTrace() {
-        Map<String, RuntimeProjectWorkflowExecutionEntity> dbById = new ConcurrentHashMap<>();
-        Map<String, RuntimeProjectWorkflowExecutionEntity> dbByIdem = new ConcurrentHashMap<>();
-        RuntimeProjectWorkflowExecutionMapper execMapper = mock(RuntimeProjectWorkflowExecutionMapper.class);
-
-        when(execMapper.insert(any(RuntimeProjectWorkflowExecutionEntity.class))).thenAnswer(inv -> {
-            RuntimeProjectWorkflowExecutionEntity e = inv.getArgument(0);
-            if (e.getIdempotencyKey() != null) {
-                String k = e.getProjectCode() + ":" + e.getIdempotencyKey();
-                if (dbByIdem.putIfAbsent(k, e) != null) {
-                    throw new DuplicateKeyException("uk_rpwe_project_idem");
-                }
-            }
-            dbById.put(e.getExecutionId(), e);
-            return 1;
-        });
-        when(execMapper.updateById(any(RuntimeProjectWorkflowExecutionEntity.class))).thenAnswer(inv -> {
-            RuntimeProjectWorkflowExecutionEntity e = inv.getArgument(0);
-            dbById.put(e.getExecutionId(), e);
-            if (e.getIdempotencyKey() != null) {
-                dbByIdem.put(e.getProjectCode() + ":" + e.getIdempotencyKey(), e);
-            }
-            return 1;
-        });
-        when(execMapper.selectById(any())).thenAnswer(inv -> dbById.get(java.util.Objects.toString(inv.getArgument(0), null)));
-        when(execMapper.selectOne(any())).thenAnswer(inv -> dbByIdem.values().stream().findFirst().orElse(null));
-        when(execMapper.selectList(any())).thenAnswer(inv -> List.copyOf(dbById.values()));
-
+    private void verifyCrossInstanceExecution(RuntimeQueryTestDatabase db) {
         RuntimeWorkflowDefinitionMapper wfMapper = mock(RuntimeWorkflowDefinitionMapper.class);
         RuntimeWorkflowVersionMapper verMapper = mock(RuntimeWorkflowVersionMapper.class);
         RuntimePublishedWorkflowSnapshotQuery snapshotQuery = mock(RuntimePublishedWorkflowSnapshotQuery.class);
@@ -240,23 +216,25 @@ class RuntimeWorkflowPhaseFourUpgradeTest {
                   "entryNodeId": "llm_1",
                   "exitNodeIds": ["llm_1"],
                   "nodes": [
-                    {"id": "llm_1", "type": "LLM", "config": {"modelInstanceId": "m-1", "userPrompt": "Audit {{ sys.businessKey }}"}}
+                    {"id": "llm_1", "type": "LLM", "config": {"modelInstanceId": "m-1", "messages":[{"role":"user","content":"Audit {{ sys.businessKey }}"}]}}
                   ],
                   "edges": []
                 }
                 """;
         when(snapshotQuery.resolve("wf-otel", 9L)).thenReturn(
-                new RuntimePublishedWorkflowSnapshot("wf-otel", 9L, graphJson, "STANDARD", 11L, "erp", null, null));
+                new RuntimePublishedWorkflowSnapshot("wf-otel", 9L, graphJson, "STANDARD", 11L, "erp", null, null, null));
 
         RuntimeModelServiceClient modelClient = req -> new ModelChatResult(200, "ok",
                 new ModelChatData("AUDIT_OK", "gpt-4o", "openai", new ModelUsage(12, 8, 20), null, null, "stop"));
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper, modelClient,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
-        RuntimeProjectWorkflowExecutionStore storeA = new RuntimeProjectWorkflowExecutionStore(execMapper, objectMapper);
-        RuntimeProjectWorkflowExecutionStore storeB = new RuntimeProjectWorkflowExecutionStore(execMapper, objectMapper);
+        RuntimeProjectWorkflowExecutionStore storeA = new RuntimeProjectWorkflowExecutionStore(
+                db.mapper(RuntimeProjectWorkflowExecutionMapper.class), objectMapper);
+        RuntimeProjectWorkflowExecutionStore storeB = new RuntimeProjectWorkflowExecutionStore(
+                db.mapper(RuntimeProjectWorkflowExecutionMapper.class), objectMapper);
         RuntimeWorkflowWebhookDispatcher webhook = new RuntimeWorkflowWebhookDispatcher(objectMapper);
         RuntimeWorkflowOtelTraceExporter otel = new RuntimeWorkflowOtelTraceExporter(objectMapper, "", "");
 
@@ -267,7 +245,7 @@ class RuntimeWorkflowPhaseFourUpgradeTest {
 
         var req = new RuntimeProjectWorkflowExecutionService.RunRequest(
                 11L, "erp", "invoice-audit", null, null, null, Map.of("amount", 800),
-                30_000L, "u1", "idem-cross-1", "INV-2026-88", null, null, null);
+                30_000L, "u1", "idem-cross-1", "INV-2026-88", null, null, null, null, null, null);
         var resA = instanceA.run(req);
         assertTrue(resA.success());
         assertEquals("AUDIT_OK", resA.answer());
@@ -275,11 +253,13 @@ class RuntimeWorkflowPhaseFourUpgradeTest {
         // Second Runtime instance hits shared DB unique constraint -> deduplicates cleanly!
         var resB = instanceB.run(req);
         assertEquals(resA.executionId(), resB.executionId());
+        assertEquals("COMPLETED", resB.status());
+        assertEquals("AUDIT_OK", resB.answer());
 
         // Different payload on same idempotencyKey from instanceB -> 409 conflict!
         var conflictReq = new RuntimeProjectWorkflowExecutionService.RunRequest(
                 11L, "erp", "invoice-audit", null, null, null, Map.of("amount", 999),
-                30_000L, "u1", "idem-cross-1", "INV-2026-88", null, null, null);
+                30_000L, "u1", "idem-cross-1", "INV-2026-88", null, null, null, null, null, null);
         var ex = assertThrows(RuntimeProjectWorkflowExecutionService.ExecutionException.class,
                 () -> instanceB.run(conflictReq));
         assertEquals(409, ex.status());
@@ -345,11 +325,14 @@ class RuntimeWorkflowPhaseFourUpgradeTest {
         });
         server.start();
         try {
-            RuntimeWorkflowWebhookDispatcher localDispatcher = new RuntimeWorkflowWebhookDispatcher(
-                    objectMapper, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build(), true);
+            var policy = com.enterprise.ai.runtime.execution.http.WorkflowHttpEgressPolicy.permissiveForTests();
+            var localDispatcher = new RuntimeWorkflowWebhookDispatcher(objectMapper);
+            localDispatcher.setEgressPolicy(policy);
+            localDispatcher.setWorkflowHttpClient(
+                    new com.enterprise.ai.runtime.execution.http.WorkflowHttpClient(objectMapper, policy, null));
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/hook";
             boolean delivered = localDispatcher.deliverSync(
-                    new RuntimeWorkflowWebhookDispatcher.CallbackConfig(url, "whsec_test_123", "feishu"),
+                    new RuntimeWorkflowWebhookDispatcher.CallbackConfig(url, "whsec_test_123", "feishu", null, false),
                     "workflow.waiting_approval",
                     waitingApproval);
             assertTrue(delivered);

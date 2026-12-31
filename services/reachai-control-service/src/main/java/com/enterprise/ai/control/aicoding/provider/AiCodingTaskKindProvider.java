@@ -38,6 +38,11 @@ public interface AiCodingTaskKindProvider {
         return List.of();
     }
 
+    /** Use immutable task scope for optional checks. Never infer scope from an uploaded report. */
+    default List<String> acceptanceReadinessKeys(TaskDescriptor task) {
+        return acceptanceReadinessKeys();
+    }
+
     /** Whether an applied acceptance report may select a server-verified trace. */
     default boolean allowsAcceptanceTraceSelection() {
         return false;
@@ -49,9 +54,7 @@ public interface AiCodingTaskKindProvider {
         return List.of();
     }
 
-    default List<VerificationGuideItem> verificationGuide(
-            TaskDescriptor task,
-            String taskRoot) {
+    default List<VerificationGuideItem> verificationGuide(TaskDescriptor task) {
         return List.of();
     }
 

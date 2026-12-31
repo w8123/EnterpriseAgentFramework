@@ -1,15 +1,9 @@
 #!/usr/bin/env node
 
 import { fileURLToPath } from 'node:url'
+import { gauge } from './actuator-measurement.mjs'
 
 const METRIC_PREFIX = 'reachai.personal_memory.embedding.projection'
-
-function measurement(payload) {
-  const entry = payload?.measurements?.find(item => item.statistic === 'VALUE')
-    || payload?.measurements?.[0]
-  const value = Number(entry?.value)
-  return Number.isFinite(value) ? value : null
-}
 
 function managementMetricUrl(baseUrl, name) {
   const normalized = String(baseUrl).endsWith('/') ? String(baseUrl) : `${baseUrl}/`
@@ -20,7 +14,7 @@ async function metric(baseUrl, name, fetchImpl) {
   const response = await fetchImpl(managementMetricUrl(baseUrl, name))
   if (response.status === 404) return null
   if (!response.ok) throw new Error(`metric ${name} returned HTTP ${response.status}`)
-  return measurement(await response.json())
+  return gauge(await response.json())
 }
 
 export async function evaluateSemanticProjectionReadiness({

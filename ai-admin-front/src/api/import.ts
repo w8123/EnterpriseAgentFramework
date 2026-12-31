@@ -12,8 +12,6 @@ export function submitDocumentImportJob(params: {
   chunkStrategy?: string
   chunkSize?: number
   chunkOverlap?: number
-  /** 控制台当前要求解析后确认；服务端会将该值固定为 false。 */
-  autoCommit?: boolean
 }) {
   const formData = new FormData()
   formData.append('file', params.file)
@@ -27,7 +25,6 @@ export function submitDocumentImportJob(params: {
   if (params.chunkOverlap != null) {
     formData.append('chunkOverlap', String(params.chunkOverlap))
   }
-  formData.append('autoCommit', params.autoCommit ? 'true' : 'false')
   return controlRequest.post<DocumentImportJob>('/api/knowledge/import-jobs', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 120000,

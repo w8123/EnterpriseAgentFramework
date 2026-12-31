@@ -2,6 +2,7 @@ package com.enterprise.ai.model.runtime;
 
 import com.enterprise.ai.common.exception.BizException;
 import com.enterprise.ai.model.instance.*;
+import com.enterprise.ai.model.service.ModelMeter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -36,8 +37,7 @@ public class MediaAdapter {
                     "flac");
     private final OpenAiCompatibleRuntimeClient transport;
 
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.enterprise.ai.model.service.ModelMeter meter;
+    private final ModelMeter meter;
 
     private final ObjectMapper json;
     private final HttpClient http =
@@ -46,9 +46,10 @@ public class MediaAdapter {
                     .followRedirects(HttpClient.Redirect.NEVER)
                     .build();
 
-    public MediaAdapter(OpenAiCompatibleRuntimeClient transport, ObjectMapper json) {
+    public MediaAdapter(OpenAiCompatibleRuntimeClient transport, ObjectMapper json, ModelMeter meter) {
         this.transport = transport;
         this.json = json;
+        this.meter = Objects.requireNonNull(meter);
     }
 
     public record Input(
@@ -110,9 +111,7 @@ public class MediaAdapter {
         input.validate(type, nativeJson);
         long count =
                 type == ModelType.TTS ? input.text().codePointCount(0, input.text().length()) : 1;
-        return meter == null
-                ? send(model, input, type, nativeJson)
-                : meter.measure(
+        return meter.measure(
                         model,
                         type.name().toLowerCase(Locale.ROOT),
                         count,
@@ -122,11 +121,14 @@ public class MediaAdapter {
     private ObjectNode send(
             ModelInstanceRuntime model, Input input, ModelType type, boolean nativeJson) {
         Map<?, ?> settings = ModelFeatures.settings(model.getDefaultOptions());
+        BailianWorkspace adapter = BailianWorkspace.adapter(model);
+        boolean qwenTts = adapter == BailianWorkspace.QWEN_TTS;
+        boolean qwenAsr = adapter == BailianWorkspace.QWEN_AUDIO_ASR;
         String voice =
                 input.voice() != null
                         ? input.voice()
-                        : Objects.toString(settings.get("voice"), "alloy");
-        String format = Objects.toString(input.format(), "mp3");
+                        : Objects.toString(settings.get("voice"), qwenTts ? "Cherry" : "alloy");
+        String format = Objects.toString(input.format(), qwenTts ? "wav" : "mp3");
         String language =
                 input.language() != null
                         ? input.language()
@@ -135,7 +137,9 @@ public class MediaAdapter {
                 Objects.toString(
                         model.getConnectionConfig().get("mediaPath"),
                         nativeJson ? "/" + type.name().toLowerCase(Locale.ROOT) : type.mediaPath());
-        var builder = transport.requestBuilder(model, path);
+        var builder = qwenTts || qwenAsr
+                ? transport.requestBuilder(BailianWorkspace.nativeApi(model), BailianAudio.PATH)
+                : transport.requestBuilder(model, path);
         int timeout =
                 settings.get("timeoutSeconds") instanceof Number n
                         ? Math.min(480, Math.max(1, n.intValue()))
@@ -143,7 +147,13 @@ public class MediaAdapter {
         builder.timeout(Duration.ofSeconds(timeout));
         try {
             ObjectNode body = json.createObjectNode().put("model", model.getModelName());
-            if (nativeJson) {
+            if (qwenTts) {
+                builder.setHeader("X-DashScope-SSE", "enable");
+                BailianAudio.synthesize(body, input, voice);
+            } else if (qwenAsr) {
+                builder.setHeader("X-DashScope-SSE", "disable");
+                BailianAudio.transcribe(body, input, AUDIO.get(input.mimeType()), language);
+            } else if (nativeJson) {
                 body.put("operation", type.name());
                 if (language != null) body.put("language", language);
                 if (type == ModelType.TTS)
@@ -179,7 +189,7 @@ public class MediaAdapter {
                         HttpRequest.BodyPublishers.ofByteArray(
                                 multipart(boundary, model.getModelName(), language, input)));
             }
-            if (nativeJson || type != ModelType.ASR)
+            if (nativeJson || qwenAsr || type != ModelType.ASR)
                 builder.POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body)));
             var request = builder.build();
             transport.assertSafeOutboundTarget(request.uri());
@@ -200,7 +210,7 @@ public class MediaAdapter {
                                                         response.statusCode(),
                                                         ModelProviderErrors.providerHttpError(
                                                                 response.statusCode(), ""));
-                                            int limit = nativeJson ? MAX_BYTES * 2 : MAX_BYTES;
+                                            int limit = nativeJson || qwenTts ? MAX_BYTES * 2 : MAX_BYTES;
                                             byte[] bytes = in.readNBytes(limit + 1);
                                             if (bytes.length > limit || bytes.length == 0)
                                                 throw malformed();
@@ -219,7 +229,9 @@ public class MediaAdapter {
                 future.cancel(true);
             }
             if (type == ModelType.TTS) {
-                if (nativeJson) {
+                if (qwenTts) {
+                    bytes = BailianAudio.decodeWav(json, bytes);
+                } else if (nativeJson) {
                     JsonNode audio = json.readTree(bytes);
                     bytes = Base64.getDecoder().decode(audio.path("data").asText(""));
                 }
@@ -239,6 +251,7 @@ public class MediaAdapter {
                         .put("data", Base64.getEncoder().encodeToString(bytes));
             }
             JsonNode raw = json.readTree(bytes);
+            if (qwenAsr) raw = BailianAudio.transcript(json, raw);
             String text =
                     (!nativeJson && type == ModelType.OCR
                                     ? raw.at("/choices/0/message/content")

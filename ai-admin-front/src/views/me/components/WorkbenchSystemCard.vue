@@ -13,7 +13,7 @@
     <div class="workbench-system__actions">
       <button class="workbench-system__ask" type="button" :disabled="disabled" :aria-pressed="selected" @click="$emit('select', system.code)">
         <span class="workbench-system__dot" :class="{ 'is-connected': system.connection && !system.connection.expired }" aria-hidden="true" />
-        {{ system.connection?.expired ? '重新连接' : selected ? '当前系统' : system.connection ? 'AI 办事' : '连接 AI' }}
+        {{ system.connection?.expired ? '重新连接' : system.connection ? '新对话' : '连接 AI' }}
       </button>
       <button class="workbench-system__pin" type="button" :aria-label="`${pinned ? '取消置顶' : '置顶'}${system.name}`" :aria-pressed="pinned" :title="pinned ? '取消置顶' : '置顶'" @click="$emit('pin', system.code)"><StarFilled v-if="pinned" aria-hidden="true" /><Star v-else aria-hidden="true" /></button>
     </div>

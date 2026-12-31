@@ -38,7 +38,7 @@ public class ProjectMembersController {
 
     @GetMapping
     public List<Project> list(HttpServletRequest request) {
-        var actor = auth.requirePermission(request,MANAGE);
+        var actor = auth.requirePermission(request,PlatformPermissions.PROJECT_MEMBER_MANAGE);
         var result = new ArrayList<Project>();
         for (int offset = 0; ; offset += 100) {
             var page = catalog.listProjects(actor,offset,100);
@@ -48,7 +48,7 @@ public class ProjectMembersController {
             }
             for (var item : rows) {
                 if (item instanceof Map<?,?> row && row.get("projectCode") instanceof String code
-                        && actor.hasResourcePermission(MANAGE,"PROJECT",null,code)) {
+                        && actor.hasResourcePermission(PlatformPermissions.PROJECT_MEMBER_MANAGE,"PROJECT",null,code)) {
                     result.add(new Project(code,Objects.toString(row.get("name"),code)));
                 }
             }
@@ -58,7 +58,7 @@ public class ProjectMembersController {
 
     private PlatformAuthenticatedSession requireProject(HttpServletRequest request, String code) {
         if ("*".equals(required(code,96))) throw bad("请指定单个项目");
-        var actor = auth.requireResourcePermission(request,MANAGE,"PROJECT",null,code);
+        var actor = auth.requireResourcePermission(request,PlatformPermissions.PROJECT_MEMBER_MANAGE,"PROJECT",null,code);
         var project = projects.getProjectByCode(code);
         if (project == null || !code.equals(project.get("projectCode"))) throw bad("项目编码无效");
         return actor;
@@ -74,7 +74,7 @@ public class ProjectMembersController {
         var roles = db.query("select role_code,role_name from control_platform_role where status='ACTIVE' and role_kind='SYSTEM' order by id",
                 (rs,n) -> new Role(rs.getString(1),rs.getString(2))).stream()
                 .filter(role -> allowed(admin,role.code()))
-                .sorted(Comparator.comparingInt(role -> List.of("PROJECT_VIEWER","PROJECT_EDITOR","PROJECT_ADMIN").indexOf(role.code())))
+                .sorted(Comparator.comparingInt(role -> List.of("PROJECT_VIEWER","PROJECT_EDITOR","DEVELOPER","MANAGER","PROJECT_ADMIN").indexOf(role.code())))
                 .toList();
         var suspended = new HashSet<>(db.queryForList(
                 "select user_id from control_project_suspension where project_code=?",Long.class,projectCode));
@@ -110,7 +110,8 @@ public class ProjectMembersController {
     }
 
     static boolean allowed(boolean admin, String role) {
-        return role != null && (DELEGABLE.contains(role) || admin && "PROJECT_ADMIN".equals(role));
+        return role != null && (DELEGABLE.contains(role)
+                || admin && Set.of("PROJECT_ADMIN", "DEVELOPER", "MANAGER").contains(role));
     }
 
     private long roleId(boolean admin, String code) {

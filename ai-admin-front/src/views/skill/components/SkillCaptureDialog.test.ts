@@ -68,7 +68,7 @@ describe('SkillCaptureDialog', () => {
     expect(createAgentSkillCapture).toHaveBeenCalledWith(expect.objectContaining({
       projectCode: 'yudao-erp', skillMd: draft.skillMd, sourceRef: 'mcp-calls:12',
     }))
-    expect(push).toHaveBeenCalledWith({ path: '/skills', query: { skillId: '4', versionId: '9' } })
+    expect(push).toHaveBeenCalledWith({ name: 'SkillDetail', params: { skillId: '4' }, query: { versionId: '9' } })
   })
 
   it('creates an empty workflow and hands the run steps to Studio handoff', async () => {

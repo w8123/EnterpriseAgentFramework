@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.workflow;
 
+import com.enterprise.ai.runtime.client.capability.CapabilityResponses;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
@@ -27,15 +28,16 @@ class RuntimeWorkflowDebugServiceTest {
     @Test
     void structuredDebugInputDoesNotFillAnOmittedOptionalNumberFromMessage() {
         var calls = new java.util.ArrayList<Map<String, Object>>();
-        var client = new NoopCapabilityClient() {
-            @Override public Map<String, Object> executeTool(String name, Map<String, Object> request) {
-                calls.add(request);
-                return Map.of("success", true, "data", Map.of());
-            }
-        };
+        var client = mock(RuntimeCapabilityCatalogClient.class);
+        when(client.invokeTool(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyMap()))
+                .thenAnswer(call -> {
+                    Map<String, Object> request = call.getArgument(1);
+                    calls.add(request);
+                    return CapabilityResponses.success(call.getArgument(0), request, Map.of());
+                });
         var debug = new RuntimeWorkflowDebugService(workflowService,
                 new RuntimeGraphSpecExecutor(new ObjectMapper(), new NoopModelClient(), client,
-                        mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class)),
+                        mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class), null, null, null),
                 mock(com.enterprise.ai.runtime.runops.RuntimeRunLifecycleService.class),
                 new com.enterprise.ai.runtime.trace.RuntimeTraceEvidenceWriter(mock(com.enterprise.ai.runtime.trace.RuntimeTraceSpanMapper.class), mock(com.enterprise.ai.runtime.trace.RuntimeToolCallLogMapper.class)),
                 new ObjectMapper(), new RuntimeWorkflowDocumentCanonicalizer(new ObjectMapper()),
@@ -64,7 +66,7 @@ class RuntimeWorkflowDebugServiceTest {
         var control = mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class);
         when(control.executePageBridge(any())).thenReturn(new com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.PageBridgeExecutionResponse(
                 true, "PAGE_BRIDGE_COMPLETED", "SUCCESS", Map.of(), List.of()));
-        var executor = new RuntimeGraphSpecExecutor(new ObjectMapper(), new NoopModelClient(), new NoopCapabilityClient(), control);
+        var executor = new RuntimeGraphSpecExecutor(new ObjectMapper(), new NoopModelClient(), mock(RuntimeCapabilityCatalogClient.class), control, null, null, null);
         var debug = new RuntimeWorkflowDebugService(workflowService, executor,
                 mock(com.enterprise.ai.runtime.runops.RuntimeRunLifecycleService.class),
                 new com.enterprise.ai.runtime.trace.RuntimeTraceEvidenceWriter(mock(com.enterprise.ai.runtime.trace.RuntimeTraceSpanMapper.class), mock(com.enterprise.ai.runtime.trace.RuntimeToolCallLogMapper.class)),
@@ -116,8 +118,8 @@ class RuntimeWorkflowDebugServiceTest {
     private final RuntimeWorkflowDefinitionService workflowService = mock(RuntimeWorkflowDefinitionService.class);
     private final RuntimeWorkflowDebugService service = new RuntimeWorkflowDebugService(
                 workflowService,
-                new RuntimeGraphSpecExecutor(new ObjectMapper(), new NoopModelClient(), new NoopCapabilityClient(),
-                    mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class)),
+                new RuntimeGraphSpecExecutor(new ObjectMapper(), new NoopModelClient(), mock(RuntimeCapabilityCatalogClient.class),
+                    mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class), null, null, null),
                 mock(com.enterprise.ai.runtime.runops.RuntimeRunLifecycleService.class),
                 new com.enterprise.ai.runtime.trace.RuntimeTraceEvidenceWriter(mock(com.enterprise.ai.runtime.trace.RuntimeTraceSpanMapper.class), org.mockito.Mockito.mock(com.enterprise.ai.runtime.trace.RuntimeToolCallLogMapper.class)),
                 new ObjectMapper(),
@@ -289,8 +291,7 @@ class RuntimeWorkflowDebugServiceTest {
                                 }
                                 """,
                         null, "删除订单", Map.of(),
-                        Map.of("runId", "eval-debug-1", "evalMode", true,
-                                "sandboxSideEffects", true));
+                        Map.of("runId", "eval-debug-1", "evalMode", true));
 
         RuntimeWorkflowDebugService.DebugRunResult result = service.debugRun(request);
 
@@ -385,41 +386,9 @@ class RuntimeWorkflowDebugServiceTest {
     private static final class NoopModelClient implements RuntimeModelServiceClient {
         @Override
         public ModelChatResult chat(ModelChatRequest request) {
-            return new ModelChatResult(0, "ok",
+            return new ModelChatResult(200, "ok",
                     new ModelChatData("model answer", "model-1", "test", null, null, null, "stop"));
         }
     }
 
-    private static class NoopCapabilityClient implements RuntimeCapabilityCatalogClient {
-        @Override
-        public Map<String, Object> getToolDefinition(String qualifiedName) {
-            return Map.of();
-        }
-
-        @Override
-        public Map<String, Object> executeTool(String qualifiedName, Map<String, Object> request) {
-            return Map.of("success", true, "data", Map.of());
-        }
-
-        @Override
-        public Map<String, Object> getProject(String projectCode) {
-            return Map.of();
-        }
-
-        @Override
-        public Map<String, Object> getProjectById(Long projectId) {
-            return Map.of();
-        }
-
-        @Override
-        public java.util.List<Map<String, Object>> listProjectTools(Long projectId) {
-            return java.util.List.of();
-        }
-
-        @Override
-        public Map<String, Object> projectReadinessFacts(Long projectId) {
-            return Map.of();
-        }
-
-    }
 }

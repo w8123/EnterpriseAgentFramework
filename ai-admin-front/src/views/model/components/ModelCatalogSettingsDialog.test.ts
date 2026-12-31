@@ -34,7 +34,6 @@ vi.mock('element-plus', () => ({
 function catalogStatus(autoSyncEnabled = false, analyzerModelInstanceId: string | null = 'qwen-analyzer') {
   return {
     analyzerModelInstanceId,
-    enabled: autoSyncEnabled,
     autoSyncEnabled,
     zoneId: 'Asia/Shanghai',
     businessDate: '2026-08-25',
@@ -100,20 +99,18 @@ describe('ModelCatalogSettingsDialog', () => {
     triggerModelCatalogSync.mockReset()
     messageSuccess.mockReset()
     getModelInstances.mockReset()
-    getModelCatalogStatus.mockResolvedValue({ data: { data: catalogStatus(false) } })
+    getModelCatalogStatus.mockResolvedValue({ data: catalogStatus(false) })
     getModelInstances.mockResolvedValue({
-      data: {
-        data: [
-          { id: 'qwen-analyzer', name: '通义千问', modelName: 'qwen-plus', status: 'ACTIVE' },
-          { id: 'qwen-max', name: '通义旗舰', modelName: 'qwen3-max', status: 'ACTIVE' },
-          { id: 'old', name: '已停用', modelName: 'qwen-turbo', status: 'DISABLED' },
-        ],
-      },
+      data: [
+        { id: 'qwen-analyzer', name: '通义千问', modelName: 'qwen-plus', status: 'ACTIVE' },
+        { id: 'qwen-max', name: '通义旗舰', modelName: 'qwen3-max', status: 'ACTIVE' },
+        { id: 'old', name: '已停用', modelName: 'qwen-turbo', status: 'DISABLED' },
+      ],
     })
   })
 
   it('lists active LLM instances and saves only the changed analyzer choice', async () => {
-    updateModelCatalogSettings.mockResolvedValue({ data: { data: catalogStatus(false, 'qwen-max') } })
+    updateModelCatalogSettings.mockResolvedValue({ data: catalogStatus(false, 'qwen-max') })
     const wrapper = await mountDialog()
 
     expect(getModelInstances).toHaveBeenCalledWith({ modelType: 'LLM' })
@@ -130,7 +127,7 @@ describe('ModelCatalogSettingsDialog', () => {
   })
 
   it('loads the persisted default-off setting and saves an enabled setting', async () => {
-    updateModelCatalogSettings.mockResolvedValue({ data: { data: catalogStatus(true) } })
+    updateModelCatalogSettings.mockResolvedValue({ data: catalogStatus(true) })
     const wrapper = await mountDialog()
 
     expect(wrapper.text()).toContain('默认关闭')
@@ -144,21 +141,19 @@ describe('ModelCatalogSettingsDialog', () => {
     await flushPromises()
 
     expect(updateModelCatalogSettings).toHaveBeenCalledWith({ autoSyncEnabled: true })
-    expect(wrapper.emitted('updated')?.[0]?.[0]).toMatchObject({ autoSyncEnabled: true })
+    expect(wrapper.get('.stub-switch').text()).toBe('true')
     expect(messageSuccess).toHaveBeenCalledWith('已开启模型目录自动同步')
   })
 
   it('submits a manual sync and refreshes same-day progress', async () => {
     triggerModelCatalogSync.mockResolvedValue({
       data: {
-        data: {
-          businessDate: '2026-08-25',
-          accepted: true,
-          sourceCount: 8,
-          completedToday: 3,
-          queuedCount: 5,
-          message: '已提交 5 个来源',
-        },
+        businessDate: '2026-08-25',
+        accepted: true,
+        sourceCount: 8,
+        completedToday: 3,
+        queuedCount: 5,
+        message: '已提交 5 个来源',
       },
     })
     const wrapper = await mountDialog()

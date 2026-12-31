@@ -8,6 +8,17 @@ describe('request interceptors: cancellation and business envelope errors', () =
     vi.restoreAllMocks()
   })
 
+  it('unwraps only successful 200 envelopes, preserving bare DTOs and rejecting code zero', async () => {
+    const read = (data: unknown) => controlRequest.get('/api/test-envelope', {
+      errorFeedback: 'local',
+      adapter: async config => ({ data, status: 200, statusText: 'OK', headers: new AxiosHeaders(), config }),
+    })
+    const dto = { version: 2 }
+    expect((await read(dto)).data).toEqual(dto)
+    expect((await read({ code: 200, data: dto })).data).toEqual(dto)
+    await expect(read({ code: 0, data: dto })).rejects.toMatchObject({ code: 0 })
+  })
+
   it('recognizes axios CanceledError, ERR_CANCELED, and DOM AbortError without triggering ElMessage.error', async () => {
     const toastSpy = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
 

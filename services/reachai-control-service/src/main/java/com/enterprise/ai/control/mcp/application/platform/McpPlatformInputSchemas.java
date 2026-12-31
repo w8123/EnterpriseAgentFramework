@@ -70,17 +70,19 @@ final class McpPlatformInputSchemas {
         var fields = strings("displayName", "email", "mobile", "status", "roleCode", "roleName", "description");
         fields.put("permissionIds", array(INTEGER));
         fields.put("acknowledgeAssignedUsers", BOOLEAN);
-        fields.put("grants", array(shape("角色授权", Map.of("roleId", INTEGER, "scopeType", STRING, "scopeValue", STRING), "roleId")));
+        fields.put("grants", array(shape("角色授权。GLOBAL 和 INDEPENDENT 的 scopeValue 必须为 *。", Map.of(
+                "roleId", INTEGER,
+                "scopeType", Map.of("type", "string", "enum", List.of("GLOBAL", "PROJECT", "INDEPENDENT")),
+                "scopeValue", Map.of("type", "string", "minLength", 1)), "roleId", "scopeType", "scopeValue")));
         return shape("UPDATE_USER 只改用户资料。REPLACE_GRANTS 整组替换 grants。CREATE_ROLE 需要 roleCode 和 roleName。UPDATE_ROLE 不改编码。REVOKE_SESSIONS 不传。", fields);
     }
 
     static Map<String, Object> identity() {
-        var fields = strings("tenantId", "appId", "globalUserId", "externalUserId", "projectCode", "externalUserName", "deptName", "status");
-        for (String name : List.of("id", "platformUserId", "projectId")) fields.put(name, INTEGER);
-        fields.put("runtimeUserId", Map.of("description", "运行用户标识，取自当前映射"));
-        fields.put("deptId", Map.of("description", "业务系统部门标识"));
+        var fields = strings("appId", "externalUserId", "externalUserName", "deptName", "status");
+        fields.put("id", INTEGER);
+        fields.put("deptId", Map.of("type", "string", "description", "业务系统部门标识"));
         fields.put("roles", STRINGS);
-        return shape("MAPPING_CREATE 需要 tenantId、platformUserId。MAPPING_DELETE 只传 tenantId。BUSINESS_IDENTITY_SAVE 需要 appId、externalUserId，修改时带 id。", fields);
+        return shape("BUSINESS_IDENTITY_SAVE 需要 appId、externalUserId，修改时带 id。", fields, "appId", "externalUserId");
     }
 
     static Map<String, Object> businessUser() {
@@ -89,14 +91,16 @@ final class McpPlatformInputSchemas {
     }
 
     static Map<String, Object> index(boolean create) {
-        var fields = strings("indexName", "sourceSystem", "textTemplate", "embeddingModelInstanceId", "remark", "resolverCapabilityKey");
+        var fields = strings("indexName", "textTemplate", "embeddingModelInstanceId", "remark");
         fields.put("fieldSchema", Map.of("type", "string", "description", "序列化的 JSON 字段定义"));
         fields.put("dimension", INTEGER);
-        fields.put("agentReferenceEnabled", BOOLEAN);
+        fields.put("sdkWriteEnabled", BOOLEAN);
+        fields.put("sdkSearchEnabled", BOOLEAN);
+        fields.put("rerankModelInstanceId", Map.of("type", "string"));
         if (!create) return shape("仅提供要改的字段。删除时省略", fields);
         fields.putAll(strings("tenantId", "projectCode"));
         fields.put("indexCode", Map.of("type", "string", "pattern", "^[a-zA-Z][a-zA-Z0-9_]{1,62}$"));
-        return shape("新建空业务索引，记录由业务系统推送", fields, "indexCode", "indexName", "sourceSystem", "textTemplate", "fieldSchema");
+        return shape("来源系统使用所属项目编码，索引记录由业务系统推送", fields, "projectCode", "indexCode", "indexName", "fieldSchema", "embeddingModelInstanceId");
     }
 
     static Map<String, Object> contract() {

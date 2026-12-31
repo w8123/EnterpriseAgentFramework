@@ -104,7 +104,7 @@ class ImSsoServiceTest {
     @Test
     void wecomBoundPlatformManagerSignsInDirectlyToDeepLink() {
         ImSsoService.RedirectOutcome start = service.startFlow(
-                "wecom", "https://reachai.example.com", "/me/ai-approvals?tab=workflows&interactionId=int-9");
+                "wecom", "https://reachai.example.com", "/me/work?tab=todo&reviews=00000000-0000-0000-0000-000000000001");
         assertThat(start.location()).contains("appid=ww123456").contains("agentid=1000002").endsWith("#wechat_redirect");
         String state = queryParam(start.location(), "state");
         Cookie stateCookie = parseCookie(start.cookies().get(0));
@@ -126,7 +126,7 @@ class ImSsoServiceTest {
         callbackReq.setCookies(stateCookie);
         ImSsoService.RedirectOutcome finish = service.callback("code-abc", state, null, callbackReq);
 
-        assertThat(finish.location()).isEqualTo("/me/ai-approvals?tab=workflows&interactionId=int-9");
+        assertThat(finish.location()).isEqualTo("/me/work?tab=todo&reviews=00000000-0000-0000-0000-000000000001");
         assertThat(finish.cookies()).anyMatch(c -> c.contains("Max-Age=0"))
                 .anyMatch(c -> c.contains("HttpOnly"));
         verify(sessionMapper).insert(any());
@@ -173,6 +173,27 @@ class ImSsoServiceTest {
         assertThat(finish.location()).startsWith("/my/ai-tools#ticket=");
         String ticket = finish.location().substring("/my/ai-tools#ticket=".length());
         assertThat(portalSessions.redeem(ticket)).isPresent();
+    }
+
+    @Test
+    void rejectsBusinessBindingsWithoutMatchingTenant() {
+        BusinessUserEntity employee = new BusinessUserEntity();
+        employee.setId(88L);
+        employee.setStatus("ACTIVE");
+        employee.setTenantId("tenant-a");
+        when(businessUserMapper.selectOne(any())).thenReturn(employee);
+        ExternalUserBindingEntity binding = new ExternalUserBindingEntity();
+        binding.setBusinessUserId(88L);
+        binding.setStatus("ACTIVE");
+        binding.setAppId("erp");
+        binding.setExternalUserId("101");
+        when(externalBindingMapper.selectList(any())).thenReturn(List.of(binding));
+        for (String tenant : new String[]{null, "", "tenant-b"}) {
+            binding.setTenantId(tenant);
+            assertThat(bindingService.resolveImLogin("FEISHU", List.of("emp"), new MockHttpServletRequest(), Map.of()))
+                    .isInstanceOf(ImIdentityBindingService.ImLoginResolution.Unbound.class);
+        }
+        org.mockito.Mockito.verifyNoInteractions(externalRoleMapper);
     }
 
     @Test

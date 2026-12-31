@@ -1,7 +1,6 @@
 package com.enterprise.ai.control.runtime;
 
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
-import com.enterprise.ai.control.identity.PlatformDelegatedRequestScope;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformAgentAuthoringPort;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -14,7 +13,6 @@ import java.util.Map;
 final class RuntimeMcpPlatformAgentAuthoringAdapter implements McpPlatformAgentAuthoringPort {
     private final AgentAuthoringService authoring;
     private final RuntimeMcpActorScope actorScope;
-    private final PlatformDelegatedRequestScope delegate = new PlatformDelegatedRequestScope();
 
     @Override
     public ResponseEntity<?> create(PlatformAuthenticatedSession actor, Map<String, Object> body) {
@@ -29,7 +27,7 @@ final class RuntimeMcpPlatformAgentAuthoringAdapter implements McpPlatformAgentA
     @Override
     public ResponseEntity<?> saveDraft(PlatformAuthenticatedSession actor, String agentId, String baseRevision,
                                        Map<String, Object> changes) {
-        return delegate.run(actor, request -> authoring.platformAgentDraftSave(request, agentId, baseRevision, changes));
+        return actorScope.run(actor, request -> authoring.platformAgentDraftSave(request, agentId, baseRevision, changes));
     }
 
     @Override
@@ -46,7 +44,14 @@ final class RuntimeMcpPlatformAgentAuthoringAdapter implements McpPlatformAgentA
     @Override
     public ResponseEntity<?> publishApproved(PlatformAuthenticatedSession actor, String agentId, Long versionId, String revision,
                                               Long projectId, String projectCode, Map<String, Long> workflowVersions) {
-        return delegate.run(actor, request -> authoring.platformAgentPublishApproved(request, agentId, versionId, revision,
-                projectId, projectCode, workflowVersions));
+        return publishReviewed(actor, agentId, versionId, revision, projectId, projectCode, workflowVersions, null);
+    }
+
+    @Override
+    public ResponseEntity<?> publishReviewed(PlatformAuthenticatedSession actor, String agentId, Long versionId, String revision,
+                                              Long projectId, String projectCode, Map<String, Long> workflowVersions,
+                                              String businessDigest) {
+        return actorScope.run(actor, request -> authoring.platformAgentPublishApproved(request, agentId, versionId, revision,
+                projectId, projectCode, workflowVersions, businessDigest));
     }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { credentialBlocker, useCredentialClock } from '../credentialValidity'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import AgentCardPreview from '@/components/a2a-hub/AgentCardPreview.vue'
@@ -32,9 +32,8 @@ import type {
 import { a2aFormatDate, a2aLabel, a2aTone } from '@/utils/a2aHub'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 
-const route = useRoute()
-const router = useRouter()
 const { can } = usePlatformCan()
+const canManage = computed(() => can('a2a-hub:remote-agent:manage'))
 const loading = ref(false)
 const submitting = ref(false)
 const rows = ref<A2aRemoteAgent[]>([])
@@ -79,9 +78,10 @@ const activeOutboundTrustProfiles = computed(() => trustProfiles.value.filter((i
 const selectedAuthenticationOption = computed(() => pendingRevision.value?.authenticationOptions.find(
   (item) => item.securitySchemeKey === reviewForm.preferredSecuritySchemeKey,
 ) ?? null)
+const now = useCredentialClock()
 const compatibleOutboundCredentials = computed(() => credentials.value.filter((item) =>
   item.direction === 'OUTBOUND'
-    && ['ACTIVE', 'GRACE'].includes(item.status)
+  && !credentialBlocker(item, now.value)
     && item.credentialType === selectedAuthenticationOption.value?.credentialType,
 ))
 const formattedNetworkEvidence = computed(() => {
@@ -151,7 +151,7 @@ function resetDiscoverForm() {
 }
 
 function openDiscover() {
-  if (!can('a2a-hub:remote-agent:manage')) return
+  if (!canManage.value) return
   resetDiscoverForm()
   discoverVisible.value = true
 }
@@ -163,12 +163,12 @@ async function openDetail(row: A2aRemoteAgent | number) {
   try {
     const [detailResult, trustResult, credentialResult] = await Promise.all([
       getA2aRemoteAgent(id),
-      listA2aTrustProfiles({ status: 'ACTIVE', limit: 100 }),
-      listA2aCredentials({ limit: 100 }),
+      canManage.value ? listA2aTrustProfiles({ status: 'ACTIVE', limit: 100 }) : null,
+      canManage.value ? listA2aCredentials({ limit: 100 }) : null,
     ])
     detail.value = detailResult.data
-    trustProfiles.value = trustResult.data?.items ?? []
-    credentials.value = credentialResult.data?.items ?? []
+    trustProfiles.value = trustResult?.data?.items ?? []
+    credentials.value = credentialResult?.data?.items ?? []
     selectedRevisionId.value = detail.value.revisions[0]?.id ?? null
     prepareReview(detail.value.revisions.find((item) => item.reviewStatus === 'PENDING'))
   } finally {
@@ -188,6 +188,7 @@ function prepareReview(revision?: A2aRemoteAgentRevision) {
 }
 
 async function submitDiscovery() {
+  if (!canManage.value) return
   if (!discoverForm.remoteAgentKey.trim() || !discoverForm.displayName.trim()
     || !discoverForm.agentCardUrl.trim()) {
     ElMessage.warning('请填写外部 Agent 标识、显示名称和 Agent Card HTTPS URL')
@@ -215,6 +216,7 @@ async function submitDiscovery() {
 }
 
 async function rediscover() {
+  if (!canManage.value) return
   const agent = detail.value?.remoteAgent
   if (!agent) return
   await ElMessageBox.confirm(
@@ -222,6 +224,7 @@ async function rediscover() {
     '重新发现外部 Agent',
     { type: 'warning', confirmButtonText: '开始验证' },
   )
+  if (!canManage.value || detail.value?.remoteAgent.id !== agent.id) return
   submitting.value = true
   try {
     const { data } = await rediscoverA2aRemoteAgent(agent.id)
@@ -239,7 +242,14 @@ async function rediscover() {
   }
 }
 
+function validReviewCredential() {
+  const selected = credentials.value.find(item => item.id === reviewForm.credentialId)
+  return selected && selected.direction === 'OUTBOUND' && !credentialBlocker(selected)
+    && selected.credentialType === selectedAuthenticationOption.value?.credentialType
+}
+
 async function approveRevision() {
+  if (!canManage.value) return
   const agent = detail.value?.remoteAgent
   const revision = pendingRevision.value
   if (!agent || !revision || !reviewForm.preferredInterfaceKey || !reviewForm.trustProfileId) {
@@ -250,7 +260,7 @@ async function approveRevision() {
     ElMessage.warning('该 Agent Card 要求认证，但没有选择可支持的认证方案')
     return
   }
-  if (reviewForm.preferredSecuritySchemeKey && !reviewForm.credentialId) {
+  if (reviewForm.preferredSecuritySchemeKey && !validReviewCredential()) {
     ElMessage.warning('请选择与认证方案类型匹配的有效出站凭据')
     return
   }
@@ -259,6 +269,11 @@ async function approveRevision() {
     '批准外部 Agent 修订',
     { type: 'warning', confirmButtonText: '批准并固定' },
   )
+  if (!canManage.value || detail.value?.remoteAgent.id !== agent.id || pendingRevision.value?.id !== revision.id) return
+  if (reviewForm.preferredSecuritySchemeKey && !validReviewCredential()) {
+    ElMessage.warning('出站凭据未生效、已过期或已失效，请重新核对')
+    return
+  }
   submitting.value = true
   try {
     const { data } = await approveA2aRemoteAgentRevision(agent.id, revision.id, {
@@ -277,6 +292,7 @@ async function approveRevision() {
 }
 
 async function rejectRevision() {
+  if (!canManage.value) return
   const agent = detail.value?.remoteAgent
   const revision = pendingRevision.value
   if (!agent || !revision) return
@@ -286,6 +302,7 @@ async function rejectRevision() {
       '拒绝外部 Agent 修订',
       { inputPlaceholder: '例如：提供方身份无法确认', confirmButtonText: '拒绝修订' },
     )
+    if (!canManage.value || detail.value?.remoteAgent.id !== agent.id || pendingRevision.value?.id !== revision.id) return
     submitting.value = true
     const { data } = await rejectA2aRemoteAgentRevision(agent.id, revision.id, value)
     detail.value = data
@@ -300,12 +317,14 @@ async function rejectRevision() {
 }
 
 async function changeEnabled(enabled: boolean) {
+  if (!canManage.value) return
   const agent = detail.value?.remoteAgent
   if (!agent) return
   const action = enabled ? '启用' : '停用'
   await ElMessageBox.confirm(`${action}外部 Agent 目录项？`, `${action}外部 Agent`, {
     type: 'warning',
   })
+  if (!canManage.value || detail.value?.remoteAgent.id !== agent.id) return
   const { data } = enabled
     ? await enableA2aRemoteAgent(agent.id)
     : await disableA2aRemoteAgent(agent.id)
@@ -313,14 +332,6 @@ async function changeEnabled(enabled: boolean) {
   ElMessage.success(`已${action}`)
   await reload()
 }
-
-watch(() => route.query.action, async (action) => {
-  if (action !== 'create') return
-  const nextQuery = { ...route.query }
-  delete nextQuery.action
-  await router.replace({ query: nextQuery })
-  openDiscover()
-}, { immediate: true })
 
 onMounted(reload)
 </script>
@@ -350,7 +361,7 @@ onMounted(reload)
             <el-option v-for="value in ['UNKNOWN', 'HEALTHY', 'DEGRADED', 'UNREACHABLE']" :key="value" :label="a2aLabel(value)" :value="value" />
           </LiquidGlassSelect>
           <template #actions>
-            <LiquidGlassButton v-if="can('a2a-hub:remote-agent:manage')" type="primary" :icon="Plus" @click="openDiscover">接入外部 Agent</LiquidGlassButton>
+            <LiquidGlassButton v-if="canManage" type="primary" :icon="Plus" @click="openDiscover">接入外部 Agent</LiquidGlassButton>
           </template>
         </A2aListToolbar>
       </template>
@@ -367,7 +378,7 @@ onMounted(reload)
           </template>
         </el-table-column>
         <el-table-column label="最近检查" width="180"><template #default="{ row }">{{ a2aFormatDate(row.lastHealthCheckedAt) }}</template></el-table-column>
-        <el-table-column label="操作" width="90" fixed="right"><template #default="{ row }"><el-button link type="primary" @click.stop="openDetail(row)">{{ row.status === 'REVIEW_REQUIRED' ? '审核' : '查看' }}</el-button></template></el-table-column>
+        <el-table-column label="操作" width="90" fixed="right"><template #default="{ row }"><el-button link type="primary" @click.stop="openDetail(row)">{{ canManage && row.status === 'REVIEW_REQUIRED' ? '审核' : '查看' }}</el-button></template></el-table-column>
       </el-table>
     </LiquidGlassTable>
 
@@ -387,10 +398,10 @@ onMounted(reload)
             <el-input v-model="discoverForm.displayName" placeholder="远程审核 Agent" />
           </el-form-item>
         </div>
-        <el-form-item label="Tenant Scope">
+        <el-form-item label="租户范围">
           <el-input v-model="discoverForm.tenantScope" placeholder="留空表示全局目录" />
         </el-form-item>
-        <el-form-item label="Agent Card URL" required>
+        <el-form-item label="Agent Card 地址" required>
           <el-input v-model="discoverForm.agentCardUrl" placeholder="https://agent.example.com/.well-known/agent-card.json" />
         </el-form-item>
       </el-form>
@@ -417,7 +428,7 @@ onMounted(reload)
               </div>
               <p>{{ detail.remoteAgent.remoteAgentKey }} · {{ detail.remoteAgent.tenantScope || '全局目录' }}</p>
             </div>
-            <div class="section-actions">
+            <div v-if="canManage" class="section-actions">
               <el-button :loading="submitting" :disabled="detail.remoteAgent.status === 'VERIFYING'" :icon="Refresh" @click="rediscover">重新发现</el-button>
               <el-button v-if="detail.remoteAgent.status === 'TRUSTED'" type="danger" plain @click="changeEnabled(false)">停用</el-button>
               <el-button v-if="detail.remoteAgent.status === 'DISABLED'" type="primary" plain @click="changeEnabled(true)">启用</el-button>
@@ -496,7 +507,7 @@ onMounted(reload)
                 </div>
               </div>
 
-              <div v-if="selectedRevision.reviewStatus === 'PENDING'" class="approval-box">
+              <div v-if="canManage && selectedRevision.reviewStatus === 'PENDING'" class="approval-box">
                 <h5>人工审核决策</h5>
                 <div class="form-grid">
                   <el-form-item label="固定接口">

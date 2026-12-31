@@ -135,6 +135,24 @@ class PlatformEmbedCredentialPolicyControllerTest {
         return view.checks().stream().filter(item -> item.key().equals(key)).findFirst().orElseThrow();
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"null", "{", "[1]", "[\"\"]", "{}"})
+    void malformedPoliciesAreNeverReportedAsUnrestricted(String malformed) {
+        var capability = mock(CapabilityProxyClient.class);
+        var runtime = mock(RuntimeProxyClient.class);
+        var origins = mock(PlatformEmbedOriginPolicy.class);
+        var controller = new PlatformEmbedCredentialPolicyController(capability, origins, runtime, new ObjectMapper());
+        when(origins.allows("http://localhost")).thenReturn(true);
+        when(capability.listEmbedCredentialPolicies("erp", "ACTIVE", 20)).thenReturn(ResponseEntity.ok(List.of(
+                Map.of("projectCode", "erp", "status", "ACTIVE", "allowedAgentIdsJson", malformed, "allowedOriginsJson", malformed))));
+        when(runtime.listEmbedAgentIdentities("erp", "embed-identity")).thenReturn(ResponseEntity.ok(List.of(
+                Map.of("id", "agent-1", "projectCode", "erp", "enabled", true))));
+        var result = (PlatformEmbedCredentialPolicyController.EmbedReadinessView)
+                controller.readiness("erp", "agent-1", "http://localhost").getBody();
+        assertEquals(false, result.ready());
+        assertEquals(2L, result.checks().stream().filter(check -> !check.ok()).count());
+    }
+
     @Test
     void readinessWithoutRequiredParametersIsBadRequest() {
         var controller = new PlatformEmbedCredentialPolicyController(mock(CapabilityProxyClient.class),

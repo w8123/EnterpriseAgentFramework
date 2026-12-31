@@ -22,6 +22,20 @@ import java.util.List;
 public class PlatformAiConnectionController {
     private final PlatformAiConnectionService connections;
     private final PlatformRequestAuthorization authorization;
+    private final PlatformAiReviewSessionService reviewSessions;
+
+    @PostMapping("/{id}/review-session")
+    public ResponseEntity<PlatformAiReviewSessionService.Pairing> issueReviewSession(
+            HttpServletRequest request, @PathVariable long id) {
+        return ResponseEntity.ok().header("Cache-Control", "no-store")
+                .body(reviewSessions.issue(authorization.requireInteractive(request), id));
+    }
+
+    @DeleteMapping("/{id}/review-session")
+    public ResponseEntity<Void> revokeReviewSession(HttpServletRequest request, @PathVariable long id) {
+        reviewSessions.revoke(authorization.requireInteractive(request), id);
+        return ResponseEntity.noContent().header("Cache-Control", "no-store").build();
+    }
 
     @GetMapping
     public ResponseEntity<List<PlatformAiConnectionService.ConnectionView>> list(HttpServletRequest request) {

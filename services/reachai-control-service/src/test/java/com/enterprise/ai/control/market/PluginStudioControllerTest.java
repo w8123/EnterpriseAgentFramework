@@ -40,7 +40,8 @@ class PluginStudioControllerTest {
     private final PluginStudioController studio;
 
     PluginStudioControllerTest(@TempDir Path directory) {
-        registry = new PluginRegistry(directory.toString(), audit, new AgentSkillPackageInspector(2000000, 2000000, 2000000, 100));
+        registry = new PluginRegistry(directory.toString(), audit, new AgentSkillPackageInspector(
+                2000000, 2000000, 2000000, 100, 64L << 20, 256L << 20, 64L << 20, 8192));
         studio = new PluginStudioController(registry, new PluginReleases(registry, audit),
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), sandbox, audit);
     }
@@ -65,12 +66,13 @@ class PluginStudioControllerTest {
 
     @Test void consoleAllowsDraftPostsWithoutGrantingInstallationOrReview() {
         assertTrue(acceptsPost(reader, "/api/plugins/studio/check"));
+        assertTrue(acceptsPost(reader, "/api/plugins/local.freight/pages/desk/run"));
         for (var path : List.of("/api/plugins/studio/test", "/api/plugins/studio/submit")) {
             assertTrue(acceptsPost(author, path));
             assertFalse(acceptsPost(reader, path));
         }
         for (var path : List.of("/api/plugins/studio/releases/local.freight/1.0.0/review",
-                "/api/plugins/install", "/api/plugins/local.freight/pages/desk/run")) {
+                "/api/plugins/install", "/api/plugins/local.freight/tools/quote/run")) {
             assertFalse(acceptsPost(author, path));
             assertTrue(acceptsPost(admin, path));
         }

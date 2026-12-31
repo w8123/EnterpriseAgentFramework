@@ -1,6 +1,9 @@
 import { platformCsrfHeaders } from '@/utils/platformAuth'
+import { agentUiCapabilities } from '../renderers/a2ui'
 import type { ConversationEventEnvelope } from '../core/conversationEvents'
-import { createEvent } from '../core/conversationEvents'
+import { createEvent, isTerminalTurn, unconfirmedTurn } from '../core/conversationEvents'
+import { asPayload, isCompletion } from '../core/adapters/streamOutcome'
+import { isBlockingUiRequest } from '../core/normalizeUiRequest'
 import { adaptAgentStreamEvent, expandAgentAdapted } from '../core/adapters/adaptAgentStreamEvent'
 import { parseSseStream, isAbortError } from '../core/parseSseStream'
 import type { ApprovalStatusView, ConversationTransport, ConversationTurnInput } from './transportTypes'
@@ -9,8 +12,6 @@ export interface AgentDebugTransportOptions {
   agentId: string
   getSessionId: () => string | undefined
   setSessionId: (sessionId: string | undefined) => void
-  entryType?: 'DEBUG' | 'EMBED' | 'GATEWAY' | 'API' | 'EVAL' | 'REPLAY' | 'WORKFLOW_STUDIO' | 'A2A'
-  userId?: string
   /** Exact config to debug (draft or published); omitted runs the published config. */
   getDebugConfigVersionId?: () => number | undefined
   fetchImpl?: typeof fetch
@@ -33,58 +34,57 @@ export function createAgentDebugTransport(options: AgentDebugTransportOptions): 
     const onAbort = () => localAbort.abort()
     signal?.addEventListener('abort', onAbort)
 
+    let waiting: ConversationEventEnvelope | undefined
+    const unconfirmed = () => unconfirmedTurn(options.getSessionId(), 'AGENT_OUTCOME_UNCONFIRMED')
     try {
       const response = await fetchImpl('/api/runtime/agents/execute/stream', {
         method: 'POST',
         headers,
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, a2uiVersion: '1.0' }),
         credentials: 'same-origin',
         signal: localAbort.signal,
       })
-      if (!response.ok || !response.body) {
-        throw new Error(`Agent 流式执行失败：HTTP ${response.status}`)
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        // A rejected new prompt may be retried manually with its original consent.
+        // An interaction submission must never re-run the initiating prompt.
+        yield createEvent('turn.failed', {
+          message: `Agent 流式执行失败：HTTP ${response.status}`,
+          retryable: !body.interactionId && !body.uiSubmit && response.status !== 409,
+        }, { sessionId: options.getSessionId() })
+        return
       }
       const contentType = response.headers.get('content-type') || ''
-      if (!contentType.toLowerCase().includes('text/event-stream')) {
-        const rawBody = await response.text()
-        let detail = rawBody.trim()
-        try {
-          const payload = JSON.parse(rawBody) as { message?: unknown }
-          if (payload?.message) detail = String(payload.message)
-        } catch {
-          // keep raw
-        }
-        throw new Error(detail || `Agent 流式执行返回了非 SSE 响应：${contentType || 'unknown'}`)
+      if (!response.ok || !response.body || !contentType.toLowerCase().includes('text/event-stream')) {
+        yield unconfirmed()
+        return
       }
 
       yield createEvent('turn.started', {}, { sessionId: options.getSessionId() })
-
       for await (const frame of parseSseStream(response.body, { signal: localAbort.signal })) {
-        const adapted = adaptAgentStreamEvent(frame.event, frame.data, {
-          sessionId: options.getSessionId(),
-        })
+        const raw = asPayload(frame.data)
+        if (typeof raw?.sessionId === 'string' && raw.sessionId) options.setSessionId(raw.sessionId)
+        // A validated WAITING_USER may precede a richer completion with the trace.
+        // Publish it exactly once, even if the connection ends between these two frames.
+        if (waiting && frame.event === 'execution.completed' && !isCompletion(raw)) break
+        const adapted = adaptAgentStreamEvent(frame.event, frame.data, { sessionId: options.getSessionId() })
         for (const event of expandAgentAdapted(adapted)) {
-          const data = event.data as Record<string, unknown> | undefined
-          if (data && typeof data === 'object' && data.sessionId) {
-            options.setSessionId(String(data.sessionId))
+          if (frame.event === 'ui.requested' && isBlockingUiRequest(asPayload(event.data)?.uiRequest)) continue
+          if (frame.event === 'turn.waiting') {
+            waiting = event
+            continue
           }
           if (event.sessionId) options.setSessionId(event.sessionId)
-          // execution.completed result often carries sessionId
-          if (frame.event === 'execution.completed') {
-            const record = frame.data && typeof frame.data === 'object'
-              ? frame.data as Record<string, unknown>
-              : null
-            if (record?.sessionId) options.setSessionId(String(record.sessionId))
-          }
           yield event
+          if (isTerminalTurn(event.type)) return
         }
       }
+      yield waiting || unconfirmed()
     } catch (error) {
       if (isAbortError(error) || localAbort.signal.aborted) {
         yield createEvent('turn.cancelled', {}, { sessionId: options.getSessionId() })
         return
       }
-      throw error
+      yield waiting || unconfirmed()
     } finally {
       signal?.removeEventListener('abort', onAbort)
       if (activeAbort === localAbort) activeAbort = null
@@ -105,14 +105,15 @@ export function createAgentDebugTransport(options: AgentDebugTransportOptions): 
     startTurn(input: ConversationTurnInput, signal?: AbortSignal): AsyncIterable<ConversationEventEnvelope> {
       const debugConfigVersionId = options.getDebugConfigVersionId?.()
       return streamExecute({
+        a2uiCapabilities: agentUiCapabilities(),
         ...(debugConfigVersionId ? { debugConfigVersionId } : {}),
         message: input.message,
+        ...(input.usePersonalMemory === true && !input.skipMemory && !input.interactionId && !input.uiSubmit ? { usePersonalMemory: true } : {}),
         ...(input.managedExecutorRequested === true && !input.interactionId && !input.uiSubmit
           ? { managedExecutorRequested: true } : {}),
         sessionId: options.getSessionId(),
         agentId: options.agentId,
-        entryType: options.entryType || 'DEBUG',
-        userId: options.userId,
+        entryType: 'DEBUG',
         interactionId: input.interactionId,
         uiSubmit: input.uiSubmit,
         ...(input.values ? { values: input.values } : {}),
@@ -120,11 +121,12 @@ export function createAgentDebugTransport(options: AgentDebugTransportOptions): 
     },
 
     resumeInteraction(interactionId, action, values, signal) {
+      const debugConfigVersionId = options.getDebugConfigVersionId?.()
       return streamExecute({
+        ...(debugConfigVersionId ? { debugConfigVersionId } : {}),
         sessionId: options.getSessionId(),
         agentId: options.agentId,
-        entryType: options.entryType || 'DEBUG',
-        userId: options.userId,
+        entryType: 'DEBUG',
         interactionId,
         uiSubmit: { action, values },
       }, signal)

@@ -34,7 +34,7 @@ class A2aInboundRateLimiterTest {
         A2aPrincipalContext principal = new A2aPrincipalContext(
                 7L, "principal-a", A2aPrincipalType.REMOTE_AGENT,
                 "tenant-a", A2aAuthenticationMethod.API_KEY,
-                A2aTrustLevel.TRUSTED, java.util.Set.of(), null);
+                A2aTrustLevel.TRUSTED, java.util.Set.of());
         A2aInboundCallContext call = new A2aInboundCallContext(card, principal, trust);
         LocalDateTime window = LocalDateTime.of(2026, 8, 24, 0, 0);
         when(repository.incrementAndGet(7L, 9L, window)).thenReturn(11);

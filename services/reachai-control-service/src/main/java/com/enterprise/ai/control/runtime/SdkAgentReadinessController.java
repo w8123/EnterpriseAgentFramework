@@ -66,7 +66,7 @@ public class SdkAgentReadinessController {
 
     private String modelStatus(SdkAgentDependencies facts) {
         try {
-            String granted = grants.requireModel(facts.projectId(), facts.projectCode(), facts.modelAlias());
+            String granted = grants.requireDefinitionModel(facts.projectId(), facts.projectCode(), facts.modelAlias());
             if (!granted.equals(facts.modelTarget())) return "GRANT_CHANGED";
             models.resolveGrantedProjectModel(facts.projectCode(), granted);
             return "AVAILABLE";

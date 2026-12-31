@@ -50,7 +50,7 @@ class OpenSandboxManagedProvisionerTest {
         var req = new ProvisioningRequest(ID,"test-token","t","A","WORKFLOW_NODE","r","CODEX",
                 "ANALYZE_READONLY","PROJECT_DEFAULT",600);
         assertThat(p.provision(req).sandboxRef()).isEqualTo("box-id");
-        verify(osb).startManagedWorker(any(), eq(780), eq(List.of(
+        verify(osb).startManagedWorker(any(), eq(600 + 7200 + 180), eq(List.of(
                 Map.of("action","allow","target","git.example"),
                 Map.of("action","allow","target","relay.example"),
                 Map.of("action","allow","target","runtime.example"))),

@@ -2,7 +2,14 @@ package com.enterprise.ai.control.activity;
 
 import com.enterprise.ai.common.dto.ApiResult;
 import com.enterprise.ai.control.client.model.ControlModelChatClient;
+import com.enterprise.ai.control.client.model.ControlModelCatalogClient;
+import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.ResourceAccessService;
+import com.enterprise.ai.control.platform.PlatformEmbedTokenClaims;
+import com.enterprise.ai.control.platform.PlatformEmbedTokenService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -10,6 +17,8 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,6 +60,7 @@ class ActivityInsightServiceTest {
                 rows.add(ActivityInsightMinerTest.event(user, t + 2, "POST /customer/create", "新增客户", false, null));
             }
         }
+        rows.forEach(row -> row.setTenantId("tenant-a"));
         return rows;
     }
 
@@ -91,6 +101,89 @@ class ActivityInsightServiceTest {
     }
 
     @Test
+    void separatesTenantsEvenWhenBothModelRepliesUseP1() {
+        runTransactionsInline();
+        var rows = sample();
+        var other = sample();
+        other.forEach(row -> row.setTenantId("tenant-b"));
+        rows.addAll(other);
+        when(events.forMining(eq("p1"), any(), anyInt())).thenReturn(rows);
+        when(model.chat(any()))
+                .thenReturn(ApiResult.ok(new ControlModelChatClient.ChatResponse(
+                        "{\"items\":[{\"id\":\"P1\",\"title\":\"甲建议\"}]}", "m", "m")))
+                .thenReturn(ApiResult.ok(new ControlModelChatClient.ChatResponse(
+                        "{\"items\":[{\"id\":\"P1\",\"title\":\"乙建议\"}]}", "m", "m")));
+        service.generate("p1", 30, "m", "manager");
+        verify(model, times(2)).chat(any());
+        var saved = ArgumentCaptor.forClass(ActivityInsightEntity.class);
+        verify(insights, org.mockito.Mockito.atLeastOnce()).insert(saved.capture());
+        assertThat(saved.getAllValues()).filteredOn(row -> ActivityInsightEntity.PITFALL.equals(row.getKind()))
+                .extracting(row -> row.getTenantId() + ":" + row.getTitle())
+                .containsExactlyInAnyOrder("tenant-a:甲建议", "tenant-b:乙建议");
+    }
+
+    @Test
+    void independentModelRequiresExplicitOwnerFieldAndUsageGrant() {
+        var catalog = mock(ControlModelCatalogClient.class);
+        var resources = mock(ResourceAccessService.class);
+        var controller = new ActivityConsoleController(null, service, null, null);
+        controller.setModelAccess(catalog, resources);
+        var actor = new PlatformAuthenticatedSession(null, "s", null, List.of(), List.of("*"), List.of());
+        Map<String, Object> data = new HashMap<>(Map.of("id", "m", "modelType", "LLM", "status", "ACTIVE"));
+        when(catalog.get("m")).thenReturn(ResponseEntity.ok(Map.of("code", 200, "data", data)));
+        assertThatThrownBy(() -> controller.authorizeModelForProject(actor, "p1", "m"))
+                .isInstanceOf(ResponseStatusException.class);
+        data.put("projectCode", null);
+        assertThatThrownBy(() -> controller.authorizeModelForProject(actor, "p1", "m"))
+                .isInstanceOf(ResponseStatusException.class);
+        when(resources.allows(actor, "MODEL", "m", "USE")).thenReturn(true);
+        controller.authorizeModelForProject(actor, "p1", "m");
+        data.put("projectCode", "p2");
+        assertThatThrownBy(() -> controller.authorizeModelForProject(actor, "p1", "m"))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void embedRequiresBoundProjectTenantAndUserAndDeduplicatesPerTenant() {
+        var tokens = mock(PlatformEmbedTokenService.class);
+        var api = new EmbedActivityController(tokens, service);
+        var claims = new PlatformEmbedTokenClaims();
+        claims.setAppId("p1");
+        claims.setExternalUserId("u");
+        claims.setTenantId("tenant-a");
+        when(tokens.verify("t")).thenReturn(claims);
+        assertThat(api.used("Bearer t", 1L).getStatusCode().value()).isEqualTo(401);
+        claims.setProjectCode("p1");
+        claims.setTenantId(null);
+        assertThat(api.used("Bearer t", 1L).getStatusCode().value()).isEqualTo(401);
+        claims.setTenantId("tenant-a");
+        var row = insight(1L, ActivityInsightEntity.FLOW, "[]", "open");
+        when(insights.selectList(any())).thenReturn(List.of(row));
+        when(insights.incrementUsed(1L, "p1", "tenant-a")).thenReturn(1);
+        when(insights.incrementUsed(1L, "p1", "tenant-b")).thenReturn(1);
+        assertThat(api.used("Bearer t", 1L).getBody().getData()).containsEntry("counted", true);
+        assertThat(api.used("Bearer t", 1L).getBody().getData()).containsEntry("counted", false);
+        row.setTenantId("tenant-b");
+        claims.setTenantId("tenant-b");
+        assertThat(api.used("Bearer t", 1L).getBody().getData()).containsEntry("counted", true);
+    }
+
+    @Test
+    void shortcutsAndCountsNeverUseUnscopedForeignOrAdminRows() {
+        var row = insight(1L, ActivityInsightEntity.FLOW, "[\"/admin/settings\"]", "open");
+        var other = insight(2L, ActivityInsightEntity.FLOW, "[]", "foreign");
+        other.setTenantId("tenant-b");
+        var blank = insight(3L, ActivityInsightEntity.FLOW, "[]", "unbound");
+        blank.setTenantId("");
+        when(insights.selectList(any())).thenReturn(List.of(row, other, blank));
+        assertThat(service.shortcuts("p1", null, "/", List.of("admin")).shortcuts()).isEmpty();
+        for (long id : List.of(1L, 2L, 3L)) {
+            assertThat(service.markUsed("p1", "tenant-a", "/admin/settings", List.of("not-admin"), id)).isFalse();
+        }
+        verify(insights, org.mockito.Mockito.never()).incrementUsed(any(), any(), any());
+    }
+
+    @Test
     void modelFailureFallsBackToRuleTexts() {
         runTransactionsInline();
         when(events.forMining(eq("p1"), any(), anyInt())).thenReturn(sample());
@@ -109,7 +202,7 @@ class ActivityInsightServiceTest {
         ActivityInsightEntity tipElsewhere = insight(4L, ActivityInsightEntity.PITFALL, "[\"/erp/stock\"]", null);
         tipElsewhere.setAdvice("x");
         when(insights.selectList(any())).thenReturn(List.of(flowElsewhere, flowHere, tipHere, tipElsewhere));
-        ActivityInsightService.Shortcuts result = service.shortcuts("p1", "https://erp/erp/customer/edit/5?x=1");
+        ActivityInsightService.Shortcuts result = service.shortcuts("p1", "tenant-a", "https://erp/erp/customer/edit/5?x=1", List.of());
         assertThat(result.page()).isEqualTo("/erp/customer/edit/{id}");
         assertThat(result.shortcuts()).extracting(ActivityInsightService.Shortcut::id).containsExactly(1L, 2L);
         assertThat(result.shortcuts().get(0).forThisPage()).isTrue();
@@ -144,15 +237,15 @@ class ActivityInsightServiceTest {
         ActivityInsightEntity subpageFlow = insight(22L, ActivityInsightEntity.FLOW, "[\"/erp/customer/delete\"]", "批量删除");
         when(insights.selectList(any())).thenReturn(List.of(adminTip, subpageFlow));
 
-        ActivityInsightService.Shortcuts employeeView = service.shortcuts("p1", null, "/erp", List.of("sales"));
+        ActivityInsightService.Shortcuts employeeView = service.shortcuts("p1", "tenant-a", "/erp", List.of("sales"));
         assertThat(employeeView.tips()).isEmpty();
         assertThat(employeeView.shortcuts()).hasSize(1);
         assertThat(employeeView.shortcuts().get(0).forThisPage()).isFalse();
 
-        ActivityInsightService.Shortcuts nonAdminOnAdminPath = service.shortcuts("p1", null, "/admin/settings", List.of("sales"));
+        ActivityInsightService.Shortcuts nonAdminOnAdminPath = service.shortcuts("p1", "tenant-a", "/admin/settings", List.of("sales"));
         assertThat(nonAdminOnAdminPath.tips()).isEmpty();
 
-        ActivityInsightService.Shortcuts adminView = service.shortcuts("p1", null, "/admin/settings", List.of("admin"));
+        ActivityInsightService.Shortcuts adminView = service.shortcuts("p1", "tenant-a", "/admin/settings", List.of("admin"));
         assertThat(adminView.tips()).extracting(ActivityInsightService.Tip::id).containsExactly(21L);
     }
 
@@ -160,6 +253,7 @@ class ActivityInsightServiceTest {
         ActivityInsightEntity row = new ActivityInsightEntity();
         row.setId(id);
         row.setProjectCode("p1");
+        row.setTenantId("tenant-a");
         row.setKind(kind);
         row.setTitle("t" + id);
         row.setPagePathsJson(pages);

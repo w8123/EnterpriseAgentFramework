@@ -12,7 +12,6 @@ import java.time.Instant;
 import java.util.Locale;
 
 @RestControllerAdvice(assignableTypes = {
-        McpHubOverviewController.class,
         McpCallLogController.class,
         McpPublicationController.class,
         McpClientController.class,

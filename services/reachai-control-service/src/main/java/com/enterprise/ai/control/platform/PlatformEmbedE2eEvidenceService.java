@@ -1,12 +1,14 @@
 package com.enterprise.ai.control.platform;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.common.internalauth.InternalServiceHmac;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -26,6 +28,72 @@ public class PlatformEmbedE2eEvidenceService {
     private final PlatformEmbedSessionMapper sessionMapper;
     private final PlatformEmbedChatEventMapper eventMapper;
     private final ObjectMapper objectMapper;
+
+    /** Opaque correlation only. The signed broker request binds the session to the registered SDK instance. */
+    static String sdkInstanceBinding(String projectCode, String language, String instanceId) {
+        if (!StringUtils.hasText(projectCode) || projectCode.contains("\n")
+                || language == null || !language.matches("[a-z][a-z0-9]{0,15}")
+                || !StringUtils.hasText(instanceId) || instanceId.length() > 128
+                || !instanceId.equals(instanceId.strip()) || instanceId.chars().anyMatch(Character::isISOControl)) {
+            return null;
+        }
+        return InternalServiceHmac.bodySha256Hex(
+                (projectCode + "\n" + language + "\n" + instanceId).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** A scoped task must not fall back to project-wide observations, including old unbound sessions. */
+    public EmbedConversationEvidence latestSuccessfulSdkConversation(
+            String projectCode, LocalDateTime observedAfter, String language, String instanceId) {
+        String binding = sdkInstanceBinding(projectCode, language, instanceId);
+        if (binding == null || observedAfter == null) {
+            return EmbedConversationEvidence.pending("缺少可核对的 SDK 实例或任务观测窗口。");
+        }
+        var sessions = new HashMap<String, LocalDateTime>();
+        for (var session : recentSessions(projectCode, null, observedAfter)) {
+            if (projectCode.equals(session.getProjectCode()) && projectCode.equals(session.getAppId())
+                    && StringUtils.hasText(session.getSessionId()) && StringUtils.hasText(session.getSdkVersion())
+                    && session.getCreatedAt() != null && !session.getCreatedAt().isBefore(observedAfter)) {
+                sessions.put(session.getSessionId(), session.getCreatedAt());
+            }
+        }
+        if (sessions.isEmpty()) return EmbedConversationEvidence.pending("本次任务尚未观察到项目助手的新 Embed SDK 会话。");
+        var events = eventMapper.selectList(Wrappers.<PlatformEmbedChatEventEntity>lambdaQuery()
+                .in(PlatformEmbedChatEventEntity::getSessionId, sessions.keySet())
+                .in(PlatformEmbedChatEventEntity::getEventType, PlatformEmbedTurnLeaseService.TRACKING, "MESSAGE")
+                .ge(PlatformEmbedChatEventEntity::getCreatedAt, observedAfter)
+                .orderByAsc(PlatformEmbedChatEventEntity::getId));
+        // A clear can add a later tracking marker. Only the initial, server-created marker attests origin.
+        var bound = new HashMap<String, Boolean>();
+        var questions = new java.util.HashSet<String>();
+        for (var event : defaultList(events)) {
+            String sessionId = event.getSessionId();
+            LocalDateTime created = sessions.get(sessionId);
+            if (created == null || event.getCreatedAt() == null || event.getCreatedAt().isBefore(created)) continue;
+            if (PlatformEmbedTurnLeaseService.TRACKING.equals(event.getEventType())) {
+                bound.computeIfAbsent(sessionId, ignored -> matchesBroker(event, binding));
+                continue;
+            }
+            if (!"MESSAGE".equals(event.getEventType()) || !Boolean.TRUE.equals(bound.get(sessionId))) continue;
+            if ("user".equals(event.getRole())) questions.add(sessionId);
+            if ("assistant".equals(event.getRole()) && questions.contains(sessionId)) {
+                return EmbedConversationEvidence.passed("已核对当前 SDK 实例的授权会话、用户消息和助手回复。", "SDK_INSTANCE");
+            }
+        }
+        return EmbedConversationEvidence.pending(bound.containsValue(true)
+                ? "请在当前 SDK 实例的新会话中发送消息并等待助手回复。"
+                : "未观察到与当前 SDK 实例匹配的会话。请确认后端 SDK 在签名换票时提供实例和语言，再新建会话并完成对话。");
+    }
+
+    private boolean matchesBroker(PlatformEmbedChatEventEntity event, String expectedBinding) {
+        if (!"ACTIVE".equals(event.getRole()) || !StringUtils.hasText(event.getPayloadJson())) return false;
+        try {
+            JsonNode payload = objectMapper.readTree(event.getPayloadJson());
+            return payload != null && expectedBinding.equals(
+                    payload.path(PlatformEmbedTurnLeaseService.SDK_INSTANCE_BINDING).textValue());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
+            return false;
+        }
+    }
 
     public EmbedConversationEvidence latestSuccessfulConversation(
             String projectCode,
@@ -305,24 +373,6 @@ public class PlatformEmbedE2eEvidenceService {
             LocalDateTime observedAt,
             boolean uiRequestObserved,
             String uiRequestComponent) {
-
-        public EmbedTraceCandidate(
-                String projectCode,
-                String pageKey,
-                String sessionId,
-                String pageInstanceId,
-                String traceId,
-                LocalDateTime observedAt) {
-            this(
-                    projectCode,
-                    pageKey,
-                    sessionId,
-                    pageInstanceId,
-                    traceId,
-                    observedAt,
-                    false,
-                    null);
-        }
     }
 
     private record UiRequestEvidence(

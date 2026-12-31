@@ -57,12 +57,10 @@ public final class ReachTracer {
             record.put("status", status);
             record.put("startTimeEpochMs", Long.valueOf(started));
             record.put("endTimeEpochMs", Long.valueOf(ended));
-            record.put("durationMs", Long.valueOf(Math.max(0L, ended - started)));
             Map<String, Object> attrs = (attributes != null && !attributes.isEmpty())
                     ? new LinkedHashMap<String, Object>(attributes)
                     : null;
             if (errorMessage != null) {
-                record.put("error", errorMessage);
                 if (attrs == null) {
                     attrs = new LinkedHashMap<String, Object>();
                 }

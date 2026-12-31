@@ -1,8 +1,8 @@
 <template>
-  <div v-if="waterfall.rows.length" class="wf-waterfall" :class="{ 'is-compact': compact }">
+  <div v-if="waterfall.rows.length" class="wf-waterfall">
     <div class="wf-waterfall-summary">
       <div class="wf-waterfall-metric">
-        <span class="wf-waterfall-metric-label">总耗时</span>
+        <span class="wf-waterfall-metric-label">步骤累计耗时</span>
         <strong>{{ formatElapsed(waterfall.totalElapsedMs) }}</strong>
       </div>
       <div v-if="slowestRow" class="wf-waterfall-metric">
@@ -68,10 +68,8 @@ import { buildTraceWaterfall, formatTokenPair } from './workflowTraceMetrics'
 const props = withDefaults(defineProps<{
   steps: WorkflowDebugStepResult[]
   selectedIndex?: number | null
-  compact?: boolean
 }>(), {
   selectedIndex: null,
-  compact: false,
 })
 
 defineEmits<{

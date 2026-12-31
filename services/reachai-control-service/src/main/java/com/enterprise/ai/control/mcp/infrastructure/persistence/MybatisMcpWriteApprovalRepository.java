@@ -137,12 +137,39 @@ public class MybatisMcpWriteApprovalRepository implements McpWriteApprovalReposi
     }
 
     @Override
-    public long countPending(LocalDateTime now, List<String> projects) {
+    public long countPending(LocalDateTime now, List<String> projects, List<Long> excludedOwners) {
         if (projects != null && projects.isEmpty()) return 0;
         return mapper.selectCount(Wrappers.<McpWriteApprovalEntity>lambdaQuery()
                 .in(projects != null, McpWriteApprovalEntity::getProjectCode, projects)
+                .notIn(!excludedOwners.isEmpty(), McpWriteApprovalEntity::getBusinessUserId, excludedOwners)
                 .eq(McpWriteApprovalEntity::getState, PENDING)
                 .gt(McpWriteApprovalEntity::getExpiresAt, now));
+    }
+
+    @Override
+    public List<WorkRow> workRows(List<String> projects, String actor, List<Long> businessUsers, LocalDateTime now) {
+        boolean reviewer = projects == null || !projects.isEmpty();
+        if (!reviewer && businessUsers.isEmpty()) return List.of();
+        var query = Wrappers.<McpWriteApprovalEntity>lambdaQuery().select(
+                McpWriteApprovalEntity::getId, McpWriteApprovalEntity::getProjectCode,
+                McpWriteApprovalEntity::getTenantId, McpWriteApprovalEntity::getBusinessUserId,
+                McpWriteApprovalEntity::getExternalUserId, McpWriteApprovalEntity::getToolName,
+                McpWriteApprovalEntity::getToolDescription, McpWriteApprovalEntity::getState,
+                McpWriteApprovalEntity::getDecidedBy, McpWriteApprovalEntity::getUpdatedAt,
+                McpWriteApprovalEntity::getExpiresAt);
+        if (reviewer) {
+            query.and(q -> q.in(projects != null, McpWriteApprovalEntity::getProjectCode, projects)
+                    .and(visible -> visible.eq(McpWriteApprovalEntity::getDecidedBy, actor)
+                            .or(open -> open.eq(McpWriteApprovalEntity::getState, PENDING)
+                                    .gt(McpWriteApprovalEntity::getExpiresAt, now))));
+        }
+        if (!businessUsers.isEmpty()) {
+            if (reviewer) query.or();
+            query.in(McpWriteApprovalEntity::getBusinessUserId, businessUsers);
+        }
+        return mapper.selectList(query).stream().map(e -> new WorkRow(e.getId(), e.getProjectCode(), e.getTenantId(),
+                e.getBusinessUserId(), e.getExternalUserId(), e.getToolName(), e.getToolDescription(), e.getState(),
+                e.getDecidedBy(), e.getUpdatedAt(), e.getExpiresAt())).toList();
     }
 
     private McpWriteApprovalEntity toEntity(McpWriteApproval approval) {

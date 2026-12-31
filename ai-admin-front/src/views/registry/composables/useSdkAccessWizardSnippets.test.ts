@@ -4,9 +4,29 @@ import type {
   AiOnboardingManifest,
   ScanProject,
 } from '@/types/scanProject'
+import { useSdkAccessWizardCsharpSnippets } from './useSdkAccessWizardCsharpSnippets'
+import { useSdkAccessWizardGoSnippets } from './useSdkAccessWizardGoSnippets'
+import { useSdkAccessWizardNodeSnippets } from './useSdkAccessWizardNodeSnippets'
+import { useSdkAccessWizardPhpSnippets } from './useSdkAccessWizardPhpSnippets'
+import { useSdkAccessWizardPythonSnippets } from './useSdkAccessWizardPythonSnippets'
 import { useSdkAccessWizardSnippets } from './useSdkAccessWizardSnippets'
 
 describe('useSdkAccessWizardSnippets', () => {
+  it.each([['test-eu', 'test-eu'], [undefined, 'default']])('emits each host’s environment option for %s', (configured, expected) => {
+    const project = ref<ScanProject | null>({ environment: configured } as ScanProject)
+    const manifest = ref<AiOnboardingManifest | null>(null)
+    const java = useSdkAccessWizardSnippets({
+      projectCode: ref('demo-project'), project, aiOnboardingManifest: manifest,
+      gatewayBaseUrl: ref('http://localhost:8080'), embedTokenPath: ref('/reachai/embed/token'),
+    })
+    expect(java.starterApplicationSnippet.value).toContain(`environment: "${expected}"`)
+    expect(JSON.parse(useSdkAccessWizardCsharpSnippets(project, manifest).application.value).ReachAI.Environment).toBe(expected)
+    expect(useSdkAccessWizardNodeSnippets(project, manifest).startup.value).toContain(`environment: "${expected}"`)
+    expect(useSdkAccessWizardPythonSnippets(project, manifest).startup.value).toContain(`environment="${expected}"`)
+    expect(useSdkAccessWizardGoSnippets(project, manifest).startup.value).toContain(`Environment: "${expected}"`)
+    expect(useSdkAccessWizardPhpSnippets(project, manifest).startup.value).toContain(`'environment' => '${expected}'`)
+  })
+
   it('keeps the SDK-owned page identity unchanged through the token broker', () => {
     const snippets = useSdkAccessWizardSnippets({
       projectCode: ref('demo-project'),

@@ -7,9 +7,9 @@ import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingCl
 import com.enterprise.ai.control.governance.ControlToolAclDecisionService;
 import com.enterprise.ai.control.identity.BusinessUserSyncService;
 import com.enterprise.ai.control.identity.BusinessUserSyncService.BusinessSystemAccount;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeAuditRequest;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeCallResult;
-import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeSession;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeAuditRequest;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeCallResult;
+import com.enterprise.ai.control.mcp.application.employee.EmployeeOperationService.EmployeeSession;
 import com.enterprise.ai.control.mcp.application.port.McpCallAuditRepository;
 import com.enterprise.ai.control.mcp.application.port.McpPublicationRepository;
 import com.enterprise.ai.control.mcp.application.port.McpRuntimeExecutionGateway;
@@ -85,23 +85,23 @@ class EmployeeBrowserToolsTest {
         when(publications.findRevision(11L, 1100L)).thenReturn(Optional.of(
                 new McpPublicationRevision(1100L, 11L, 1, List.of(
                         new McpToolProjection("productSearch", "搜索商品", "{\"type\":\"object\"}",
-                                McpPublicationItemKind.CAPABILITY, "yudao-erp.productSearch", null,
+                                McpPublicationItemKind.CAPABILITY, "yudao-erp:productSearch", null,
                                 "READ", "c".repeat(64), "READ", 1)),
                         null, LocalDateTime.now())));
 
         when(capabilityClient.getProjectByCode("yudao-erp")).thenReturn(Map.of(
-                "id", 101L, "name", "芋道 ERP", "businessPageUrl", "https://erp.example.com"));
+                "projectId", 101L, "projectCode", "yudao-erp", "name", "芋道 ERP", "businessPageUrl", "https://erp.example.com"));
         when(capabilityClient.getProjectByCode("legacy-oa")).thenReturn(Map.of(
-                "id", 202L, "name", "旧版采购 OA", "businessPageUrl", "https://oa.example.com"));
+                "projectId", 202L, "projectCode", "legacy-oa", "name", "旧版采购 OA", "businessPageUrl", "https://oa.example.com"));
 
         PlatformEmployeeBrowserCoPilotAdapter browserTools = new PlatformEmployeeBrowserCoPilotAdapter(
                 sync, acl, pageCatalog, embedSessionMapper, pageBridgeService);
         browserTools.setCapabilityClient(capabilityClient);
         browserTools.setSkillCatalog(skillCatalog);
 
-        protocolService = new McpEmployeeProtocolService(
+        protocolService = new McpEmployeeProtocolService(new EmployeeOperationService(
                 connections, access, publications, sync, acl, gateway, audit,
-                new McpWriteApprovalServiceTest.FakeApprovals(), mapper);
+                new McpWriteApprovalServiceTest.FakeApprovals(), mapper, mock(com.enterprise.ai.control.mcp.application.port.InternalToolDirectory.class)), connections, null);
         protocolService.setBrowserTools(browserTools);
 
         connections.create(new AiToolConnection(
@@ -292,6 +292,7 @@ class EmployeeBrowserToolsTest {
                                          String riskLevel, boolean confirmRequired) {
         return new ActionView(id, pageId, 101L, "yudao-erp", "purchase.order.create", actionKey, title,
                 null, "PAGE_ACTION", riskLevel, confirmRequired, null, null, null, null,
-                List.of(), null, "AI_ONBOARDING", "ACTIVE", null, LocalDateTime.now());
+                List.of(), null, "AI_ONBOARDING", "ACTIVE", null, LocalDateTime.now(),
+                "WRITE".equals(riskLevel) ? "PAGE_CONFIRM" : null);
     }
 }

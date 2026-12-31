@@ -57,7 +57,7 @@ public record A2aPublicationAddress(String publicOrigin, String publicHost) {
 
     private static String normalizedAuthority(String host, int port) {
         String normalizedHost = host.toLowerCase(Locale.ROOT);
-        if (normalizedHost.contains(":")) {
+        if (normalizedHost.contains(":") && !normalizedHost.startsWith("[")) {
             normalizedHost = "[" + normalizedHost + "]";
         }
         return port < 0 ? normalizedHost : normalizedHost + ":" + port;

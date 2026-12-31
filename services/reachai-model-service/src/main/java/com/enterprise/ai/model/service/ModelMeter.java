@@ -37,7 +37,14 @@ public class ModelMeter {
         this.prices = prices;
     }
 
+    private static final java.util.regex.Pattern APPLICATION =
+            java.util.regex.Pattern.compile("(?:AGENT|WORKFLOW):[A-Za-z0-9_-]{1,32}");
+
     public record Call(String id, String project, String alias, String source) {
+        public boolean independent() {
+            return project != null && APPLICATION.matcher(project).matches();
+        }
+
         public static Call current() {
             if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes a) {
                 Object value = a.getRequest().getAttribute(Call.class.getName());
@@ -64,6 +71,20 @@ public class ModelMeter {
             if (input != null && (sdk || runtime)) {
                 String code = input.path("projectCode").asText("");
                 if (code.matches("[a-z0-9][a-z0-9_-]{0,95}")) project = code;
+                if (code.contains(":")) {
+                    String application = input.path("callSource").asText("");
+                    boolean discovery = InternalServiceAuthHeaders.CALLER_CONTROL.equals(caller)
+                            && ("/internal/model/project-embedding".equals(path)
+                                || "/internal/model/project-rerank".equals(path))
+                            && !input.hasNonNull("requestId") && !input.hasNonNull("modelAlias")
+                            && !input.hasNonNull("fallbackModelInstanceIds");
+                    if (!(runtime && !sdk || discovery) || !APPLICATION.matcher(code).matches()
+                            || !code.startsWith(application + ":")) {
+                        throw new IllegalArgumentException("invalid application billing scope");
+                    }
+                    project = code;
+                    source = application;
+                }
                 if (sdk) {
                     String name = input.path("modelAlias").asText("");
                     if (name.matches("[a-z][a-z0-9_-]{0,63}")) alias = name;
@@ -89,8 +110,11 @@ public class ModelMeter {
             String currency,
             String actionMode) {
         public void validate() {
+            if (projectCode != null && APPLICATION.matcher(projectCode).matches() && !boundedApplication()) {
+                throw new BizException(400, "独立应用需设置每分钟或每日请求上限，并开启超限拦截");
+            }
             if (projectCode == null
-                    || !projectCode.matches("[a-z0-9][a-z0-9_-]{0,95}")
+                    || !(projectCode.matches("[a-z0-9][a-z0-9_-]{0,95}") || APPLICATION.matcher(projectCode).matches())
                     || perMinute < 0
                     || concurrentCalls < 0
                     || tokensPerMinute < 0
@@ -102,6 +126,10 @@ public class ModelMeter {
                     || !List.of("CNY", "USD").contains(Objects.toString(currency, ""))
                     || !List.of("WARN", "BLOCK").contains(Objects.toString(actionMode, "")))
                 throw new BizException(400, "限额参数无效");
+        }
+        // A provider may omit token usage. Every independent call must still consume a finite allowance.
+        private boolean boundedApplication() {
+            return "BLOCK".equals(actionMode) && (perMinute > 0 || dailyCalls > 0);
         }
     }
 
@@ -161,9 +189,20 @@ public class ModelMeter {
         }
     }
 
-    private void check(String project, long now) {
+    private void check(String project, long now, Receipt receipt) {
         if (project == null) return;
         List<Limit> limits = loadLimits("WHERE project_code=? FOR UPDATE", project);
+        if (APPLICATION.matcher(project).matches()) {
+            if (limits.isEmpty()) throw new BizException(403, "独立应用尚未配置模型预算或调用上限");
+            Limit budget = limits.get(0);
+            if (!budget.boundedApplication()) {
+                throw new BizException(403, "独立应用需设置每分钟或每日请求上限，并开启超限拦截");
+            }
+            if (budget.monthlyBudget.signum() > 0 && (!budget.currency.equals(receipt.currency)
+                    || receipt.input == null || ("TOKEN".equals(receipt.unit) && receipt.output == null))) {
+                throw new BizException(403, "模型单价未设置或计价币种与应用预算不一致");
+            }
+        }
         if (limits.isEmpty()) return;
         Limit q = limits.get(0);
         LocalDate today = LocalDate.now();
@@ -253,7 +292,7 @@ FROM model_invocation WHERE project_code=? AND started_ms>=?
         Receipt receipt = new Receipt(UUID.randomUUID().toString(), now, unit, in, out, currency);
         tx.executeWithoutResult(
                 t -> {
-                    check(project, now);
+                    check(project, now, receipt);
                     db.update(
                             "INSERT INTO model_invocation"
                                 + " (id,request_id,instance_id,project_code,model_alias,call_source,operation_name,started_ms,call_state,unit_kind,currency,config_revision)"
@@ -359,7 +398,7 @@ FROM model_invocation WHERE project_code=? AND started_ms>=?
     /**
      * Use one query per batch. Old tests are invalidated by configuration or credential changes.
      */
-    public Map<String, Map<String, String>> tests(Map<String, String> revisions) {
+    public Map<String, Map<String, String>> tests(Map<String,String> revisions, Map<String,Map<String,Long>> times) {
         var result = new HashMap<String, Map<String, String>>();
         var ids = new ArrayList<>(revisions.keySet());
         for (int offset = 0; offset < ids.size(); offset += 400) {
@@ -367,8 +406,8 @@ FROM model_invocation WHERE project_code=? AND started_ms>=?
             String params = String.join(",", Collections.nCopies(batch.size(), "?"));
             db.query(
                     """
-SELECT instance_id, config_revision, operation_name, call_state FROM (
-  SELECT instance_id, config_revision, operation_name, call_state,
+SELECT instance_id, config_revision, operation_name, call_state, started_ms FROM (
+  SELECT instance_id, config_revision, operation_name, call_state, started_ms,
     ROW_NUMBER() OVER (PARTITION BY instance_id, config_revision, operation_name
                        ORDER BY started_ms DESC, id DESC) AS recency
   FROM model_invocation WHERE call_source='PROBE' AND instance_id IN (%s)
@@ -380,6 +419,8 @@ SELECT instance_id, config_revision, operation_name, call_state FROM (
                         if (Objects.equals(revisions.get(id), rs.getString(2))) {
                             result.computeIfAbsent(id, key -> new TreeMap<>())
                                     .put(rs.getString(3), rs.getString(4));
+                            times.computeIfAbsent(id, key -> new TreeMap<>())
+                                    .put(rs.getString(3), rs.getLong(5));
                         }
                     },
                     batch.toArray());

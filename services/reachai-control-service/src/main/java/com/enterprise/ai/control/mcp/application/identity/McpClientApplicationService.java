@@ -16,7 +16,6 @@ import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -168,8 +167,5 @@ public class McpClientApplicationService {
     }
 
     public record CreatedClient(McpClient client, String plaintextApiKey) {
-        public String state() {
-            return client.state().name().toLowerCase(Locale.ROOT);
-        }
     }
 }

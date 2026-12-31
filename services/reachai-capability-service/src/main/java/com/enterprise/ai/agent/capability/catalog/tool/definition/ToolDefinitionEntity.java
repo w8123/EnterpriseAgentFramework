@@ -58,8 +58,6 @@ public class ToolDefinitionEntity {
     /** 稳定能力全名；项目能力建议形如 projectCode:name，全局能力可直接按 name 引用。 */
     private String qualifiedName;
 
-    private Long moduleId;
-
     private Boolean enabled;
 
     /** 副作用等级：NONE / READ_ONLY / IDEMPOTENT_WRITE / WRITE / IRREVERSIBLE。 */

@@ -12,13 +12,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
-import java.net.InetAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,9 +37,7 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
     private static final int MAX_ATTEMPTS = 2;
 
     private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
-    private final boolean allowPrivateHosts;
-    private volatile WorkflowHttpEgressPolicy egressPolicy;
+    private volatile WorkflowHttpEgressPolicy egressPolicy = WorkflowHttpEgressPolicy.productionDefault();
     private volatile WorkflowHttpClient workflowHttpClient;
     private volatile String publicBaseUrl;
     private final ExecutorService executor = new ThreadPoolExecutor(
@@ -60,27 +53,14 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
             },
             (task, pool) -> log.warn("Workflow webhook executor queue full; dropping async webhook task"));
 
-    @Autowired
     public RuntimeWorkflowWebhookDispatcher(ObjectMapper objectMapper) {
-        this(objectMapper, HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build(), false);
-        this.workflowHttpClient = new WorkflowHttpClient(objectMapper, WorkflowHttpEgressPolicy.productionDefault(), null);
-    }
-
-    public RuntimeWorkflowWebhookDispatcher(ObjectMapper objectMapper, HttpClient httpClient, boolean allowPrivateHosts) {
         this.objectMapper = objectMapper;
-        this.httpClient = httpClient;
-        this.allowPrivateHosts = allowPrivateHosts;
+        this.workflowHttpClient = new WorkflowHttpClient(objectMapper, egressPolicy, null);
     }
 
     @Autowired(required = false)
     public void setEgressPolicy(WorkflowHttpEgressPolicy egressPolicy) {
         this.egressPolicy = egressPolicy;
-        if (egressPolicy != null && !allowPrivateHosts && this.workflowHttpClient == null) {
-            this.workflowHttpClient = new WorkflowHttpClient(objectMapper, egressPolicy, null);
-        }
     }
 
     @Autowired(required = false)
@@ -97,10 +77,6 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
     }
 
     public record CallbackConfig(String url, String secret, String format, String projectCode, boolean untrustedExternalCaller) {
-        public CallbackConfig(String url, String secret, String format) {
-            this(url, secret, format, null, false);
-        }
-
         public CallbackConfig(String url, String secret, String format, String projectCode) {
             this(url, secret, format, projectCode, false);
         }
@@ -152,18 +128,11 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
             throw new RuntimeProjectWorkflowExecutionService.ExecutionException(
                     400, "WORKFLOW_WEBHOOK_URL_INVALID", "callbackUrl must have a valid host without credentials");
         }
-        if (!allowPrivateHosts) {
-            com.enterprise.ai.runtime.execution.http.WorkflowHttpEgressPolicy policy = this.egressPolicy;
-            if (policy != null) {
-                try {
-                    policy.validateUri(rawUrl, projectCode);
-                } catch (com.enterprise.ai.runtime.execution.http.WorkflowHttpEgressPolicy.WorkflowHttpEgressException ex) {
-                    throw new RuntimeProjectWorkflowExecutionService.ExecutionException(
-                            400, "WORKFLOW_WEBHOOK_URL_BLOCKED", ex.getMessage());
-                }
-            } else {
-                checkPublicHost(uri.getHost());
-            }
+        try {
+            egressPolicy.validateUri(rawUrl, projectCode);
+        } catch (WorkflowHttpEgressPolicy.WorkflowHttpEgressException ex) {
+            throw new RuntimeProjectWorkflowExecutionService.ExecutionException(
+                    400, "WORKFLOW_WEBHOOK_URL_BLOCKED", ex.getMessage());
         }
     }
 
@@ -192,40 +161,10 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
             String body = objectMapper.writeValueAsString(payload);
             String timestamp = String.valueOf(Instant.now().getEpochSecond());
 
-            for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-                Map<String, String> headers = new LinkedHashMap<>();
-                headers.put("Content-Type", "application/json; charset=utf-8");
-                headers.put("X-ReachAI-Webhook-Event", eventName);
-                headers.put("X-ReachAI-Webhook-Timestamp", timestamp);
-                headers.put("X-ReachAI-Execution-Id", view.executionId());
-                if (StringUtils.hasText(config.secret())) {
-                    headers.put("X-ReachAI-Webhook-Signature",
-                            "sha256=" + signHmacSha256(config.secret(), timestamp + "\n" + body));
-                }
-                try {
-                    int status = sendWebhookPost(config.url().trim(), headers, body, callerProjectCode);
-                    if (status >= 200 && status < 300) {
-                        return true;
-                    }
-                    if (status >= 400 && status < 500) {
-                        log.warn("Workflow webhook rejected with HTTP {} for executionId={}", status, view.executionId());
-                        return false;
-                    }
-                } catch (Exception ex) {
-                    if (attempt == MAX_ATTEMPTS) {
-                        log.warn("Workflow webhook delivery failed for executionId={}: {}", view.executionId(), ex.getMessage());
-                        return false;
-                    }
-                }
-                try {
-                    Thread.sleep(250L * attempt);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    return false;
-                }
-            }
+            return sendNotification(config, callerProjectCode, eventName, "X-ReachAI-Execution-Id",
+                    view.executionId(), view.interactionId(), body, timestamp);
         } catch (Exception ex) {
-            log.warn("Workflow webhook skipped for executionId={}: {}", view.executionId(), ex.getMessage());
+            log.warn("Workflow webhook skipped for executionId={} ({})", view.executionId(), ex.getClass().getSimpleName());
         }
         return false;
     }
@@ -283,73 +222,77 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
             Map<String, Object> payload = buildApprovalCardPayload(format, notification, this.publicBaseUrl);
             String body = objectMapper.writeValueAsString(payload);
             String timestamp = String.valueOf(Instant.now().getEpochSecond());
-            for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-                Map<String, String> headers = new LinkedHashMap<>();
-                headers.put("Content-Type", "application/json; charset=utf-8");
-                headers.put("X-ReachAI-Webhook-Event", "workflow.approval.pending");
-                headers.put("X-ReachAI-Webhook-Timestamp", timestamp);
-                headers.put("X-ReachAI-Interaction-Id", notification.interactionId());
-                if (StringUtils.hasText(config.secret())) {
-                    headers.put("X-ReachAI-Webhook-Signature",
-                            "sha256=" + signHmacSha256(config.secret(), timestamp + "\n" + body));
-                }
-                try {
-                    int status = sendWebhookPost(config.url().trim(), headers, body, callerProjectCode);
-                    if (status >= 200 && status < 300) return true;
-                    if (status >= 400 && status < 500) {
-                        log.warn("Approval notification webhook rejected with HTTP {} for interactionId={}",
-                                status, notification.interactionId());
-                        return false;
-                    }
-                } catch (Exception ex) {
-                    if (attempt == MAX_ATTEMPTS) {
-                        log.warn("Approval notification webhook failed for interactionId={}: {}",
-                                notification.interactionId(), ex.getMessage());
-                        return false;
-                    }
-                }
-                try {
-                    Thread.sleep(250L * attempt);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    return false;
-                }
-            }
+            return sendNotification(config, callerProjectCode, "workflow.approval.pending", "X-ReachAI-Interaction-Id",
+                    notification.interactionId(), notification.interactionId(), body, timestamp);
         } catch (Exception ex) {
-            log.warn("Approval notification webhook skipped for interactionId={}: {}",
-                    notification.interactionId(), ex.getMessage());
+            log.warn("Approval notification webhook skipped for interactionId={} ({})",
+                    notification.interactionId(), ex.getClass().getSimpleName());
+        }
+        return false;
+    }
+
+    /** A POST may succeed before a timeout, a disconnect or even a 5xx. Retry only a proven refusal. */
+    private boolean sendNotification(CallbackConfig config, String projectCode, String event, String keyHeader,
+                                     String key, String interactionId, String body, String timestamp) throws Exception {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/json; charset=utf-8");
+        headers.put("X-ReachAI-Webhook-Event", event);
+        headers.put("X-ReachAI-Webhook-Timestamp", timestamp);
+        headers.put(keyHeader, key);
+        String delivery = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(objectMapper.writeValueAsBytes(java.util.Arrays.asList(event, key, interactionId, projectCode))));
+        headers.put("X-ReachAI-Delivery-Id", delivery);
+        if (StringUtils.hasText(config.secret())) {
+            headers.put("X-ReachAI-Webhook-Signature",
+                    "sha256=" + signHmacSha256(config.secret(), timestamp + "\n" + body));
+        }
+        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            try {
+                int status = sendWebhookPost(config.url().trim(), headers, body, projectCode);
+                if (status >= 200 && status < 300) {
+                    log.info("Workflow webhook accepted delivery={} event={} attempt={} HTTP={}", delivery, event, attempt, status);
+                    return true;
+                }
+                String outcome = status >= 400 && status < 500 && status != 408 ? "REJECTED" : "UNKNOWN";
+                log.warn("Workflow webhook {} delivery={} event={} attempt={} HTTP={}", outcome, delivery, event, attempt, status);
+                if (status != 429) return false;
+            } catch (java.net.ConnectException | java.net.http.HttpConnectTimeoutException unavailable) {
+                log.warn("Workflow webhook NOT_SENT delivery={} event={} attempt={}", delivery, event, attempt);
+            } catch (Exception uncertain) {
+                if (uncertain instanceof InterruptedException) Thread.currentThread().interrupt();
+                log.warn("Workflow webhook UNKNOWN delivery={} event={} attempt={} ({})",
+                        delivery, event, attempt, uncertain.getClass().getSimpleName());
+                return false;
+            }
+            if (attempt == MAX_ATTEMPTS) return false;
+            try {
+                Thread.sleep(250L * attempt);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
         }
         return false;
     }
 
     private int sendWebhookPost(String url, Map<String, String> headers, String body, String callerProjectCode)
             throws Exception {
-        WorkflowHttpClient pinnedClient = this.workflowHttpClient;
-        if (pinnedClient == null && !allowPrivateHosts) {
-            WorkflowHttpEgressPolicy policy = this.egressPolicy != null
-                    ? this.egressPolicy : WorkflowHttpEgressPolicy.productionDefault();
-            pinnedClient = new WorkflowHttpClient(objectMapper, policy, null);
-        }
-        if (pinnedClient != null) {
-            WorkflowExecutionIdentity callerIdentity = StringUtils.hasText(callerProjectCode)
-                    ? WorkflowExecutionIdentity.fromProjectWorkflowApi(
-                            callerProjectCode.trim(), null, callerProjectCode.trim(), "webhook:" + callerProjectCode.trim())
-                    : WorkflowExecutionIdentity.untrustedDebug();
-            WorkflowHttpClient.HttpExecutionResult res = pinnedClient.execute(
-                    new WorkflowHttpClient.HttpExecutionRequest(
-                            "POST", url, Map.of(), headers, "json", body, 10_000, null, callerIdentity, null, false));
-            if (res.statusCode() <= 0) {
-                throw new IllegalStateException("Webhook delivery transport failed: " + res.code());
+        WorkflowExecutionIdentity callerIdentity = StringUtils.hasText(callerProjectCode)
+                ? WorkflowExecutionIdentity.fromProjectWorkflowApi(
+                        callerProjectCode.trim(), null, callerProjectCode.trim(), "webhook:" + callerProjectCode.trim())
+                : WorkflowExecutionIdentity.untrustedDebug();
+        WorkflowHttpClient.HttpExecutionResult res = workflowHttpClient.execute(
+                new WorkflowHttpClient.HttpExecutionRequest(
+                        "POST", url, Map.of(), headers, "json", body, 10_000, null, callerIdentity, null, false));
+        if (res.statusCode() <= 0) {
+            if ("RUNTIME_HTTP_CONNECT_FAILED".equals(res.code())
+                    || "ConnectTimeoutException".equals(res.transportExceptionClass())
+                    || "ConnectionRequestTimeoutException".equals(res.transportExceptionClass())) {
+                throw new java.net.ConnectException("No connection to webhook receiver");
             }
-            return res.statusCode();
+            throw new IllegalStateException("Webhook delivery transport failed: " + res.code());
         }
-        HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(10))
-                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
-        headers.forEach(reqBuilder::header);
-        HttpResponse<String> response = httpClient.send(
-                reqBuilder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        return response.statusCode();
+        return res.statusCode();
     }
 
     public static Map<String, Object> buildApprovalCardPayload(String format, ApprovalNotification n) {
@@ -456,7 +399,7 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
         if (!StringUtils.hasText(normalizedBase) || !StringUtils.hasText(interactionId)) {
             return null;
         }
-        return normalizedBase + "/me/ai-approvals?tab=workflows&interactionId="
+        return normalizedBase + "/me/work?tab=todo&kind=workflow&ref="
                 + java.net.URLEncoder.encode(interactionId.trim(), StandardCharsets.UTF_8);
     }
 
@@ -600,29 +543,5 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
                     .append(view.executionId()).append("/signal` 推动流程继续。");
         }
         return sb.toString().trim();
-    }
-
-    private static void checkPublicHost(String host) {
-        String lower = host.toLowerCase(Locale.ROOT);
-        if ("localhost".equals(lower) || lower.endsWith(".local") || lower.endsWith(".internal")
-                || "169.254.169.254".equals(lower) || "metadata.google.internal".equals(lower)) {
-            throw new RuntimeProjectWorkflowExecutionService.ExecutionException(
-                    400, "WORKFLOW_WEBHOOK_URL_BLOCKED", "callbackUrl target host is not allowed");
-        }
-        try {
-            InetAddress[] addresses = InetAddress.getAllByName(host);
-            for (InetAddress addr : addresses) {
-                if (addr.isAnyLocalAddress() || addr.isLoopbackAddress()
-                        || addr.isLinkLocalAddress() || addr.isSiteLocalAddress()
-                        || addr.isMulticastAddress()) {
-                    throw new RuntimeProjectWorkflowExecutionService.ExecutionException(
-                            400, "WORKFLOW_WEBHOOK_URL_BLOCKED", "callbackUrl must not resolve to a private or local address");
-                }
-            }
-        } catch (RuntimeProjectWorkflowExecutionService.ExecutionException blocked) {
-            throw blocked;
-        } catch (Exception ignored) {
-            // Unresolvable hostnames fail safely at delivery time rather than crashing validation if DNS is restricted.
-        }
     }
 }

@@ -2,7 +2,6 @@ export type A2aDirection = 'INBOUND' | 'OUTBOUND' | 'BIDIRECTIONAL'
 export type A2aEnvironment = 'DEVELOPMENT' | 'TEST' | 'STAGING' | 'PRODUCTION'
 export type A2aPublicationStatus =
   | 'DRAFT'
-  | 'VALIDATING'
   | 'READY'
   | 'PUBLISHED'
   | 'SUSPENDED'
@@ -32,33 +31,6 @@ export interface A2aPageView<T> {
   total: number
   limit: number
   offset: number
-}
-
-export interface A2aHubOverview {
-  schema: string
-  windowStartedAt: string
-  generatedAt: string
-  publications: { published: number; draft: number; suspended: number }
-  remoteAgents: { trusted: number; quarantined: number; unhealthy: number }
-  tasks: {
-    total: number
-    completed: number
-    failed: number
-    working: number
-    inputRequired: number
-    authRequired: number
-    completionRate: number
-  }
-  transport: {
-    requests: number
-    successful: number
-    successRate: number
-    averageLatencyMs?: number | null
-    p95LatencyMs?: number | null
-    percentileStatus: string
-  }
-  governance: { expiringCredentials: number; failedConformanceRuns: number }
-  attention: Array<{ code: string; severity: string; count: number; actionRoute: string }>
 }
 
 export interface A2aProtocolSkill {
@@ -335,7 +307,7 @@ export interface A2aCredential {
   materialMode: string
   fingerprint: string
   versionNo: number
-  status: 'ACTIVE' | 'GRACE' | 'REVOKED' | 'EXPIRED'
+  status: 'ACTIVE' | 'REVOKED'
   notBefore?: string | null
   expiresAt?: string | null
   lastUsedAt?: string | null
@@ -437,7 +409,6 @@ export interface A2aTaskEvent {
   resourceType?: string | null
   resourceId?: string | null
   safeSummary?: string | null
-  runtimeSequence?: number | null
   traceId?: string | null
   createdAt: string
 }
@@ -463,8 +434,6 @@ export interface A2aArtifactSummary {
   mediaTypes: string[]
   contentClassification: string
   safeSummary: string
-  appendRevision: number
-  lastChunk: boolean
   contentAvailable: boolean
   retentionExpiresAt?: string | null
   updatedAt: string

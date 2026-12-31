@@ -17,6 +17,7 @@
           <el-button
             size="small"
             plain
+            :disabled="!resolvedRecentExecutionId"
             data-testid="studio-open-time-travel-btn"
             @click="timeTravelOpen = true"
           >
@@ -177,7 +178,6 @@
           :selected-step-index="selectedStepIndex"
           :current-trace-id="currentTraceId"
           :recent-runs="recentRuns"
-          :node-trace-list="nodeTraceList"
           :recent-runs-loading="recentRunsLoading"
           :conversation-busy="conversationBusy"
           :recent-run-label="recentRunLabel"
@@ -191,7 +191,6 @@
           @pin-step-output="pinStepOutput"
           @unpin-step-output="unpinStepOutput"
           @recent-trace-change="$emit('recent-trace-change', $event)"
-          @open-node-trace="$emit('open-node-trace', $event)"
           @open-runops="$emit('open-runops', $event)"
         />
       </div>
@@ -202,7 +201,7 @@
           <div>{{ result.answer }}</div>
         </div>
         <div v-if="opsItems.length" class="result-section">
-          <strong>生产运行信息：</strong>
+          <strong>发布版调试信息</strong>
           <div class="runtime-insights">
             <div v-for="item in opsItems" :key="item.label" class="runtime-insight">
               <span>{{ item.label }}</span>
@@ -213,7 +212,7 @@
       </div>
     </div>
     <WorkflowTimeTravelDrawer
-      v-if="timeTravelOpen"
+      v-if="timeTravelOpen && resolvedRecentExecutionId"
       v-model="timeTravelOpen"
       :project-code="projectCode || null"
       :initial-execution-id="resolvedRecentExecutionId"
@@ -222,7 +221,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 import { Operation } from '@element-plus/icons-vue'
 import AppDrawer from '@/components/common/AppDrawer.vue'
 import WorkflowTimeTravelDrawer from '@/views/runops/components/WorkflowTimeTravelDrawer.vue'
@@ -274,6 +273,7 @@ const props = defineProps<{
   debugInputParams: Record<string, unknown>
   steps: WorkflowDebugStepResult[]
   selectedStepIndex: number | null
+  workflowId: string
   currentTraceId: string
   traceNodes: TraceNode[]
   recentRuns: RunSummary[]
@@ -326,12 +326,13 @@ const selectedRecentTraceId = defineModel<string>('selectedRecentTraceId', { req
 const debugMessage = defineModel<string>('debugMessage', { required: true })
 const timeTravelOpen = ref(false)
 const resolvedRecentExecutionId = computed(() => {
-  const activeRun = props.recentRuns.find((r) => r.traceId === selectedRecentTraceId.value)
-    || props.recentRuns.find((r) => r.traceId === props.currentTraceId)
-    || props.recentRuns[0]
+  const traceId = selectedRecentTraceId.value || props.currentTraceId
+  if (!traceId || !props.workflowId) return ''
+  const activeRun = props.recentRuns.find(run => run.traceId === traceId && run.workflowId === props.workflowId)
   const raw = activeRun?.metadata?.executionId
   return typeof raw === 'string' ? raw.trim() : ''
 })
+watch([open, resolvedRecentExecutionId], () => { timeTravelOpen.value = false })
 
 const {
   pinNodeIdInput,
@@ -390,6 +391,8 @@ const resolveThinkingPresentation = (message: ConversationMessage) =>
 </script>
 
 <style scoped lang="scss">
+@use './debugResults' as debug;
+
 :global(.studio-debug-drawer-overlay) {
   pointer-events: none;
 }
@@ -620,44 +623,7 @@ const resolveThinkingPresentation = (message: ConversationMessage) =>
   }
 }
 
-.result-section {
-  margin-bottom: 12px;
-
-  pre {
-    padding: 8px;
-    border-radius: 4px;
-    background: var(--surface-glass-selected);
-    font-size: 12px;
-    white-space: pre-wrap;
-    word-break: break-all;
-  }
-}
-
-.runtime-insights {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.runtime-insight {
-  padding: 10px;
-  border: 1px solid var(--border-glass-edge);
-  border-radius: 8px;
-  background: var(--surface-glass-inset);
-
-  span {
-    display: block;
-    margin-bottom: 4px;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
-  }
-
-  strong {
-    color: var(--el-text-color-primary);
-    word-break: break-word;
-  }
-}
+@include debug.results();
 
 .debug-advanced-trigger {
   border-color: rgb(var(--brand-primary-rgb) / 0.22);

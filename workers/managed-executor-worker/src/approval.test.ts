@@ -80,3 +80,39 @@ test('fails closed on malformed, unavailable, cancellation and aborted command c
   }, 50);
   assert.equal(await neverCalled.decide(request, abortedController.signal), 'cancel');
 });
+
+test('rejects cancellation, expired decisions, duplicate replies and stale cursors even on the final read', async () => {
+  const accept = {
+    sequence: 1, type: 'APPROVAL_DECISION' as const,
+    data: { approvalRequestId: request.id, decision: 'accept' },
+  };
+  for (const commands of [
+    [accept, { sequence: 2, type: 'CANCEL' as const, data: {} }],
+    [{ ...accept, data: { ...accept.data, expired: true } }],
+    [accept, { ...accept, sequence: 2 }],
+    [{ ...accept, sequence: 0 }],
+    [{ ...accept, sequence: 3 }],
+  ]) {
+    const broker = new RuntimeApprovalBroker({ commands: async () => ({ cursor: 2, commands }) });
+    assert.equal(await broker.finalDecision(request, new AbortController().signal), 'cancel');
+  }
+});
+
+test('a cancelled poll cannot consume a reply needed by a subsequent request', async () => {
+  const cancelled = new AbortController();
+  const broker = new RuntimeApprovalBroker({
+    async commands(cursor) {
+      assert.equal(cursor, 0);
+      cancelled.abort();
+      return {
+        cursor: 1,
+        commands: [{
+          sequence: 1, type: 'APPROVAL_DECISION',
+          data: { approvalRequestId: 'next', decision: 'accept' },
+        }],
+      };
+    },
+  });
+  assert.equal(await broker.decide(request, cancelled.signal), 'cancel');
+  assert.equal(await broker.finalDecision({ ...request, id: 'next' }, new AbortController().signal), 'accept');
+});

@@ -83,7 +83,7 @@ public class RuntimeTraceRootService {
         catch (Exception failure) {
             log.warn("Cannot persist Trace root: {}", failure.getClass().getSimpleName());
             return new Handle(null, request.traceId(), request.spanId(), request.startedAt(),
-                    new Scope(request.projectCode(), request.tenantId(), request.appId()));
+                    new Scope(request.projectCode(), request.tenantId(), request.appId(), request.runtimeType()));
         }
     }
 
@@ -252,7 +252,7 @@ public class RuntimeTraceRootService {
     private Handle handle(RuntimeTraceSpanEntity root) {
         return new Handle(root.getId(), root.getTraceId(), root.getSpanId(),
                 root.getStartedAt() == null ? LocalDateTime.now() : root.getStartedAt(),
-                new Scope(root.getProjectCode(), root.getTenantId(), root.getAppId()));
+                new Scope(root.getProjectCode(), root.getTenantId(), root.getAppId(), root.getRuntimeType()));
     }
 
     private IllegalStateException closed(String traceId) {
@@ -274,7 +274,11 @@ public class RuntimeTraceRootService {
     }
 
     /** Stored attribution for child evidence; this is not an authorization or credential identity. */
-    public record Scope(String projectCode, String tenantId, String appId) { }
+    public record Scope(String projectCode, String tenantId, String appId, String runtimeType) {
+        public Scope(String projectCode, String tenantId, String appId) {
+            this(projectCode, tenantId, appId, null);
+        }
+    }
 
     public record Handle(Long id, String traceId, String spanId, LocalDateTime startedAt, Scope scope) {
         /** Lifecycle-only handles need row identity but do not invent historical attribution. */

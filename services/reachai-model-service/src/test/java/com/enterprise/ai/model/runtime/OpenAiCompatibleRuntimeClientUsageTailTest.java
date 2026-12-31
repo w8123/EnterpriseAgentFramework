@@ -60,7 +60,7 @@ class OpenAiCompatibleRuntimeClientUsageTailTest {
     private static List<ModelStreamEvent> stream(SseProvider provider) {
         ChatRequest request = ChatRequest.builder().messages(List.of(ChatRequest.ChatMessage.builder()
                 .role("user").content("Reply with OK.").build())).build();
-        List<ModelStreamEvent> events = new OpenAiCompatibleRuntimeClient(new ObjectMapper())
+        List<ModelStreamEvent> events = ModelRuntimeTestSupport.client(new ObjectMapper())
                 .chatStreamEvents(provider.runtime(), request).collectList().block(Duration.ofSeconds(8));
         assertNotNull(events);
         return events;

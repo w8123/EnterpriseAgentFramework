@@ -170,14 +170,6 @@ public final class RuntimePythonCodeSandbox {
             secret = secret == null ? "" : secret.trim();
         }
 
-        public Config(String mode, String executable, String httpUrl, int maxConcurrency) {
-            this(mode, executable, httpUrl, maxConcurrency, "");
-        }
-
-        public Config(String mode, String executable, String httpUrl) {
-            this(mode, executable, httpUrl, DEFAULT_MAX_CONCURRENCY, "");
-        }
-
         static Config fromEnvironment() {
             String mode = firstNonBlank(
                     System.getProperty("reachai.workflow.python-sandbox.mode"),
@@ -250,7 +242,11 @@ public final class RuntimePythonCodeSandbox {
         if ("http".equalsIgnoreCase(cfg.mode()) && StringUtils.hasText(cfg.httpUrl())) {
             return runViaHttpSidecar(cfg.httpUrl().trim(), cfg.secret(), code, inputJson, clampedTimeout);
         }
-        return runViaSubprocess(cfg.executable(), code, inputJson, clampedTimeout);
+        if ("subprocess".equalsIgnoreCase(cfg.mode())) {
+            return runViaSubprocess(cfg.executable(), code, inputJson, clampedTimeout);
+        }
+        throw new RuntimeCodeSandbox.CodeFailure("RUNTIME_GRAPH_CODE_PYTHON_CONFIG_INVALID",
+                "Python 沙箱模式无效或未配置 HTTP 服务地址");
     }
 
     private static String runViaHttpSidecar(String url, String secret, String code, String inputJson, long timeoutMs) {

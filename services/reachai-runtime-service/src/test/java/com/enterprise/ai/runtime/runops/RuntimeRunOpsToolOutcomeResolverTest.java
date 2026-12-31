@@ -97,7 +97,7 @@ class RuntimeRunOpsToolOutcomeResolverTest {
 
     private RuntimeTraceRecords.Span span(String id, String parent, String type, String status, String trace,
                                          String node, String tool, Map<String, Object> metadata) throws Exception {
-        return new RuntimeTraceRecords.Span(1L, trace, "agent", id, parent, type, "LANGGRAPH4J", node, tool,
+        return new RuntimeTraceRecords.Span(1L, trace, "agent", id, parent, type, "GRAPH_SPEC", node, tool,
                 status, null, null, mapper.writeValueAsString(metadata), null, null, 1, 0, now,
                 status.equals("WAITING_USER") ? null : now.plusSeconds(1), now);
     }

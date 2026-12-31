@@ -41,29 +41,33 @@ function visibleLabels(entries: SidebarEntry[]): string[] {
 const roles = seededRolePermissions()
 
 describe('built-in role navigation', () => {
+  it('keeps model catalog access separate from employee usage and audit records', () => {
+    expect(visibleLabels(filterSidebarMenu(sidebarMenu, ['model:read']))).not.toContain('AI 使用情况')
+    expect(visibleLabels(filterSidebarMenu(sidebarMenu, ['runops:read']))).toContain('AI 使用情况')
+  })
+
   it('seeds three platform roles and three project roles', () => {
     expect(Object.keys(roles).sort()).toEqual(['DEVELOPER', 'MANAGER', 'PLATFORM_ADMIN', 'PROJECT_ADMIN', 'PROJECT_EDITOR', 'PROJECT_VIEWER'])
   })
 
-  it('lets developers build agents end to end but not govern employees or the platform', () => {
+  it('lets developers build agents end to end with embed access but not govern employees or the platform', () => {
     const labels = visibleLabels(filterSidebarMenu(sidebarMenu, roles.DEVELOPER))
     expect(labels).toEqual(expect.arrayContaining([
-      '项目管理', '业务能力', 'API 市场', 'Workflow', 'Agent', 'Skill', '知识库', 'MCP 开放', 'A2A 互联中心',
+      '项目管理', 'Workflow', 'Agent', 'Skill', '提示词库', 'API 市场', '插件中心', '知识库', 'MCP 开放', 'A2A 互联中心', 'AI 使用情况',
     ]))
-    for (const hidden of ['组织与人员', '调用权限', '业务身份关联']) {
+    for (const hidden of ['组织与人员', '调用权限', '业务身份关联', '运行时用户映射']) {
       expect(labels).not.toContain(hidden)
     }
-    for (const code of ['agent:write', 'agent:publish', 'workflow:write', 'workflow:publish', 'skill:import', 'skill:review', 'skill:publish', 'knowledge:write', 'mcp-hub:publication:manage', 'a2a-hub:publication:manage']) {
+    for (const code of ['embed:read', 'embed:manage', 'agent:write', 'agent:publish', 'workflow:write', 'workflow:publish', 'skill:import', 'skill:review', 'skill:publish', 'knowledge:write', 'mcp-hub:publication:manage', 'a2a-hub:publication:manage']) {
       expect(roles.DEVELOPER).toContain(code)
     }
     expect(roles.DEVELOPER).not.toContain('mcp-hub:write-approval:manage')
     expect(roles.DEVELOPER).not.toContain('tool-acl:manage')
-    // 沙箱脚本放行影响服务器安全，只留给平台管理员。
     expect(roles.DEVELOPER).not.toContain('skill:script:approve')
     expect(roles.MANAGER).not.toContain('skill:script:approve')
   })
 
-  it('gives managers the former operator and manager work but no platform accounts', () => {
+  it('gives managers operations and governance work without platform account administration', () => {
     const labels = visibleLabels(filterSidebarMenu(sidebarMenu, roles.MANAGER))
     expect(labels).toEqual(expect.arrayContaining([
       'AI 使用情况', '运行中心', '自动化中心', 'MCP 开放', 'Workflow', 'Agent', 'Skill', '知识库', '业务身份关联', '调用权限',
@@ -76,7 +80,7 @@ describe('built-in role navigation', () => {
     }
   })
 
-  it('leaves accounts without roles only the overview entry', () => {
+  it('leaves accounts without roles only the overview entry in the raw menu', () => {
     expect(visibleLabels(filterSidebarMenu(sidebarMenu, []))).toEqual(['概览'])
   })
 })
@@ -86,9 +90,10 @@ describe('role workspaces', () => {
     return visibleLabels(filterSidebarMenu(findSidebarWorkspace(key)!.menu, permissions))
   }
 
-  it('gives each built-in role its own workspace and platform admins all of them', () => {
+  it('gives each built-in role its own workspace, preserves custom-role access, and gives platform admins all workspaces', () => {
     expect(availableSidebarWorkspaces(['DEVELOPER'], roles.DEVELOPER).map(w => w.key)).toEqual(['developer', 'my'])
     expect(availableSidebarWorkspaces(['DEVELOPER', 'MANAGER'], roles.MANAGER).map(w => w.key)).toEqual(['developer', 'manager', 'my'])
+    expect(availableSidebarWorkspaces(['DEVELOPER', 'COMPLIANCE_OFFICER'], [...roles.DEVELOPER, 'context:memory:erasure:manage']).map(w => w.key)).toEqual(['developer', 'all', 'my'])
     expect(availableSidebarWorkspaces(['PLATFORM_ADMIN'], ['*']).map(w => w.key)).toEqual(['developer', 'manager', 'project', 'admin', 'my'])
     expect(availableSidebarWorkspaces(['CUSTOM_ROLE'], ['knowledge:read']).map(w => w.key)).toEqual(['all', 'my'])
     expect(availableSidebarWorkspaces([], []).map(w => w.key)).toEqual(['my'])
@@ -97,11 +102,11 @@ describe('role workspaces', () => {
     expect(defaultSidebarWorkspace([], []).key).toBe('my')
   })
 
-  it('opens the project workspace and reserves project membership management for admins', () => {
+  it('opens the project workspace with full project AI assets and reserves membership management for project admins', () => {
     for (const code of ['PROJECT_ADMIN', 'PROJECT_EDITOR', 'PROJECT_VIEWER']) {
       expect(defaultSidebarWorkspace([code], roles[code]).key).toBe('project')
       const labels = workspaceLabels('project', roles[code])
-      expect(labels).toEqual(expect.arrayContaining(['项目管理', 'Agent', 'Workflow']))
+      expect(labels).toEqual(expect.arrayContaining(['项目管理', 'Agent', 'Workflow', '流程改进', '提示词库', 'Skill', '知识库']))
       expect(labels.includes('项目成员')).toBe(code === 'PROJECT_ADMIN')
       expect(labels).not.toContain('组织与人员')
     }
@@ -109,64 +114,46 @@ describe('role workspaces', () => {
     expect(availableSidebarWorkspaces(['PROJECT_VIEWER', 'CUSTOM'], ['knowledge:read']).map(w => w.key)).toEqual(['project', 'all', 'my'])
   })
 
-  it('shows each role only its own work and platform admins the full menu', () => {
+  it('shows each role its coherent menu without misleading renames or hijacking admin workspace', () => {
     expect(workspaceLabels('developer', roles.DEVELOPER)).toEqual([
-      '概览', 'AI 工具接入', '待办与审核', '项目管理', '业务能力', 'Agent', 'Workflow', '提示词库', 'Skill', '知识库', 'API 市场', '插件中心', 'MCP 开放', 'A2A 互联中心', '模型中心',
+      '概览', '平台 AI 接入', '项目管理', 'Agent', 'Workflow', '流程改进', '提示词库', 'Skill', 'API 市场', '知识库', '插件中心', 'MCP 开放', 'A2A 互联中心', '模型中心',
     ])
     expect(workspaceLabels('manager', roles.MANAGER)).toEqual([
-      '概览', 'AI 工具接入', '待办与审核', '流程进化', 'AI 使用情况', '员工连接与审批', '运行中心', '自动化中心', 'Agent', 'Workflow', '提示词库', 'Skill', '知识库', '业务身份关联', '调用权限',
+      '概览', '平台 AI 接入', '流程改进', 'AI 使用情况', 'MCP 开放', '运行中心', '自动化中心', 'Agent', 'Workflow', '提示词库', 'Skill', 'API 市场', '知识库', '业务身份关联', '调用权限',
     ])
-    const fullLabels = visibleLabels(filterSidebarMenu(sidebarMenu, ['*'])).filter(label => !['业务身份关联','运行时用户映射'].includes(label))
-    fullLabels.splice(fullLabels.indexOf('概览') + 1, 0, 'AI 工具接入')
+    const fullLabels = visibleLabels(filterSidebarMenu(sidebarMenu, ['*']))
+    fullLabels.splice(fullLabels.indexOf('概览') + 1, 0, '平台 AI 接入')
     expect(workspaceLabels('admin', roles.PLATFORM_ADMIN)).toEqual([
       ...fullLabels,
-      '我的首页', '文档工作台', '待办与审核', '我的记忆',
+      '我的工作台', '我的对话', '文档工作台', '我的记忆',
     ])
   })
 
-  it('keeps personal MCP approvals in the workspace where the connection was created', () => {
-    for (const role of ['DEVELOPER', 'PROJECT_EDITOR', 'CUSTOM']) {
-      const permissions = ['agent:read']
-      const available = availableSidebarWorkspaces([role], permissions)
-      const current = available[0]
-      const indexes = filterSidebarMenu(current.menu, permissions).flatMap(e => e.kind === 'item' ? [e.index] : [])
-      expect(indexes.filter(path => path === '/me/ai-approvals')).toHaveLength(1)
-      expect(resolveWorkspaceForMenu('/me/ai-approvals', current, available, permissions)).toBe(current)
-    }
-  })
-
-  it('keeps every workspace entry reachable from the full menu', () => {
+  it('keeps every workspace entry reachable from the admin full menu without forcing workspace switches', () => {
     const fullMenu = new Set(findSidebarWorkspace('admin')!.menu.flatMap(entry => (
       entry.kind === 'item' ? [entry.index, ...(entry.children ?? []).map(child => child.index)] : []
     )))
-    // 管理员从人员详情进入业务身份与映射，业务运营角色仍有只读目录入口。
     expect(fullMenu.has('/settings/platform-users')).toBe(true)
     expect(fullMenu.has('/settings/project-members')).toBe(true)
-    expect(fullMenu.has('/settings/business-users')).toBe(false)
+    expect(fullMenu.has('/settings/business-users')).toBe(true)
     for (const workspace of [...sidebarWorkspaces, mySidebarWorkspace]) {
-
       for (const entry of workspace.menu) {
-        if (entry.kind === 'item' && entry.index !== '/settings/business-users') expect(fullMenu.has(entry.index)).toBe(true)
+        if (entry.kind === 'item') expect(fullMenu.has(entry.index)).toBe(true)
       }
     }
   })
 
-  it('moves the sidebar to the workspace that owns a page opened from a link', () => {
+  it('keeps admin in admin workspace when opening business users while routing other roles to owning workspace', () => {
     const all = availableSidebarWorkspaces(['PLATFORM_ADMIN'])
     const admin = findSidebarWorkspace('admin')
     const developer = findSidebarWorkspace('developer')
+    expect(resolveWorkspaceForMenu('/settings/business-users', admin, all, ['*'])?.key).toBe('admin')
+    expect(resolveWorkspaceForMenu('/settings/business-users', developer, all, ['*'])?.key).toBe('manager')
     expect(resolveWorkspaceForMenu('/agent', admin, all, ['*'])?.key).toBe('admin')
     expect(resolveWorkspaceForMenu('/me', admin, all, ['*'])?.key).toBe('admin')
-    expect(resolveWorkspaceForMenu('/me/documents', admin, all, ['*'])?.key).toBe('admin')
-    expect(resolveWorkspaceForMenu('/me/ai-approvals', admin, all, ['*'])?.key).toBe('admin')
-    expect(resolveWorkspaceForMenu('/me/memories', admin, all, ['*'])?.key).toBe('admin')
     expect(resolveWorkspaceForMenu('/usage', developer, all, ['*'])?.key).toBe('manager')
     expect(resolveWorkspaceForMenu('/settings/platform-users', developer, all, ['*'])?.key).toBe('admin')
     expect(resolveWorkspaceForMenu('/model/instances', developer, all, ['*'])?.key).toBe('developer')
-    expect(resolveWorkspaceForMenu('/me/memories', developer, all, ['*'])?.key).toBe('my')
-    expect(resolveWorkspaceForMenu('/me/documents', developer, all, ['*'])?.key).toBe('my')
     expect(resolveWorkspaceForMenu('/dashboard', findSidebarWorkspace('my'), all, ['*'])?.key).toBe('developer')
-    const both = availableSidebarWorkspaces(['DEVELOPER', 'MANAGER'])
-    expect(resolveWorkspaceForMenu('/usage', both[0], both, [...roles.DEVELOPER, ...roles.MANAGER])?.key).toBe('manager')
   })
 })

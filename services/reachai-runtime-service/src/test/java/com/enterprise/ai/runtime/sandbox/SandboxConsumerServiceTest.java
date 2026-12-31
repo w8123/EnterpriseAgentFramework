@@ -18,6 +18,18 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SandboxConsumerServiceTest {
+    @Test
+    void skillBackendRequiresCanonicalNameAndSeparateOpenSandboxEndpoint() {
+        for (String alias : java.util.List.of("http", "sidecar-http")) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> new SkillSandboxProperties(alias, "http://sidecar", "", 15000, 60000,
+                            262144, 6, "python", "", "", "python", 120));
+        }
+        var config = new SkillSandboxProperties("opensandbox", "http://sidecar", "", 15000, 60000,
+                262144, 6, "python", "", "", "python", 120);
+        org.junit.jupiter.api.Assertions.assertEquals("", config.openSandboxUrl());
+    }
+
     @TempDir Path dir;
     private final ObjectMapper mapper = new ObjectMapper();
     private final AtomicReference<JsonNode> received = new AtomicReference<>();
@@ -27,12 +39,31 @@ class SandboxConsumerServiceTest {
     private RuntimeSandboxAdminService admin;
     private volatile boolean dynamic = true;
 
+    private volatile Map<String, Object> inspectionOverride;
+
+    @Test void incompleteWorkerReportsNeverGrantExecutionCapacity() {
+        var registry = coordinator.workerRegistry();
+        for (var invalid : List.<Map<String, Object>>of(
+                Map.of("status", "OK", "maxConcurrency", 2, "allowedRuntimes", List.of("python")),
+                Map.of("maxConcurrency", 2, "allowedRuntimes", List.of("python")),
+                Map.of("status", "UP", "maxConcurrency", 2),
+                Map.of("status", "UP", "allowedRuntimes", List.of("python")))) {
+            inspectionOverride = invalid;
+            registry.inspect("office", true);
+            assertEquals(0, registry.capacity("office", "python"));
+        }
+        inspectionOverride = null;
+        registry.inspect("office", true);
+        assertEquals(3, registry.capacity("office", "python"));
+        assertEquals(0, registry.capacity("office", "node"));
+    }
+
     @BeforeEach void createWorker() throws Exception {
         worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         com.sun.net.httpserver.HttpHandler inspect = exchange -> {
             exchange.getRequestBody().readAllBytes();
             boolean office = exchange.getRequestURI().getPath().startsWith("/office/");
-            var body = mapper.writeValueAsBytes(Map.of("status", "UP", "dynamicCode", dynamic,
+            var body = mapper.writeValueAsBytes(inspectionOverride != null ? inspectionOverride : Map.of("status", "UP", "dynamicCode", dynamic,
                     "maxConcurrency", 3, "allowedRuntimes", List.of("python", "node"),
                     "components", List.of(Map.of("id", "python", "kind", "language", "name", "Python", "available", true),
                             Map.of("id", "pandas", "kind", "python", "name", "pandas", "available", office))));
@@ -54,7 +85,11 @@ class SandboxConsumerServiceTest {
                 "python,node", "", "", "python", 120);
         var cfg = new SkillSandboxAdminProperties();
         cfg.setAdminDirectory(dir.toString());
-        cfg.setWorkers(Map.of("office", new SkillSandboxAdminProperties.ConfiguredWorker(url + "/office", key, "python")));
+            var configuredWorker = new SkillSandboxAdminProperties.ConfiguredWorker();
+            configuredWorker.setUrl(url + "/office");
+            configuredWorker.setSharedSecret(key);
+            configuredWorker.setAllowedRuntimes("python");
+            cfg.setWorkers(Map.of("office", configuredWorker));
         var store = new SandboxAdminConfigStore(base, cfg, mapper);
         var workers = new SkillSandboxWorkerRegistry(base, cfg, new SidecarHttpSkillSandboxExecutor(base, mapper), mapper);
         coordinator = new SandboxTaskCoordinator(store, workers);
@@ -69,8 +104,8 @@ class SandboxConsumerServiceTest {
                 {"sandbox":{"required":["pandas"],"entrypoints":[{"path":"scripts/report.py"}]}}
                 """);
         assertEquals(List.of("scripts/report.py"), contract.entrypoints().get(0).steps());
-        admin.saveEnvironment("42", mapper.valueToTree(Map.of("revision", 1, "environment", Map.of(
-                "id", "", "worker", "office", "name", "办公分析", "max", 1, "timeout", 15, "out", 128,
+        admin.saveEnvironment("42", "operator", mapper.valueToTree(Map.of("revision", 1, "environment", Map.of(
+                "id", "", "version", 1, "worker", "office", "name", "办公分析", "max", 1, "timeout", 15, "out", 128,
                 "required", List.of("pandas"), "lang", List.of("python"), "skills", List.of()))));
         assertEquals("office", consumer.verify("example/report", "", "python", contract.required()).environment().worker());
         assertThrows(SandboxAdminException.class, () -> consumer.verify("example/report", "default", "python", contract.required()));

@@ -30,7 +30,7 @@ public class PipelineResult {
     /** 各步骤耗时 (stepName → ms) */
     private Map<String, Long> stepDurations;
 
-    /** 执行状态: SUCCESS / FAILED / ABORTED */
+    /** 执行状态: SUCCESS / FAILED */
     private String status;
 
     /** 错误信息（仅失败时有值） */

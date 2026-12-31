@@ -5,7 +5,7 @@
 <h1 align="center">助力企业业务系统快速用上 AI：<br />让 AI 以员工本人身份查数据、操作页面、办业务</h1>
 
 <p align="center">
-  面向 ERP、CRM、OA、eHR、工单、商城等已有与在研系统的开源企业级智能体开发底座。<br />
+  面向 ERP、CRM、OA、eHR、工单、商城等系统的企业级智能体开发平台。平台开放源码，组织内部自用免费，商业交付需另行授权。<br />
   <strong>开箱即用的前后端开发组件 · 显式操作业务页面 · 沿用原系统权限 · 管理者全局可监管</strong>
 </p>
 
@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="README.en.md"><strong>English</strong></a> ·
-  <a href="https://reachai.w8123.com:9443/"><strong>访问官网</strong></a> ·
+  <a href="https://reachai.w8123.com/"><strong>访问官网</strong></a> ·
   <a href="https://reachaiconsole.w8123.com:9443/"><strong>在线管理台</strong></a> ·
   <a href="https://yudao.w8123.com:9443/index"><strong>在线芋道 ERP</strong></a> ·
   <a href="#快速开始"><strong>快速开始</strong></a> ·
@@ -32,7 +32,7 @@
     <td width="33%" align="center">
       <strong>了解 ReachAI</strong><br />
       <sub>产品全景、选型对比与文档中心</sub><br /><br />
-      <a href="https://reachai.w8123.com:9443/" target="_blank" rel="noopener noreferrer"><strong>访问 ReachAI 官网 →</strong></a>
+      <a href="https://reachai.w8123.com/" target="_blank" rel="noopener noreferrer"><strong>访问 ReachAI 官网 →</strong></a>
     </td>
     <td width="35%" align="center">
       <strong>免安装在线体验</strong><br />
@@ -134,7 +134,7 @@ const bridge = ReachAI.createEafPageBridge({ route: '/erp/product/product' })
 bridge.registerAction('erp.product.filterByName', async ({ name }) => {
   queryParams.name = name
   await getList()
-  return { status: 'OK' }
+  return { status: 'SUCCESS' }
 })
 
 // 2. 将助手嵌入业务系统右下角，由业务后端签发当前员工的短期令牌
@@ -164,7 +164,7 @@ await ReachAI.createEafChat({
 ### 1. 打破“动态不稳、固定死板”两难：Agent 探新 · Workflow 固化 · Skill 沉淀
 
 - **Agent 探新需求**：在授权边界内自主理解意图、组合已接入能力，新需求不用提前画图。
-- **Workflow 固化高频**：通过[流程进化](docs/manager/evolution.md)自动聚类高频慢推理路径，一键结晶为直达工作流或带审批门禁的 Workflow 草稿（支持 AI 辅助编排、沙箱调试、导入 Dify/n8n 与导出三端源码），越用越快、更稳更省 Token。
+- **Workflow 改进**。在[流程改进](docs/manager/evolution.md)中复查已有流程的调整，或从重复调用中提炼新流程。先核对样本，再用业务用例验证草稿，由人决定是否发布和更新助手引用。
 - **Skill 沉淀复用**：将验证过的成功经验审核打包为标准 `SKILL.md` 资产，全团队一键复用。
 
 <table>
@@ -174,8 +174,9 @@ await ReachAI.createEafChat({
       <strong>Workflow Studio</strong> · AI 辅助编排、沙箱调试、导入 Dify/n8n 与版本发布
     </td>
     <td width="50%" align="center">
-      <a href="docs/images/readme-v2/workflow-evolution.jpg"><img src="docs/images/readme-v2/workflow-evolution.jpg" alt="ReachAI 流程进化热力分布与一键结晶直达流" width="100%" /></a><br />
-      <strong>流程进化</strong> · 捕捉高频慢推理热区，一键结晶为亚秒级直达工作流
+      <strong><a href="docs/manager/evolution.md">流程改进</a></strong><br /><br />
+      <a href="docs/manager/evolution.md#核对流程改进建议">改进已有流程</a> · 助手常把列表从 10 条改为 5 条，是否值得调整默认值？<br /><br />
+      <a href="docs/manager/evolution.md#提炼新流程">提炼新流程</a> · 查商品后再查库存，怎样确认两步使用了同一个商品编号？
     </td>
   </tr>
 </table>
@@ -240,7 +241,11 @@ irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy
 
 装好后通过 `reachai status / doctor / logs / backup / upgrade` 运维管理，详见 [安装部署指南](docs/admin/install.md) 与 [日常运维](docs/admin/operations.md)。
 
+新装使用专用空库或空模式。已有部署先用目标版本做[数据库检查](sql/README.md#版本检查与升级)。如果原库使用旧版本链或已有表但未登记，请保留原库，另建新环境。`reachai upgrade` 不会迁移已有库。
+
 ### 方式二：本机体验完整芋道 ERP 接入示例
+
+以前运行过体验环境时，请先按[数据卷说明](deploy/quickstart/README.md#启动)保留原配置和数据，核对版本。
 
 同时拉起 ReachAI 与已接入演示数据的开源芋道 ERP（打开 `http://localhost:48080` 与 `http://localhost:18080`，本地演示账号 `admin / admin123`）：
 
@@ -260,7 +265,7 @@ docker compose up -d --build
 ./dev.sh up          # Windows PowerShell：.\dev.ps1 up
 ```
 
-脚本自动生成配置与本机密钥、拉起 MySQL 8 并初始化 `sql/initV2.sql`、编译启动全部服务与管理端（`http://localhost:5200`，本地账号 `admin / admin123`）。Milvus、Docling、MinIO / S3、Redis 均按需启用。详见 [构建与启动](docs/development.md#构建与启动)。
+脚本默认启动 MySQL 8。首次在专用空库启动时，服务会初始化数据库并生成本机密钥。脚本会编译并启动后端服务与管理端（`http://localhost:5200`，本地账号 `admin / admin123`）。Milvus、Docling、MinIO / S3、Redis 均按需启用。详见 [构建与启动](docs/development.md#构建与启动)。
 
 </details>
 
@@ -308,7 +313,7 @@ flowchart LR
 | `reachai-model-service` | 18601 | Model Gateway：模型目录、提供商账号、Chat / Vision / Embedding / Rerank / OCR / 语音（`/model`） |
 | `reachai-document-service` | 18609 | Document Workspace：在线文档协作与版本管理（按需部署） |
 
-- **技术栈**：Java 17（SDK 与 Starter 保持 Java 8 兼容）、Spring Boot 3.5、Spring Cloud、AgentScope、LangGraph4j、Vue 3 + TypeScript + Element Plus；数据库支持 MySQL 8 与达梦 DM8（单库严格按[表所有权](docs/contracts/tables.md)隔离，升级脚本见 [sql/README.md](sql/README.md)）。
+- **技术栈**：Java 17（核心 SDK、Boot 2 Starter 支持 Java 8，Workflow JVM 需要 Java 17）、Spring Boot 3.5、Spring Cloud、AgentScope、LangGraph4j、Vue 3 + TypeScript + Element Plus；数据库支持 MySQL 8 与达梦 DM8（单库严格按[表所有权](docs/contracts/tables.md)隔离，详见[数据库安装与版本检查](sql/README.md)）。
 
 </details>
 
@@ -316,7 +321,7 @@ flowchart LR
 | --- | --- |
 | **新手入门** | [ReachAI 是什么](docs/start/what-is-reachai.md) · [一句话怎么变成一次 ERP 操作](docs/start/how-it-works.md) · [本机体验](docs/start/try-in-10-minutes.md) |
 | **开发者接入** | [从业务目标选路径](docs/developer/overview.md) · [让 AI 协助接入](docs/developer/ai-tool-handoff.md) · [Java Starter](docs/developer/java-starter.md) · [代码定义 Agent/Workflow](docs/developer/java-definitions.md) · [嵌入页面助手](docs/developer/embed-chat.md) · [六语言 SDK](sdks/README.md) · [芋道实战](docs/developer/yudao-example.md) |
-| **业务与管理** | [在原系统用助手](docs/business/use-assistant.md) · [连接个人 AI 工具](docs/business/own-ai-tool.md) · [管理人员工作台](docs/manager/workspace.md) · [流程进化](docs/manager/evolution.md) · [调用权限](docs/manager/permissions.md) · [审批操作](docs/manager/approvals.md) · [使用情况](docs/manager/usage.md) |
+| **业务与管理** | [在原系统用助手](docs/business/use-assistant.md) · [连接个人 AI 工具](docs/business/own-ai-tool.md) · [管理人员工作台](docs/manager/workspace.md) · [流程改进](docs/manager/evolution.md) · [调用权限](docs/manager/permissions.md) · [审批操作](docs/manager/approvals.md) · [使用情况](docs/manager/usage.md) |
 | **部署与架构** | [安装部署](docs/admin/install.md) · [日常运维](docs/admin/operations.md) · [源码验签](docs/release-source.md) · [产品概念](docs/product.md) · [服务架构](docs/architecture.md) · [身份与安全](docs/security.md) · [当前边界](docs/status.md) |
 
 > **交流与贡献**：欢迎扫码加入顶部学习交流群，或在 [Issues](https://github.com/w8123/EnterpriseAgentFramework/issues) 分享你的业务系统接入场景；参与开发请看 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)，安全问题请走 [SECURITY.md](SECURITY.md)。

@@ -78,7 +78,7 @@ class RuntimeMcpToolExecutionServiceTest {
                 new com.enterprise.ai.runtime.trace.RuntimeTraceRootService(traceSpanMapper, new ObjectMapper()),
                 new com.enterprise.ai.runtime.trace.RuntimeTraceEvidenceWriter(traceSpanMapper,
                         mock(com.enterprise.ai.runtime.trace.RuntimeToolCallLogMapper.class)),
-                runLifecycleService, new ObjectMapper(), executor, scheduler);
+                runLifecycleService, new ObjectMapper(), executor, scheduler, null, null);
     }
 
     @AfterEach
@@ -104,6 +104,24 @@ class RuntimeMcpToolExecutionServiceTest {
         verify(traceSpanMapper).insert(trace.capture());
         assertEquals("MCP_TOOLS_CALL", trace.getValue().getSpanType());
         assertEquals("orders", trace.getValue().getProjectCode());
+    }
+
+    @Test
+    void personalReadRequiresEmployeeAndPropagatesOnlyTheVerifiedIdentityToTheSdk() {
+        var employee = WorkflowExecutionIdentity.fromMcpEmployee("east", 8L, "orders", "alice", List.of("buyer"));
+        var request = new RuntimeMcpToolExecutionService.ExecutionRequest(
+                "CAPABILITY", "orders.lookup", null, "orders_tool",
+                Map.of("context", Map.of("employeeRoles", List.of("admin"))),
+                Map.of("aiToolKind", "ASSISTANT", "personalApplicationRead", true), 5_000L, "a".repeat(64));
+        var remote = WorkflowExecutionIdentity.fromMcpRemoteClient("east", 8L, "orders", "client");
+        assertEquals("MCP_APPLICATION_EMPLOYEE_REQUIRED", service.execute(request, remote).code());
+        verify(capabilityClient, never()).invokeTool(any(), anyMap());
+        when(capabilityClient.invokeTool(eq("orders.lookup"), anyMap()))
+                .thenReturn(capabilitySuccess("orders.lookup", Map.of("orderId", 42)));
+        assertTrue(service.execute(request, employee).success());
+        verify(capabilityClient).invokeTool(eq("orders.lookup"), org.mockito.ArgumentMatchers.argThat(
+                invocation -> employee.equals(invocation.get(RuntimeCapabilityCatalogClient.TRUSTED_IDENTITY_ATTRIBUTE))
+                        && !((Map<?, ?>) invocation.get("context")).containsKey("employeeRoles")));
     }
 
     @Test
@@ -142,7 +160,7 @@ class RuntimeMcpToolExecutionServiceTest {
         version.setWorkflowId("wf-orders");
         version.setStatus("ACTIVE");
         version.setGraphSpecSnapshotJson("{\"nodes\":[],\"edges\":[]}");
-        version.setSnapshotJson("{\"projectId\":9,\"projectCode\":\"billing\",\"defaultModelInstanceId\":null}");
+        version.setSnapshotJson("{\"id\":\"wf-orders\",\"projectId\":9,\"projectCode\":\"billing\",\"defaultModelInstanceId\":null}");
         when(versionMapper.selectById(44L)).thenReturn(version);
 
         var outcome = service.execute(request("WORKFLOW", "wf-orders", 44L), identity(8L, "orders"));
@@ -165,7 +183,7 @@ class RuntimeMcpToolExecutionServiceTest {
         version.setWorkflowId("wf-orders");
         version.setStatus("ACTIVE");
         version.setGraphSpecSnapshotJson("{\"nodes\":[],\"edges\":[]}");
-        version.setSnapshotJson("{\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":null}");
+        version.setSnapshotJson("{\"id\":\"wf-orders\",\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":null}");
         when(versionMapper.selectById(44L)).thenReturn(version);
         when(graphSpecExecutor.execute(eq(version.getGraphSpecSnapshotJson()), anyMap(),
                 any(RuntimeGraphSpecExecutionEventSink.class),
@@ -194,7 +212,7 @@ class RuntimeMcpToolExecutionServiceTest {
         var json = new ObjectMapper();
         var source = Map.of("source", "SDK", "projectCode", "orders", "graphCode", "quote");
         Map<String, Object> snapshot = new java.util.LinkedHashMap<>();
-        snapshot.put("projectId", 8); snapshot.put("projectCode", "orders"); snapshot.put("defaultModelInstanceId", null);
+        snapshot.put("id", "wf-orders"); snapshot.put("projectId", 8); snapshot.put("projectCode", "orders"); snapshot.put("defaultModelInstanceId", null);
         snapshot.put("definitionAuthority", "SDK"); snapshot.put("creationChannel", "SDK_SYNC");
         snapshot.put("extraJson", json.writeValueAsString(Map.of("sdkGraph", source)));
         snapshot.put("outputSchemaJson", json.writeValueAsString(Map.of("type", "object", "properties",
@@ -273,7 +291,7 @@ class RuntimeMcpToolExecutionServiceTest {
 
     @Test void legacyPublicationWithoutCapabilityPinIsBlockedBeforeOutboundCall() {
         var request = new RuntimeMcpToolExecutionService.ExecutionRequest("CAPABILITY", "orders.lookup", null,
-                "lookup", Map.of(), Map.of(), 5_000L);
+                "lookup", Map.of(), Map.of(), 5_000L, null);
         var outcome = service.execute(request, identity(8L, "orders"));
         assertEquals("CAPABILITY_PUBLISHED_CONTRACT_REQUIRED", outcome.code());
         verify(capabilityClient, never()).invokeTool(any(), anyMap());
@@ -286,7 +304,7 @@ class RuntimeMcpToolExecutionServiceTest {
         var outcome = service.execute(new RuntimeMcpToolExecutionService.ExecutionRequest(
                 "WORKFLOW", "wf-orders", 44L, "orders_tool",
                 Map.of("modelInstanceId", "caller-model", "workflowDefaultModelInstanceId", "forged-default"),
-                Map.of(), 5_000L), identity(8L, "orders"));
+                Map.of(), 5_000L, null), identity(8L, "orders"));
 
         assertTrue(outcome.success(), outcome.code());
         ArgumentCaptor<RuntimeModelServiceClient.ModelChatRequest> sent =
@@ -301,7 +319,7 @@ class RuntimeMcpToolExecutionServiceTest {
         publishModelWorkflow("null");
         var outcome = service.execute(new RuntimeMcpToolExecutionService.ExecutionRequest(
                 "WORKFLOW", "wf-orders", 44L, "orders_tool", Map.of("modelInstanceId", "caller-model"),
-                Map.of(), 5_000L), identity(8L, "orders"));
+                Map.of(), 5_000L, null), identity(8L, "orders"));
 
         assertFalse(outcome.success());
         assertEquals("RUNTIME_GRAPH_MODEL_REQUIRED", outcome.code());
@@ -326,9 +344,9 @@ class RuntimeMcpToolExecutionServiceTest {
         version.setStatus("ACTIVE");
         version.setGraphSpecSnapshotJson("""
                 {"entryNodeId":"llm","exitNodeIds":["llm"],
-                 "nodes":[{"id":"llm","type":"LLM","config":{"userPrompt":"hello"}}]}
+                 "nodes":[{"id":"llm","type":"LLM","config":{"messages":[{"role":"user","content":"hello"}]}}]}
                 """);
-        version.setSnapshotJson("{\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":" + modelJson + "}");
+        version.setSnapshotJson("{\"id\":\"wf-orders\",\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":" + modelJson + "}");
         when(versionMapper.selectById(44L)).thenReturn(version);
         return version;
     }
@@ -342,12 +360,12 @@ class RuntimeMcpToolExecutionServiceTest {
         response.setData(data);
         when(model.chat(any())).thenReturn(response);
         RuntimeGraphSpecExecutor realEngine = new RuntimeGraphSpecExecutor(
-                new ObjectMapper(), model, capabilityClient, mock(RuntimeControlCatalogClient.class));
+                new ObjectMapper(), model, capabilityClient, mock(RuntimeControlCatalogClient.class), null, null, null);
         service = new RuntimeMcpToolExecutionService(capabilityClient, realEngine, new RuntimePublishedWorkflowSnapshotReader(versionMapper),
                 new com.enterprise.ai.runtime.trace.RuntimeTraceRootService(traceSpanMapper, new ObjectMapper()),
                 new com.enterprise.ai.runtime.trace.RuntimeTraceEvidenceWriter(traceSpanMapper,
                         mock(com.enterprise.ai.runtime.trace.RuntimeToolCallLogMapper.class)),
-                runLifecycleService, new ObjectMapper(), executor, scheduler);
+                runLifecycleService, new ObjectMapper(), executor, scheduler, null, null);
         return model;
     }
 

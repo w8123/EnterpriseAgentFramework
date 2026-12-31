@@ -138,8 +138,11 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void mapsMissingResourceTo404WithResourcePath() {
-        ApiResult<Void> result = new GlobalExceptionHandler()
+        var response = new GlobalExceptionHandler()
                 .handleNoResourceFound(new NoResourceFoundException(HttpMethod.GET, "/api/unknown"));
+        assertEquals(404, response.getStatusCode().value());
+        var result = response.getBody();
+        assertNotNull(result);
 
         assertEquals(404, result.getCode());
         assertEquals("资源不存在: /api/unknown", result.getMessage());

@@ -39,6 +39,46 @@ test('resolves exported literal roots and whole id segments without guessing dyn
   assert.equal(sites[1].path, '/api/platform/personnel/{id}/associate')
 })
 
+test('resolves local URLs across blocks only with complete encoded project segments and a known root', () => {
+  const sites = collectRequestSites('src/policy.ts', `
+    import { controlRequest } from './request'
+    async function load(save: boolean) {
+      const { projectCode } = props
+      const project = '/api/projects/' + encodeURIComponent(projectCode)
+      const url = project + '/input-default-policy'
+      try {
+        return save ? await controlRequest.put(url, {}) : await controlRequest.get(url)
+      } finally {}
+    }
+    controlRequest.get('/api/projects/prefix-' + encodeURIComponent(props.projectCode))
+    controlRequest.get(remote + '/' + encodeURIComponent(props.projectCode))
+    controlRequest.get('/api/projects/' + encodeURIComponent(props.path))
+  `)
+  assert.deepEqual(sites.map(site => site.pathResolved), [true, true, false, false, false])
+  assert.deepEqual(sites.slice(0, 2).map(site => [site.method, site.path]), [
+    ['PUT', '/api/projects/{projectCode}/input-default-policy'],
+    ['GET', '/api/projects/{projectCode}/input-default-policy'],
+  ])
+})
+
+test('local shadowing cannot misattribute a request to an unrelated outer URL', () => {
+  const sites = collectRequestSites('src/urls.ts', `
+    import { controlRequest } from './request'
+    const url = '/api/outer'
+    function run() {
+      { const url = '/api/inner'; controlRequest.get(url) }
+      { let url = '/api/mutable'; controlRequest.get(url) }
+      { controlRequest.get(url); const url = '/api/later' }
+      for (const url of urls) controlRequest.get(url)
+      try {} catch (url) { controlRequest.get(url) }
+      controlRequest.get(url)
+    }
+    function use({ url }) { controlRequest.get(url) }
+  `)
+  assert.deepEqual(sites.map(site => site.pathResolved), [true, false, false, false, false, true, false])
+  assert.deepEqual(sites.filter(site => site.pathResolved).map(site => site.path), ['/api/inner', '/api/outer'])
+})
+
 test('retains unknown paths and methods instead of presenting guesses as facts', () => {
   const sites = collectRequestSites('ai-admin-front/src/api/example.ts', `
 import { controlRequest } from './request'
@@ -179,4 +219,37 @@ test('resolves encoded ID and version segments only under a known API prefix', (
   assert.deepEqual(sites.map(site => site.pathResolved), [true, true, false, false, false, false])
   assert.equal(sites[0].path, '/api/refs/{id}')
   assert.equal(sites[1].path, '/api/releases/{id}/{version}/review')
+})
+
+test('uses the known client root for complete encoded ID segments only', () => {
+  const sites = collectRequestSites('src/catalog.ts', [
+    "import { modelRequest, controlRequest } from './request'",
+    "modelRequest.post('/instances/' + encodeURIComponent(row.id) + '/check', {})",
+    "modelRequest.get('/instances/prefix-' + encodeURIComponent(row.id))",
+    "controlRequest.get('/instances/' + encodeURIComponent(row.id))",
+  ].join('\n'))
+  assert.deepEqual(sites.map(site => site.pathResolved), [true, false, false])
+  assert.equal(sites[0].path, '/model/instances/{id}/check')
+})
+
+test('request config verbs respect spreads and explicit overrides', () => {
+  const sites = collectRequestSites('src/example.ts', `
+    import { controlRequest } from './request'
+    controlRequest.request({ ...base, method: 'get', url: '/api/known' })
+    controlRequest.request({ method: 'post', url: '/api/unknown', ...base })
+    controlRequest.request({ url: '/api/dynamic', method: chooseMethod() })
+  `)
+  assert.deepEqual(sites.map(site => [site.method, site.pathResolved]), [
+    ['GET', true], ['UNKNOWN', false], ['UNKNOWN', true],
+  ])
+  assert.equal(sites[0].path, '/api/known')
+})
+
+test('employee portal transport stays separate from management memory', () => {
+  const sites = collectRequestSites('ai-admin-front/src/api/memory.ts', `
+    import { controlRequest } from './request'
+    function portalMemoryTransport() { return controlRequest.get('/api/portal') }
+    function management() { return controlRequest.get('/api/me/memories') }
+  `)
+  assert.deepEqual(sites.map(site => site.surface), ['employee-portal', 'admin-frontend'])
 })

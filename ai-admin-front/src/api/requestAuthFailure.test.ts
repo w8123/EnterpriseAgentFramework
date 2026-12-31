@@ -13,10 +13,7 @@ describe('platform authentication failure classification', () => {
     })).toBe(false)
   })
 
-  it('honours explicit request classification', () => {
-    expect(shouldHandlePlatformSessionFailure({
-      config: { platformAuthFailure: 'handle' },
-    })).toBe(true)
+  it('ignores invalid-session markers for explicitly excluded requests', () => {
     expect(shouldHandlePlatformSessionFailure({
       config: { platformAuthFailure: 'ignore' },
       response: { headers: { 'x-reachai-auth-failure': 'PLATFORM_SESSION_INVALID' } },

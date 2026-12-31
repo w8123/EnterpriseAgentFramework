@@ -9,9 +9,15 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -47,7 +53,6 @@ public final class ReachCapabilityScanner {
 
     private static ReachCapabilityDescriptor descriptor(Class<?> type, Method method, ReachCapability capability) {
         ReachCapabilityDescriptor descriptor = new ReachCapabilityDescriptor();
-        descriptor.setAssetType(ReachCapabilityAssetType.BUSINESS_METHOD);
         descriptor.setName(textOr(capability.name(), method.getName()));
         descriptor.setImplementationRevision(capability.implementationRevision());
         descriptor.setTitle(trimToNull(capability.title()));
@@ -74,16 +79,20 @@ public final class ReachCapabilityScanner {
         for (int i = 0; i < parameters.length; i++) {
             Parameter parameter = parameters[i];
             ReachParam reachParam = parameter.getAnnotation(ReachParam.class);
-            String name = reachParam != null && reachParam.name() != null && !reachParam.name().trim().isEmpty()
-                    ? reachParam.name().trim()
-                    : parameter.isNamePresent() ? parameter.getName() : "arg" + i;
+            String name = parameterName(parameter, i);
             out.add(parameterDescriptor(name, genericTypes[i], parameter.getType(), reachParam));
-            out.addAll(fieldParameters(name, genericTypes[i], parameter.getType()));
+            out.addAll(fieldParameters(name, parameter.getType()));
         }
         return out;
     }
 
-    private static List<ReachCapabilityParameter> fieldParameters(String parentName, Type genericType, Class<?> type) {
+    public static String parameterName(Parameter parameter, int index) {
+        ReachParam annotation = parameter.getAnnotation(ReachParam.class);
+        if (annotation != null && !annotation.name().trim().isEmpty()) return annotation.name().trim();
+        return parameter.isNamePresent() ? parameter.getName() : "arg" + index;
+    }
+
+    private static List<ReachCapabilityParameter> fieldParameters(String parentName, Class<?> type) {
         List<ReachCapabilityParameter> out = new ArrayList<ReachCapabilityParameter>();
         if (isSimpleType(type) || isContainerType(type)) {
             return out;
@@ -136,13 +145,16 @@ public final class ReachCapabilityScanner {
         if (type == null) {
             return "object";
         }
-        if (type.isArray() || Iterable.class.isAssignableFrom(type) || Collection.class.isAssignableFrom(type)) {
+        if (type.isArray() || Iterable.class.isAssignableFrom(type)) {
             return "array";
         }
         if (Map.class.isAssignableFrom(type)) {
             return "object";
         }
-        if (String.class.equals(type) || Character.class.equals(type) || char.class.equals(type)) {
+        if (type.isEnum() || type == java.util.Date.class || String.class.equals(type) || Character.class.equals(type) || char.class.equals(type)
+                || type == LocalDate.class || type == LocalTime.class || type == LocalDateTime.class
+                || type == OffsetDateTime.class || type == OffsetTime.class || type == ZonedDateTime.class
+                || type == Instant.class) {
             return "string";
         }
         if (Boolean.class.equals(type) || boolean.class.equals(type)) {

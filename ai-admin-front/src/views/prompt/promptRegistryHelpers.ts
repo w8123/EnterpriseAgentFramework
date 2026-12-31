@@ -35,16 +35,25 @@ export function extractPromptPlaceholders(
 /** Builds a starter JSON Schema from detected placeholders when no custom schema was typed. */
 export function buildDefaultVariablesSchema(placeholders: string[]): Record<string, unknown> | null {
   if (!placeholders.length) return null
-  const topKeys = Array.from(new Set(placeholders.map((key) => key.split('.')[0]).filter(Boolean)))
-  const properties: Record<string, Record<string, unknown>> = {}
-  for (const key of topKeys) {
-    properties[key] = { type: 'string' }
+  type Schema = { type: 'string' } | { type: 'object'; properties: Record<string, Schema>; required: string[] }
+  const objectSchema = (): Extract<Schema, { type: 'object' }> => ({
+    type: 'object', properties: Object.create(null), required: [],
+  })
+  const schema = objectSchema()
+  for (const token of placeholders) {
+    const parts = token.split('.').filter(Boolean)
+    let parent = schema
+    for (const [index, key] of parts.entries()) {
+      if (!parent.properties[key]) parent.required.push(key)
+      if (index === parts.length - 1) {
+        parent.properties[key] ??= { type: 'string' }
+      } else {
+        const next: Schema | undefined = parent.properties[key]
+        parent = next?.type === 'object' ? next : (parent.properties[key] = objectSchema())
+      }
+    }
   }
-  return {
-    type: 'object',
-    properties,
-    required: topKeys,
-  }
+  return schema
 }
 
 /** Generates a sample variables object matching a PromptVersionView's schema and placeholders. */
@@ -52,20 +61,20 @@ export function buildSamplePromptVariables(version: Pick<
   PromptVersionView,
   'systemTemplate' | 'userTemplate' | 'messagesTemplate' | 'variablesSchema'
 >): Record<string, unknown> {
-  const result: Record<string, unknown> = {}
+  const result: Record<string, unknown> = Object.create(null)
   const props = (version.variablesSchema?.properties && typeof version.variablesSchema.properties === 'object'
     ? version.variablesSchema.properties
     : {}) as Record<string, Record<string, unknown>>
 
   for (const [key, prop] of Object.entries(props)) {
     if (prop && 'default' in prop && prop.default !== undefined) {
-      result[key] = prop.default
+      result[key] = JSON.parse(JSON.stringify(prop.default))
     } else if (prop?.type === 'number' || prop?.type === 'integer') {
       result[key] = 1
     } else if (prop?.type === 'boolean') {
       result[key] = true
     } else if (prop?.type === 'object') {
-      result[key] = {}
+      result[key] = Object.create(null)
     } else if (prop?.type === 'array') {
       result[key] = []
     } else {
@@ -87,13 +96,13 @@ export function buildSamplePromptVariables(version: Pick<
       let cursor = result
       for (let i = 0; i < parts.length - 1; i++) {
         const seg = parts[i]
-        if (!cursor[seg] || typeof cursor[seg] !== 'object' || Array.isArray(cursor[seg])) {
-          cursor[seg] = {}
+        if (!Object.prototype.hasOwnProperty.call(cursor, seg) || !cursor[seg] || typeof cursor[seg] !== 'object' || Array.isArray(cursor[seg])) {
+          Object.defineProperty(cursor, seg, { value: Object.create(null), writable: true, enumerable: true, configurable: true })
         }
         cursor = cursor[seg] as Record<string, unknown>
       }
       const leaf = parts[parts.length - 1]
-      if (!(leaf in cursor)) {
+      if (!Object.prototype.hasOwnProperty.call(cursor, leaf)) {
         cursor[leaf] = `示例_${leaf}`
       }
     }
@@ -121,37 +130,33 @@ export function buildPromptSdkSnippets(options: {
   sampleVariables: Record<string, unknown>
 }): { java: string; python: string; node: string } {
   const key = options.promptKey
-  const selectorLabel = options.label || 'production'
-  const entries = Object.entries(options.sampleVariables)
-  const javaVars = entries.length
-    ? entries.map(([k, v]) => `vars.put(${JSON.stringify(k)}, ${JSON.stringify(String(v))});`).join('\n')
-    : '// 无模板变量时可传 Collections.emptyMap()'
-
+  const selectorLabel = options.label || null
+  const version = selectorLabel ? null : options.version ?? null
+  const variables = JSON.stringify(options.sampleVariables)
   const java = [
-    'Map<String, Object> vars = new LinkedHashMap<String, Object>();',
-    javaVars,
+    'Map<String, Object> vars = new com.fasterxml.jackson.databind.ObjectMapper().readValue(',
+    '        ' + JSON.stringify(variables) + ', new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});',
     `ReachAiResources.RenderedPrompt rendered = reachAi.resources().renderPrompt(`,
-    `        ${JSON.stringify(key)}, vars, ${JSON.stringify(selectorLabel)}, null);`,
+    `        ${JSON.stringify(key)}, vars, ${version}, ${JSON.stringify(selectorLabel)});`,
     'String answer = reachAi.chat(rendered.getModelAlias() != null ? rendered.getModelAlias() : "default-llm",',
-    '        ReachAiResources.ChatOptions.builder().messages(rendered.toChatMessages()).build()).getContent();',
+    '        rendered.toChatMessages()).getContent();',
   ].join('\n')
 
-  const pyVars = JSON.stringify(options.sampleVariables, null, 2)
   const python = [
+    'import json',
     `rendered = await reach_ai.resources.render_prompt(`,
     `    ${JSON.stringify(key)},`,
-    `    variables=${pyVars},`,
-    `    label=${JSON.stringify(selectorLabel)},`,
+    `    variables=json.loads(${JSON.stringify(variables)}),`,
+    ...(selectorLabel ? [`    label=${JSON.stringify(selectorLabel)},`] : version ? [`    version=${version},`] : []),
     `)`,
-    `reply = await reach_ai.resources.chat(rendered.model_alias or "default-llm", messages=rendered.messages)`,
+    `reply = await reach_ai.resources.chat(rendered.model_alias or "default-llm", rendered.to_chat_messages())`,
   ].join('\n')
 
   const node = [
-    `const rendered = await reachAi.resources.renderPrompt(${JSON.stringify(key)}, {`,
-    `  label: ${JSON.stringify(selectorLabel)},`,
-    `  variables: ${pyVars},`,
+    `const rendered = await reachAi.resources.renderPrompt(${JSON.stringify(key)}, ${variables}, {`,
+    ...(selectorLabel ? [`  label: ${JSON.stringify(selectorLabel)},`] : version ? [`  version: ${version},`] : []),
     `})`,
-    `const reply = await reachAi.resources.chat(rendered.modelAlias ?? 'default-llm', { messages: rendered.messages })`,
+    `const reply = await reachAi.resources.chat(rendered.modelAlias ?? 'default-llm', rendered.toChatMessages())`,
   ].join('\n')
 
   return { java, python, node }

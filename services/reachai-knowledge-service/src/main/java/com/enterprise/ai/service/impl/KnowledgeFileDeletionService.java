@@ -5,7 +5,6 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.enterprise.ai.domain.entity.*;
 import com.enterprise.ai.pipeline.document.artifact.DocumentArtifactStore;
 import com.enterprise.ai.pipeline.document.job.DocumentIndexExecutionStore;
-import com.enterprise.ai.pipeline.document.job.DocumentIndexVectorManifest;
 import com.enterprise.ai.repository.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -33,13 +32,6 @@ public class KnowledgeFileDeletionService {
         this.bases = bases; this.files = files; this.chunks = chunks; this.jobs = jobs;
         this.executions = executions; this.indexStore = indexStore; this.artifacts = artifacts;
         this.transactions = new TransactionTemplate(manager);
-    }
-
-    public void deleteByFileId(String knowledgeBaseCode, String fileId) {
-        transactions.executeWithoutResult(status -> {
-            var kb = new KnowledgeBaseLookup(bases).requireByCode(knowledgeBaseCode);
-            delete(kb, fileId, null, null, null);
-        });
     }
 
     public void deleteFileById(String fileId) {
@@ -91,17 +83,15 @@ public class KnowledgeFileDeletionService {
                 }).orderByAsc(DocumentIndexExecution::getLeaseOwner).last("FOR UPDATE"));
         var file = files.lockByFileId(fileId);
         if (file != null && !Objects.equals(file.getKnowledgeBaseId(), kb.getId())) throw new IllegalArgumentException("文件不属于指定知识库");
-        if (expectedFileRowId != null && (file == null || !file.hasRecordIdentity(expectedFileRowId, expectedFileGeneration))) {
+        if (file == null || !file.hasRecordIdentity(expectedFileRowId, expectedFileGeneration)) {
             throw new IllegalStateException("原文件已删除或重建，拒绝删除新文件");
         }
         var references = chunks.selectList(new LambdaQueryWrapper<Chunk>().eq(Chunk::getKnowledgeBaseId, kb.getId())
                 .eq(Chunk::getFileId, fileId).orderByAsc(Chunk::getId).last("FOR UPDATE"));
         retireExecutionsAndJobs(kb, references, oldExecutions, cancelled);
         chunks.delete(new LambdaQueryWrapper<Chunk>().eq(Chunk::getKnowledgeBaseId, kb.getId()).eq(Chunk::getFileId, fileId));
-        if (file != null) {
-            if (files.deleteById(file.getId()) != 1) throw new IllegalStateException("无法删除原文件记录");
-            retireArtifacts(file.getSourceObjectKey(), file.getParseArtifactObjectKey());
-        }
+        if (files.deleteById(file.getId()) != 1) throw new IllegalStateException("无法删除原文件记录");
+        retireArtifacts(file.getSourceObjectKey(), file.getParseArtifactObjectKey());
     }
 
     /** Retires all file generations and pending writes while the owning knowledge base is locked. */
@@ -139,7 +129,7 @@ public class KnowledgeFileDeletionService {
 
     private void retireExecutionsAndJobs(KnowledgeBase kb, List<Chunk> references,
             List<DocumentIndexExecution> oldExecutions, List<DocumentImportJob> cancelled) {
-        var covered = referenceCoverage(oldExecutions);
+        var covered = DocumentIndexExecutionStore.referenceCoverage(oldExecutions);
         for (var chunk : references) {
             if (chunk.getVectorId() == null || chunk.getVectorId().isBlank()) {
                 continue;
@@ -165,33 +155,6 @@ public class KnowledgeFileDeletionService {
             retireArtifacts(job.getSourceObjectKey(), job.getParseArtifactObjectKey());
         }
     }
-
-    private java.util.function.Predicate<Chunk> referenceCoverage(List<DocumentIndexExecution> records) {
-        var exact = new java.util.HashSet<VectorTarget>();
-        var prefixes = new java.util.HashMap<VectorTarget, DocumentIndexVectorManifest>();
-        for (var execution : records) {
-            try {
-                var manifest = new DocumentIndexVectorManifest(execution.getVectorPrefix(), execution.getVectorCount(), execution.getSingleVectorId());
-                if (manifest.singleVectorId() != null) exact.add(new VectorTarget(execution.getCollectionName(), manifest.singleVectorId()));
-                else prefixes.put(new VectorTarget(execution.getCollectionName(), manifest.prefix()), manifest);
-            } catch (IllegalArgumentException failure) {
-                // A malformed historical manifest cannot stand in for an exact surviving reference.
-            }
-        }
-        return chunk -> {
-            String id = chunk.getVectorId();
-            if (exact.contains(new VectorTarget(chunk.getCollectionName(), id))) return true;
-            if (id.length() <= 71 || !id.startsWith("_chunk_", 64)) return false;
-            var manifest = prefixes.get(new VectorTarget(chunk.getCollectionName(), id.substring(0, 64)));
-            if (manifest == null) return false;
-            try {
-                int index = Integer.parseInt(id.substring(71));
-                return index >= 0 && index < manifest.count() && manifest.vectorId(index).equals(id);
-            } catch (NumberFormatException failure) { return false; }
-        };
-    }
-
-    private record VectorTarget(String collection, String identity) {}
 
     private void retireArtifacts(String... keys) {
         for (String key : keys) {

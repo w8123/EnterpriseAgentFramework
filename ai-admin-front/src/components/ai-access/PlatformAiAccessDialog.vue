@@ -6,7 +6,7 @@
     destroy-on-close
     class="platform-ai-access-dialog"
     title="AI 工具接入"
-    description="接入一次，所有功能共用。按你当前的平台账号权限实时授权。"
+    description="接入凭据的权限以签发时的范围为上限。账号权限收回后立即生效，新增权限需手动同步。"
     @update:model-value="emit('update:modelValue', $event)"
     @close="handleClose"
   >
@@ -19,22 +19,7 @@
 
         <el-tab-pane label="访问凭据" name="credentials">
           <template #label><el-icon aria-hidden="true"><Key /></el-icon>访问凭据</template>
-          <AiCredentialTable
-            :rows="access.credentialRows.value"
-            :loading="access.loading.value"
-            :error="access.error.value"
-            :busy-id="access.revokingId.value"
-            :busy-action="access.busyAction.value"
-            allow-enable
-            allow-edit
-            allow-delete
-            allow-sync-permissions
-            @revoke="access.disconnect"
-            @sync-permissions="access.syncPermissions"
-            @enable="access.enable"
-            @edit="access.openEdit"
-            @delete="access.remove"
-          />
+          <PlatformAiCredentialTable :access="access" :active="modelValue && tab === 'credentials'" />
         </el-tab-pane>
       </LiquidGlassTabs>
     </div>
@@ -43,7 +28,6 @@
     <template #footer>
       <div class="platform-ai-access-dialog__footer">
         <LiquidGlassButton
-          v-if="router"
           link
           source="backdrop"
           class="platform-ai-access-dialog__full-link"
@@ -62,12 +46,13 @@
 </template>
 
 <script setup lang="ts">
-import { inject, onBeforeUnmount, ref, watch } from 'vue'
-import { routerKey } from 'vue-router'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
 import { Connection, Key } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { LiquidGlassButton, LiquidGlassTabs } from '@/components/common/liquid-glass'
-import AiCredentialTable from './AiCredentialTable.vue'
+import PlatformAiCredentialTable from './PlatformAiCredentialTable.vue'
 import PlatformAiCredentialEditDialog from './PlatformAiCredentialEditDialog.vue'
 import PlatformAiSetupPanel from './PlatformAiSetupPanel.vue'
 import { usePlatformAiAccess } from './usePlatformAiAccess'
@@ -78,9 +63,11 @@ const emit = defineEmits<{
   changed: []
 }>()
 
-const router = routerKey ? inject(routerKey, null) : null
+const router = useRouter()
+const { currentWorkspace } = useSidebarWorkspace()
 const tab = ref<'setup' | 'credentials'>('setup')
 const access = usePlatformAiAccess({
+  workspaceKey: computed(() => currentWorkspace.value.key),
   includeTelemetry: false,
   autoLoad: false,
   onChanged: () => emit('changed'),
@@ -113,7 +100,6 @@ function handleClose() {
 }
 
 function openFullPage() {
-  if (!router) return
   handleClose()
   emit('update:modelValue', false)
   void router.push('/me/ai-connections')

@@ -43,7 +43,8 @@ class SupervisorGuardDecisionPersistenceTest {
                 "PROJECT", null, true, 12L, 12L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
         config = RuntimeAgentConfigSnapshot.builder().id(12L).agentId("agent-1")
                 .toolCatalogMode("ALLOW_LIST").policyProfile("STANDARD").configJson("{\"policy\":{}}").build();
-        trace = new SupervisorExecutionTraceService.TraceHandle("trace-guard", "root", 1L, LocalDateTime.now());
+        trace = new SupervisorExecutionTraceService.TraceHandle("trace-guard", "root", 1L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("orders", "tenant-a", "orders", "AGENTSCOPE"));
         var approval = new SupervisorApprovalInteractionService.ApprovalRequest("spv_guard", Map.of("component", "confirm"));
         when(approvals.create(any(), any(), any(), any(), anyMap(), anyMap(), anyString(), any())).thenReturn(approval);
         when(approvals.create(any(), any(), any(), anyString(), anyString(), anyString(), anyString(),

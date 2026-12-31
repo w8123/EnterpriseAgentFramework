@@ -52,6 +52,7 @@ class ControlAutomationWebhookControllerTest {
         req.addHeader(HttpHeaders.AUTHORIZATION, "Bearer whsec_demo");
         req.addHeader("X-Delivery-Id", "deliv-001");
         req.addHeader("X-Event-Source", "github");
+        req.addHeader("X-Api-Key", "do-not-store");
         req.addHeader("X-ReachAI-Internal-Signature", "should-be-stripped");
         req.setContent("{\"order\":{\"id\":\"ORD-9\"}}".getBytes(StandardCharsets.UTF_8));
 
@@ -73,6 +74,20 @@ class ControlAutomationWebhookControllerTest {
         assertEquals("Bearer whsec_demo", headers.get("authorization"));
         assertEquals("github", headers.get("x-event-source"));
         assertFalse(headers.containsKey("x-reachai-internal-signature"));
+        assertFalse(headers.containsKey("x-api-key"));
+    }
+
+    @Test
+    void rejectsMissingConflictingOrDuplicateDeliveryIdsBeforeForwarding() {
+        var request = new MockHttpServletRequest("POST", "/api/v1/webhooks/automations/" + VALID_KEY);
+        assertThrows(ResponseStatusException.class, () -> controller.receive(request, VALID_KEY));
+        request.addHeader("X-Delivery-Id", "first");
+        request.addHeader("X-Idempotency-Key", "second");
+        assertThrows(ResponseStatusException.class, () -> controller.receive(request, VALID_KEY));
+        request.removeHeader("X-Idempotency-Key");
+        request.addHeader("X-Delivery-Id", "another");
+        assertThrows(ResponseStatusException.class, () -> controller.receive(request, VALID_KEY));
+        org.mockito.Mockito.verifyNoInteractions(gateway);
     }
 
     @Test

@@ -92,7 +92,7 @@ import {
   type SystemCheckStatus,
 } from './gettingStarted'
 
-const CHANGE_LABELS = { BASELINE: '新库安装', ADOPT: '旧库登记', UPGRADE: '版本升级' }
+const CHANGE_LABELS = { BASELINE: '新库安装', UPGRADE: '版本升级' }
 
 const STATUS_LABELS: Record<SystemCheckStatus, string> = {
   OK: '正常',

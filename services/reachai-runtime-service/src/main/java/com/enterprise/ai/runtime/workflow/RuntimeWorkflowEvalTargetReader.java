@@ -14,6 +14,24 @@ public class RuntimeWorkflowEvalTargetReader implements RuntimeWorkflowEvalTarge
 
     private final RuntimeWorkflowDefinitionMapper workflowMapper;
     private final RuntimeWorkflowVersionMapper versionMapper;
+    private final RuntimeCapabilityContractPins contractPins;
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<String,RuntimeWorkflowRehearsal.Contract> reviewContracts(String pinnedGraph) {
+        return contractPins.reviewContracts(pinnedGraph);
+    }
+
+    @Override
+    @Transactional
+    public String pinDraft(String workflowId, String expectedRevision) {
+        var workflow = workflowMapper.selectById(workflowId);
+        if (workflow == null || workflow.getUpdatedAt() == null
+                || !workflow.getUpdatedAt().toString().equals(expectedRevision)) {
+            throw new IllegalArgumentException("评测草稿已改变，请重新核对修订");
+        }
+        return contractPins.pin(workflow.getGraphSpecJson(), workflow);
+    }
 
     @Override
     @Transactional(readOnly = true)

@@ -81,7 +81,6 @@ class HttpApiEmptyBodyWorkflowE2eIntegrationTest {
         var mapping = json.createObjectNode().put("pathParams.orderId", "params.orderId");
         for (String field : new String[]{"caption", "notify", "quantity"}) mapping.put("body." + field, "params." + field);
         var config = (ObjectNode) node.path("config"); config.set("inputMapping", mapping);
-        ((ObjectNode) config.path("toolConfig")).put("ref", reference).put("qualifiedName", reference).set("inputMapping", mapping);
         node.remove("inputs");
         // Loose author schema deliberately reaches the owner binder for required/null rejection.
         var schema = json.readTree("{\"type\":\"object\",\"properties\":{\"orderId\":{\"type\":\"string\"},\"caption\":{},\"notify\":{},\"quantity\":{}},\"required\":[\"orderId\"]}");
@@ -100,7 +99,7 @@ class HttpApiEmptyBodyWorkflowE2eIntegrationTest {
         var saved = fixture.multiSourcePublicRequest("PUT", "/api/workflows/" + workflowId + "/working-copy", save); assertEquals(200, saved.statusCode());
         var reopened = fixture.writeResponse(fixture.multiSourcePublicRequest("GET", "/api/workflows/" + workflowId + "/working-copy", null));
         var published = fixture.multiSourcePublicRequest("POST", "/api/workflows/" + workflowId + "/versions/publish",
-                Map.of("version", "v1.0.0", "baseRevision", reopened.get("revision"), "rolloutPercent", 100));
+                Map.of("version", "v1.0.0", "baseRevision", reopened.get("revision")));
         assertEquals(200, published.statusCode(), fixture.writeWorkflowTransportDiagnostic());
         fixture.prepareWriteWorkflowMcp(workflowId, null); assertEquals(200, fixture.publishWriteWorkflowMcp().statusCode());
         fixture.createWriteWorkflowMcpClient();

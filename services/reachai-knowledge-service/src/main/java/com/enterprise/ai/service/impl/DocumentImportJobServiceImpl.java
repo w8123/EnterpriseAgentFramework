@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.enterprise.ai.domain.dto.ChunkPreviewResponse;
 import com.enterprise.ai.domain.dto.DocumentImportAccessContext;
+import com.enterprise.ai.pipeline.chunk.ChunkStrategyFactory;
 import com.enterprise.ai.domain.dto.DocumentImportJobResponse;
 import com.enterprise.ai.domain.dto.DocumentImportResourceScope;
 import com.enterprise.ai.domain.entity.DocumentImportJob;
@@ -47,7 +48,6 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -111,30 +111,6 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
     public DocumentImportJobResponse submit(MultipartFile file, String knowledgeBaseCode,
                                             String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
                                             boolean autoCommit, DocumentImportAccessContext accessContext) {
-        return submitInternal(file, knowledgeBaseCode, null, chunkStrategy, chunkSize, chunkOverlap,
-                autoCommit, accessContext);
-    }
-
-    @Override
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public DocumentImportJobResponse submitWithFileId(MultipartFile file, String knowledgeBaseCode, String fileId,
-                                                      String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
-                                                      boolean autoCommit, DocumentImportAccessContext accessContext) {
-        if (fileId == null || !fileId.matches("[A-Za-z0-9._-]{1,128}")) {
-            throw new IllegalArgumentException("fileId 只能包含字母、数字、点、下划线或短横线，长度不超过 128");
-        }
-        Long existing = fileInfoRepository.selectCount(
-                new LambdaQueryWrapper<FileInfo>().eq(FileInfo::getFileId, fileId));
-        if (existing != null && existing > 0) {
-            throw new IllegalStateException("fileId 已存在: " + fileId);
-        }
-        return submitInternal(file, knowledgeBaseCode, fileId, chunkStrategy, chunkSize, chunkOverlap,
-                autoCommit, accessContext);
-    }
-
-    private DocumentImportJobResponse submitInternal(MultipartFile file, String knowledgeBaseCode, String requestedFileId,
-                                                     String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
-                                                     boolean autoCommit, DocumentImportAccessContext accessContext) {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("上传文件不能为空");
         }
@@ -144,7 +120,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
         com.enterprise.ai.domain.KnowledgeBaseSettings.requireVectorCollectionName(knowledgeBase);
         com.enterprise.ai.domain.KnowledgeBaseSettings.requireLocal(knowledgeBase);
         String normalizedChunkStrategy = (chunkStrategy == null || chunkStrategy.isBlank())
-                ? mapSplitType(knowledgeBase.getSplitType())
+                ? normalizeChunkStrategy(ChunkStrategyFactory.canonicalName(knowledgeBase.getSplitType()))
                 : normalizeChunkStrategy(chunkStrategy);
         int normalizedChunkSize = normalizeChunkSize(
                 chunkSize != null ? chunkSize : knowledgeBase.getChunkSize());
@@ -154,7 +130,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
         DocumentParseRequest parseRequest = DocumentParseRequest.fromMultipartFile(file);
         DocumentFormat format = documentParseRouter.detect(parseRequest);
         String jobId = "dij_" + UUID.randomUUID().toString().replace("-", "");
-        String fileId = requestedFileId == null ? "file_" + UUID.randomUUID().toString().replace("-", "") : requestedFileId;
+        String fileId = "file_" + UUID.randomUUID().toString().replace("-", "");
         String sourceObjectKey = sourceObjectKey(jobId);
         String sourceSha256 = sha256(file);
 
@@ -280,7 +256,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
         DocumentImportJob job = baseJob(jobId,
                 "file_" + UUID.randomUUID().toString().replace("-", ""),
                 knowledgeBase, oldFile.getFileName(), format, oldFile.getSourceContentType(), oldFile.getFileSize(),
-                sourceObjectKey, oldFile.getSourceSha256(), mapSplitType(knowledgeBase.getSplitType()),
+                sourceObjectKey, oldFile.getSourceSha256(), normalizeChunkStrategy(ChunkStrategyFactory.canonicalName(knowledgeBase.getSplitType())),
                 normalizeChunkSize(knowledgeBase.getChunkSize()),
                 normalizeChunkOverlap(knowledgeBase.getChunkOverlap(), normalizeChunkSize(knowledgeBase.getChunkSize())),
                 false, verifiedAccess);
@@ -328,6 +304,45 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
 
     @Override
     @Transactional(readOnly = true)
+    public List<PersonalJob> personalWork(DocumentImportAccessContext accessContext) {
+        var access = requireAccessContext(accessContext);
+        var jobs = jobRepository.selectList(new LambdaQueryWrapper<DocumentImportJob>()
+                .eq(DocumentImportJob::getTenantId, access.tenantId())
+                .eq(DocumentImportJob::getCreatedByActorId, access.actorId())
+                .and(q -> q.notIn(DocumentImportJob::getStatus, "COMPLETED", "CANCELLED", "FAILED")
+                        .or().ge(DocumentImportJob::getUpdateTime, java.time.LocalDateTime.now().minusDays(30))));
+        var ids = jobs.stream().map(DocumentImportJob::getKnowledgeBaseId).filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return List.of();
+        var bases = knowledgeBaseRepository.selectBatchIds(ids).stream().collect(java.util.stream.Collectors.toMap(
+                KnowledgeBase::getId, java.util.function.Function.identity()));
+        List<PersonalJob> result = new ArrayList<>();
+        for (var job : jobs) {
+            var kb = bases.get(job.getKnowledgeBaseId());
+            if (kb == null || job.getVectorCollectionName() == null || job.getVectorCollectionName().isBlank()) continue;
+            var scope = resourceScope(kb);
+            if (!matches(job, access, kb, scope, kb.getVectorCollectionName())) continue;
+            var updated = job.getUpdateTime() != null ? job.getUpdateTime() : job.getCreateTime();
+            result.add(new PersonalJob(job.getJobId(), kb.getCode(), scope, job.getStatus(),
+                    Integer.valueOf(1).equals(job.getAutoCommit()), Objects.requireNonNullElse(job.getAttemptCount(), 0),
+                    updated.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()));
+        }
+        return result;
+    }
+
+    private static boolean matches(DocumentImportJob job, DocumentImportAccessContext access, KnowledgeBase kb,
+                                   DocumentImportResourceScope scope, String collection) {
+        return Objects.equals(access.actorId(), job.getCreatedByActorId())
+                && Objects.equals(access.tenantId(), job.getTenantId())
+                && Objects.equals(kb.getId(), job.getKnowledgeBaseId())
+                && Objects.equals(kb.getCode(), job.getKnowledgeBaseCode())
+                && Objects.equals(collection, job.getVectorCollectionName())
+                && Objects.equals(scope.getWorkspaceId(), job.getWorkspaceId())
+                && Objects.equals(scope.getProjectCode(), job.getProjectCode())
+                && Objects.equals(scope.getScope(), job.getResourceScope());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<DocumentImportJobResponse> recent(String knowledgeBaseCode, DocumentImportAccessContext accessContext) {
         var access = requireAccessContext(accessContext);
         var kb = requireKnowledgeBase(knowledgeBaseCode);
@@ -347,14 +362,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
                 .isNull(project == null, DocumentImportJob::getProjectCode)
                 .orderByDesc(DocumentImportJob::getId).last("LIMIT 30");
         // Some DB collations compare case-insensitively. Use exact identity before releasing a filename.
-        return jobRepository.selectList(query).stream().filter(job ->
-                Objects.equals(access.actorId(), job.getCreatedByActorId())
-                        && Objects.equals(access.tenantId(), job.getTenantId())
-                        && Objects.equals(kb.getCode(), job.getKnowledgeBaseCode())
-                        && Objects.equals(collection, job.getVectorCollectionName())
-                        && Objects.equals(scope.getWorkspaceId(), job.getWorkspaceId())
-                        && Objects.equals(project, job.getProjectCode())
-                        && Objects.equals(scope.getScope(), job.getResourceScope()))
+        return jobRepository.selectList(query).stream().filter(job -> matches(job, access, kb, scope, collection))
                 .map(job -> toResponse(job, null)).toList();
     }
 
@@ -363,6 +371,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
                                                         DocumentImportAccessContext accessContext) {
         DocumentImportJob job = requireJob(jobId, accessContext);
         return DocumentImportResourceScope.builder()
+                .id(job.getKnowledgeBaseId())
                 .workspaceId(job.getWorkspaceId())
                 .projectCode(job.getProjectCode())
                 .scope(job.getResourceScope())
@@ -603,6 +612,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
 
     private static DocumentImportResourceScope resourceScope(KnowledgeBase knowledgeBase) {
         return DocumentImportResourceScope.builder()
+                .id(knowledgeBase.getId())
                 .workspaceId(normalizeWorkspaceId(knowledgeBase.getWorkspaceId()))
                 .projectCode(normalizeProjectCode(knowledgeBase.getProjectCode()))
                 .scope(normalizeResourceScope(knowledgeBase.getScope()))
@@ -650,8 +660,8 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
         String normalized = value == null || value.isBlank()
                 ? "WORKSPACE"
                 : value.trim().toUpperCase(Locale.ROOT);
-        if (!Set.of("SHARED", "WORKSPACE", "PROJECT").contains(normalized)) {
-            throw new IllegalArgumentException("知识库 scope 仅支持 SHARED、WORKSPACE 或 PROJECT");
+        if (!Set.of("SHARED", "WORKSPACE", "PROJECT", "RESOURCE").contains(normalized)) {
+            throw new IllegalArgumentException("知识库 scope 仅支持 SHARED、WORKSPACE、PROJECT 或 RESOURCE");
         }
         return normalized;
     }
@@ -728,17 +738,6 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
 
     private static String normalizeContentType(String contentType) {
         return contentType == null || contentType.isBlank() ? "application/octet-stream" : contentType;
-    }
-
-    private static String mapSplitType(String splitType) {
-        if (splitType == null || splitType.isBlank()) {
-            return "fixed_length";
-        }
-        return switch (splitType.trim().toUpperCase()) {
-            case "PARAGRAPH" -> "paragraph";
-            case "SEMANTIC" -> "semantic";
-            default -> "fixed_length";
-        };
     }
 
     private void retireArtifactQuietly(String objectKey) {

@@ -29,11 +29,11 @@ const dashboardIndex = sidebar.indexOf("{ kind: 'item', index: '/dashboard', lab
 const projectManagementIndex = sidebar.search(/index:\s*'\/registry\/projects',\s*label:\s*'项目管理'/)
 const assetGroupIndex = sidebar.indexOf("{ kind: 'group', label: 'AI 资产' }")
 const skillIndex = sidebar.search(/index:\s*'\/skills',\s*label:\s*'Skill'/)
-const businessCapabilityIndex = sidebar.search(/index:\s*'\/business-capabilities',\s*label:\s*'业务能力'/)
 const workflowIndex = sidebar.indexOf("index: '/workflows'")
 const agentIndex = sidebar.indexOf("index: '/agent'")
+const marketIndex = sidebar.search(/index:\s*'\/api-market',\s*label:\s*'API 市场'/)
 const integrationIndex = sidebar.indexOf("index: '/integration-group'")
-const apiMarketIndex = sidebar.search(/index:\s*'\/api-market',\s*label:\s*'API 市场'/)
+const pluginsIndex = sidebar.search(/index:\s*'\/plugins',\s*label:\s*'插件中心'/)
 const runtimeGovernanceGroupIndex = sidebar.indexOf("{ kind: 'group', label: '运行与治理' }")
 const runOpsIndex = sidebar.indexOf("index: '/run-center'")
 const platformResourceGroupIndex = sidebar.indexOf("{ kind: 'group', label: '平台资源' }")
@@ -61,24 +61,24 @@ if (
 }
 
 if (
-  businessCapabilityIndex === -1
+  sidebar.includes("index: '/business-capabilities'")
   || sidebar.includes("index: '/business-methods'")
   || sidebar.includes("index: '/apis'")
   || workflowIndex === -1
   || agentIndex === -1
   || integrationIndex === -1
-  || apiMarketIndex === -1
+  || pluginsIndex === -1
   || sidebar.includes("{ index: '/tool', label: '工具目录' }")
   || !(
-    assetGroupIndex < businessCapabilityIndex
-    && businessCapabilityIndex < workflowIndex
+    assetGroupIndex < workflowIndex
     && workflowIndex < agentIndex
-    && agentIndex < skillIndex
+    && agentIndex < marketIndex
+    && marketIndex < skillIndex
     && skillIndex < integrationIndex
-    && integrationIndex < apiMarketIndex
+    && integrationIndex < pluginsIndex
   )
 ) {
-  failures.push('sidebar should expose one business capability workbench before Workflow/Agent, with the market under integration')
+  failures.push('capabilities belong to projects, shared API market belongs to AI assets alongside Workflow, Agent and Skill')
 }
 
 if (
@@ -125,27 +125,24 @@ if (
 }
 
 if (
-  !router.includes("path: 'business-capabilities'")
-  || !router.includes("import('@/views/capability/BusinessCapabilityWorkbench.vue')")
-  || !router.includes("path: 'java-methods'")
-  || !router.includes("path: 'http-apis'")
-  || !router.includes("path: 'business-methods'")
-  || !router.includes("path: 'apis'")
+  !router.includes("name: 'ProjectBusinessResources'")
+  || router.includes("path: 'business-capabilities'")
+  || router.includes("import('@/views/capability/BusinessCapabilityWorkbench.vue')")
+  || router.includes("path: 'business-methods'")
+  || router.includes("path: 'apis'")
   || router.includes('CapabilityReview')
   || router.includes('CapabilitySyncSnapshot')
   || router.includes('CapabilityKernel')
 ) {
-  failures.push('typed catalogs must belong to the workbench routes')
+  failures.push('retired global capability catalog routes must remain removed and owned by ProjectBusinessResources')
 }
 
-const retiredDiagnosticsRedirect = /\{\s*path:\s*'registry\/projects\/:projectCode\/sync-diagnostics',\s*meta:\s*\{\s*layoutMode:\s*'project-workbench'\s*\},\s*redirect:\s*to\s*=>\s*\(\{\s*name:\s*'RegistryProjectDetail',\s*params:\s*\{\s*projectCode:\s*to\.params\.projectCode\s*\},\s*query:\s*\{\s*section:\s*'source-changes'\s*\},?\s*\}\),?\s*\}/g
 if (
-  [...router.matchAll(retiredDiagnosticsRedirect)].length !== 1
-  || router.replace(retiredDiagnosticsRedirect, '').includes('sync-diagnostics')
+  router.includes('sync-diagnostics')
   || router.includes('RegistrySyncDiagnostics')
   || existsSync(resolve(root, 'src/views/registry/RegistrySyncDiagnostics.vue'))
 ) {
-  failures.push('the retired diagnostics URL must only redirect to source changes in the same project, without a diagnostics name or page')
+  failures.push('sync-diagnostics must not reappear as a page or redirect')
 }
 
 const registryApi = readFileSync(resolve(root, 'src/api/registry.ts'), 'utf8')
@@ -153,14 +150,7 @@ if (/\b(?:diffRegistryCapabilities|syncRegistryCapabilities|CapabilitySyncReques
   failures.push('the frontend must not restore dedicated project sync diagnostics API wrappers')
 }
 
-const capabilityWorkbench = readFileSync(resolve(root, 'src/views/capability/BusinessCapabilityWorkbench.vue'), 'utf8')
-const httpApiCatalog = readFileSync(resolve(root, 'src/views/api/HttpApiCatalog.vue'), 'utf8')
-if (!capabilityWorkbench.includes('<LiquidGlassTabs') || !capabilityWorkbench.includes('业务方法')
-  || !capabilityWorkbench.includes('HTTP API') || !capabilityWorkbench.includes('<router-view')
-  || !capabilityWorkbench.includes('query: route.query') || !capabilityWorkbench.includes('activeTab === tab.value')
-  || !httpApiCatalog.includes("useCatalogQuery('api'") || httpApiCatalog.includes('<PageHeader')) {
-  failures.push('the workbench must own typed tabs, one header, preserved query state and active-panel mounting')
-}
+const capabilityToolbar = readFileSync(resolve(root, 'src/views/registry/resources/ResourceCapabilityToolbar.vue'), 'utf8')
 
 const projectList = readFileSync(resolve(root, 'src/views/registry/RegistryProjectList.vue'), 'utf8')
 if (projectList.includes('tag-brand">注册中心')) {
@@ -173,50 +163,34 @@ if (projectWorkbench.includes("title: '能力变更评审'") || projectWorkbench
 }
 
 const projectDetail = readFileSync(resolve(root, 'src/views/registry/RegistryProjectDetail.vue'), 'utf8')
+if (/资源授权|openResourceGrants/.test(projectWorkbench) || !projectDetail.includes('@open-resource-grants="openResourceGrants"')) {
+  failures.push('project detail should offer SDK grants only when a code-defined Agent needs them')
+}
 const projectNavigation = readFileSync(resolve(root, 'src/views/registry/composables/useRegistryProjectDetailNavigation.ts'), 'utf8')
-const sourceChanges = readFileSync(resolve(root, 'src/views/registry/components/ProjectSourceChanges.vue'), 'utf8')
 const capabilityChangesDrawer = readFileSync(resolve(root, 'src/views/capability/components/CapabilityChangesDrawer.vue'), 'utf8')
 const capabilityReviewPanel = readFileSync(resolve(root, 'src/views/registry/components/CapabilityReviewPanel.vue'), 'utf8')
 if (projectDetail.includes('<ProjectSourceChanges')
-  || !projectNavigation.includes('projectCapabilityWorkspaceLocation(project)')
-  || !projectNavigation.includes('project.projectCode !== projectCode.value')
-  || !projectNavigation.includes("changes: 'open'")
-  || !capabilityWorkbench.includes('<CapabilityChangesDrawer')
+  || existsSync(resolve(root, 'src/views/registry/components/ProjectSourceChanges.vue'))
+  || !capabilityToolbar.includes('<CapabilityChangesDrawer')
   || !capabilityChangesDrawer.includes('<CapabilityReviewPanel')) {
-  failures.push('project detail must hand source changes to the current project capability workspace without a duplicate panel')
-}
-if (
-  !sourceChanges.includes('<CapabilityReviewPanel v-if="canRead && platformSessionId" :key="contextKey"')
-  || !sourceChanges.includes("PLATFORM_PERMISSION_READ, 'PROJECT', null, props.project.projectCode")
-  || !sourceChanges.includes("{ flush: 'sync' }")
-) {
-  failures.push('source changes must enforce project read permissions and discard stale session/project panels')
+  failures.push('project capability workspace must own CapabilityChangesDrawer without a duplicate ProjectSourceChanges panel')
 }
 for (const [file, content] of [
   ['sidebarMenu', sidebar],
   ['useRegistryProjectWorkbench', projectWorkbench],
   ['RegistryProjectDetail', projectDetail],
   ['useRegistryProjectDetailNavigation', projectNavigation],
-  ['ProjectSourceChanges', sourceChanges],
-  ['BusinessCapabilityWorkbench', capabilityWorkbench],
+  ['ResourceCapabilityToolbar', capabilityToolbar],
   ['CapabilityChangesDrawer', capabilityChangesDrawer],
 ]) {
   if (/RegistrySyncDiagnostics|sync-diagnostics|openDiagnostics|canDiagnose|同步诊断|同步与诊断/.test(content)) {
     failures.push(`${file} must not expose the retired project sync diagnostics action`)
   }
 }
-const methodCatalog = readFileSync(resolve(root, 'src/views/capability/BusinessMethodCatalog.vue'), 'utf8')
 const methodDetail = readFileSync(resolve(root, 'src/views/capability/components/BusinessMethodDetailDialog.vue'), 'utf8')
-if (!methodCatalog.includes("useCatalogQuery('method'") || !methodCatalog.includes('getBusinessMethods')
-  || !methodCatalog.includes('total.value = data.total')
-  || /\bsize:\s*1\s*[,}]/.test(methodCatalog) || methodCatalog.includes('<PageHeader')) {
-  failures.push('method panel must use namespaced query state and owner pagination totals without its own page header or count-only pages')
-}
-for (const [file, content] of [['BusinessMethodCatalog', methodCatalog], ['BusinessMethodDetailDialog', methodDetail]]) {
-  if (!content.includes('@/api/businessMethod') || !content.includes('BusinessMethodInfo')
-    || content.includes("from '@/api/tool'") || content.includes('ToolInfo') || content.includes('route.name')) {
-    failures.push(`${file} must consume the business-method owner without a generic catalog mode`)
-  }
+if (!methodDetail.includes('@/api/businessMethod') || !methodDetail.includes('BusinessMethodInfo')
+  || methodDetail.includes("from '@/api/tool'") || methodDetail.includes('ToolInfo') || methodDetail.includes('route.name')) {
+  failures.push('BusinessMethodDetailDialog must consume the business-method owner without a generic catalog mode')
 }
 if (
   !capabilityReviewPanel.includes('待处理')
@@ -225,17 +199,6 @@ if (
   || !capabilityReviewPanel.includes("impact.value.runtimeEvidence === 'COMPLETE' && impact.value.publicationEvidence === 'COMPLETE'")
 ) {
   failures.push('source changes must expose pending/processed decisions and require complete runtime/publication evidence')
-}
-
-const scanVisibleCopyFiles = [
-  'src/views/capability/BusinessCapabilityWorkbench.vue',
-]
-
-for (const file of scanVisibleCopyFiles) {
-  const content = readFileSync(resolve(root, file), 'utf8')
-  if (content.includes('注册中心项目')) {
-    failures.push(`${file} still exposes 注册中心项目 in scan settings copy`)
-  }
 }
 
 if (failures.length > 0) {

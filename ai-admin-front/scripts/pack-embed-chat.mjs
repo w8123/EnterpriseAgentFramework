@@ -24,6 +24,7 @@ const requiredFiles = [
   'reachai-chat-embed.umd.js',
   'style.css',
   'README.md',
+  'LICENSE',
 ]
 
 async function ensureBuiltPackage() {
@@ -112,7 +113,6 @@ async function writeDeliverable(sourceTarball, integritySha256) {
     installScriptWithinSkill,
     vendoredArtifactPath,
     installWorkingDirectory,
-    installCommand: installCommandTemplate,
     installCommandTemplate,
     fallbackPolicy: 'skill-zip-tarball',
     requiredFiles: [...requiredFiles, ...assetFiles],

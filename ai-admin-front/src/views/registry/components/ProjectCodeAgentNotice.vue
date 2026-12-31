@@ -1,6 +1,6 @@
 <template>
   <LiquidGlassNotice
-    v-if="noticeState"
+    v-if="noticeState && !hideHealthyNotice"
     :type="noticeState.type"
     source="wallpaper"
     :title="noticeState.title"
@@ -54,11 +54,14 @@ const props = defineProps<{
   projectId: number
   projectCode: string
   refreshTrigger?: number
+  compact?: boolean
 }>()
 
 const emit = defineEmits<{
   'open-detail': []
-  'open-resource-grants': [payload: { modelAlias?: string; executorAlias?: string }]
+  'availability-change': [available: boolean]
+  'agent-count': [count: number | undefined]
+  'open-resource-grants': [payload: { modelAlias?: string }]
 }>()
 
 const permitted = (permission: string) => hasPlatformResourcePermission(
@@ -82,7 +85,7 @@ let generation = 0
 
 interface NoticeActionGrant {
   label: string
-  payload: { modelAlias?: string; executorAlias?: string }
+  payload: { modelAlias?: string }
 }
 
 interface NoticeViewModel {
@@ -118,7 +121,7 @@ const noticeState = computed<NoticeViewModel | null>(() => {
         return {
           type: 'warning',
           title: `代码 Agent「${only.code}」登记受阻：缺少模型别名 ${only.modelAlias} 授权`,
-          description: '完成项目模型别名授权后，业务服务会在下一次成功心跳时自动重试登记。',
+          description: '为该别名启用「代码定义的 Agent / Workflow」后，业务服务会在下一次成功心跳时自动重试登记。',
           grantAction,
           detailLabel: '查看接入详情',
         }
@@ -175,8 +178,9 @@ const noticeState = computed<NoticeViewModel | null>(() => {
     }
 
     return {
-      type: 'info',
-      title: `本项目已通过代码声明 ${total} 个 Agent`,
+      type: attemptsFailed.value ? 'warning' : 'info',
+      retryable: attemptsFailed.value,
+      title: attemptsFailed.value ? '暂时无法核对代码 Agent 登记记录' : `本项目已通过代码声明 ${total} 个 Agent`,
       description: '可在详情抽屉或对应 Agent 编辑页核对模型授权、Workflow 版本和在线实例修订覆盖率。',
       detailLabel: '查看依赖状态',
     }
@@ -194,7 +198,16 @@ const noticeState = computed<NoticeViewModel | null>(() => {
   return null
 })
 
+const hideHealthyNotice = computed(() =>
+  props.compact && noticeState.value?.type === 'info' && attempts.value.length === 0,
+)
+
+watch(() => Boolean(noticeState.value?.detailLabel), available => {
+  emit('availability-change', available)
+}, { immediate: true })
+
 async function loadAll() {
+  emit('agent-count', undefined)
   const request = ++generation
   attempts.value = []
   sdkAgents.value = []
@@ -235,6 +248,7 @@ async function loadAll() {
         if (!Array.isArray(data) || data.some(item => item.projectId !== props.projectId || item.projectCode !== props.projectCode)) {
           throw new Error('项目不匹配')
         }
+        emit('agent-count', data.length)
         sdkAgents.value = data.filter(agent => agent.definitionAuthority === 'SDK')
       } catch {
         if (request === generation) agentsFailed.value = true
