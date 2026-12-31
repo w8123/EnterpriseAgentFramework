@@ -11,6 +11,7 @@
     v-model="visible"
     allow-copy
     @copy="emit('copy', $event)"
+    :independent="independentAgent"
     :project-code="resolvedProjectCode"
     :project-label="resolvedProjectLabel"
     :target-hint="targetHint"
@@ -39,7 +40,7 @@ const emit = defineEmits<{
   insert: [selection: PromptReferenceSelection]
 }>()
 
-const { form, projectCodeById, projectSummaryLabel } = useAgentEditorContext()
+const { form, independentAgent, projectCodeById, projectSummaryLabel } = useAgentEditorContext()
 const visible = ref(false)
 
 const resolvedProjectCode = computed(() => (

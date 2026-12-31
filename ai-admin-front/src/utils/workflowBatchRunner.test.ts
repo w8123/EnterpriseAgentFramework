@@ -20,6 +20,13 @@ describe('workflowBatchRunner', () => {
     expect(json.rows).toHaveLength(2)
   })
 
+  it.each([
+    'order,,qty\nA,15,2', 'qty, qty\n1,2', 'id,qty\nA,1,2', 'id,qty\nA',
+    'id,qty\nA,"1', 'id,qty\nA,"1"x', 'id,qty\nA,1"2"', 'id,qty\nA,1\n,',
+  ])('rejects malformed CSV before dispatch: %s', (csv) => {
+    expect(() => parseBatchDataset(csv)).toThrow(/CSV/)
+  })
+
   it('executes rows with bounded concurrency, isolates errors, and exports CSV', async () => {
     const progress: number[] = []
     const results = await runBatchRows(

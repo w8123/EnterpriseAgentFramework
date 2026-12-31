@@ -77,8 +77,15 @@
     },
     "approvalTimeoutMs": {
       "type": "integer",
+      "default": 1800000,
       "minimum": 1000,
       "maximum": 1800000
+    },
+    "approvalWaitBudgetMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 7200000,
+      "description": "Maximum cumulative approval wait excluded from the active Codex time limit. Zero keeps the original wall-clock limit."
     },
     "acceptanceCommands": {
       "type": "array",

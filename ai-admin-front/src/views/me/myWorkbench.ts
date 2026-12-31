@@ -1,22 +1,9 @@
+import { normalizeBusinessPageUrl } from '@/utils/businessPageUrl'
 import { EMPLOYEE_PORTAL_TOKEN_KEY, type EmployeeProfile } from '@/api/employeePortal'
 
 const STORAGE_KEY = 'reachai.my-workbench.sessions.v1'
 const PREFERENCES_KEY = 'reachai.my-workbench.preferences.v1'
 export const MAX_WORKBENCH_SYSTEMS = 12
-
-let workbenchAssistantEnabled = false
-
-/**
- * `/me` 页内 AI 业务助手、最近办事与员工个人页「在工作台中使用」回跳的统一开关。
- * 默认关闭以避免隐藏态下的无效后台请求与跨页跳转断点；后续重开时改为 true 即可。
- */
-export function isWorkbenchAssistantEnabled(): boolean {
-  return workbenchAssistantEnabled
-}
-
-export function setWorkbenchAssistantEnabled(enabled: boolean) {
-  workbenchAssistantEnabled = enabled
-}
 
 export interface WorkbenchConnection {
   token: string
@@ -68,11 +55,10 @@ export function writeWorkbenchPreferences(userId: number, preferences: Workbench
 
 /** Never infer a UI address from a backend baseUrl or accept credential-bearing links. */
 export function businessSystemUrl(value?: string | null): string | undefined {
-  if (!value?.trim()) return undefined
-  try {
-    const url = new URL(value.trim())
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : undefined
-  } catch { return undefined }
+  const normalized = normalizeBusinessPageUrl(value)
+  if (!normalized) return undefined
+  const url = new URL(normalized)
+  return url.username || url.password ? undefined : normalized
 }
 
 export function systemMonogram(name: string): string {

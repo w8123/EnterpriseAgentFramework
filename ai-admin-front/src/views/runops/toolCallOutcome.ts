@@ -1,9 +1,9 @@
 import type { RunToolCall } from '@/types/runops'
 
-type ToolObservation = Pick<RunToolCall, 'success' | 'status'>
+type ToolObservation = Pick<RunToolCall, 'success'> & Partial<Pick<RunToolCall, 'status'>>
 
 export function toolCallStatus(tool: ToolObservation): string {
-  return tool.status?.trim().toUpperCase() || (tool.success ? 'SUCCESS' : 'FAILED')
+  return tool.status?.trim().toUpperCase() || 'UNKNOWN'
 }
 
 export function toolCallFailed(tool: ToolObservation): boolean {

@@ -101,10 +101,10 @@ class DocumentArtifactLifecycleTest {
 
     @Test
     void failedDeletionRemainsDiscoverableAfterServicesAreRecreated() {
-        file("first", KEY);
+        publishFile("first");
         doThrow(new IllegalStateException("controlled object-store failure")).when(raw).delete(KEY);
 
-        deletion().deleteByFileId("kb", "first");
+        deletion().deleteFileById("first");
         reclaimer().reclaimPending();
 
         assertEquals(0, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_file_info", Integer.class));
@@ -116,22 +116,21 @@ class DocumentArtifactLifecycleTest {
         due(KEY);
         reclaimer().reclaimPending();
         verify(raw, times(2)).delete(KEY);
-        assertEquals("RECLAIMING", saved(KEY).getState(), "Legacy write completion must remain unknown");
+        assertEquals("RECLAIMED", saved(KEY).getState());
     }
 
     @Test
     void fileDeletionCannotRemoveArtifactSharedByAnotherPublishedFile() {
-        file("first", KEY);
+        publishFile("first");
         file("second", KEY);
-        objects.put(KEY, "保留的原件".getBytes(StandardCharsets.UTF_8));
 
-        deletion().deleteByFileId("kb", "first");
+        deletion().deleteFileById("first");
         reclaimer().reclaimPending();
 
         assertEquals(1, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_file_info", Integer.class));
         assertTrue(objects.containsKey(KEY), "Cleanup must preserve artifacts still referenced by another file");
         verify(raw, never()).delete(KEY);
-        deletion().deleteByFileId("kb", "second");
+        deletion().deleteFileById("second");
         due(KEY);
         reclaimer().reclaimPending();
         assertFalse(objects.containsKey(KEY));
@@ -175,7 +174,7 @@ class DocumentArtifactLifecycleTest {
             file("first", KEY);
         });
         new TransactionTemplate(manager).executeWithoutResult(status -> {
-            deletion().deleteByFileId("kb", "first");
+            deletion().deleteFileById("first");
             status.setRollbackOnly();
         });
         reclaimer().reclaimPending();
@@ -194,7 +193,7 @@ class DocumentArtifactLifecycleTest {
         });
         db.jdbc().execute("ALTER TABLE knowledge_document_artifact_lifecycle ADD CONSTRAINT refuse_retirement CHECK (state <> 'RECLAIMING')");
         assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
-                () -> deletion().deleteByFileId("kb", "first"));
+                () -> deletion().deleteFileById("first"));
         assertEquals(1, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_file_info", Integer.class));
         assertEquals("RETAINED", saved(KEY).getState());
         assertTrue(objects.containsKey(KEY));
@@ -322,6 +321,23 @@ class DocumentArtifactLifecycleTest {
         assertThrows(IllegalArgumentException.class, () -> write(".reachai-storage-id"));
         assertEquals(0, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_document_artifact_lifecycle", Integer.class));
         verify(raw, never()).put(anyString(), any(), anyLong(), anyString());
+    }
+
+    @Test
+    void missingRegistrationCannotFabricateAnUnconfirmedWrite() {
+        file("first", KEY);
+        assertThrows(IllegalStateException.class, () -> deletion().deleteFileById("first"));
+        assertEquals(1, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_file_info", Integer.class));
+        assertEquals(0, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_document_artifact_lifecycle", Integer.class));
+        verify(raw, never()).delete(KEY);
+    }
+
+    private void publishFile(String id) {
+        write(KEY);
+        new TransactionTemplate(manager).executeWithoutResult(status -> {
+            store.retain(KEY);
+            file(id, KEY);
+        });
     }
 
     private void write(String key) {

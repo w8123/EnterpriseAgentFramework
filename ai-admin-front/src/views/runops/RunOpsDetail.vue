@@ -32,7 +32,7 @@
         </el-tooltip>
         <LiquidGlassButton source="wallpaper" :disabled="!summary" @click="copyIssueSummary">复制运行摘要</LiquidGlassButton>
         <LiquidGlassButton
-          v-if="summary?.runType === 'WORKFLOW' && summary.workflowId && canWriteSourceWorkflow"
+          v-if="summary?.runType === 'WORKFLOW' && summary.workflowId && canWriteProjectWorkflow"
           source="wallpaper"
           @click="router.push(`/workflows/${summary.workflowId}/studio`)"
         >
@@ -51,8 +51,7 @@
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="context">运行上下文</el-dropdown-item>
-              <el-dropdown-item v-if="summary?.projectCode" command="time-travel">检查点与时间旅行</el-dropdown-item>
-              <el-dropdown-item v-if="canOfferWorkflowCandidate(summary?.runType)" command="candidate">
+              <el-dropdown-item v-if="canOfferWorkflowCandidate(summary?.runType, summary?.entryType)" command="candidate">
                 Workflow 候选资格
                 <span class="menu-state">
                   {{ candidateEligibility?.eligible ? '可创建' : `${candidateEligibility?.blockers.length || 0} 项未满足` }}
@@ -81,7 +80,7 @@
           :context="{ projectCode: summary?.projectCode, traceId: summary?.traceId }"
         />
         <LiquidGlassButton
-          v-if="canOperateRun && canReplayRunType(summary?.runType)"
+          v-if="canOperateRun && canReplayRun(summary)"
           source="wallpaper"
           type="primary"
           :icon="VideoPlay"
@@ -138,6 +137,15 @@
           >
             所属对话 ›
           </el-button>
+          <el-button
+            v-if="summary.entryType === 'AUTOMATION'"
+            link
+            type="primary"
+            data-testid="run-source-automations-link"
+            @click="router.push({ path: '/automations', query: summary.projectCode ? { projectCode: summary.projectCode } : undefined })"
+          >
+            自动化计划 ›
+          </el-button>
           <span class="trace-context">
             Trace
             <el-tooltip :content="traceId" placement="top" :show-after="400">
@@ -152,6 +160,7 @@
           </span>
           <el-button link class="context-entry" @click="contextDrawerVisible = true">运行上下文 ›</el-button>
         </div>
+        <SopRunSummary :key="summary.traceId" :metadata="summary.metadata" :spans="detail.spans" />
       </section>
 
       <RunOpsInvestigationWorkbench
@@ -244,38 +253,18 @@
       <div v-if="summary" class="replay-version-box">
         固定版本：<strong>{{ runTypeLabel(summary.runType) }} · {{ runVersionLabel(summary) }} · {{ formatRuntimeTypeLabel(summary.runtimeType) }}</strong>
       </div>
-      <details class="replay-advanced">
-        <summary>高级覆盖选项 <small>默认复用原运行输入与身份</small></summary>
-        <el-form label-width="110px">
-        <el-form-item label="覆盖输入">
-          <el-input
-            v-model="replayForm.messageOverride"
-            type="textarea"
-            :rows="4"
-            placeholder="留空则复用原追踪输入"
-          />
-        </el-form-item>
-        <el-form-item label="用户 ID">
-          <el-input v-model="replayForm.userId" clearable placeholder="留空则复用原运行用户" />
+      <el-form label-width="110px">
+        <el-form-item label="重放输入" required>
+          <el-input v-model="replayForm.messageOverride" type="textarea" :rows="4"
+            placeholder="请填写新的输入，将使用当前登录身份重放" />
         </el-form-item>
         <el-form-item label="会话 ID">
           <el-input v-model="replayForm.sessionId" clearable placeholder="留空则自动生成重放会话" />
         </el-form-item>
-        <el-form-item label="角色">
-          <el-select
-            v-model="replayRoles"
-            multiple
-            filterable
-            allow-create
-            default-first-option
-            placeholder="可选，输入后回车创建"
-          />
-        </el-form-item>
-        </el-form>
-      </details>
+      </el-form>
       <template #footer>
         <LiquidGlassButton @click="replayDialogVisible = false">取消</LiquidGlassButton>
-        <LiquidGlassButton type="primary" :loading="replaying" @click="replayTrace">开始重放</LiquidGlassButton>
+        <LiquidGlassButton type="primary" :loading="replaying" :disabled="!replayForm.messageOverride?.trim()" @click="replayTrace">开始重放</LiquidGlassButton>
       </template>
     </AppDialog>
 
@@ -407,6 +396,7 @@
 </template>
 
 <script setup lang="ts">
+import { runTypeLabel, runVersionLabel as formatRunVersion } from './runLabels'
 import AppDialog from '@/components/common/AppDialog.vue'
 import AppDrawer from '@/components/common/AppDrawer.vue'
 import AiCodingTaskDetailPanel from '@/components/ai-coding/AiCodingTaskDetailPanel.vue'
@@ -418,13 +408,15 @@ import { LiquidGlassButton, LiquidGlassEmptyState, LiquidGlassNotice } from '@/c
 import PageHeader from '@/components/common/PageHeader.vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import RunOpsInvestigationWorkbench from './components/RunOpsInvestigationWorkbench.vue'
+import SopRunSummary from '@/components/agent/SopRunSummary.vue'
+import { executionPathLabel, runExecutionPath } from './runExecutionPath'
 import AddToEvalDialog from './components/AddToEvalDialog.vue'
 import WorkflowTimeTravelDrawer from './components/WorkflowTimeTravelDrawer.vue'
 import SkillCaptureDialog from '@/views/skill/components/SkillCaptureDialog.vue'
 import { toolCallFailed, toolCallStatus } from './toolCallOutcome'
 import { HTTP_API_WRITE_UNCONFIRMED_GUIDANCE, runHasUnconfirmedHttpApiWrite } from './httpApiWriteOutcome'
 import { consoleHttpApiAuditLabel, consoleHttpApiTransportMessage } from './consoleHttpApiDiagnostics'
-import { canOfferWorkflowCandidate, canReplayRunType } from './runOpsActionEligibility'
+import { canOfferWorkflowCandidate, canReplayRun } from './runOpsActionEligibility'
 import {
   compareRunOpsTrace,
   createTraceWorkflowCandidateTask,
@@ -442,14 +434,12 @@ import type {
   ReplayRequest,
   RunComparison,
   RunDetail,
-  RunExecutionPathItem,
   RunSpan,
   RunStatus,
   RunSummary,
   TraceWorkflowCandidateEligibility,
 } from '@/types/runops'
 import {
-  hasPlatformPermission,
   hasPlatformResourcePermission,
   PLATFORM_PERMISSION_AGENT_EVALUATE,
   PLATFORM_PERMISSION_RUNOPS_OPERATE,
@@ -460,7 +450,7 @@ import { platformSessionUser } from '@/auth/platformSession'
 import { runErrorHint } from './conversationView'
 
 type DiagnosticTone = 'success' | 'danger' | 'warning' | 'primary' | 'info'
-type RunOpsMoreCommand = 'context' | 'candidate' | 'compare' | 'time-travel'
+type RunOpsMoreCommand = 'context' | 'candidate' | 'compare'
 
 interface FailureFocus {
   kindLabel: string
@@ -500,7 +490,6 @@ const candidateTaskDetail = candidateTaskKernel.selectedTaskDetail
 const detail = ref<RunDetail | null>(null)
 const comparison = ref<RunComparison | null>(null)
 const replayForm = ref<ReplayRequest>({})
-const replayRoles = ref<string[]>([])
 const investigationWorkbenchRef = ref<InstanceType<typeof RunOpsInvestigationWorkbench> | null>(null)
 const summary = computed(() => detail.value?.summary)
 const runResultUnconfirmed = computed(() => runHasUnconfirmedHttpApiWrite(detail.value))
@@ -519,7 +508,9 @@ const canAddToEval = computed(() => Boolean(
   summary.value?.runType === 'AGENT'
   && summary.value.agentId
   && summary.value.entryType !== 'EVAL'
-  && hasPlatformPermission(platformSessionUser.value?.permissions, PLATFORM_PERMISSION_AGENT_EVALUATE),
+  && summary.value.projectCode
+  && hasPlatformResourcePermission(platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_AGENT_EVALUATE,
+    'PROJECT', null, summary.value.projectCode),
 ))
 const captureVisible = ref(false)
 // 有成功的工具调用、且有所属业务系统的运行，才能沉淀成 Skill。
@@ -548,44 +539,10 @@ const canOperateRun = computed(() => hasPlatformResourcePermission(
   null,
   summary.value?.projectCode,
 ))
-const canWriteSourceWorkflow = computed(() => hasPlatformResourcePermission(
-  platformSessionUser.value?.permissionGrants,
-  PLATFORM_PERMISSION_WORKFLOW_WRITE,
-  'PROJECT',
-  null,
-  summary.value?.projectCode,
-))
 const compareSource = computed(() =>
   (route.query.compareWith as string | undefined) || summary.value?.replayOfTraceId,
 )
-const executionPath = computed<RunExecutionPathItem[]>(() => {
-  if (detail.value?.executionPath?.length) return detail.value.executionPath
-  return (detail.value?.spans || []).map((span) => ({
-    spanId: span.spanId || String(span.id),
-    parentSpanId: span.parentSpanId,
-    depth: semanticDepth(span),
-    spanType: span.spanType,
-    label: spanDisplayName(span),
-    status: span.status,
-    nodeId: span.nodeId,
-    toolName: span.toolName,
-    runtimeType: span.runtimeType,
-    startedAt: span.startedAt,
-    endedAt: span.endedAt,
-  }))
-})
-
-function executionPathLabel(item: RunExecutionPathItem) {
-  const labels: Record<string, string> = {
-    Supervisor: '智能体调度',
-    Plan: '首次规划',
-    Replan: '有限重规划',
-    'Workflow Tool': '工作流工具',
-    'Workflow Node': '工作流节点',
-  }
-  const label = item.label || item.nodeId || item.toolName || item.spanId
-  return label ? labels[label] || label : '-'
-}
+const executionPath = computed(() => runExecutionPath(detail.value, semanticDepth, spanDisplayName))
 
 const failureFocus = computed<FailureFocus | null>(() => {
   const run = summary.value
@@ -746,7 +703,7 @@ async function loadDetail() {
     const { data } = await getRunOpsDetail(traceId.value)
     detail.value = data
     await Promise.all([loadComparison(),
-      canOfferWorkflowCandidate(data.summary?.runType) ? loadCandidateEligibility() : Promise.resolve()])
+      canOfferWorkflowCandidate(data.summary?.runType, data.summary?.entryType) ? loadCandidateEligibility() : Promise.resolve()])
   } catch {
     detail.value = null
     comparison.value = null
@@ -776,10 +733,6 @@ function openCandidateDialog() {
 function handleMoreCommand(command: RunOpsMoreCommand) {
   if (command === 'context') {
     contextDrawerVisible.value = true
-    return
-  }
-  if (command === 'time-travel') {
-    timeTravelDrawerVisible.value = true
     return
   }
   if (command === 'candidate') {
@@ -927,17 +880,18 @@ async function loadComparison() {
 }
 
 function openReplayDialog() {
-  if (!canOperateRun.value || !canReplayRunType(summary.value?.runType)) return
-  replayForm.value = { userId: summary.value?.userId }
-  replayRoles.value = []
+  if (!canOperateRun.value || !canReplayRun(summary.value)) return
+  replayForm.value = {}
   replayDialogVisible.value = true
 }
 
 async function replayTrace() {
-  if (!detail.value || !canOperateRun.value || !canReplayRunType(summary.value?.runType)) return
+  if (!detail.value || !canOperateRun.value || !canReplayRun(summary.value)) return
+  const messageOverride = replayForm.value.messageOverride?.trim()
+  if (!messageOverride || replaying.value) return
   replaying.value = true
   try {
-    const request: ReplayRequest = { ...replayForm.value, roles: replayRoles.value }
+    const request: ReplayRequest = { messageOverride, sessionId: replayForm.value.sessionId?.trim() || undefined }
     const { data } = await replayRunOpsTrace(traceId.value, request)
     if (!data?.replayTraceId) {
       ElMessage.warning('重放完成，但未返回新的追踪 ID')
@@ -973,23 +927,8 @@ function runVersionLabel(run: RunSummary) {
   if (run.runType === 'MCP') {
     const revisionNo = snapshotText('revisionNo')
     if (revisionNo) return `MCP 发布修订 r${revisionNo}`
-    if (!run.workflowVersion && run.workflowVersionId == null) return '-'
   }
-  const version = run.runType === 'AGENT' ? run.agentConfigVersion : run.workflowVersion
-  const versionId = run.runType === 'AGENT' ? run.agentConfigVersionId : run.workflowVersionId
-  if (!version && versionId == null) return '-'
-  return `${version || '-'}${versionId == null ? '' : ` · #${versionId}`}`
-}
-
-function runTypeLabel(runType?: string) {
-  const labels: Record<string, string> = {
-    AGENT: '智能体',
-    WORKFLOW: '工作流',
-    MCP: 'MCP 工具调用',
-    CONSOLE_CAPABILITY: '业务方法试调用',
-    CONSOLE_HTTP_API: 'API 试调用',
-  }
-  return runType ? labels[runType] || runType : '-'
+  return formatRunVersion(run)
 }
 
 function entryTypeLabel(entryType?: string) {
@@ -1001,6 +940,8 @@ function entryTypeLabel(entryType?: string) {
     EVAL: '评测',
     REPLAY: '重放',
     AUTOMATION: '自动化',
+    PERSONAL_APP: '个人应用',
+    HOSTED_APP: '宿主应用',
     API: 'API',
     MCP: 'MCP',
     CONSOLE: '控制台',
@@ -1119,6 +1060,7 @@ function phaseLabel(spanType?: string) {
     PLAN: '规划',
     REPLAN: '重规划',
     WORKFLOW_TOOL: '工作流工具',
+    SOP_REVIEW: '流程复核',
   }
   return spanType ? labels[spanType] || '工作流节点' : '工作流节点'
 }
@@ -1137,7 +1079,7 @@ function semanticDepth(span: RunSpan) {
   }
   if (span.spanType === 'SUPERVISOR') return 0
   if (span.spanType === 'PLAN' || span.spanType === 'REPLAN') return 1
-  if (span.spanType === 'WORKFLOW_TOOL') return 2
+  if (span.spanType === 'WORKFLOW_TOOL' || span.spanType === 'SOP_REVIEW') return 2
   return summary.value?.runType === 'AGENT' ? 3 : 1
 }
 
@@ -1149,6 +1091,7 @@ function spanDisplayName(span: RunSpan) {
     PLAN: '规划',
     REPLAN: '重规划',
     WORKFLOW_TOOL: '工作流工具',
+    SOP_REVIEW: '流程复核',
   }
   const spanTypeLabel = span.spanType ? spanTypeLabels[span.spanType] || span.spanType : undefined
   const base = span.spanType === 'WORKFLOW_TOOL'
@@ -1460,32 +1403,6 @@ onMounted(loadDetail)
 
   strong {
     color: var(--text-primary);
-  }
-}
-
-.replay-advanced {
-  overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-
-  summary {
-    padding: 11px 12px;
-    color: var(--text-primary);
-    cursor: pointer;
-    font-size: 13px;
-    font-weight: 700;
-
-    small {
-      margin-left: 8px;
-      color: var(--text-muted);
-      font-size: 11px;
-      font-weight: 500;
-    }
-  }
-
-  :deep(.el-form) {
-    padding: 14px 14px 2px;
-    border-top: 1px solid var(--border-divider);
   }
 }
 

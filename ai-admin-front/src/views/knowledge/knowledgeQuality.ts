@@ -6,7 +6,6 @@ export interface EvidenceTarget {
   chunkId?: number
   importJobId?: string
   query?: string
-  content?: string
   vectorId?: string
 }
 
@@ -60,7 +59,7 @@ export function formatRank(score: unknown) {
 export function evidence(item: RetrievalItem, query: string): EvidenceTarget {
   return {
     fileId: item.fileId, fileName: item.fileName, query, chunkId: item.chunkDbId,
-    vectorId: item.chunkId, content: item.content,
+    vectorId: item.chunkId,
   }
 }
 

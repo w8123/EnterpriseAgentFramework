@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 560" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" role="img" aria-labelledby="t d">
   <title id="t">ReachAI 工作原理</title>
-  <desc id="d">员工在业务系统或自己的 AI 工具里提问，ReachAI 确认身份、理解意图、检查权限和审批后，以员工身份调用业务系统，业务系统再次校验并执行，结果和记录回到员工和管理人员。</desc>
+  <desc id="d">员工在业务系统或自己的 AI 工具里提问，ReachAI 确认身份、理解意图、检查权限、按策略完成必要的确认或审批后，以员工身份调用业务系统，业务系统再次校验并执行，结果和记录回到员工和管理人员。</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5b6478"/></marker>
   </defs>
@@ -37,8 +37,8 @@
 
     <rect x="324" y="232" width="432" height="62" rx="10" fill="#ffffff" stroke="#d6d2fb"/>
     <circle cx="350" cy="263" r="14" fill="#4b3fd8"/><text x="350" y="268" text-anchor="middle" fill="#fff" font-weight="700">3</text>
-    <text x="376" y="258" font-weight="600">检查权限，改数据先审批</text>
-    <text x="376" y="280" font-size="12.5" fill="#4a5568">查询直接执行；新建、修改等操作等管理人员批准</text>
+    <text x="376" y="258" font-weight="600">检查权限和执行策略</text>
+    <text x="376" y="280" font-size="12.5" fill="#4a5568">按策略直接办理、本人确认或提交审批</text>
 
     <rect x="324" y="306" width="432" height="62" rx="10" fill="#ffffff" stroke="#d6d2fb"/>
     <circle cx="350" cy="337" r="14" fill="#4b3fd8"/><text x="350" y="342" text-anchor="middle" fill="#fff" font-weight="700">4</text>

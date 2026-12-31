@@ -1,5 +1,6 @@
 package com.enterprise.ai.reach.sdk.client;
 
+import com.enterprise.ai.reach.sdk.bizindex.ReachBusinessIndex;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflow;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflowCall;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult;
@@ -42,6 +43,10 @@ public final class ReachAiClient {
         return new ReachAiClient(config);
     }
 
+    public ReachBusinessIndex businessIndex(String code) {
+        return resources.businessIndex(code);
+    }
+
     /** Project-signed access to administrator-granted LLM and local knowledge aliases. */
     public ReachAiResources resources() {
         return resources;
@@ -52,7 +57,6 @@ public final class ReachAiClient {
         return workflows;
     }
 
-    /** Shorthand for {@link ReachAiResources#generate(String, String)}. */
     public com.fasterxml.jackson.databind.JsonNode listAvailableModels() {
         return resources.listAvailableModels();
     }
@@ -77,6 +81,7 @@ public final class ReachAiClient {
         return resources.synthesizeSpeech(alias, text, voice);
     }
 
+    /** Shorthand for {@link ReachAiResources#generate(String, String)}. */
     public String generate(String modelAlias, String prompt) {
         return resources.generate(modelAlias, prompt);
     }

@@ -1,4 +1,4 @@
-import type { AgentForm, WorkflowGraphSpec } from '@/types/agent'
+import type { WorkflowCanvasSource, WorkflowGraphSpec } from '@/types/agent'
 import type { CanvasSnapshot } from '@/types/studio'
 import { canvasToDefinition, definitionToCanvas } from './studio'
 
@@ -22,12 +22,11 @@ function assertDeepEqual(actual: unknown, expected: unknown, message?: string) {
   }
 }
 
-const base = {
-  name: 'Test Workflow',
+const base: WorkflowCanvasSource = {
   keySlug: 'test-workflow',
   modelInstanceId: 'llm-1',
   systemPrompt: '',
-} as AgentForm
+}
 
 function canvasSnapshot(nodes: unknown[]) {
   const definition = canvasToDefinition(base, {
@@ -187,7 +186,7 @@ const roundTripGraphSpec: WorkflowGraphSpec = {
   exitNodeIds: ['answer'],
   inputSchema: { type: 'object', required: ['question'] },
   stateSchema: { type: 'object', properties: { order: { type: 'object' } } },
-  nodes: [{ id: 'answer', type: 'ANSWER', name: 'Answer', config: { answer: 'ok' } }],
+  nodes: [{ id: 'answer', type: 'ANSWER', name: 'Answer', config: { template: 'ok' } }],
   edges: [],
 }
 
@@ -230,10 +229,8 @@ const aliasGraphSpec: WorkflowGraphSpec = {
     {
       id: 'tool_alias',
       type: 'TOOL',
+      ref: { kind: 'TOOL', qualifiedName: 'orders.lookup', name: 'ordersLookupRef' },
       config: {
-        toolName: 'ordersLookup',
-        qualifiedName: 'orders.lookup',
-        ref: 'ordersLookupRef',
         args: {
           keyword: 'params.keyword',
           limit: 10,
@@ -245,12 +242,12 @@ const aliasGraphSpec: WorkflowGraphSpec = {
       id: 'parameter_alias',
       type: 'PARAMETER_EXTRACT',
       config: {
-        mode: 'LLM',
+        extractMode: 'llm',
         modelInstanceId: 'llm-parameter',
         inputExpression: 'params.question',
         systemPrompt: 'Extract only declared fields.',
         userPrompt: 'Question: {{ params.question }}',
-        options: { temperature: 0.1, responseFormat: { type: 'json_object' } },
+        modelParams: { temperature: 0.1, responseFormat: { type: 'json_object' } },
         fields: [{ name: 'orderId', type: 'string', required: true }],
       },
     },
@@ -259,43 +256,34 @@ const aliasGraphSpec: WorkflowGraphSpec = {
       type: 'LLM',
       config: {
         modelInstanceId: 'llm-main',
-        prompt: 'You are the order assistant.',
-        options: { temperature: 0.2, responseFormat: { type: 'json_object' } },
+        messages: [{ role: 'system', content: 'You are the order assistant.' }],
+        modelParams: { temperature: 0.2, responseFormat: { type: 'json_object' } },
       },
     },
     {
-      id: 'condition_nested',
+      id: 'condition_route',
       type: 'IF_ELSE',
       config: {
-        conditionConfig: {
-          groups: [{
-            id: 'vip',
-            logic: 'AND',
-            conditions: [{ left: 'lastOutput.level', operator: 'equals', right: 'vip' }],
-          }],
-          defaultRoute: 'fallback',
-        },
+        conditionGroups: [{
+          id: 'vip',
+          logic: 'AND',
+          conditions: [{ left: 'lastOutput.level', operator: 'equals', right: 'vip' }],
+        }],
+        defaultRoute: 'fallback',
       },
     },
     {
-      id: 'classifier_override',
+      id: 'classifier_options',
       type: 'INTENT_CLASSIFIER',
       config: {
         inputExpression: 'params.current',
         strategy: 'KEYWORD',
         classes: [{ id: 'current', label: 'Current', keywords: ['current'] }],
         defaultRoute: 'current-default',
-        options: { temperature: 0.25, responseFormat: { type: 'json_object' } },
-        classifierConfig: {
-          inputExpression: 'params.stale',
-          strategy: 'LLM',
-          classes: [{ id: 'stale', label: 'Stale', keywords: ['stale'] }],
-          defaultRoute: 'stale-default',
-          modelParams: { temperature: 0.9 },
-        },
+        modelParams: { temperature: 0.25, responseFormat: { type: 'json_object' } },
       },
     },
-    { id: 'finish_answer', type: 'ANSWER', config: { content: 'Completed: {{ lastOutput }}' } },
+    { id: 'finish_answer', type: 'ANSWER', config: { template: 'Completed: {{ lastOutput }}' } },
   ],
   edges: [
     { from: 'tool_alias', to: 'parameter_alias', condition: 'always' },
@@ -339,7 +327,7 @@ assertDeepEqual(hydratedParameterAlias.data.parameterConfig?.modelParams, {
 
 const hydratedLlmAlias = aliasCanvas.nodes.find((node) => node.id === 'llm_alias')
 assertPresent(hydratedLlmAlias, 'LLM alias node should hydrate')
-assertEqual(hydratedLlmAlias.data.llmConfig?.systemPrompt, 'You are the order assistant.')
+assertEqual(hydratedLlmAlias.data.llmConfig?.messages?.[0].content, 'You are the order assistant.')
 assertDeepEqual(hydratedLlmAlias.data.llmConfig?.modelParams, {
   temperature: 0.2,
   responseFormat: { type: 'json_object' },
@@ -349,18 +337,18 @@ const hydratedAnswerAlias = aliasCanvas.nodes.find((node) => node.id === 'finish
 assertPresent(hydratedAnswerAlias, 'answer alias node should hydrate')
 assertEqual(hydratedAnswerAlias.data.answerConfig?.template, 'Completed: {{ lastOutput }}')
 
-const hydratedNestedCondition = aliasCanvas.nodes.find((node) => node.id === 'condition_nested')
-assertPresent(hydratedNestedCondition, 'nested condition node should hydrate')
-assertEqual(hydratedNestedCondition.data.conditionConfig?.groups[0]?.id, 'vip')
-assertEqual(hydratedNestedCondition.data.conditionConfig?.defaultRoute, 'fallback')
+const hydratedCondition = aliasCanvas.nodes.find((node) => node.id === 'condition_route')
+assertPresent(hydratedCondition, 'condition node should hydrate')
+assertEqual(hydratedCondition.data.conditionConfig?.groups[0]?.id, 'vip')
+assertEqual(hydratedCondition.data.conditionConfig?.defaultRoute, 'fallback')
 
-const hydratedClassifierOverride = aliasCanvas.nodes.find((node) => node.id === 'classifier_override')
-assertPresent(hydratedClassifierOverride, 'classifier override node should hydrate')
-assertEqual(hydratedClassifierOverride.data.classifierConfig?.inputExpression, 'params.current')
-assertEqual(hydratedClassifierOverride.data.classifierConfig?.strategy, 'KEYWORD')
-assertEqual(hydratedClassifierOverride.data.classifierConfig?.classes[0]?.id, 'current')
-assertEqual(hydratedClassifierOverride.data.classifierConfig?.defaultRoute, 'current-default')
-assertDeepEqual(hydratedClassifierOverride.data.classifierConfig?.modelParams, {
+const hydratedClassifierOptions = aliasCanvas.nodes.find((node) => node.id === 'classifier_options')
+assertPresent(hydratedClassifierOptions, 'classifier options node should hydrate')
+assertEqual(hydratedClassifierOptions.data.classifierConfig?.inputExpression, 'params.current')
+assertEqual(hydratedClassifierOptions.data.classifierConfig?.strategy, 'KEYWORD')
+assertEqual(hydratedClassifierOptions.data.classifierConfig?.classes[0]?.id, 'current')
+assertEqual(hydratedClassifierOptions.data.classifierConfig?.defaultRoute, 'current-default')
+assertDeepEqual(hydratedClassifierOptions.data.classifierConfig?.modelParams, {
   temperature: 0.25,
   responseFormat: { type: 'json_object' },
 })
@@ -393,24 +381,24 @@ assertDeepEqual(roundTripParameterAlias.config?.modelParams, {
 
 const roundTripLlmAlias = aliasRoundTrip.nodes.find((node) => node.id === 'llm_alias')
 assertPresent(roundTripLlmAlias, 'LLM alias node should survive round trip')
-assertEqual(roundTripLlmAlias.config?.systemPrompt, 'You are the order assistant.')
+assertEqual((roundTripLlmAlias.config?.messages as Array<{ content: string }>)[0].content, 'You are the order assistant.')
 assertDeepEqual(roundTripLlmAlias.config?.modelParams, {
   temperature: 0.2,
   responseFormat: { type: 'json_object' },
 })
 
-const roundTripNestedCondition = aliasRoundTrip.nodes.find((node) => node.id === 'condition_nested')
-assertPresent(roundTripNestedCondition, 'nested condition should survive round trip')
-assertEqual((roundTripNestedCondition.config?.conditionGroups as Array<{ id?: string }>)[0]?.id, 'vip')
-assertEqual(roundTripNestedCondition.config?.defaultRoute, 'fallback')
+const roundTripCondition = aliasRoundTrip.nodes.find((node) => node.id === 'condition_route')
+assertPresent(roundTripCondition, 'condition should survive round trip')
+assertEqual((roundTripCondition.config?.conditionGroups as Array<{ id?: string }>)[0]?.id, 'vip')
+assertEqual(roundTripCondition.config?.defaultRoute, 'fallback')
 
-const roundTripClassifierOverride = aliasRoundTrip.nodes.find((node) => node.id === 'classifier_override')
-assertPresent(roundTripClassifierOverride, 'classifier top-level override should survive round trip')
-assertEqual(roundTripClassifierOverride.config?.inputExpression, 'params.current')
-assertEqual(roundTripClassifierOverride.config?.strategy, 'KEYWORD')
-assertEqual((roundTripClassifierOverride.config?.classes as Array<{ id?: string }>)[0]?.id, 'current')
-assertEqual(roundTripClassifierOverride.config?.defaultRoute, 'current-default')
-assertDeepEqual(roundTripClassifierOverride.config?.modelParams, {
+const roundTripClassifierOptions = aliasRoundTrip.nodes.find((node) => node.id === 'classifier_options')
+assertPresent(roundTripClassifierOptions, 'classifier options should survive round trip')
+assertEqual(roundTripClassifierOptions.config?.inputExpression, 'params.current')
+assertEqual(roundTripClassifierOptions.config?.strategy, 'KEYWORD')
+assertEqual((roundTripClassifierOptions.config?.classes as Array<{ id?: string }>)[0]?.id, 'current')
+assertEqual(roundTripClassifierOptions.config?.defaultRoute, 'current-default')
+assertDeepEqual(roundTripClassifierOptions.config?.modelParams, {
   temperature: 0.25,
   responseFormat: { type: 'json_object' },
 })

@@ -58,13 +58,15 @@ class ConnectionConfigSupportTest {
                 "chatPath", "/chat/completions");
         Map<String, Object> incoming = new LinkedHashMap<>();
         incoming.put("baseUrl", "https://api.openai.com/v1/openai");
-        incoming.put("apiKey", "sk-li******efgh");
         incoming.put("chatPath", "/v1/chat/completions");
 
         Map<String, Object> merged = ConnectionConfigSupport.mergeForEdit(original, incoming);
         assertEquals("sk-live-abcdefgh", merged.get("apiKey"));
         assertEquals("https://api.openai.com/v1/openai", merged.get("baseUrl"));
         assertEquals("/v1/chat/completions", merged.get("chatPath"));
+        incoming.put("apiKey", "sk-li******efgh");
+        assertThrows(IllegalArgumentException.class, () -> ConnectionConfigSupport.mergeForEdit(original, incoming));
+        assertEquals("sk-live-abcdefgh", original.get("apiKey"));
     }
 
     @Test

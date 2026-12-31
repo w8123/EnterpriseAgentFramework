@@ -1,6 +1,5 @@
 package com.enterprise.ai.service.impl;
 
-import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
 import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.PipelineException;
@@ -18,6 +17,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import static com.enterprise.ai.service.impl.KnowledgeIndexTestSupport.workflowText;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -54,15 +54,13 @@ class KnowledgeFileRetirementTest {
     void close() { if (db != null) db.close(); }
 
     @ParameterizedTest
-    @ValueSource(strings = {"by-code", "by-file"})
-    void fileDeletionCommitsDurableReclamationWithoutRemoteIo(String mode) {
+    @ValueSource(booleans = {false, true})
+    void fileDeletionCommitsDurableReclamationWithoutRemoteIo(boolean outerTransaction) {
         importFile("file", "待删除正文");
         Set<String> old = Set.copyOf(remote);
         clearInvocations(vectors);
-        tx.executeWithoutResult(status -> {
-            if (mode.equals("by-code")) service.deleteByFileId("kb", "file");
-            else service.deleteFileById("file");
-        });
+        if (outerTransaction) tx.executeWithoutResult(status -> service.deleteFileById("file"));
+        else service.deleteFileById("file");
         verifyNoInteractions(vectors);
         assertEquals(old, remote, "Deletion must retain vectors until a committed cleanup intent is consumed");
         assertEquals(0, count("knowledge_file_info")); assertEquals(0, count("knowledge_chunk"));
@@ -74,8 +72,9 @@ class KnowledgeFileRetirementTest {
 
     @Test
     void aRegisteredJobCannotPublishAfterItsFileWasDeletedDuringUpsert() {
-        var context = jobContext("file");
-        afterUpsert = () -> tx.executeWithoutResult(status -> service.deleteByFileId("kb", "file"));
+        importFile("file", "原始正文");
+        var context = replacementContext("replace");
+        afterUpsert = () -> tx.executeWithoutResult(status -> service.deleteFileById("file"));
         new VectorStoreStep(vectors, executions).process(context);
         assertThrows(PipelineException.class, () -> tx.executeWithoutResult(status -> KnowledgeIndexTestSupport.metadata(db, executions).process(context)),
                 "A file deletion must revoke the registered job before a late publication");
@@ -89,7 +88,7 @@ class KnowledgeFileRetirementTest {
         importFile("file", "回滚后保留正文");
         Set<String> old = Set.copyOf(remote);
         db.addInterceptor(new FailAfterFileDelete());
-        assertThrows(RuntimeException.class, () -> tx.executeWithoutResult(status -> service.deleteByFileId("kb", "file")));
+        assertThrows(RuntimeException.class, () -> tx.executeWithoutResult(status -> service.deleteFileById("file")));
         assertEquals(old, remote, "A rolled-back metadata deletion must preserve published vectors");
         assertEquals(1, count("knowledge_file_info")); assertEquals(1, count("knowledge_chunk"));
         assertEquals("PUBLISHED", db.jdbc().queryForObject("SELECT state FROM knowledge_document_index_execution", String.class));
@@ -146,10 +145,11 @@ class KnowledgeFileRetirementTest {
     @ParameterizedTest
     @ValueSource(strings = {"QUEUED", "PARSING", "PARSED", "INDEXING", "RETRY_WAIT", "FAILED"})
     void allRetryableOrPendingIntentsLoseTheirFileReservationOnDeletion(String stage) {
-        var context = jobContext("file");
+        importFile("file", "原始正文");
+        var context = replacementContext("job");
         db.jdbc().update("UPDATE knowledge_document_import_job SET status=?,stage=?", stage, stage);
-        assertEquals("file", db.jdbc().queryForObject("SELECT active_file_id FROM knowledge_document_import_job", String.class));
-        service.deleteByFileId("kb", "file");
+        assertEquals(context.getFileId(), db.jdbc().queryForObject("SELECT active_file_id FROM knowledge_document_import_job", String.class));
+        service.deleteFileById("file");
         assertEquals("CANCELLED", db.jdbc().queryForObject("SELECT status FROM knowledge_document_import_job", String.class));
         assertNull(db.jdbc().queryForObject("SELECT active_file_id FROM knowledge_document_import_job", String.class));
         assertEquals(0, db.mapper(DocumentImportJobRepository.class).finalizeParsing("job", context.getImportLeaseOwner(), "JAVA_FAST", "v", "late-key", java.time.LocalDateTime.now()));
@@ -237,13 +237,14 @@ class KnowledgeFileRetirementTest {
 
     @Test
     void activeFileReservationsAreGlobalAndReleasedWithoutRemovingJobHistory() {
-        jobContext("file");
-        String other = "INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,vector_collection_name,file_name,file_type,source_object_key,provider_type,status,stage) VALUES ('other','file',8,'other','physical_other','另一份文件.txt','txt','other/source','JAVA_FAST','QUEUED','QUEUED')";
+        importFile("file", "原始正文");
+        replacementContext("job");
+        String other = "INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,vector_collection_name,file_name,file_type,source_object_key,provider_type,status,stage) VALUES ('other','new-job',8,'other','physical_other','另一份文件.txt','txt','other/source','JAVA_FAST','QUEUED','QUEUED')";
         assertThrows(org.springframework.dao.DuplicateKeyException.class, () -> db.jdbc().update(other));
-        service.deleteByFileId("kb", "file");
+        service.deleteFileById("file");
         db.jdbc().update(other);
         assertEquals(2, count("knowledge_document_import_job"));
-        assertEquals(1, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_document_import_job WHERE active_file_id='file'", Integer.class));
+        assertEquals(1, db.jdbc().queryForObject("SELECT COUNT(*) FROM knowledge_document_import_job WHERE active_file_id='new-job'", Integer.class));
     }
 
     private PipelineContext replacementContext(String jobId) {
@@ -297,12 +298,7 @@ class KnowledgeFileRetirementTest {
     private void makeDue() { db.jdbc().update("UPDATE knowledge_document_index_execution SET next_cleanup_at='2000-01-01 00:00:00' WHERE state='RECLAIMING'"); }
 
     private void importFile(String fileId, String content) {
-        var request = new KnowledgeImportRequest(); request.setKnowledgeBaseCode("kb"); request.setFileId(fileId);
-        request.setFileName("文件.txt"); request.setChunks(List.of(content)); service.importChunks(request);
-    }
-
-    private PipelineContext jobContext(String fileId) {
-        return jobContext("job", fileId);
+        service.upsertWorkflowText(workflowText("kb", fileId, "文件.txt", content));
     }
 
     private PipelineContext jobContext(String jobId, String fileId) {

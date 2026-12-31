@@ -95,8 +95,9 @@ public class DocumentImportJobWorker {
             request.getOptions().put("importId", jobId);
             DocumentParseResult result = documentParseRouter.parse(request);
             // Manual retries reset attempt_count; only the execution lease is unique across retries.
-            artifactKey = "knowledge-document-import/" + jobId + "/parsed/" + leaseOwner + ".json";
-            persistParseArtifact(artifactKey, result);
+            String targetKey = "knowledge-document-import/" + jobId + "/parsed/" + leaseOwner + ".json";
+            persistParseArtifact(targetKey, result);
+            artifactKey = targetKey;
             parsedPersisted = markParsed(jobId, leaseOwner, result, artifactKey);
             if (!parsedPersisted) {
                 retireArtifactQuietly(artifactKey, jobId);

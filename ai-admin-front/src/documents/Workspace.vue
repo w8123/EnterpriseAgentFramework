@@ -51,7 +51,6 @@ const {
   sidebar,
   showRevisions,
   selected,
-  focusId,
   layout,
   busy,
   running,
@@ -590,7 +589,6 @@ async function setMode(next: DocumentMode) {
             :title="doc.title"
             :content="doc.content"
             :read-only="!canEdit"
-            :focus-id="focusId"
             :show-revisions="showRevisions"
             :highlights="candidate?.annotations?.highlights ?? temporary"
             @change="changed"
@@ -600,6 +598,7 @@ async function setMode(next: DocumentMode) {
             @issue="pickIssue"
             @comment="comment"
             @undo="history()"
+            @decide="decideReview"
             @redo="history(true)"
           />
           <ReviewMargin

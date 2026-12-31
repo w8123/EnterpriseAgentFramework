@@ -164,6 +164,20 @@ final class RuntimeAutomationWorker {
                         "AUTOMATION_DEACTIVATED", "Automation was paused, archived, or updated before execution");
                 return;
             }
+            if (!Objects.equals(automation.getCurrentVersionId(), version.getId())
+                    && !RuntimeAutomationReplayPolicy.sameAuthorization(
+                            versionMapper.selectById(automation.getCurrentVersionId()), version)) {
+                throw new NonRetryableExecutionException("AUTOMATION_RETRY_AUTHORIZATION_CHANGED",
+                        "授权人、身份或目标版本已变更，请核对原实例");
+            }
+            try {
+                targetExecutor.preflight(automation, version);
+            } catch (RuntimeAutomationException invalid) {
+                throw new NonRetryableExecutionException(invalid.code(), invalid.getMessage());
+            }
+            if (slotMapper.owns(lease.automationId(), lease.slotNo(), lease.occurrenceId(), lease.token()) != 1) {
+                throw new NonRetryableExecutionException("AUTOMATION_LEASE_EXPIRED", "执行租约已失效，请核对状态");
+            }
             String traceId = "automation-" + occurrence.getId() + "-a" + occurrence.getAttemptCount()
                     + "-" + UUID.randomUUID().toString().substring(0, 8);
             attempt = persistence.start(occurrence, claimed.token(), workerId, traceId);

@@ -21,11 +21,15 @@ def check(*command):
 
 
 check(sys.executable, 'scripts/sdk_release.py', 'check', '--base', 'HEAD')
+check(sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_sdk_release.py', '-k', 'test_examples_use_the_java_sdk_version')
+check(sys.executable, 'scripts/database/test_migration_receipts.py')
+check(sys.executable, 'scripts/database/test_role_seeds.py')
+check(sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts/dev', '-p', 'test_backup_mysql.py')
 for name in ('dotnet', 'node'):
     check('node', f'scripts/sdk/pack-{name}-sdk-artifacts.mjs', '--check')
 for name in ('python', 'go', 'php'):
     check(sys.executable, f'scripts/sdk/pack-{name}-sdk-artifacts.py', '--check')
-for name in ('consolidated-upgrade', 'mcp-hub', 'model-center-v2'):
+for name in ('baseline', 'mcp-hub', 'model-center-v2'):
     check('node', f'scripts/database/check-{name}-sql.mjs')
 for name in ('page-rhythm', 'page-header-family', 'overlay-migration'):
     check('node', f'ai-admin-front/scripts/check-{name}-contract.mjs')
@@ -43,6 +47,8 @@ with tempfile.TemporaryDirectory(prefix='reachai-release-') as temp:
     for module in modules:
         source = Path('sdks/java') / module / 'src/main'
         shutil.copytree(ROOT / source, build / source)
+        license_file = source.parents[1] / "LICENSE"
+        shutil.copyfile(ROOT / license_file, build / license_file)
     if check(shutil.which('mvn') or 'mvn', '-B', '-ntp', '-q', '-f', str(build / 'pom.xml'),
              '-pl', ','.join(':' + m for m in modules), 'package', '-Dmaven.test.skip=true'):
         check('node', 'scripts/sdk/pack-java-sdk-artifacts.mjs', '--check', str(build))

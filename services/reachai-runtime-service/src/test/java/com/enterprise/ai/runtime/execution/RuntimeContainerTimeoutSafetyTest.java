@@ -21,7 +21,7 @@ class RuntimeContainerTimeoutSafetyTest {
     private final RuntimeKnowledgeWriteClient knowledge = mock(RuntimeKnowledgeWriteClient.class);
     private final RuntimeModelServiceClient model = mock(RuntimeModelServiceClient.class);
     private final RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(new ObjectMapper(), model,
-            mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class));
+            mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class), null, null, null);
 
     @Test
     void loopTimeoutCannotContinueOrFollowAnErrorEdgeWhileWriteIsUnconfirmed() throws Exception {
@@ -30,7 +30,7 @@ class RuntimeContainerTimeoutSafetyTest {
                     {"schemaVersion":2,"entryNodeId":"loop","exitNodeIds":["answer"],"nodes":[
                       {"id":"loop","type":"LOOP","errorPolicy":{"timeoutMs":1000,"strategy":"%s"},"config":{
                        "collection":"var.items","bodyEntry":"write","bodyExit":"write","bodyNodeIds":["write"]}},
-                      {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","content":"item"}},
+                      {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","contentExpression":"item"}},
                       {"id":"answer","type":"ANSWER","config":{"template":"continued"}}],
                      "edges":[{"from":"loop","to":"answer","condition":"error"},
                               {"from":"loop","to":"answer","condition":"success"}]}
@@ -45,7 +45,7 @@ class RuntimeContainerTimeoutSafetyTest {
                 {"schemaVersion":2,"entryNodeId":"fork","exitNodeIds":["answer"],"nodes":[
                   {"id":"fork","type":"PARALLEL","errorPolicy":{"timeoutMs":1000,"strategy":"FALLBACK","fallbackNodeId":"answer"}},
                   {"id":"loop","type":"LOOP","config":{"collection":"var.items","bodyEntry":"write","bodyExit":"write","bodyNodeIds":["write"]}},
-                  {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","content":"item"}},
+                  {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","contentExpression":"item"}},
                   {"id":"other","type":"TEMPLATE","config":{"template":"other"}},
                   {"id":"answer","type":"ANSWER","config":{"template":"continued"}}],
                  "edges":[{"from":"fork","to":"loop"},{"from":"fork","to":"other"},
@@ -59,7 +59,7 @@ class RuntimeContainerTimeoutSafetyTest {
         String graph = """
                 {"schemaVersion":2,"entryNodeId":"fork","exitNodeIds":["answer"],"nodes":[
                   {"id":"fork","type":"PARALLEL","errorPolicy":{"timeoutMs":1000,"strategy":"CONTINUE"}},
-                  {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","content":"item"}},
+                  {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","contentExpression":"item"}},
                   {"id":"other","type":"TEMPLATE","config":{"template":"other"}},
                   {"id":"answer","type":"ANSWER","config":{"template":"continued"}}],
                  "edges":[{"from":"fork","to":"write"},{"from":"fork","to":"other"},
@@ -72,7 +72,7 @@ class RuntimeContainerTimeoutSafetyTest {
     void loopTimeoutTreatsPinnedSubWorkflowAsPotentiallyWriting() throws Exception {
         String child = """
                 {"schemaVersion":2,"entryNodeId":"write","exitNodeIds":["answer"],"nodes":[
-                  {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","content":"item"}},
+                  {"id":"write","type":"KNOWLEDGE_WRITE","config":{"knowledgeBaseCode":"kb","contentExpression":"item"}},
                   {"id":"answer","type":"ANSWER","config":{"template":"done"}}],
                  "edges":[{"from":"write","to":"answer"}]}
                 """;
@@ -139,7 +139,7 @@ class RuntimeContainerTimeoutSafetyTest {
                 {"schemaVersion":2,"entryNodeId":"loop","exitNodeIds":["answer"],"nodes":[
                   {"id":"loop","type":"LOOP","errorPolicy":{"timeoutMs":1000,"strategy":"CONTINUE"},"config":{
                    "collection":"var.items","bodyEntry":"llm","bodyExit":"llm","bodyNodeIds":["llm"]}},
-                  {"id":"llm","type":"LLM","config":{"modelInstanceId":"m1","userPrompt":"hi"}},
+                  {"id":"llm","type":"LLM","config":{"modelInstanceId":"m1","messages":[{"role":"user","content":"hi"}]}},
                   {"id":"answer","type":"ANSWER","config":{"template":"continued"}}],
                  "edges":[{"from":"loop","to":"answer","condition":"always"}]}
                 """;

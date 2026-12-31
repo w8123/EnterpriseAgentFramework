@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.execution;
 
+import com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
@@ -40,8 +41,25 @@ public record RuntimeGraphSpecExecutionResult(boolean success,
         this(success, code, answer, nodeId, nodeType, steps, metadata, Map.of());
     }
 
+    /** The runtime recorded a successful business call returning data, including an empty result set. */
+    public boolean hasBusinessDataEvidence() {
+        if (!success || isWaitingUser() || !(metadata.get("workflowNodeTraces") instanceof List<?> nodes)) return false;
+        return nodes.stream().anyMatch(item -> item instanceof Map<?, ?> node
+                && "TOOL".equals(node.get("nodeType")) && "SUCCESS".equals(node.get("status"))
+                && Boolean.TRUE.equals(node.get("confirmedBusinessData")));
+    }
+
     public boolean isWaitingUser() {
         return WorkflowInteractionCodes.WAITING.equals(code);
+    }
+
+    /** Carry the same interaction contract through each parent without copying child outputs or replacing parent traces. */
+    public void copyWaitingMetadataTo(Map<String, Object> target) {
+        for (String key : List.of("uiRequest", "interactionId", "interactionType", "validationErrors", "missing",
+                WorkflowApprovalAssignment.METADATA_KEY, WorkflowApprovalAssignment.POLICY_KEY)) {
+            if (metadata.containsKey(key)) target.put(key, metadata.get(key));
+        }
+        target.put("status", "WAITING_USER");
     }
 
     /** Public projection of the first business read. No prior operation or nested partial execution may be hidden. */
@@ -63,13 +81,10 @@ public record RuntimeGraphSpecExecutionResult(boolean success,
     }
 
     public Object uiRequest() {
-        return metadata == null ? null : metadata.get("uiRequest");
+        return metadata.get("uiRequest");
     }
 
     public String interactionId() {
-        if (metadata == null) {
-            return null;
-        }
         Object value = metadata.get("interactionId");
         if (value == null) {
             return null;
@@ -81,11 +96,6 @@ public record RuntimeGraphSpecExecutionResult(boolean success,
     public RuntimeGraphSpecExecutionResult withResumeCheckpoint(Map<String, Object> context) {
         return new RuntimeGraphSpecExecutionResult(
                 success, code, answer, nodeId, nodeType, steps, metadata, context);
-    }
-
-    public RuntimeGraphSpecExecutionResult withSteps(List<Map<String, Object>> nextSteps) {
-        return new RuntimeGraphSpecExecutionResult(
-                success, code, answer, nodeId, nodeType, nextSteps, metadata, resumeCheckpoint);
     }
 
     public RuntimeGraphSpecExecutionResult withMetadata(Map<String, Object> nextMetadata) {

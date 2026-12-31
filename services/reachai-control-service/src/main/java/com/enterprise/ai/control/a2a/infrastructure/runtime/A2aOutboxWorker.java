@@ -11,7 +11,6 @@ import com.enterprise.ai.control.a2a.application.task.A2aTaskDispatchService.Can
 import com.enterprise.ai.control.a2a.application.task.A2aTaskDispatchService.DispatchPreparation;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import com.enterprise.ai.control.a2a.infrastructure.A2aHubProperties;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -34,8 +33,6 @@ import java.util.concurrent.Semaphore;
 @ConditionalOnProperty(prefix = "reachai.a2a-hub", name = "enabled", havingValue = "true")
 public class A2aOutboxWorker {
 
-    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
-    };
 
     private final A2aOutboxRepository outbox;
     private final A2aTaskDispatchService tasks;
@@ -125,28 +122,28 @@ public class A2aOutboxWorker {
     }
 
     private void process(OutboxRecord record) {
-        String executionId;
+        Reference ref;
         try {
-            executionId = executionId(record);
+            ref = reference(record);
         } catch (RuntimeException malformed) {
             dead(record, record.attemptCount() + 1,
                     "A2A_OUTBOX_REFERENCE_INVALID", "Outbox resource reference is invalid");
             return;
         }
         if (isCancel(record.eventType())) {
-            processCancel(record, executionId);
+            processCancel(record, ref.executionId());
         } else if (isDispatch(record.eventType())) {
-            processDispatch(record, executionId);
+            processDispatch(record, ref.executionId(), ref.messageRefId());
         } else {
             dead(record, record.attemptCount() + 1,
                     "A2A_OUTBOX_EVENT_UNSUPPORTED", "Outbox event type is unsupported");
         }
     }
 
-    private void processDispatch(OutboxRecord record, String executionId) {
+    private void processDispatch(OutboxRecord record, String executionId, long messageRefId) {
         DispatchPreparation preparation;
         try {
-            preparation = tasks.prepareDispatch(executionId);
+            preparation = tasks.prepareDispatch(executionId, messageRefId);
             if (!preparation.executable()) {
                 delivered(record);
                 return;
@@ -173,7 +170,7 @@ public class A2aOutboxWorker {
         }
 
         try {
-            tasks.applyExecutionResult(executionId, result);
+            tasks.applyExecutionResult(executionId, result, preparation.classification());
             delivered(record);
         } catch (A2aDomainException invalidResult) {
             try {
@@ -298,7 +295,7 @@ public class A2aOutboxWorker {
         for (OutboxRecord record : expired) {
             try {
                 tasks.markOutcomeUnknown(
-                        executionId(record), isCancel(record.eventType()),
+                        reference(record).executionId(), isCancel(record.eventType()),
                         "A2A_DISPATCH_OUTCOME_UNKNOWN",
                         "Worker lease expired after Runtime delivery may have started");
             } catch (RuntimeException projectionFailure) {
@@ -326,15 +323,21 @@ public class A2aOutboxWorker {
         }
     }
 
-    private String executionId(OutboxRecord record) {
+    private record Reference(String executionId, long messageRefId) {}
+
+    private Reference reference(OutboxRecord record) {
         try {
-            Map<String, Object> value = objectMapper.readValue(record.resourceRefJson(), MAP_TYPE);
-            String executionId = value.get("executionId") == null
-                    ? "" : String.valueOf(value.get("executionId")).trim();
-            if (executionId.isEmpty() || executionId.length() > 128) {
+            var value = objectMapper.readTree(record.resourceRefJson());
+            String executionId = value.path("executionId").textValue();
+            if (executionId == null || executionId.isBlank() || executionId.length() > 128) {
                 throw new IllegalArgumentException("executionId is invalid");
             }
-            return executionId;
+            var message = value.path("messageRefId");
+            if (isDispatch(record.eventType()) && (!message.isIntegralNumber()
+                    || !message.canConvertToLong() || message.longValue() <= 0)) {
+                throw new IllegalArgumentException("messageRefId is invalid");
+            }
+            return new Reference(executionId, message.longValue());
         } catch (Exception exception) {
             throw new IllegalArgumentException("outbox resourceRefJson is invalid", exception);
         }

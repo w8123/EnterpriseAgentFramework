@@ -57,10 +57,6 @@ public class WorkflowHttpEgressPolicy {
         if (hosts != null) this.consoleRules = hosts::rules;
     }
 
-    void setConsoleAllowlist(java.util.function.Supplier<Set<String>> hosts) {
-        this.consoleRules = hosts == null ? java.util.List::of : () -> parseRules(hosts.get());
-    }
-
     public boolean allowsPrivateNetworks() {
         return allowPrivateNetworks;
     }
@@ -85,20 +81,12 @@ public class WorkflowHttpEgressPolicy {
         return maxRedirects;
     }
 
-    public WorkflowDnsResolver dnsResolver() {
-        return dnsResolver;
-    }
-
     public ResolvedHost validateUri(String rawUri) {
         return validateUri(rawUri, null, false);
     }
 
     public ResolvedHost validateUri(String rawUri, String projectCode) {
         return validateUri(rawUri, projectCode, false);
-    }
-
-    public ResolvedHost validateRedirectTarget(String rawUri) {
-        return validateUri(rawUri, null, true);
     }
 
     public ResolvedHost validateRedirectTarget(String rawUri, String projectCode) {

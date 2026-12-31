@@ -94,7 +94,7 @@
           </div>
           <div class="toolbar-actions">
             <span class="run-state" :class="{ active: isConversationBusy }">
-              <i />{{ isConversationBusy ? '执行中' : '就绪' }}
+              <i />{{ isConversationBusy ? '执行中' : canStartDebugTurn ? '就绪' : '版本未就绪' }}
             </span>
             <el-tooltip v-if="isConversationBusy" content="停止执行" placement="top">
               <button class="toolbar-icon-button stop-button" type="button" aria-label="停止执行" @click="stopExecution">
@@ -127,6 +127,7 @@
           :fetch-approval-status="controller.approvalStatus"
           hide-composer
           @stop="stopExecution"
+          @retry="retryDebugTurn"
           @interaction-submit="handleInteractionSubmit"
           @interaction-cancel="handleInteractionCancel"
         >
@@ -179,6 +180,12 @@
                 />
                 <div class="input-actions">
                   <el-checkbox
+                    v-if="canUsePersonalMemory"
+                    v-model="usePersonalMemory"
+                    :disabled="isConversationBusy"
+                    title="仅本轮按当前配置和本人设置使用个人记忆，包括明确要求的记忆变更"
+                  >本轮使用我的记忆</el-checkbox>
+                  <el-checkbox
                     v-if="canRequestDelegation"
                     v-model="requestDelegation"
                     :disabled="isConversationBusy"
@@ -191,7 +198,7 @@
                     type="primary"
                     native-type="submit"
                     :loading="isConversationBusy"
-                    :disabled="isConversationBusy || !inputMessage.trim() || (embedded && !debugConfig)"
+                    :disabled="!canSendDebugMessage"
                   >
                     {{ isConversationBusy ? '思考中' : '发送' }}
                   </el-button>
@@ -259,6 +266,7 @@
           <el-tag v-for="tag of pluginSummary.tags" :key="tag" type="info">{{ tag }}</el-tag>
           <span v-if="pluginSummary.unavailable">有 {{ pluginSummary.unavailable }} 项扩展不可用，请核对绑定版本</span>
         </div>
+        <SopRunSummary :key="latestTraceId" :metadata="lastAgentResult?.metadata" />
         <LiquidGlassTabs v-model="activeTab" class="detail-tabs" stretch>
           <el-tab-pane name="supervisor">
             <template #label>执行阶段 <b class="tab-count">{{ displaySteps.length }}</b></template>
@@ -282,7 +290,8 @@
               :loading="approvalLoading"
               @refresh="loadPendingApprovals"
               @open-trace="openTrace"
-              @action="handlePendingApprovalAction"
+              @submit="handlePendingApprovalAction"
+              @cancel="handlePendingApprovalAction($event, 'cancel', {})"
             />
           </el-tab-pane>
         </LiquidGlassTabs>
@@ -328,6 +337,7 @@ import {
 } from '@element-plus/icons-vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
+import SopRunSummary from '@/components/agent/SopRunSummary.vue'
 import type { StatusTone } from '@/components/common/glassWorkbench'
 import LlmModelIcon from '@/components/icons/LlmModelIcon.vue'
 import type { UiRequestPayload } from '@/types/interaction'
@@ -410,7 +420,22 @@ const debugConfig = computed(() => {
   if (debugTarget.value === 'draft' && draftDebugConfig.value) return draftDebugConfig.value
   return activeDebugConfig.value || draftDebugConfig.value
 })
+const debugConfigVersionId = computed(() => {
+  const id = debugConfig.value?.id
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined
+})
+const sessionResetRequired = ref(false)
 const requestDelegation = ref(false)
+const usePersonalMemory = ref(false)
+const canUsePersonalMemory = computed(() => {
+  const memory = debugConfig.value?.memory
+  return memory?.personalMemoryRead === true || memory?.personalMemoryWrite === 'EXPLICIT'
+})
+let lastDebugTurn: { message: string; usePersonalMemory: boolean } | undefined
+watch(debugConfig, () => {
+  usePersonalMemory.value = false
+  lastDebugTurn = undefined
+})
 const canRequestDelegation = computed(() => {
   const config = debugConfig.value
   if (config?.status !== 'ACTIVE' || !config.configJson) return false
@@ -460,12 +485,11 @@ function openSandboxRecords() {
 
 const transport = createAgentDebugTransport({
   agentId,
-  getDebugConfigVersionId: () => debugConfig.value?.id,
+  getDebugConfigVersionId: () => debugConfigVersionId.value,
   getSessionId: () => sessionId.value || undefined,
   setSessionId: (id) => {
     sessionId.value = id || ''
   },
-  entryType: 'DEBUG',
 })
 
 const controller = createConversationController({
@@ -494,6 +518,11 @@ const isConversationBusy = computed(() => {
   const status = conversationSnapshot.value.turnStatus
   return status === 'sending' || status === 'streaming'
 })
+const canStartDebugTurn = computed(() =>
+  route.params.id === agentId && debugConfigVersionId.value !== undefined
+  && !sessionResetRequired.value && !isConversationBusy.value,
+)
+const canSendDebugMessage = computed(() => canStartDebugTurn.value && !!inputMessage.value.trim())
 
 const displaySteps = computed(() => lastAgentResult.value?.steps?.length
   ? lastAgentResult.value.steps
@@ -501,8 +530,10 @@ const displaySteps = computed(() => lastAgentResult.value?.steps?.length
 const executionStatusText = computed(() => ({
   idle: '等待开始调试',
   running: 'Agent 正在执行',
+  waiting: '等待输入或审批',
   success: '执行完成',
-  error: '执行失败',
+  error: String(conversationSnapshot.value.metadata?.code || '').endsWith('_OUTCOME_UNCONFIRMED')
+    ? '执行结果未确认' : '执行失败',
   stopped: '执行已停止',
 })[executionPhase.value])
 
@@ -586,13 +617,7 @@ function resolveAssistantThinkingPresentation(message: ConversationMessage) {
     })),
   }
 }
-const latestTraceId = computed(() => {
-  for (let index = conversationSnapshot.value.messages.length - 1; index >= 0; index -= 1) {
-    const traceId = conversationSnapshot.value.messages[index].metadata?.traceId
-    if (traceId) return String(traceId)
-  }
-  return String(lastAgentResult.value?.metadata?.traceId || '')
-})
+const latestTraceId = computed(() => readOptionalTraceId(lastAgentResult.value?.metadata || {}))
 
 const planCount = computed(() => readOptionalNumber(lastAgentResult.value?.metadata, 'planCount'))
 const replanCount = computed(() => readOptionalNumber(lastAgentResult.value?.metadata, 'replanCount'))
@@ -636,34 +661,9 @@ const turnExecutionNote = computed(() => {
 })
 
 
-/**
- * 防止审批项等其它 traceId 打开详情时，误展示当前轮次 lastAgentResult.metadata。
- * - match / latest-fallback → show
- * - 明确不一致 → mismatch
- * - 无 metadata → empty
- */
 const rawResponseMode = computed((): RawResponseMode => {
-  const metadata = lastAgentResult.value?.metadata
-  if (metadata == null) return 'empty'
-
-  const metaTraceId = readOptionalTraceId(metadata)
-  const active = activeTraceId.value
-
-  if (metaTraceId) {
-    return metaTraceId === active ? 'show' : 'mismatch'
-  }
-
-  // metadata 无 traceId：仅当打开的是明确的本轮 latestTraceId 时展示
-  if (active && latestTraceId.value && active === latestTraceId.value) {
-    return 'show'
-  }
-
-  if (active && latestTraceId.value && active !== latestTraceId.value) {
-    return 'mismatch'
-  }
-
-  // 有 metadata、无冲突 id 时按本轮数据展示
-  return 'show'
+  if (!lastAgentResult.value?.metadata || !latestTraceId.value) return 'empty'
+  return latestTraceId.value === activeTraceId.value ? 'show' : 'mismatch'
 })
 
 const rawResponseJson = computed(() => {
@@ -712,7 +712,7 @@ function metadataAsAgentResult(meta: Record<string, unknown>): AgentResult {
     sessionId: meta.sessionId as string | undefined,
     steps: Array.isArray(meta.steps) ? meta.steps as StepRecord[] : undefined,
     toolResults: meta.toolResults as Record<string, unknown> | undefined,
-    metadata: nested || (meta.traceId || meta.code
+    metadata: nested ? { ...nested, traceId: readOptionalTraceId(nested) || readOptionalTraceId(meta) || undefined } : (meta.traceId || meta.code
       ? {
           ...(meta.traceId ? { traceId: meta.traceId } : {}),
           ...(meta.code ? { code: meta.code } : {}),
@@ -725,6 +725,7 @@ function metadataAsAgentResult(meta: Record<string, unknown>): AgentResult {
 
 function findLastAssistantMessage(state: ConversationSnapshot): ConversationMessage | undefined {
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+    if (state.messages[index].role === 'user') return undefined
     if (state.messages[index].role === 'assistant') return state.messages[index]
   }
   return undefined
@@ -739,6 +740,8 @@ function syncShellFromSnapshot(state: ConversationSnapshot) {
       answer: result.answer || textContentOf(lastAssistant),
       steps: result.steps?.length ? result.steps : liveSteps.value,
     }
+  } else {
+    lastAgentResult.value = null
   }
 
   if (state.turnStatus === 'sending' || state.turnStatus === 'streaming') {
@@ -748,9 +751,10 @@ function syncShellFromSnapshot(state: ConversationSnapshot) {
   } else if (state.turnStatus === 'failed') {
     executionPhase.value = 'error'
   } else if (state.turnStatus === 'completed' || state.turnStatus === 'waiting') {
-    executionPhase.value = lastAgentResult.value?.success === false ? 'error' : 'success'
-    const uiRequest = lastAgentResult.value?.uiRequest
-    if (uiRequest?.component === 'confirm') {
+    executionPhase.value = state.turnStatus === 'waiting'
+      ? 'waiting' : lastAgentResult.value?.success === false ? 'error' : 'success'
+    if (lastAssistant?.blocks.some(block => block.type === 'interaction' && block.state === 'waiting'
+      && block.request.component === 'confirm')) {
       void loadPendingApprovals()
     }
   } else if (state.turnStatus === 'idle') {
@@ -784,6 +788,7 @@ function messageTraceId(message: ConversationMessage): string | undefined {
 }
 
 function beginTurnShellReset() {
+  lastDebugTurn = undefined
   turnStartedAt = performance.now()
   liveSteps.value = []
   lastAgentResult.value = null
@@ -964,7 +969,10 @@ async function loadConfigVersions() {
 /** 换配置版本后开新会话，避免一段对话里混用两套配置。 */
 async function handleDebugTargetChange() {
   requestDelegation.value = false
+  usePersonalMemory.value = false
+  lastDebugTurn = undefined
   if (!sessionId.value && !conversationSnapshot.value.messages.length) return
+  sessionResetRequired.value = true
   await handleClearSession()
 }
 
@@ -988,13 +996,24 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 async function handleSend() {
+  if (!canSendDebugMessage.value) return
   const message = inputMessage.value.trim()
-  if (!message || isConversationBusy.value || (embedded && !debugConfig)) return
   inputMessage.value = ''
   beginTurnShellReset()
   const requested = canRequestDelegation.value && requestDelegation.value
   requestDelegation.value = false
-  await controller.send(requested ? { message, managedExecutorRequested: true } : message)
+  lastDebugTurn = { message, usePersonalMemory: canUsePersonalMemory.value && usePersonalMemory.value }
+  usePersonalMemory.value = false
+  await controller.send({ ...lastDebugTurn, managedExecutorRequested: requested })
+}
+
+async function retryDebugTurn() {
+  const turn = lastDebugTurn
+  if (!turn || !canStartDebugTurn.value || conversationSnapshot.value.turnStatus !== 'failed'
+      || conversationSnapshot.value.errorRetryable === false) return
+  beginTurnShellReset()
+  lastDebugTurn = turn
+  await controller.send(turn)
 }
 
 async function handleInteractionSubmit(
@@ -1032,8 +1051,11 @@ async function handlePendingApprovalAction(
 async function handleClearSession() {
   if (isConversationBusy.value) return
   requestDelegation.value = false
+  usePersonalMemory.value = false
+  lastDebugTurn = undefined
   try {
     await controller.clearSession()
+    sessionResetRequired.value = false
     liveSteps.value = []
     lastAgentResult.value = null
     executionPhase.value = 'idle'

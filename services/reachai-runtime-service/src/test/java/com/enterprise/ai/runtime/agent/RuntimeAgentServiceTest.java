@@ -66,7 +66,8 @@ class RuntimeAgentServiceTest {
         assertEquals("PROJECT", saved.getVisibility());
         assertEquals(true, saved.getEnabled());
         assertEquals("orders-agent", created.keySlug());
-        verify(configService, never()).createInitialDraft(saved.getId(), null, null, null);
+        verify(configService, never()).saveEditableDraft(any());
+        verify(configService, never()).writeDraft(any(), any());
     }
 
     @Test
@@ -108,7 +109,8 @@ class RuntimeAgentServiceTest {
         assertEquals("Orders Agent v2", updated.name());
         assertEquals(false, existing.getEnabled());
         verify(mapper).update(org.mockito.ArgumentMatchers.isNull(), any(com.baomidou.mybatisplus.core.conditions.Wrapper.class));
-        verify(configService, never()).saveDraft(org.mockito.ArgumentMatchers.eq("agent-1"), any());
+        verify(configService, never()).saveEditableDraft(any());
+        verify(configService, never()).writeDraft(any(), any());
     }
 
     @Test

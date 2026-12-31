@@ -6,7 +6,6 @@ import com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPor
 import com.enterprise.ai.control.mcp.application.port.McpPlatformSkillGovernancePort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformSkillPackagePort;
 import com.enterprise.ai.control.identity.PlatformUploadedFile;
-import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
@@ -61,9 +60,9 @@ final class AgentSkillMcpPlatformCatalogAdapter implements McpPlatformSkillCatal
 
     @Override
     public ResponseEntity<?> change(PlatformAuthenticatedSession actor, long skillId, long versionId, Operation operation,
-                                    String decision, String comment, JsonNode findings) {
+                                    String decision, String comment) {
         return invoke(() -> scope.run(actor, request -> ResponseEntity.ok(switch (operation) {
-            case REVIEW -> skills.review(request, skillId, versionId, new AgentSkillController.ReviewRequest(decision, comment, findings));
+            case REVIEW -> skills.review(request, skillId, versionId, new AgentSkillController.ReviewRequest(decision, comment, null));
             case PUBLISH -> skills.publish(request, skillId, versionId);
             case SET_DEFAULT -> skills.setDefault(request, skillId, versionId);
             case DEPRECATE -> skills.deprecate(request, skillId, versionId);

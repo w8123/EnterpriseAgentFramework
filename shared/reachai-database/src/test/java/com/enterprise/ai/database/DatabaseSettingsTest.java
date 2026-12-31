@@ -31,17 +31,23 @@ class DatabaseSettingsTest {
         String sha = SchemaManager.sha256(canonical);
         String dm = SchemaManager.resource("dm/init.sql");
         assertTrue(dm.lines().findFirst().orElseThrow().endsWith(sha));
-        assertFalse(canonical.contains("CREATE TABLE IF NOT EXISTS)"));
+        for (String baseline : java.util.List.of(canonical, dm)) {
+            int guard = baseline.indexOf("requires_empty_schema");
+            int firstCreate = baseline.indexOf("CREATE TABLE");
+            assertTrue(guard >= 0 && guard < firstCreate);
+            assertTrue(baseline.substring(firstCreate).startsWith("CREATE TABLE `control_schema_history` (")
+                    || baseline.substring(firstCreate).startsWith("CREATE TABLE \"CONTROL_SCHEMA_HISTORY\" ("));
+        }
         for (var db : DatabaseVendor.values()) {
             var manager = new SchemaManager(db);
-            String contract = SchemaManager.resource("database/" + manager.target() + ".schema");
+            String contract = SchemaManager.sections(SchemaManager.resource("database/upgrade.schema")).get(manager.target());
             assertTrue(contract.startsWith("# sql/initV2.sql " + sha));
-            assertEquals(contract.lines().filter(s -> !s.startsWith("#")).count(),
+            assertEquals(manager.schemaAt(manager.target()).size(),
                     SqlScriptSplitter.split(dm, false).stream().filter(s -> s.startsWith("CREATE TABLE")).count());
             var script = manager.export(new SchemaManager.Report(db.id, "8", null, manager.target(),
                     SchemaManager.State.EMPTY, java.util.List.of(), java.util.List.of(), java.util.List.of()));
             assertFalse(script.lines().anyMatch(line -> line.startsWith("CREATE DATABASE") || line.startsWith("USE ")));
-            assertTrue(script.contains(SchemaManager.sha256(SchemaManager.resource("database/20261219.01.sql"))));
+            assertTrue(script.contains(SchemaManager.sha256(manager.migrationSql(manager.target()))));
             assertFalse(script.contains("???"));
         }
     }

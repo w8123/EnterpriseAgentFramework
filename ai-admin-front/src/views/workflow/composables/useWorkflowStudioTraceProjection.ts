@@ -3,7 +3,8 @@ import type { ChatResponse } from '@/types/chat'
 import type { RunDetail, RunExecutionPathItem, RunSpan } from '@/types/runops'
 import type { TraceNode } from '@/types/trace'
 import type { WorkflowDebugRunResult, WorkflowNodeDebugResult } from '@/types/workflow'
-import { debugStepStatus, stringifyDebugPayload, type WorkflowNodeTraceState } from './workflowStudioTrace'
+import { debugNodeOutput, debugStepStatus, stringifyDebugPayload, type WorkflowNodeTraceState } from './workflowStudioTrace'
+import { extractStepTokenBreakdown } from '../studio-canvas/workflowTraceMetrics'
 
 export interface WorkflowStudioTraceProjectionSources {
   nodes: Readonly<Ref<readonly { id: string }[]>>
@@ -83,11 +84,10 @@ export function useWorkflowStudioTraceProjection(sources: WorkflowStudioTracePro
   const debugOpsItems = computed(() => {
     const metadata = debugResult.value?.metadata || {}
     return [
-      { label: '发布版本', value: textValue(metadata.agentConfigVersion || metadata.workflowVersion) },
-      { label: '运行时', value: textValue(metadata.runtimeType) },
+      { label: '发布版本', value: textValue(metadata.version) },
+      { label: '执行引擎', value: textValue(metadata.executionEngine) },
       { label: '业务项目', value: textValue(metadata.projectCode) },
       { label: 'Workflow', value: textValue(metadata.workflowKeySlug || metadata.workflowId) },
-      { label: '实例', value: textValue(metadata.instanceId) },
       { label: '追踪 ID', value: textValue(metadata.traceId) },
     ].filter((item) => item.value !== '-')
   })
@@ -101,9 +101,9 @@ export function useWorkflowStudioTraceProjection(sources: WorkflowStudioTracePro
           nodeId: step.nodeId,
           status: debugStepStatus(step.status),
           elapsedMs: step.elapsedMs,
-          tokenCost: extractStepTokenCost(step),
+          tokenCost: extractStepTokenBreakdown(step).total || undefined,
           input: stringifyDebugPayload(step.input),
-          output: stringifyDebugPayload(step.output ?? step.statePatch),
+          output: stringifyDebugPayload(debugNodeOutput(step)),
           errorCode: step.errorCode,
           route: step.route,
           createdAt: step.startedAt,
@@ -220,25 +220,6 @@ function preferNodeTraceState(previous: WorkflowNodeTraceState | undefined, next
   return next.createdAt && previous.createdAt && dateMs(previous.createdAt) > dateMs(next.createdAt)
     ? previous
     : { ...previous, ...next }
-}
-
-function extractStepTokenCost(step: { rawOutput?: unknown; output?: unknown }): number | undefined {
-  for (const candidate of [step.rawOutput, step.output]) {
-    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
-    const record = candidate as Record<string, unknown>
-    const direct = Number(record.totalTokens ?? record.tokenCost)
-    if (Number.isFinite(direct) && direct > 0) return Math.round(direct)
-    const usage = record.usage
-    if (usage && typeof usage === 'object' && !Array.isArray(usage)) {
-      const usageRec = usage as Record<string, unknown>
-      const total = Number(usageRec.totalTokens ?? usageRec.total_tokens)
-      if (Number.isFinite(total) && total > 0) return Math.round(total)
-      const prompt = Number(usageRec.promptTokens ?? usageRec.prompt_tokens ?? 0)
-      const completion = Number(usageRec.completionTokens ?? usageRec.completion_tokens ?? 0)
-      if (Number.isFinite(prompt + completion) && prompt + completion > 0) return Math.round(prompt + completion)
-    }
-  }
-  return undefined
 }
 
 function spanToNodeTraceState(span: RunSpan): WorkflowNodeTraceState | null {

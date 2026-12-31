@@ -38,7 +38,13 @@ public final class RuntimeContextCopies {
     }
 
     private static Object deepCopyValue(Object value, int depth, IdentityHashMap<Object, Object> seen) {
-        if (depth > MAX_DEPTH || value == null) return value;
+        if (value == null) return null;
+        if (depth > MAX_DEPTH && (value instanceof Map<?, ?> || value instanceof List<?>
+                || value instanceof Set<?> || value instanceof Object[])) {
+            Object prior = seen.get(value);
+            if (prior != null) return prior;
+            throw new IllegalArgumentException("Workflow context exceeds maximum copy depth");
+        }
         if (value instanceof Map<?, ?> map) {
             Object existing = seen.get(value);
             if (existing != null) return existing;

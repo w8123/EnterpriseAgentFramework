@@ -26,4 +26,16 @@ describe('ConversationComposer keyboard behavior', () => {
     })
     expect(wrapper.emitted('send')?.[0]).toEqual(['正在输入'])
   })
+
+  it('submits on plain Enter in embed capsule mode while keeping Shift+Enter for newline', async () => {
+    const wrapper = mount(ConversationComposer, { props: { surface: 'embed' } })
+    const input = wrapper.get('textarea')
+
+    await input.setValue('查华东商机')
+    await input.trigger('keydown', { key: 'Enter', shiftKey: true, isComposing: false })
+    expect(wrapper.emitted('send')).toBeUndefined()
+
+    await input.trigger('keydown', { key: 'Enter', shiftKey: false, isComposing: false })
+    expect(wrapper.emitted('send')?.[0]).toEqual(['查华东商机'])
+  })
 })

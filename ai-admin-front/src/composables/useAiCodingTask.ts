@@ -2,24 +2,29 @@ import { ref } from 'vue'
 import {
   answerAiCodingQuestion,
   cancelAiCodingTask,
-  createAiCodingTask,
   finishAiCodingAcceptance,
   getAiCodingTask,
   issueAiCodingHandoff,
   listAiCodingTasks,
-  startManagedAiCodingExecution,
   verifyAiCodingAcceptanceReadiness,
 } from '@/api/aiCodingTasks'
 import type {
   AiCodingHandoffPackage,
   AiCodingTask,
-  AiCodingTaskCreateRequest,
   AiCodingTaskDetail,
 } from '@/types/aiCodingTask'
+
+type DetailView = 'full' | 'workbench'
+
+async function readTaskDetail(taskId: string, view: DetailView) {
+  if (view === 'workbench') return (await getAiCodingTask(taskId, view)).data
+  return (await getAiCodingTask(taskId)).data
+}
 
 export function useAiCodingTask() {
   const tasks = ref<AiCodingTask[]>([])
   const selectedTaskDetail = ref<AiCodingTaskDetail | null>(null)
+  const selectedDetailView = ref<DetailView>('full')
   const latestHandoff = ref<AiCodingHandoffPackage | null>(null)
   const loading = ref(false)
   const detailLoading = ref(false)
@@ -63,6 +68,7 @@ export function useAiCodingTask() {
     params: Parameters<typeof listAiCodingTasks>[0],
     select: (tasks: AiCodingTask[]) => AiCodingTask | null,
     canApply: () => boolean,
+    view: DetailView = 'full',
   ) {
     const listSequence = taskListLoadSequence
     const detailSequence = taskDetailLoadSequence
@@ -70,7 +76,7 @@ export function useAiCodingTask() {
     const generation = stateGeneration
     const rows = (await listAiCodingTasks(params)).data || []
     const selected = select(rows)
-    const detail = selected ? (await getAiCodingTask(selected.taskId)).data : null
+    const detail = selected ? await readTaskDetail(selected.taskId, view) : null
     if (
       generation !== stateGeneration
       || listSequence !== taskListLoadSequence
@@ -81,70 +87,16 @@ export function useAiCodingTask() {
     tasks.value = detail
       ? rows.map((task) => task.taskId === detail.task.taskId ? detail.task : task)
       : rows
+    selectedDetailView.value = view
     selectedTaskDetail.value = detail
     return true
   }
 
-  async function createTask(data: AiCodingTaskCreateRequest, issuedBy?: string) {
-    const currentStateGeneration = stateGeneration
-    const created = (await createAiCodingTask(data)).data
-    if (currentStateGeneration !== stateGeneration) {
-      return { task: created, handoff: null }
-    }
-    if (currentStateGeneration === stateGeneration) {
-      upsertTask(created)
-    }
-    const currentIssueSequence = ++handoffIssueSequence
-    if (currentStateGeneration === stateGeneration) {
-      latestHandoff.value = null
-    }
-    const handoff = (
-      await issueAiCodingHandoff(created.taskId, issuedBy)
-    ).data
-    if (
-      currentStateGeneration === stateGeneration
-      && currentIssueSequence === handoffIssueSequence
-    ) {
-      latestHandoff.value = handoff
-    }
-    return {
-      task: created,
-      handoff,
-    }
-  }
-
-  async function createManagedTask(
-    data: AiCodingTaskCreateRequest,
-  ) {
-    const currentStateGeneration = stateGeneration
-    const created = (await createAiCodingTask({
-      ...data,
-      executionMode: 'MANAGED_SANDBOX',
-    })).data
-    if (currentStateGeneration === stateGeneration) {
-      upsertTask(created)
-      latestHandoff.value = null
-    }
-    const managed = (
-      await startManagedAiCodingExecution(created.taskId)
-    ).data
-    if (currentStateGeneration === stateGeneration) {
-      upsertTask(managed.task)
-      selectedTaskDetail.value = null
-    }
-    return {
-      task: managed.task,
-      managedExecution: managed,
-    }
-  }
-
-  async function reissueHandoff(taskId: string, issuedBy?: string) {
+  async function reissueHandoff(taskId: string) {
     const currentStateGeneration = stateGeneration
     const currentIssueSequence = ++handoffIssueSequence
     latestHandoff.value = null
-    const handoff = (
-      await issueAiCodingHandoff(taskId, issuedBy)
-    ).data
+    const handoff = (await issueAiCodingHandoff(taskId)).data
     if (
       currentStateGeneration !== stateGeneration
       || currentIssueSequence !== handoffIssueSequence
@@ -159,17 +111,19 @@ export function useAiCodingTask() {
   async function refreshTask(
     taskId: string,
     expectedStateGeneration = stateGeneration,
+    view: DetailView = 'full',
   ) {
     const currentLoadSequence = ++taskDetailLoadSequence
     detailLoading.value = true
     try {
-      const detail = (await getAiCodingTask(taskId)).data
+      const detail = await readTaskDetail(taskId, view)
       if (
         expectedStateGeneration !== stateGeneration
         || currentLoadSequence !== taskDetailLoadSequence
       ) {
         return detail
       }
+      selectedDetailView.value = view
       selectedTaskDetail.value = detail
       upsertTask(detail.task)
       return detail
@@ -182,14 +136,12 @@ export function useAiCodingTask() {
     taskId: string,
     questionId: string,
     answer: string,
-    answeredBy?: string,
   ) {
     const currentStateGeneration = stateGeneration
     await answerAiCodingQuestion(
       taskId,
       questionId,
       answer,
-      answeredBy,
     )
     return refreshTask(taskId, currentStateGeneration)
   }
@@ -198,14 +150,12 @@ export function useAiCodingTask() {
     taskId: string,
     passed: boolean,
     message: string,
-    actor?: string,
   ) {
     const currentStateGeneration = stateGeneration
     const task = (
       await finishAiCodingAcceptance(taskId, {
         passed,
         message,
-        actor,
       })
     ).data
     if (currentStateGeneration === stateGeneration) {
@@ -226,9 +176,9 @@ export function useAiCodingTask() {
     return verification
   }
 
-  async function cancelTask(taskId: string, actor?: string) {
+  async function cancelTask(taskId: string) {
     const currentStateGeneration = stateGeneration
-    const task = (await cancelAiCodingTask(taskId, actor)).data
+    const task = (await cancelAiCodingTask(taskId)).data
     if (currentStateGeneration === stateGeneration) {
       upsertTask(task)
     }
@@ -249,6 +199,7 @@ export function useAiCodingTask() {
     taskDetailLoadSequence += 1
     handoffIssueSequence += 1
     tasks.value = []
+    selectedDetailView.value = 'full'
     selectedTaskDetail.value = null
     latestHandoff.value = null
     loading.value = false
@@ -258,15 +209,15 @@ export function useAiCodingTask() {
   return {
     tasks,
     selectedTaskDetail,
+    selectedDetailView,
     latestHandoff,
     loading,
     detailLoading,
     loadTasks,
     refreshTasksInBackground,
-    createTask,
-    createManagedTask,
     reissueHandoff,
     refreshTask,
+    refreshWorkbenchTask: (taskId: string) => refreshTask(taskId, stateGeneration, 'workbench'),
     answerQuestion,
     verifyAcceptanceReadiness,
     finishAcceptance,

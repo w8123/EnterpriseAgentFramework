@@ -35,13 +35,12 @@ vi.mock('@/api/embedOps', () => ({
 
 const wrappers: VueWrapper[] = []
 
-function createData() {
+function createData(code = 'demo-project') {
   let data!: ReturnType<typeof useRegistryProjectDetailData>
   wrappers.push(mount(defineComponent({
     setup() {
       data = useRegistryProjectDetailData({
-        projectCode: ref('demo-project'),
-        loadAiCodingAccess: vi.fn().mockResolvedValue(undefined),
+        projectCode: ref(code),
       })
       return () => null
     },
@@ -78,9 +77,20 @@ describe('useRegistryProjectDetailData', () => {
     vi.useRealTimers()
   })
 
+  it('selects an exact numeric code without treating another project id as that code', async () => {
+    const target = { id: 31, projectCode: '27', name: 'Numeric code' }
+    mocks.getScanProjects.mockResolvedValueOnce({ data: [{ id: 27, name: 'Orders', projectCode: 'orders' }, target] })
+    mocks.getScanProjectDetail.mockResolvedValueOnce({ data: target })
+    const data = createData('27')
+    await data.refresh()
+    expect(mocks.getScanProjectDetail).toHaveBeenCalledWith(31)
+    expect(data.project.value?.projectCode).toBe('27')
+    expect(data.isSdkBackedProject.value).toBe(false)
+  })
+
   it('refreshes instance liveness while open and stops polling after leaving', async () => {
     vi.useFakeTimers()
-    const instance = { id: 1, instanceId: 'worker', status: 'ONLINE' }
+    const instance = { id: 1, projectCode: 'demo-project', projectId: 27, instanceId: 'worker', status: 'ONLINE' }
     mocks.listRegistryProjectInstances.mockResolvedValueOnce({ data: [instance] })
     const data = createData()
     await data.refresh()
@@ -97,6 +107,24 @@ describe('useRegistryProjectDetailData', () => {
     wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
     await vi.advanceTimersByTimeAsync(60_000)
     expect(mocks.listRegistryProjectInstances).toHaveBeenCalledTimes(2)
+  })
+
+  it('only advances the observation time after a successful read and keeps failed heartbeats unknown during retries', async () => {
+    vi.useFakeTimers()
+    const data = createData()
+    await data.refresh()
+    const observed = data.instancesObservedAt.value
+    expect(observed).toBe(Date.now())
+    mocks.listRegistryProjectInstances.mockRejectedValueOnce(new Error('读取失败'))
+    await vi.advanceTimersByTimeAsync(30_000)
+    const retry = data.loadInstances()
+    expect(data.instancesObservedAt.value).toBe(observed)
+    expect(data.instancesLoadError.value).toContain('读取失败')
+    await retry
+    expect(data.instancesLoadError.value).toBe('')
+    expect(data.instancesObservedAt.value).toBe(Date.now())
+    data.resetProject()
+    expect(data.instancesObservedAt.value).toBeNull()
   })
 
   it('pauses hidden pages, refreshes on return, and avoids overlapping background requests', async () => {
@@ -123,14 +151,10 @@ describe('useRegistryProjectDetailData', () => {
     expect(mocks.listRegistryProjectInstances).toHaveBeenCalledTimes(3)
   })
 
-  it('keeps the real project visible and marks local metrics unavailable', async () => {
+  it('keeps the real project visible on instance errors and loads page catalog lazily with silent 403 fallback', async () => {
     mocks.listRegistryProjectInstances.mockRejectedValueOnce(
       new Error('instance endpoint down'),
     )
-    mocks.listPageRegistry.mockRejectedValueOnce(
-      new Error('page endpoint down'),
-    )
-    mocks.listPageActionCatalog.mockResolvedValueOnce({ data: [] })
     const data = createData()
 
     await data.refresh()
@@ -138,14 +162,28 @@ describe('useRegistryProjectDetailData', () => {
     expect(data.loadError.value).toBe('')
     expect(data.project.value?.projectCode).toBe('demo-project')
     expect(data.instancesLoadError.value).toContain('instance endpoint down')
-    expect(data.pageCatalogLoadError.value).toContain('page endpoint down')
+    expect(mocks.listPageRegistry).not.toHaveBeenCalled()
+    expect(mocks.listPageActionCatalog).not.toHaveBeenCalled()
+
+    // 403 on lazy loadPageCatalog is silently treated as empty without error banner
+    mocks.listPageRegistry.mockRejectedValueOnce(
+      Object.assign(new Error('Forbidden'), { isAxiosError: true, response: { status: 403 } }),
+    )
+    mocks.listPageActionCatalog.mockResolvedValueOnce({ data: [] })
+    await data.loadPageCatalog()
+    expect(data.pageRegistry.value).toEqual([])
+
+    // A transient failure must not invent page data.
+    mocks.listPageRegistry.mockRejectedValueOnce(new Error('page endpoint down'))
+    mocks.listPageActionCatalog.mockResolvedValueOnce({ data: [] })
+    await data.loadPageCatalog()
+    expect(data.pageActions.value).toEqual([])
 
     mocks.listRegistryProjectInstances.mockResolvedValueOnce({ data: [] })
     mocks.listPageRegistry.mockResolvedValueOnce({ data: [] })
     mocks.listPageActionCatalog.mockResolvedValueOnce({ data: [] })
     await Promise.all([data.loadInstances(), data.loadPageCatalog()])
     expect(data.instancesLoadError.value).toBe('')
-    expect(data.pageCatalogLoadError.value).toBe('')
   })
 
   it('uses a blocking error instead of an empty project when the project catalog fails', async () => {

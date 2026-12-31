@@ -65,6 +65,7 @@ public class KubernetesManagedSandboxProvisioner implements ManagedSandboxProvis
 
     @Override
     public SandboxHandle provision(ProvisioningRequest request) throws Exception {
+        checkWorkflow(request.projectCode(), request.executorProvider());
         GitWorkspaceSource source = policyRegistry.requireWorkspaceSource(request.projectCode());
         requireGitProxySource(source);
         requireClusterPrerequisites(source);
@@ -230,7 +231,7 @@ public class KubernetesManagedSandboxProvisioner implements ManagedSandboxProvis
         ObjectNode spec = root.putObject("spec");
         spec.put("backoffLimit", 0);
         spec.put("ttlSecondsAfterFinished", bounded(properties.getTtlSecondsAfterFinished(), 60, 86_400));
-        spec.put("activeDeadlineSeconds", Math.min(14_700, request.maxWallTimeSeconds() + 300));
+        spec.put("activeDeadlineSeconds", request.lifetimeSeconds(300));
         ObjectNode template = spec.putObject("template");
         ObjectNode templateMetadata = template.putObject("metadata");
         labels(templateMetadata.putObject("labels"), request.executionId());
@@ -323,8 +324,7 @@ public class KubernetesManagedSandboxProvisioner implements ManagedSandboxProvis
         env(workerEnv, "REACHAI_RUNTIME_BASE_URL", httpsUrl(properties.getRuntimeBaseUrl(), "runtimeBaseUrl"));
         env(workerEnv, "REACHAI_MANAGED_EXECUTION_ID", request.executionId());
         env(workerEnv, "REACHAI_MANAGED_WORKER_ID", jobName);
-        env(workerEnv, "REACHAI_MANAGED_EXECUTOR_PROVIDER",
-                StringUtils.hasText(request.executorProvider()) ? request.executorProvider() : "CODEX");
+        env(workerEnv, "REACHAI_MANAGED_EXECUTOR_PROVIDER", request.executorProvider());
         env(workerEnv, "REACHAI_MANAGED_RUNTIME_BROKER_SOCKET", BROKER_SOCKET_PATH);
         env(workerEnv, "REACHAI_MANAGED_MODEL_RELAY_HOST",
                 serviceHost(properties.getModelRelayServiceHost(), "modelRelayServiceHost"));

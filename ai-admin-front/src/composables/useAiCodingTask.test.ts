@@ -1,25 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AiCodingHandoffPackage } from '@/types/aiCodingTask'
 import { useAiCodingTask } from './useAiCodingTask'
 
 const mocks = vi.hoisted(() => ({
   answerAiCodingQuestion: vi.fn(),
   cancelAiCodingTask: vi.fn(),
-  createAiCodingTask: vi.fn(),
+  finishAiCodingAcceptance: vi.fn(),
   listAiCodingTasks: vi.fn(),
   getAiCodingTask: vi.fn(),
   issueAiCodingHandoff: vi.fn(),
-  startManagedAiCodingExecution: vi.fn(),
+  post: vi.fn(),
 }))
+
+vi.mock('@/api/request', () => ({ controlRequest: { post: mocks.post } }))
+vi.mock('@/auth/platformSession', () => ({ handlePlatformSessionFailure: vi.fn() }))
 
 vi.mock('@/api/aiCodingTasks', () => ({
   answerAiCodingQuestion: mocks.answerAiCodingQuestion,
   cancelAiCodingTask: mocks.cancelAiCodingTask,
-  createAiCodingTask: mocks.createAiCodingTask,
-  finishAiCodingAcceptance: vi.fn(),
+  finishAiCodingAcceptance: mocks.finishAiCodingAcceptance,
   getAiCodingTask: mocks.getAiCodingTask,
   issueAiCodingHandoff: mocks.issueAiCodingHandoff,
   listAiCodingTasks: mocks.listAiCodingTasks,
-  startManagedAiCodingExecution: mocks.startManagedAiCodingExecution,
   verifyAiCodingAcceptanceReadiness: vi.fn(),
 }))
 
@@ -33,24 +35,25 @@ function task(taskId: string) {
   }
 }
 
-function handoff(taskId: string) {
+function handoff(taskId: string): AiCodingHandoffPackage {
   return {
-    schema: 'reachai.ai-coding.handoff-package.v1',
     taskId,
-    handoffId: `handoff-${taskId}`,
-    protocolVersion: 'v1',
-    executorProvider: 'CODEX',
-    activationUrl: `http://localhost/activate/${taskId}`,
     activationCode: `code-${taskId}`,
     activationExpiresAt: '2099-01-01T00:00:00Z',
-    prompt: `prompt-${taskId}`,
-    promptCharacters: 20,
   }
 }
 
 describe('useAiCodingTask', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('requests a one-time claim code without supplying an issuer or a body', async () => {
+    const api = await vi.importActual<typeof import('@/api/aiCodingTasks')>('@/api/aiCodingTasks')
+    const response = { data: handoff('task/1') }
+    mocks.post.mockResolvedValueOnce(response)
+    expect(await api.issueAiCodingHandoff('task/1')).toEqual(response)
+    expect(mocks.post).toHaveBeenCalledWith('/api/ai-coding-console/tasks/task%2F1/claim-codes')
   })
 
   it('publishes background task and detail together without toggling loading', async () => {
@@ -183,6 +186,7 @@ describe('useAiCodingTask', () => {
 
     const olderIssue = kernel.reissueHandoff('older-task')
     await kernel.reissueHandoff('latest-task')
+    expect(mocks.issueAiCodingHandoff).toHaveBeenLastCalledWith('latest-task')
     resolveOlder?.({
       data: handoff('older-task'),
     })
@@ -216,28 +220,6 @@ describe('useAiCodingTask', () => {
     expect(kernel.loading.value).toBe(false)
   })
 
-  it('does not publish a task created for a workbench that already reset', async () => {
-    let resolvePending:
-      | ((value: { data: ReturnType<typeof task> }) => void)
-      | undefined
-    mocks.createAiCodingTask.mockImplementationOnce(() => new Promise((resolve) => {
-      resolvePending = resolve
-    }))
-    const kernel = useAiCodingTask()
-
-    const pendingCreate = kernel.createTask({} as never)
-    kernel.reset()
-    resolvePending?.({
-      data: task('old-project-task'),
-    })
-    await pendingCreate
-
-    expect(mocks.issueAiCodingHandoff).not.toHaveBeenCalled()
-    expect(kernel.tasks.value).toEqual([])
-    expect(kernel.selectedTaskDetail.value).toBeNull()
-    expect(kernel.latestHandoff.value).toBeNull()
-  })
-
   it('does not publish a task refresh triggered by an action from a reset workbench', async () => {
     let resolvePending: (() => void) | undefined
     mocks.answerAiCodingQuestion.mockImplementationOnce(() => new Promise<void>((resolve) => {
@@ -262,6 +244,7 @@ describe('useAiCodingTask', () => {
     kernel.reset()
     resolvePending?.()
     await pendingAnswer
+    expect(mocks.answerAiCodingQuestion).toHaveBeenCalledExactlyOnceWith('old-project-task', 'question-1', 'answer')
 
     expect(kernel.tasks.value).toEqual([])
     expect(kernel.selectedTaskDetail.value).toBeNull()
@@ -291,6 +274,7 @@ describe('useAiCodingTask', () => {
       data: task('old-project-task'),
     })
     await pendingCancel
+    expect(mocks.cancelAiCodingTask).toHaveBeenCalledExactlyOnceWith('old-project-task')
 
     expect(kernel.tasks.value).toEqual([])
     expect(kernel.selectedTaskDetail.value).toBeNull()
@@ -303,16 +287,10 @@ describe('useAiCodingTask', () => {
     mocks.listAiCodingTasks.mockImplementationOnce(() => new Promise((resolve) => {
       resolvePending = resolve
     }))
-    mocks.createAiCodingTask.mockResolvedValueOnce({
-      data: task('new-task'),
-    })
-    mocks.issueAiCodingHandoff.mockResolvedValueOnce({
-      data: handoff('new-task'),
-    })
     const kernel = useAiCodingTask()
 
     const pendingLoad = kernel.loadTasks({ projectCode: 'demo' })
-    await kernel.createTask({} as never)
+    kernel.upsertTask(task('new-task') as never)
     resolvePending?.({ data: [] })
     await pendingLoad
 
@@ -345,47 +323,11 @@ describe('useAiCodingTask', () => {
     expect(kernel.latestHandoff.value).toBeNull()
   })
 
-  it('starts managed mode explicitly without issuing an external handoff', async () => {
-    const created = {
-      ...task('managed-task'),
-      executionMode: 'MANAGED_SANDBOX',
-      sandboxProfile: 'WORKSPACE_PATCH',
-    }
-    const started = {
-      ...created,
-      managedExecutionId: 'mex_1',
-      managedExecutionStatus: 'QUEUED',
-    }
-    mocks.createAiCodingTask.mockResolvedValueOnce({ data: created })
-    mocks.startManagedAiCodingExecution.mockResolvedValueOnce({
-      data: {
-        schema: 'reachai.ai-coding.managed-execution.v1',
-        task: started,
-        execution: {
-          executionId: 'mex_1',
-          status: 'QUEUED',
-        },
-        artifacts: [],
-      },
-    })
-    const kernel = useAiCodingTask()
-
-    const result = await kernel.createManagedTask({
-      projectId: 1,
-      projectCode: 'DEMO',
-      taskKind: 'CODE_IMPLEMENTATION',
-      executorProvider: 'CODEX',
-      executionMode: 'MANAGED_SANDBOX',
-      sandboxProfile: 'WORKSPACE_PATCH',
-      title: 'Managed task',
-      objective: 'Implement it',
-      targets: [],
-    })
-
-    expect(result.managedExecution.execution.executionId).toBe('mex_1')
-    expect(mocks.startManagedAiCodingExecution).toHaveBeenCalledWith('managed-task')
-    expect(mocks.issueAiCodingHandoff).not.toHaveBeenCalled()
-    expect(kernel.tasks.value[0].managedExecutionId).toBe('mex_1')
-    expect(kernel.latestHandoff.value).toBeNull()
+  it('uses only the current session identity for acceptance', async () => {
+    const current = task('current-task')
+    mocks.finishAiCodingAcceptance.mockResolvedValueOnce({ data: current })
+    mocks.getAiCodingTask.mockResolvedValueOnce({ data: { task: current } })
+    await useAiCodingTask().finishAcceptance('current-task', true, 'reviewed')
+    expect(mocks.finishAiCodingAcceptance).toHaveBeenCalledExactlyOnceWith('current-task', { passed: true, message: 'reviewed' })
   })
 })

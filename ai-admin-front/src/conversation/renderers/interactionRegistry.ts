@@ -2,6 +2,7 @@ import type { Component } from 'vue'
 import type { UiRequestV1 } from '../core/conversationTypes'
 
 export type BuiltinRendererKey =
+  | 'a2ui'
   | 'form'
   | 'text_question'
   | 'select'
@@ -16,7 +17,6 @@ export type BuiltinRendererKey =
   | 'list_card'
   | 'output_card'
   | 'markdown'
-  | 'page_action'
   | 'approval_pending'
   | 'custom'
 
@@ -33,6 +33,7 @@ export type InteractionRendererFactory = (ctx: InteractionRendererContext) => Co
 const customRenderers = new Map<string, InteractionRendererFactory>()
 
 const COMPONENT_TO_KIND: Record<string, BuiltinRendererKey> = {
+  a2ui: 'a2ui',
   form: 'form',
   text_question: 'form',
   select: 'select',
@@ -47,7 +48,6 @@ const COMPONENT_TO_KIND: Record<string, BuiltinRendererKey> = {
   list_card: 'list_card',
   output_card: 'output_card',
   markdown: 'markdown',
-  page_action: 'page_action',
   approval_pending: 'approval_pending',
   custom: 'custom',
 }

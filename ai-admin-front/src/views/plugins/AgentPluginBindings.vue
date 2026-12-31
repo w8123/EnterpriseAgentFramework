@@ -11,6 +11,7 @@ const model = defineModel<string>({ required: true })
 const installed = shallowRef<Installation[]>([])
 const loading = ref(false)
 const error = ref('')
+const unauthorized = ref(false)
 const ready = ref(false)
 let generation = 0
 
@@ -46,6 +47,7 @@ async function refresh() {
   const seq = ++generation
   ready.value = false
   error.value = ''
+  unauthorized.value = false
   loading.value = true
   installed.value = []
   try {
@@ -54,7 +56,13 @@ async function refresh() {
       installed.value = data.items.filter(i => i.enabled)
       ready.value = true
     }
-  } catch (e) { if (seq === generation) error.value = pluginError(e) }
+  } catch (e) {
+    if (seq === generation) {
+      const status = (e as { response?: { status?: number } })?.response?.status
+      if (status === 403) unauthorized.value = true
+      else error.value = pluginError(e)
+    }
+  }
   finally { if (seq === generation) loading.value = false }
 }
 watch(platformSessionId, refresh, { immediate: true, flush: 'sync' })
@@ -69,6 +77,7 @@ onBeforeUnmount(() => { generation++ })
     </header>
     <p>选择要随当前 Agent 版本发布的工具和消息规则。插件停用后扩展不可用，升级后需要重新选择。</p>
     <p v-if="!parsed" role="alert">扩展配置格式错误，请检查 pluginBindings 后再保存。</p>
+    <p v-else-if="unauthorized" class="calm-notice">当前账号暂无插件目录读取权限，如需调整插件绑定请联系平台管理员。</p>
     <p v-else-if="error" role="alert">{{ error }}</p>
     <template v-else-if="ready">
       <div v-for="row in unavailable" :key="key(row)" class="stale">

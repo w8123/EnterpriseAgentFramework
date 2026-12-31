@@ -123,7 +123,7 @@ public class McpPlatformBusinessSystemChangeService {
         result.put("contractVersion", 1); result.put("operation", change.name()); result.put("projectId", projectId);
         Map<String, Object> before = null;
         if (change != Change.CREATE) {
-            var response = systems.read(actor.session(), McpPlatformBusinessSystemReadPort.Operation.PROJECT, projectId, null, Map.of());
+            var response = systems.read(actor.session(), McpPlatformBusinessSystemReadPort.Operation.PROJECT, projectId, Map.of());
             if (response == null || !response.getStatusCode().is2xxSuccessful()) {
                 throw new ResponseStatusException(response == null ? HttpStatus.SERVICE_UNAVAILABLE : response.getStatusCode());
             }

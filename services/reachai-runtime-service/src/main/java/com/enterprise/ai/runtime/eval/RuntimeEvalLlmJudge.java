@@ -86,21 +86,14 @@ class RuntimeEvalLlmJudge {
                         "LLM judge returned invalid JSON payload without numeric score",
                         truncate(rawContent, 500));
             }
-            Double rawScore = nullableDouble(parsed.get("score"));
-            if (rawScore == null || rawScore.isNaN() || rawScore.isInfinite()) {
-                return failed(key, weight, required, modelInstanceId, passScore,
-                        "LLM judge score is not a valid number", truncate(rawContent, 500));
-            }
-            double normalizedScore = rawScore > 1.0 && rawScore <= 10.0
-                    ? clamp(rawScore / 10.0, 0.0, 1.0)
-                    : rawScore > 10.0 && rawScore <= 100.0
-                    ? clamp(rawScore / 100.0, 0.0, 1.0)
-                    : clamp(rawScore, 0.0, 1.0);
-            boolean thresholdPass = normalizedScore >= passScore;
-            boolean explicitPass = parsed.containsKey("passed")
-                    ? booleanValue(parsed.get("passed"), thresholdPass)
-                    : thresholdPass;
-            boolean passed = thresholdPass && explicitPass;
+        if (!(parsed.get("score") instanceof Number number)
+                || !Double.isFinite(number.doubleValue()) || number.doubleValue() < 0 || number.doubleValue() > 1
+                || !(parsed.get("passed") instanceof Boolean explicitPass)) {
+            return failed(key, weight, required, modelInstanceId, passScore,
+                    "LLM judge requires a numeric score in [0,1] and boolean passed", truncate(rawContent, 500));
+        }
+        double normalizedScore = number.doubleValue();
+        boolean passed = normalizedScore >= passScore && explicitPass;
             String reason = firstText(text(parsed, "reason"),
                     passed ? "LLM judge passed rubric" : "LLM judge scored below passScore");
 
@@ -109,7 +102,7 @@ class RuntimeEvalLlmJudge {
             if (StringUtils.hasText(data.getModel())) metadata.put("model", data.getModel());
             if (StringUtils.hasText(data.getProvider())) metadata.put("provider", data.getProvider());
             metadata.put("passScore", passScore);
-            metadata.put("rawScore", rawScore);
+            metadata.put("rawScore", normalizedScore);
             if (data.getUsage() != null) {
                 metadata.put("promptTokens", data.getUsage().getPromptTokens());
                 metadata.put("completionTokens", data.getUsage().getCompletionTokens());
@@ -249,13 +242,6 @@ class RuntimeEvalLlmJudge {
                 return fallback;
             }
         }
-        return fallback;
-    }
-
-    private boolean booleanValue(Object value, boolean fallback) {
-        if (value instanceof Boolean bool) return bool;
-        if (value instanceof Number number) return number.intValue() != 0;
-        if (value instanceof String text && StringUtils.hasText(text)) return Boolean.parseBoolean(text.trim());
         return fallback;
     }
 

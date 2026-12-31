@@ -5,6 +5,7 @@ import org.springframework.http.ResponseEntity;
 
 /** Catalog reads owned by Capability and authorized through the human console. */
 public interface McpPlatformCapabilityReadPort {
+    ResponseEntity<?> inputDefaultPolicy(PlatformAuthenticatedSession actor, String projectCode, String sourceKind, String sourceRef);
     ResponseEntity<?> listBusinessMethods(PlatformAuthenticatedSession actor, long projectId,
                                           int page, int size, String keyword, Boolean enabled);
     ResponseEntity<?> getBusinessMethod(PlatformAuthenticatedSession actor, String qualifiedName);

@@ -56,7 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SandboxRuntimeGovernanceAndOfficeContinuationTest {
     private static final SupervisorSandboxConfig REVIEWED_SCRIPTS =
-            new SupervisorSandboxConfig(true, "", false, false, true, true, true);
+            new SupervisorSandboxConfig(true, "", false, false, false, true, true, true);
 
     private static final String DEFAULT_SECRET = "default-worker-secret-test-123456";
     private static final String OFFICE_SECRET = "office-worker-secret-test-654321";
@@ -147,7 +147,11 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         adminProps.setOfficeStorage("local");
         adminProps.setWorkspaceRoot(tempDir.resolve("office-store").toString());
         Map<String, ConfiguredWorker> workers = new LinkedHashMap<>();
-        workers.put("office", new ConfiguredWorker(officeUrl, OFFICE_SECRET, "python"));
+        var officeWorker = new ConfiguredWorker();
+        officeWorker.setUrl(officeUrl);
+        officeWorker.setSharedSecret(OFFICE_SECRET);
+        officeWorker.setAllowedRuntimes("python");
+        workers.put("office", officeWorker);
         adminProps.setWorkers(workers);
 
         SkillSandboxExecutor primaryExecutor = new SidecarHttpSkillSandboxExecutor(baseProps, objectMapper);
@@ -155,8 +159,8 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         workerRegistry = new SkillSandboxWorkerRegistry(baseProps, adminProps, primaryExecutor, objectMapper);
         taskCoordinator = new SandboxTaskCoordinator(configStore, workerRegistry);
         adminService = new RuntimeSandboxAdminService(baseProps, adminProps, configStore, workerRegistry, taskCoordinator);
-        officeStore = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office-store").toString());
-        toolbox = new SupervisorSkillScriptToolbox(primaryExecutor, baseProps, objectMapper, taskCoordinator);
+        officeStore = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office-store").toString(), "local", java.util.Optional.empty());
+        toolbox = new SupervisorSkillScriptToolbox(objectMapper, taskCoordinator, new com.enterprise.ai.runtime.sandbox.SandboxConsumerService(taskCoordinator));
         toolbox.setWorkspaceStore(officeStore);
     }
 
@@ -181,14 +185,14 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
     void routesSkillsToDedicatedWorkerAppliesTimeoutOutputCallsAndPreservesMultiStepOfficeContinuation()
             throws Exception {
         // Configure policy calls=2 and bind reachai/office-summary to "office" worker (timeout=40s, out=128KB, lang=[python])
-        Overview rev2 = adminService.updatePolicy("1", objectMapper.valueToTree(Map.of(
+        Overview rev2 = adminService.updatePolicy("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", 1,
                 "policy", Map.of("limit", 2, "queue", true, "wait", 5, "calls", 2))));
-        Overview rev3 = adminService.saveEnvironment("1", objectMapper.valueToTree(Map.of(
+        Overview rev3 = adminService.saveEnvironment("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", rev2.revision(),
                 "environment", Map.of(
                         "id", "",
-                        "name", "办公环境",
+                        "version", 1, "name", "办公环境",
                         "worker", "office",
                         "max", 3,
                         "timeout", 40,
@@ -289,11 +293,11 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
     @Test
     void sharesWorkerCapacityAcrossDifferentEnvironmentsAndUsers() throws Exception {
         defaultWorkerCapacity = 1;
-        Overview policy = adminService.updatePolicy("1", objectMapper.valueToTree(Map.of(
+        Overview policy = adminService.updatePolicy("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", 1, "policy", Map.of("limit", 2, "queue", false, "wait", 0, "calls", 6))));
-        adminService.saveEnvironment("1", objectMapper.valueToTree(Map.of(
+        adminService.saveEnvironment("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", policy.revision(), "environment", Map.of(
-                        "id", "", "name", "共享节点", "worker", "default", "max", 2,
+                        "id", "", "version", 1, "name", "共享节点", "worker", "default", "max", 2,
                         "timeout", 15, "out", 256, "lang", List.of("python"),
                         "skills", List.of("reachai/office-summary"), "required", List.of()))));
         var userA = WorkflowExecutionIdentity.fromEmbedSession("acme", 1L, "erp", "user-a");
@@ -322,10 +326,10 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
     void enforcesPerUserAndEnvironmentConcurrencyQueueWaitTimeoutSnapshotIsolationAndFinallyRelease()
             throws Exception {
         // Set policy: per-user limit=1, queue=true, wait=3s, calls=6; default env max=2, timeout=20s
-        Overview rev2 = adminService.updatePolicy("1", objectMapper.valueToTree(Map.of(
+        Overview rev2 = adminService.updatePolicy("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", 1,
                 "policy", Map.of("limit", 1, "queue", true, "wait", 3, "calls", 6))));
-        Overview rev3 = adminService.saveEnvironment("1", objectMapper.valueToTree(Map.of(
+        Overview rev3 = adminService.saveEnvironment("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", rev2.revision(),
                 "environment", Map.of(
                         "id", "default",
@@ -378,7 +382,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
 
         // While Task 1 is RUNNING and Task 2 is QUEUED on snapshot version=2 (timeout=20s),
         // admin updates default environment to version=3 (timeout=35s)
-        Overview rev4 = adminService.saveEnvironment("1", objectMapper.valueToTree(Map.of(
+        Overview rev4 = adminService.saveEnvironment("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", rev3.revision(),
                 "environment", Map.of(
                         "id", "default",
@@ -414,7 +418,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         assertEquals(0, taskCoordinator.activeCountForEnvironment("default"));
 
         // Test queue timeout: wait=1s while holder blocks for >1.2s -> TIMEOUT (SANDBOX_QUEUE_TIMEOUT)
-        Overview rev5 = adminService.updatePolicy("1", objectMapper.valueToTree(Map.of(
+        Overview rev5 = adminService.updatePolicy("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", rev4.revision(),
                 "policy", Map.of("limit", 1, "queue", true, "wait", 1, "calls", 6))));
         CountDownLatch timeoutHoldEntered = new CountDownLatch(1);
@@ -436,7 +440,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
                 .anyMatch(t -> "TIMEOUT".equals(t.state()) && "SANDBOX_QUEUE_TIMEOUT".equals(t.errorCode())));
 
         // Test queue=false: immediate rejection with SANDBOX_CONCURRENCY_LIMIT
-        adminService.updatePolicy("1", objectMapper.valueToTree(Map.of(
+        adminService.updatePolicy("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", rev5.revision(),
                 "policy", Map.of("limit", 1, "queue", false, "wait", 0, "calls", 6))));
         ToolResultBlock immediateReject = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost())
@@ -475,10 +479,9 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         SkillSandboxWorkerRegistry subReg = new SkillSandboxWorkerRegistry(singleProps, singleAdmin, throwingExecutor, objectMapper);
         SandboxTaskCoordinator subCoord = new SandboxTaskCoordinator(subStore, subReg);
         RuntimeSandboxAdminService subAdmin = new RuntimeSandboxAdminService(singleProps, singleAdmin, subStore, subReg, subCoord);
-        subAdmin.updatePolicy("1", objectMapper.valueToTree(Map.of(
+        subAdmin.updatePolicy("1", "测试管理员", objectMapper.valueToTree(Map.of(
                 "revision", 1, "policy", Map.of("limit", 1, "queue", false, "wait", 0, "calls", 50))));
-        SupervisorSkillScriptToolbox subToolbox = new SupervisorSkillScriptToolbox(
-                throwingExecutor, singleProps, objectMapper, subCoord);
+        SupervisorSkillScriptToolbox subToolbox = new SupervisorSkillScriptToolbox(objectMapper, subCoord, new com.enterprise.ai.runtime.sandbox.SandboxConsumerService(subCoord));
 
         var throwSession = subToolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost());
         ToolResultBlock exploded = throwSession.invoke(Map.of(

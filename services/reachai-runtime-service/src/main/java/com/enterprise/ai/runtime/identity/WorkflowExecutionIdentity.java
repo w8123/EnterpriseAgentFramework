@@ -1,5 +1,7 @@
 package com.enterprise.ai.runtime.identity;
 
+import com.enterprise.ai.common.agent.HostedAgentAccess;
+
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import org.springframework.util.StringUtils;
 
@@ -30,6 +32,73 @@ public final class WorkflowExecutionIdentity {
         DEBUG_UNTRUSTED
     }
 
+    private final String workflowId;
+    // Opaque handle to the current worker only. A persisted identity can never recover this grant.
+    @JsonIgnore private final transient Object automationHandle;
+    @JsonIgnore public Object automationHandle() { return automationHandle; }
+
+    // Only constructed at the verified personal entry. Never restored from context, history or a checkpoint.
+    private record Personal(String rootKind, String rootId, Long rootVersion,
+                            Long version, String parentId, Long parentVersion, HostedAgentAccess host) {}
+    private final Personal personal;
+
+    public static WorkflowExecutionIdentity personalAgent(String user, String agent, Long version) {
+        return personalEntry(user, "AGENT", agent, version, null);
+    }
+
+    public static WorkflowExecutionIdentity personal(String user, String workflow, Long version) {
+        return personalEntry(user, "WORKFLOW", workflow, version, null);
+    }
+
+    public static WorkflowExecutionIdentity hostedAgent(String user, String agent, Long version, HostedAgentAccess host) {
+        if (host == null || !host.live()) throw new IllegalArgumentException("应用入口授权已过期");
+        return personalEntry(user, "AGENT", agent, version, host);
+    }
+
+    @JsonIgnore public HostedAgentAccess hostAccess() { return personal == null ? null : personal.host(); }
+
+    private static WorkflowExecutionIdentity personalEntry(String user, String kind, String id, Long version, HostedAgentAccess host) {
+        if (user == null || !user.matches("platform-user:[1-9][0-9]{0,18}") || !StringUtils.hasText(id)
+                || version == null || version <= 0) throw new IllegalArgumentException("个人应用身份或版本无效");
+        return new WorkflowExecutionIdentity(Source.AGENT, "default", null, null, user, false, true,
+                List.of(), "WORKFLOW".equals(kind) ? id : null, new Personal(kind, id, version, version, null, null, host));
+    }
+
+    @JsonIgnore public boolean isPersonal() { return personal != null; }
+    public Long personalVersionId() { return personal == null ? null : personal.version(); }
+    public String personalRootKind() { return personal == null ? null : personal.rootKind(); }
+    public String personalRootId() { return personal == null ? null : personal.rootId(); }
+    public Long personalRootVersionId() { return personal == null ? null : personal.rootVersion(); }
+    public Long personalParentVersionId() { return personal == null ? null : personal.parentVersion(); }
+    public String personalParentId() { return personal == null ? null : personal.parentId(); }
+
+    public WorkflowExecutionIdentity forWorkflow(String id, Long version) {
+        if (personal == null) return forWorkflow(id);
+        if (!StringUtils.hasText(id) || version == null || version <= 0 || personal.parentId() != null
+                || id.equals(workflowId)) throw new IllegalArgumentException("子流程委托范围无效");
+        String parent = "AGENT".equals(personal.rootKind()) ? workflowId : null;
+        if (!"AGENT".equals(personal.rootKind()) && !personal.rootId().equals(workflowId)) {
+            throw new IllegalArgumentException("个人应用不能多级委托子流程");
+        }
+        return new WorkflowExecutionIdentity(source, tenantId, null, null, userId, false, true, List.of(), id,
+                new Personal(personal.rootKind(), personal.rootId(), personal.rootVersion(), version, parent,
+                        parent == null ? null : personal.version(), personal.host()));
+    }
+
+    /** Set from the selected definition, never reconstructed from user input. */
+    @JsonIgnore
+    public boolean independentWorkflow() {
+        return StringUtils.hasText(workflowId) && projectId == null && !StringUtils.hasText(projectCode);
+    }
+
+    public String workflowId() { return workflowId; }
+
+    public WorkflowExecutionIdentity forWorkflow(String id) {
+        if (personal != null && java.util.Objects.equals(workflowId, id)) return this;
+        return new WorkflowExecutionIdentity(source, tenantId, projectId, projectCode,
+                userId, projectTrusted, userTrusted, roles, id, null, automationHandle);
+    }
+
     private final Source source;
     private final String tenantId;
     private final Long projectId;
@@ -52,6 +121,28 @@ public final class WorkflowExecutionIdentity {
 
     private WorkflowExecutionIdentity(Source source, String tenantId, Long projectId, String projectCode,
                                       String userId, boolean projectTrusted, boolean userTrusted, List<String> roles) {
+        this(source, tenantId, projectId, projectCode, userId, projectTrusted, userTrusted, roles, null);
+    }
+
+    private WorkflowExecutionIdentity(Source source, String tenantId, Long projectId, String projectCode,
+                                      String userId, boolean projectTrusted, boolean userTrusted, List<String> roles,
+                                      String workflowId) {
+        this(source, tenantId, projectId, projectCode, userId, projectTrusted, userTrusted, roles, workflowId, null);
+    }
+
+    private WorkflowExecutionIdentity(Source source, String tenantId, Long projectId, String projectCode,
+                                      String userId, boolean projectTrusted, boolean userTrusted, List<String> roles,
+                                      String workflowId, Personal personal) {
+        this(source, tenantId, projectId, projectCode, userId, projectTrusted, userTrusted, roles, workflowId,
+                personal, source == Source.AUTOMATION_EMPLOYEE ? new Object() : null);
+    }
+
+    private WorkflowExecutionIdentity(Source source, String tenantId, Long projectId, String projectCode,
+                                      String userId, boolean projectTrusted, boolean userTrusted, List<String> roles,
+                                      String workflowId, Personal personal, Object automationHandle) {
+        this.automationHandle = automationHandle;
+        this.personal = personal;
+        this.workflowId = workflowId;
         this.source = source == null ? Source.DEBUG_UNTRUSTED : source;
         this.tenantId = StringUtils.hasText(tenantId) ? tenantId.trim() : null;
         this.projectId = projectId;
@@ -66,10 +157,6 @@ public final class WorkflowExecutionIdentity {
         return fromAgent(null, projectId, projectCode, null);
     }
 
-    public static WorkflowExecutionIdentity fromAgent(Long projectId, String projectCode, String trustedUserId) {
-        return fromAgent(null, projectId, projectCode, trustedUserId);
-    }
-
     public static WorkflowExecutionIdentity fromAgent(String tenantId,
                                                       Long projectId,
                                                       String projectCode,
@@ -77,10 +164,6 @@ public final class WorkflowExecutionIdentity {
         boolean userTrusted = StringUtils.hasText(trustedUserId);
         return new WorkflowExecutionIdentity(
                 Source.AGENT, tenantId, projectId, projectCode, trustedUserId, true, userTrusted);
-    }
-
-    public static WorkflowExecutionIdentity fromEmbedSession(Long projectId, String projectCode, String userId) {
-        return fromEmbedSession(null, projectId, projectCode, userId);
     }
 
     public static WorkflowExecutionIdentity fromEmbedSession(String tenantId,
@@ -262,6 +345,11 @@ public final class WorkflowExecutionIdentity {
     public static WorkflowExecutionIdentity forAgentExecution(
             Long projectId, String projectCode, WorkflowExecutionIdentity caller) {
         if (caller == null) return fromAgent(projectId, projectCode);
+        if (caller.isPersonal()) {
+            if (projectId != null || StringUtils.hasText(projectCode) || !"AGENT".equals(caller.personalRootKind())
+                    || caller.workflowId != null) throw new IllegalArgumentException("个人入口不能借用业务系统身份");
+            return caller;
+        }
         // Do not silently replace an attested business-system scope with the target Agent's
         // project: identical external user IDs need not denote the same person across systems.
         // The current Embed gateway attests the target separately and sends no project here;
@@ -275,7 +363,8 @@ public final class WorkflowExecutionIdentity {
             throw new IllegalArgumentException("business identity does not match the Agent project");
         }
         if (caller.source == Source.AUTOMATION_EMPLOYEE) {
-            return fromAutomationEmployee(caller.tenantId, projectId, projectCode, caller.userId, caller.roles);
+            return new WorkflowExecutionIdentity(Source.AUTOMATION_EMPLOYEE, caller.tenantId, projectId,
+                    projectCode, caller.userId, true, true, caller.roles, null, null, caller.automationHandle);
         }
         WorkflowExecutionIdentity resolved = restoreFromTrustedSnapshot(caller.source, caller.tenantId, projectId, projectCode, caller.userId);
         return new WorkflowExecutionIdentity(resolved.source, resolved.tenantId, resolved.projectId, resolved.projectCode,
@@ -286,14 +375,6 @@ public final class WorkflowExecutionIdentity {
      * Rebuild identity for Runtime-owned session snapshots. Trust flags are derived only from
      * {@link Source}, never from client-supplied boolean fields.
      */
-    public static WorkflowExecutionIdentity restoreFromTrustedSnapshot(
-            Source source,
-            Long projectId,
-            String projectCode,
-            String userId) {
-        return restoreFromTrustedSnapshot(source, null, projectId, projectCode, userId);
-    }
-
     public static WorkflowExecutionIdentity restoreFromTrustedSnapshot(
             Source source,
             String tenantId,

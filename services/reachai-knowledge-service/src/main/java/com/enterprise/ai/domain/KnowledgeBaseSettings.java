@@ -10,7 +10,7 @@ public final class KnowledgeBaseSettings {
 
     public static final String SOURCE_LOCAL = "LOCAL";
     public static final String SOURCE_EXTERNAL = "EXTERNAL";
-    public static final Set<String> ALLOWED_SCOPES = Set.of("SHARED", "WORKSPACE", "PROJECT");
+    public static final Set<String> ALLOWED_SCOPES = Set.of("SHARED", "WORKSPACE", "PROJECT", "RESOURCE");
 
     /** External knowledge bases keep their content in another system and are searched through a connector. */
     public static boolean isExternal(KnowledgeBase kb) {
@@ -41,10 +41,9 @@ public final class KnowledgeBaseSettings {
         if (value == null || value.isBlank()) {
             return "hybrid";
         }
-        value = value.toLowerCase(Locale.ROOT);
+        value = value.trim().toLowerCase(Locale.ROOT);
         return switch (value) {
-            case "vector", "embedding" -> "vector";
-            case "keyword", "keywords" -> "keyword";
+            case "vector", "keyword", "hybrid" -> value;
             default -> "hybrid";
         };
     }
@@ -54,7 +53,7 @@ public final class KnowledgeBaseSettings {
                 ? "WORKSPACE"
                 : requested.trim().toUpperCase(Locale.ROOT);
         if (!ALLOWED_SCOPES.contains(normalized)) {
-            throw new IllegalArgumentException("知识库可见范围仅支持 SHARED、WORKSPACE 或 PROJECT");
+            throw new IllegalArgumentException("知识库可见范围仅支持 SHARED、WORKSPACE、PROJECT 或 RESOURCE");
         }
         return normalized;
     }

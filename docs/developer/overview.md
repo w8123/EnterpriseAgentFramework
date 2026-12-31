@@ -8,12 +8,13 @@
 | --- | --- | --- |
 | 让 ERP 支持 AI 对话和操作 | 查业务数据、填写页面草稿、正式提交分别由谁执行 | [身份桥](business-identity.md) → [嵌入助手](embed-chat.md) → [芋道实战](yudao-example.md) |
 | 让员工用自己的 Codex 办业务 | 哪些能力对哪些员工可见，写操作是否需要审批 | [发布 MCP](publish-mcp.md) → [开通员工使用](../manager/open-to-employees.md) → [连接个人工具](../business/own-ai-tool.md) |
+| 用自然语言找订单或设备 | 选择可检索字段、实时回源的权限和更新方式 | [业务数据索引](business-data-index.md) → [身份桥](business-identity.md) |
 | 创建分析销售数据的智能体 | 固定指标口径，决定哪些查询步骤允许模型选择 | [核对业务能力](capabilities.md) → [配置 Agent](agent.md) → [运行记录](../manager/run-center.md) |
 | 让 AI 阅读合同并填写业务表单 | 确定可读的文件、可填的字段以及谁确认提交 | [文档工作台](embed-documents.md) → [页面桥与回执](../integration.md#嵌入业务页面) |
 | 每天自动生成经营分析报告 | 选定执行身份、触发时间和报表接收者，处理重复交付 | [编排流程](first-workflow.md) → [报表交付](../workflow.md#文件输入与报表交付) → [自动化](../manager/automations.md) |
 | 给无法改源码的老系统接入 AI | 核对已有 HTTP 接口和员工身份能否用于调用 | [导入接口](openapi-import.md) → [连接与试调用](../workflow.md#试调用与连接) |
 | 把企业已有知识交给 AI 使用 | 划定可见范围和引用要求，约定查不到依据时怎么回答 | [创建知识库](knowledge-base.md) → [检索与证据](../data.md#知识库) |
-| 把员工反复执行的操作固化成流程 | 从运行记录区分固定步骤、例外和人工决定 | [流程进化](../manager/evolution.md) → [编排与发布](../workflow.md#graphspec-与发布) |
+| 把员工反复执行的操作固化成流程 | 从运行记录区分固定步骤、例外和人工决定 | [流程改进](../manager/evolution.md) → [编排与发布](../workflow.md#graphspec-与发布) |
 | 把多种扩展一起交给其他团队 | 选择可共享的模板和接口定义，移除本地绑定，核对版本 | [开发与使用插件](plugins.md) |
 
 ## 系统怎么运作
@@ -28,7 +29,7 @@
 
 用[平台 AI 连接](ai-tool-handoff.md)让自己的 AI 读取目标项目、可用工具和参数契约。交代业务目标、允许改动的范围、必须保留的权限和验收样例。让 AI 先说明要调用哪个系统、哪些步骤会产生写入，再核对实际差异与运行记录。
 
-第一次接入可跟随[项目接入工作台](connect-project.md)。已有系统的增量改造见 [AI 改造记录](retrofit.md)。
+第一次接入可跟随[项目接入工作台](connect-project.md)。在[业务资源管理](capabilities.md#接入业务资源)按模块接入页面、能力和语义，在 [AI 改造记录](retrofit.md)回查历史方案。
 
 ## 自己编写代码或配置
 

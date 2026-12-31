@@ -3,9 +3,6 @@ const USER_KEY = 'reachai.platform.user'
 const SESSION_ID_KEY = 'reachai.platform.sessionId'
 const SESSION_EXPIRES_AT_KEY = 'reachai.platform.expiresAt'
 const EXPLORATION_NOTICE_ACK_PREFIX = 'reachai.platform.explorationNotice.ack.v4'
-const LEGACY_EXPLORATION_NOTICE_ACK_KEY_V1 = 'reachai.platform.explorationNotice.ack.v1'
-const LEGACY_EXPLORATION_NOTICE_ACK_PREFIX_V2 = 'reachai.platform.explorationNotice.ack.v2'
-const LEGACY_EXPLORATION_NOTICE_ACK_PREFIX_V3 = 'reachai.platform.explorationNotice.ack.v3'
 
 export const PLATFORM_CSRF_HEADER = 'X-ReachAI-CSRF'
 export const PLATFORM_SESSION_EVENT_KEY = 'reachai.platform.sessionEvent.v1'
@@ -92,18 +89,6 @@ export function discardLegacyPlatformPersistentSession() {
   }
 
   removeSessionValue(LEGACY_TOKEN_KEY)
-  removeSessionValue(LEGACY_EXPLORATION_NOTICE_ACK_KEY_V1)
-  try {
-    for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
-      const key = sessionStorage.key(index)
-      if (key?.startsWith(`${LEGACY_EXPLORATION_NOTICE_ACK_PREFIX_V2}.`)
-        || key?.startsWith(`${LEGACY_EXPLORATION_NOTICE_ACK_PREFIX_V3}.`)) {
-        sessionStorage.removeItem(key)
-      }
-    }
-  } catch {
-    // Legacy acknowledgement is best-effort only when storage is unavailable.
-  }
 }
 
 export function getPlatformSessionExpiresAt(): string {

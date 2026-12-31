@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { decide } from '../workspace'
 import type { Block, DocContent, Suggestion } from '../types'
 import {
-  acceptSuggestion,
   findMatchesInDoc,
   mergeBlockWithPrevious,
   pasteTextAtRange,
-  rejectSuggestion,
   replaceAllMatches,
   splitBlockAtRange,
   toggleInlineFormat,
@@ -132,6 +131,10 @@ describe('richText runs and controlled DOM rendering', () => {
       showRevisions: true,
     })
 
+    const stale = buildRenderSegments({
+      block, comments: [], suggestions: [{ ...suggestion, start: 1, end: 5 }], showRevisions: true,
+    })
+    expect(stale.flatMap(segment => segment.afterSuggestionIds)).toEqual([])
     const container = document.createElement('div')
     document.body.appendChild(container)
 
@@ -250,7 +253,7 @@ describe('immutable DocContent transformations', () => {
   it('accepts and rejects suggestions immutably while keeping sibling anchors aligned', () => {
     const original = createSampleDoc()
 
-    const accepted = acceptSuggestion(original, 's-1')
+    const accepted = decide(original, ['s-1'], true)
     expect(accepted.blocks[1]!.text).toBe('甲方应在收到发票后十五个工作日内支付合同款项。')
     expect(accepted.suggestions[0]!.status).toBe('accepted')
     expect(
@@ -260,9 +263,11 @@ describe('immutable DocContent transformations', () => {
       ),
     ).toBe('支付合同款项')
 
-    const rejected = rejectSuggestion(original, 's-1')
+    const rejected = decide(original, ['s-1'], false)
     expect(rejected.blocks[1]!.text).toBe(original.blocks[1]!.text)
     expect(rejected.suggestions[0]!.status).toBe('rejected')
+    expect(() => decide(accepted, ['s-1'], false)).toThrow('已处理')
+    expect(() => decide(rejected, ['s-1'], true)).toThrow('已处理')
   })
 
   it('finds and replaces all occurrences across text blocks and tables', () => {

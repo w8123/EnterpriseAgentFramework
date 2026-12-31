@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Shared, immutable interpretation of current and legacy GraphSpec LOOP configuration. */
+/** Shared, immutable interpretation of GraphSpec LOOP configuration. */
 public record GraphSpecLoopConfig(
         String mode,
         String collection,
@@ -33,7 +33,7 @@ public record GraphSpecLoopConfig(
     public static final int MAX_PARALLELISM = 4;
     public static final String MODE_FOREACH = "FOREACH";
     public static final String MODE_WHILE = "WHILE";
-    /** Stop the whole loop on the first failed iteration (default, legacy behaviour). */
+    /** Stop the whole loop on the first failed iteration (default). */
     public static final String ERROR_TERMINATE = "TERMINATE";
     /** Drop failed items from the output list. */
     public static final String ERROR_SKIP = "SKIP";
@@ -57,15 +57,15 @@ public record GraphSpecLoopConfig(
     }
 
     public static GraphSpecLoopConfig from(GraphSpec.Node node) {
-        Map<String, Object> config = effectiveConfig(node == null ? null : node.getConfig());
+        Map<String, Object> config = node == null ? Map.of() : node.configOrEmpty();
         String bodyEntry = text(config.get("bodyEntry"));
         String bodyExit = firstText(text(config.get("bodyExit")), bodyEntry);
         return new GraphSpecLoopConfig(
                 firstText(text(config.get("mode")), "FOREACH"),
-                firstText(text(config.get("collection")), text(config.get("itemExpression"))),
+                text(config.get("collection")),
                 firstText(text(config.get("itemAlias")), "item"),
                 firstText(text(config.get("indexAlias")), "index"),
-                firstText(text(config.get("outputAlias")), text(config.get("loopKey")), "loop_results"),
+                firstText(text(config.get("outputAlias")), "loop_results"),
                 firstText(text(config.get("bodyOutput")), "lastOutput"),
                 bodyEntry,
                 bodyExit,
@@ -95,12 +95,7 @@ public record GraphSpecLoopConfig(
 
     private static Map<String, Object> loopVariables(Object raw) {
         Map<String, Object> variables = new LinkedHashMap<>();
-        if (raw instanceof Map<?, ?> map) {
-            map.forEach((key, value) -> {
-                if (key != null && hasText(String.valueOf(key))) variables.put(String.valueOf(key).trim(), value);
-            });
-        } else if (raw instanceof List<?> list) {
-            // Studio form shape: [{name, value}]
+        if (raw instanceof List<?> list) {
             for (Object item : list) {
                 if (item instanceof Map<?, ?> entry && entry.get("name") != null
                         && hasText(String.valueOf(entry.get("name")))) {
@@ -130,17 +125,6 @@ public record GraphSpecLoopConfig(
             }
         }
         return value < 1 || value > HARD_MAX_ITERATIONS ? null : value;
-    }
-
-    private static Map<String, Object> effectiveConfig(Map<String, Object> config) {
-        if (config == null) return Map.of();
-        if (!(config.get("loopConfig") instanceof Map<?, ?> nested) || nested.isEmpty()) return config;
-        Map<String, Object> merged = new LinkedHashMap<>();
-        nested.forEach((key, value) -> merged.put(String.valueOf(key), value));
-        config.forEach((key, value) -> {
-            if (!"loopConfig".equals(key)) merged.putIfAbsent(key, value);
-        });
-        return merged;
     }
 
     private static Set<String> bodyNodeIds(Object raw, String bodyEntry, String bodyExit) {

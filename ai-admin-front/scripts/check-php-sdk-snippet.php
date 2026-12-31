@@ -12,7 +12,7 @@ $snippet = $match[1];
 // Undo JavaScript template-literal escaping.
 $snippet = str_replace('\\\\', '\\', $snippet);
 foreach (['registry' => "'http://127.0.0.1:18603'", 'projectCode' => "'snippet-test'", 'projectName' => "'测试项目'",
-             'baseUrl' => "'http://127.0.0.1:18790'"] as $key => $value) {
+             'environment' => "'test'", 'baseUrl' => "'http://127.0.0.1:18790'"] as $key => $value) {
     $placeholder = '${' . $key . '}';
     if (strpos($snippet, $placeholder) === false) {
         throw new RuntimeException('missing ' . $placeholder);
@@ -34,13 +34,19 @@ $reach = require $dir . '/reachai.php';
 if (!$reach instanceof ReachAI\ReachAI) {
     throw new RuntimeException('template must return a ReachAI instance');
 }
-$registrations = $reach->catalog()->registrations();
-if (count($registrations) !== 1 || $registrations[0]['name'] !== 'order.query'
-    || $registrations[0]['metadata']['resultSchema']['type'] !== 'object') {
-    throw new RuntimeException('unexpected registrations');
+if ($reach->catalog()->all() !== []) {
+    throw new RuntimeException('onboarding must not register sample capabilities');
+}
+try {
+    $reach->catalog()->registrations();
+    throw new RuntimeException('onboarding must not certify a complete inventory');
+} catch (ReachAI\ReachAIException $error) {
+    if ($error->getMessage() !== 'capability inventory has not been configured') {
+        throw $error;
+    }
 }
 $response = $reach->handle(new ReachAI\Http\Request('POST', '/reachai/registry/capabilities/sync', [], ''));
 if ($response === null || $response->status !== 401) {
     throw new RuntimeException('unsigned callback must be rejected');
 }
-echo "PHP wizard template registered its typed capability and routes\n";
+echo "PHP onboarding leaves inventory unconfigured and rejects an unsigned callback\n";

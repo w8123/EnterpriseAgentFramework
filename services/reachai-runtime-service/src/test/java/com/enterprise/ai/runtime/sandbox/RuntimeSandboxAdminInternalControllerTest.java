@@ -105,7 +105,7 @@ class RuntimeSandboxAdminInternalControllerTest {
         adminProps.setWorkflowPythonMode("http");
         adminProps.setWorkflowPythonUrl(defaultUrl + "/v1/code/python");
         Map<String, ConfiguredWorker> extraWorkers = new LinkedHashMap<>();
-        extraWorkers.put("office", new ConfiguredWorker(officeUrl, OFFICE_WORKER_SECRET, "python,node"));
+        extraWorkers.put("office", officeWorker(officeUrl, OFFICE_WORKER_SECRET, "python,node"));
         adminProps.setWorkers(extraWorkers);
 
         mockMvc = buildMockMvc(baseProps, adminProps);
@@ -258,7 +258,7 @@ class RuntimeSandboxAdminInternalControllerTest {
                                 "id", "",
                                 "name", "办公文档环境",
                                 "worker", "office",
-                                "version", 0,
+                                "version", 1,
                                 "max", 3,
                                 "timeout", 45,
                                 "out", 256,
@@ -274,6 +274,19 @@ class RuntimeSandboxAdminInternalControllerTest {
         String officeEnvId = createdEnv.path("id").asText();
         assertTrue(officeEnvId.startsWith("env-"));
         assertEquals(1, createdEnv.path("version").asInt());
+        var versionRequest = objectMapper.valueToTree(officeRequest);
+        var versionPayload = (com.fasterxml.jackson.databind.node.ObjectNode) versionRequest.path("payload");
+        versionPayload.put("revision", 3);
+        var versionEnv = (com.fasterxml.jackson.databind.node.ObjectNode) versionPayload.path("environment");
+        versionEnv.put("id", officeEnvId);
+        versionEnv.remove("version");
+        callAdmin(400, "42", objectMapper.convertValue(versionRequest, Map.class));
+        versionEnv.put("version", "1");
+        callAdmin(400, "42", objectMapper.convertValue(versionRequest, Map.class));
+        versionEnv.put("version", 0);
+        callAdmin(400, "42", objectMapper.convertValue(versionRequest, Map.class));
+        versionEnv.put("version", 2);
+        callAdmin(409, "42", objectMapper.convertValue(versionRequest, Map.class));
         assertEquals("office", createdEnv.path("worker").asText());
 
         // Missing libreoffice is surfaced as a failing check
@@ -292,7 +305,7 @@ class RuntimeSandboxAdminInternalControllerTest {
                 "payload", Map.of(
                         "revision", 3,
                         "environment", Map.of(
-                                "id", "",
+                                "id", "", "version", 1,
                                 "name", "财务审计环境",
                                 "worker", "default",
                                 "max", 6,
@@ -314,7 +327,7 @@ class RuntimeSandboxAdminInternalControllerTest {
                 "payload", Map.of(
                         "revision", 4,
                         "environment", Map.of(
-                                "id", "",
+                                "id", "", "version", 1,
                                 "name", "重复绑定环境",
                                 "worker", "default",
                                 "max", 2,
@@ -331,7 +344,7 @@ class RuntimeSandboxAdminInternalControllerTest {
                 "payload", Map.of(
                         "revision", 4,
                         "environment", Map.of(
-                                "id", "",
+                                "id", "", "version", 1,
                                 "name", "非法地址环境",
                                 "worker", "http://127.0.0.1:9999",
                                 "max", 2,
@@ -386,7 +399,7 @@ class RuntimeSandboxAdminInternalControllerTest {
         SkillSandboxAdminProperties reloadAdmin = new SkillSandboxAdminProperties();
         reloadAdmin.setAdminDirectory(adminDir.toString());
         Map<String, ConfiguredWorker> reloadWorkers = new LinkedHashMap<>();
-        reloadWorkers.put("office", new ConfiguredWorker(
+        reloadWorkers.put("office", officeWorker(
                 "http://127.0.0.1:" + officeWorkerServer.getAddress().getPort(),
                 OFFICE_WORKER_SECRET, "python,node"));
         reloadAdmin.setWorkers(reloadWorkers);
@@ -548,9 +561,10 @@ class RuntimeSandboxAdminInternalControllerTest {
             byte[] validEnvBody = objectMapper.writeValueAsBytes(Map.of(
                     "action", "ENVIRONMENT",
                     "actor", "7",
+                    "actorName", "alice",
                     "payload", Map.of(
                             "revision", 1,
-                            "environment", Map.of(
+                            "environment", newEnvironment(Map.of(
                                     "id", "",
                                     "name", "网页渲染与归档环境",
                                     "worker", "office",
@@ -560,7 +574,7 @@ class RuntimeSandboxAdminInternalControllerTest {
                                     "out", 256,
                                     "lang", List.of("python", "node"),
                                     "skills", List.of("ops/page-snapshot"),
-                                    "required", List.of("chromium", "openpyxl")))));
+                                    "required", List.of("chromium", "openpyxl"))))));
             String source = InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION;
             assertEquals(0, creates.get(), "The control plane check must not launch images");
             assertFalse(overview.has("imageInspections"));
@@ -592,6 +606,25 @@ class RuntimeSandboxAdminInternalControllerTest {
             assertEquals(2, saved.path("revision").asInt());
             assertEquals("harbor.internal/ai/browser-render:2026.12",
                     saved.path("environments").get(1).path("image").asText());
+            assertEquals("harbor.internal/ai/browser-render:2026.12",
+                    saved.path("environments").get(1).path("verifiedImage").asText());
+            assertEquals("alice", saved.path("changes").get(0).path("actorName").asText());
+
+            // Simulate Runtime restart: live 15-min imageInspections cache is empty,
+            // yet persisted verifiedImage / verifiedComponents / actorName survive on disk.
+            MockMvc restartedOsbMvc = buildMockMvc(osbProps, osbAdminProps);
+            MvcResult restartedRes = restartedOsbMvc.perform(signedPost(
+                            objectMapper.writeValueAsBytes(Map.of("action", "OVERVIEW", "actor", "7")),
+                            source, "default", "7", "osb-after-restart"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            JsonNode restartedOverview = objectMapper.readTree(restartedRes.getResponse().getContentAsByteArray());
+            assertFalse(restartedOverview.has("imageInspections"));
+            assertEquals("harbor.internal/ai/browser-render:2026.12",
+                    restartedOverview.path("environments").get(1).path("verifiedImage").asText());
+            assertTrue(restartedOverview.path("environments").get(1).path("verifiedComponents").toString()
+                    .contains("chromium"));
+            assertEquals("alice", restartedOverview.path("changes").get(0).path("actorName").asText());
 
             // Unauthorized external registry prefix is rejected fail-closed with 400
             byte[] evilImageBody = objectMapper.writeValueAsBytes(Map.of(
@@ -599,7 +632,7 @@ class RuntimeSandboxAdminInternalControllerTest {
                     "actor", "7",
                     "payload", Map.of(
                             "revision", 2,
-                            "environment", Map.of(
+                            "environment", newEnvironment(Map.of(
                                     "id", "",
                                     "name", "未授权外部镜像",
                                     "worker", "default",
@@ -609,7 +642,7 @@ class RuntimeSandboxAdminInternalControllerTest {
                                     "out", 128,
                                     "lang", List.of("python"),
                                     "skills", List.of("ops/bad"),
-                                    "required", List.of()))));
+                                    "required", List.of())))));
             MvcResult rejected = osbMvc.perform(signedPost(
                             evilImageBody,
                             InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION,
@@ -631,6 +664,20 @@ class RuntimeSandboxAdminInternalControllerTest {
         } finally {
             osbServer.stop(0);
         }
+    }
+
+    private static ConfiguredWorker officeWorker(String url, String secret, String runtimes) {
+        var worker = new ConfiguredWorker();
+        worker.setUrl(url);
+        worker.setSharedSecret(secret);
+        worker.setAllowedRuntimes(runtimes);
+        return worker;
+    }
+
+    private static Map<String, Object> newEnvironment(Map<String, Object> fields) {
+        var env = new LinkedHashMap<>(fields);
+        env.put("version", 1);
+        return env;
     }
 
     private JsonNode callAdmin(int expectedStatus, String actor, Map<String, Object> bodyMap) throws Exception {
@@ -659,7 +706,7 @@ class RuntimeSandboxAdminInternalControllerTest {
                 new RuntimeSandboxAdminInternalController(service, new RuntimePluginToolRunner());
 
         InternalServiceAuthProperties authProps = new InternalServiceAuthProperties(
-                INTERNAL_SECRET, "", 300, 600, 1000, 1_048_576);
+                INTERNAL_SECRET, "", 300, 600, 1000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
         InternalServiceAuthFilter filter = new InternalServiceAuthFilter(
                 new InternalServiceAuthVerifier(authProps, new InMemoryInternalAuthNonceStore()), authProps);
         return MockMvcBuilders.standaloneSetup(controller)

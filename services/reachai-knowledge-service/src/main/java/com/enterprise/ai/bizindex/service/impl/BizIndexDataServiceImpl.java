@@ -1,344 +1,184 @@
 package com.enterprise.ai.bizindex.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.enterprise.ai.bizindex.domain.dto.BizReceipts;
+import com.enterprise.ai.bizindex.domain.dto.BizReceipts.Item;
 import com.enterprise.ai.bizindex.domain.dto.BizUpsertRequest;
 import com.enterprise.ai.bizindex.domain.entity.BusinessIndex;
 import com.enterprise.ai.bizindex.domain.entity.BusinessIndexRecord;
-import com.enterprise.ai.bizindex.repository.BusinessIndexRecordRepository;
-import com.enterprise.ai.bizindex.repository.BusinessIndexRepository;
-import com.enterprise.ai.bizindex.service.BizIndexDataService;
-import com.enterprise.ai.bizindex.service.BusinessIndexResolutionPolicy;
-import com.enterprise.ai.bizindex.template.TemplateEngine;
-import com.enterprise.ai.bizindex.vector.BizVectorService;
-import com.enterprise.ai.embedding.EmbeddingService;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.enterprise.ai.bizindex.repository.*;
+import com.enterprise.ai.bizindex.service.*;
+import com.enterprise.ai.bizindex.template.BizSchema;
+import com.enterprise.ai.bizindex.template.BizSchema.Generation;
+import com.fasterxml.jackson.databind.JsonNode;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpStatus;
-import org.springframework.lang.Nullable;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.server.ResponseStatusException;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.*;
 
-/**
- * 业务索引结构化数据同步实现。
- * 远程 Embedding 调用与 Milvus RPC 均在无数据库事务状态下批量执行，仅最终 MySQL 记录更新使用短事务。
- */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class BizIndexDataServiceImpl implements BizIndexDataService {
+    private static final int CHUNK = 32;
+    private final BusinessIndexRepository indexes;
+    private final BusinessIndexRecordRepository records;
+    private final BizProjectionStore projections;
+    private final BizIndexAccess access;
+    private final TransactionTemplate transactions;
 
-    private static final int BATCH_CHUNK_SIZE = 64;
-
-    private final BusinessIndexRepository indexRepository;
-    private final BusinessIndexRecordRepository recordRepository;
-    private final BizVectorService bizVectorService;
-    private final EmbeddingService embeddingService;
-    private final TemplateEngine templateEngine;
-    private final ObjectMapper objectMapper;
-    @Nullable
-    private final TransactionTemplate transactionTemplate;
-
-    @Autowired
-    public BizIndexDataServiceImpl(BusinessIndexRepository indexRepository,
-                                   BusinessIndexRecordRepository recordRepository,
-                                   BizVectorService bizVectorService,
-                                   EmbeddingService embeddingService,
-                                   TemplateEngine templateEngine,
-                                   ObjectMapper objectMapper,
-                                   @Nullable PlatformTransactionManager transactionManager) {
-        this.indexRepository = indexRepository;
-        this.recordRepository = recordRepository;
-        this.bizVectorService = bizVectorService;
-        this.embeddingService = embeddingService;
-        this.templateEngine = templateEngine;
-        this.objectMapper = objectMapper;
-        this.transactionTemplate = transactionManager == null ? null : new TransactionTemplate(transactionManager);
-    }
-
-    public BizIndexDataServiceImpl(BusinessIndexRepository indexRepository,
-                                   BusinessIndexRecordRepository recordRepository,
-                                   BizVectorService bizVectorService,
-                                   EmbeddingService embeddingService,
-                                   TemplateEngine templateEngine,
-                                   ObjectMapper objectMapper) {
-        this(indexRepository, recordRepository, bizVectorService, embeddingService, templateEngine, objectMapper, null);
+    @Override
+    public BizReceipts.Status status(BizIndexAccess.Project project, String code, List<String> ids) {
+        var index = access.project(project, code, false);
+        if (ids == null || ids.isEmpty() || ids.size() > 100) throw new IllegalArgumentException("请提供 1 至 100 个主键");
+        ids.forEach(BizIndexDataServiceImpl::validateId);
+        return new BizReceipts.Status(projections.status(index, ids));
     }
 
     @Override
-    public void upsert(String indexCode, BizUpsertRequest request) {
-        BusinessIndex index = getIndexOrThrow(indexCode);
-        upsertBatchInternal(index, request == null ? List.of() : List.of(request));
-    }
-
-    @Override
-    public void upsertForProject(String projectCode, String indexCode, BizUpsertRequest request) {
-        BusinessIndex index = getProjectIndexOrThrow(projectCode, indexCode);
-        upsertBatchInternal(index, request == null ? List.of() : List.of(request));
-    }
-
-    @Override
-    public void batchUpsert(String indexCode, List<BizUpsertRequest> items) {
-        BusinessIndex index = getIndexOrThrow(indexCode);
-        upsertBatchInternal(index, items);
-        log.info("业务数据批量推送完成 [{}], 共 {} 条", indexCode, items == null ? 0 : items.size());
-    }
-
-    @Override
-    public void batchUpsertForProject(String projectCode, String indexCode, List<BizUpsertRequest> items) {
-        BusinessIndex index = getProjectIndexOrThrow(projectCode, indexCode);
-        upsertBatchInternal(index, items);
-        log.info("项目业务数据批量推送完成 [{}/{}], 共 {} 条", projectCode, indexCode, items == null ? 0 : items.size());
-    }
-
-    @Override
-    public void deleteRecord(String indexCode, String bizId) {
-        deleteRecordInternal(getIndexOrThrow(indexCode), bizId);
-    }
-
-    @Override
-    public void deleteRecordForProject(String projectCode, String indexCode, String bizId) {
-        deleteRecordInternal(getProjectIndexOrThrow(projectCode, indexCode), bizId);
-    }
-
-    @Override
-    public void rebuild(String indexCode) {
-        BusinessIndex index = getIndexOrThrow(indexCode);
-        List<BusinessIndexRecord> records = recordRepository.selectList(
-                new LambdaQueryWrapper<BusinessIndexRecord>()
-                        .eq(BusinessIndexRecord::getIndexCode, indexCode)
-                        .orderByAsc(BusinessIndexRecord::getId));
-
-        if (records.isEmpty()) {
-            log.info("索引 [{}] 无记录需要重建", indexCode);
-            return;
-        }
-
-        String modelInstanceId = requireEmbeddingModelInstanceId(index);
-        if (index.getDimension() != null && index.getDimension() > 0) {
-            bizVectorService.ensureCollection(indexCode, index.getDimension());
-        }
-
-        log.info("开始重建索引 [{}], 共 {} 条记录", indexCode, records.size());
-        for (int start = 0; start < records.size(); start += BATCH_CHUNK_SIZE) {
-            List<BusinessIndexRecord> slice = records.subList(start, Math.min(start + BATCH_CHUNK_SIZE, records.size()));
-            List<String> renderedTexts = new ArrayList<>(slice.size());
-            List<String> vectorIds = new ArrayList<>(slice.size());
-            List<String> bizIds = new ArrayList<>(slice.size());
-            List<String> ownerUserIds = new ArrayList<>(slice.size());
-            List<String> ownerOrgIds = new ArrayList<>(slice.size());
-            List<String> bizTypes = new ArrayList<>(slice.size());
-
-            for (BusinessIndexRecord record : slice) {
-                Map<String, String> fields = parseFieldsJson(record.getFieldsJson());
-                String newSearchText = templateEngine.render(index.getTextTemplate(), fields);
-                renderedTexts.add(newSearchText);
-                vectorIds.add(UUID.randomUUID().toString());
-                bizIds.add(record.getBizId());
-                ownerUserIds.add(nullToEmpty(record.getOwnerUserId()));
-                ownerOrgIds.add(nullToEmpty(record.getOwnerOrgId()));
-                bizTypes.add(nullToEmpty(record.getBizType()));
+    public BizReceipts.Write write(BizIndexAccess.Project project, String code, List<JsonNode> items, boolean delete) {
+        BusinessIndex authorized = access.project(project, code, false);
+        if (items == null || items.isEmpty() || items.size() > 500) throw new IllegalArgumentException("每批限 1 至 500 条");
+        var results = new Item[items.size()];
+        var pending = new ArrayList<Pending>();
+        for (int i = 0; i < items.size(); i++) {
+            JsonNode node = items.get(i);
+            String bizId = node == null ? null : node.path("bizId").textValue();
+            Long revision = node != null && node.path("revision").isIntegralNumber()
+                    && node.path("revision").canConvertToLong() ? node.path("revision").longValue() : null;
+            try {
+                validateId(bizId);
+                if (revision == null || revision <= 0) throw new IllegalArgumentException("revision 必须为正整数");
+                if (delete && node.size() != 2) throw new IllegalArgumentException("删除仅接受 bizId 和 revision");
+                pending.add(new Pending(i, BizSchema.read(node)));
+            } catch (IllegalArgumentException invalid) {
+                results[i] = new Item(bizId, revision, "FAILED", invalid.getMessage());
             }
+        }
+        for (int start = 0; start < pending.size(); start += CHUNK) {
+            writeChunk(project, authorized, pending.subList(start, Math.min(pending.size(), start + CHUNK)), delete, results);
+        }
+        return BizReceipts.Write.of(List.of(results));
+    }
 
-            List<List<Float>> vectors = embeddingService.embedBatch(modelInstanceId, renderedTexts);
-            bizVectorService.deleteByBizIds(indexCode, bizIds);
-            bizVectorService.upsert(indexCode, vectorIds, bizIds, renderedTexts,
-                    ownerUserIds, ownerOrgIds, bizTypes, vectors);
+    private record Pending(int position, BizUpsertRequest request) {}
 
-            final List<BusinessIndexRecord> sliceRef = slice;
-            runInShortTransaction(() -> {
-                for (int i = 0; i < sliceRef.size(); i++) {
-                    BusinessIndexRecord record = sliceRef.get(i);
-                    record.setSearchText(renderedTexts.get(i));
-                    record.setVectorId(vectorIds.get(i));
-                    recordRepository.updateById(record);
+    private void writeChunk(BizIndexAccess.Project project, BusinessIndex authorized, List<Pending> batch,
+                            boolean delete, Item[] results) {
+        try {
+            transactions.executeWithoutResult(tx -> {
+                var index = access.lock(authorized);
+                BizIndexAccess.checkProject(project, authorized.getIndexCode(), false, index);
+                var active = Generation.active(index).schema();
+                var building = index.getBuildingCollection() == null ? null : Generation.building(index).schema();
+                var ids = batch.stream().map(p -> p.request().getBizId()).distinct().toList();
+                var latest = new HashMap<String,BusinessIndexRecord>();
+                records.revisions(index.getId(), ids).forEach(r -> latest.put(r.getBizId(), r));
+                boolean changed = false;
+                for (var p : batch) {
+                    var receipt = persist(index, p.request(), delete, active, building, latest);
+                    results[p.position()] = receipt;
+                    changed |= "ACCEPTED".equals(receipt.status());
                 }
+                if (changed) indexes.synced(index.getId());
             });
-        }
-        log.info("索引 [{}] 重建完成", indexCode);
-    }
-
-    private void upsertBatchInternal(BusinessIndex index, List<BizUpsertRequest> items) {
-        if (items == null || items.isEmpty()) {
-            return;
-        }
-        String indexCode = index.getIndexCode();
-        String modelInstanceId = requireEmbeddingModelInstanceId(index);
-
-        // 同一批次内对相同 bizId 取最后一条，避免唯一键冲突与重复向量写入
-        Map<String, BizUpsertRequest> deduplicated = new LinkedHashMap<>();
-        for (BizUpsertRequest item : items) {
-            BusinessIndexResolutionPolicy.validateUpsert(index, item);
-            if (item == null || item.getBizId() == null || item.getBizId().isBlank()) {
-                throw new IllegalArgumentException("业务主键不能为空");
+        } catch (DataAccessException failure) {
+            // Isolate a bad row after a constraint rollback. Never replay an uncertain commit or outage.
+            if (failure instanceof DataIntegrityViolationException && batch.size() > 1) {
+                int mid = batch.size() / 2;
+                writeChunk(project, authorized, batch.subList(0, mid), delete, results);
+                writeChunk(project, authorized, batch.subList(mid, batch.size()), delete, results);
+                return;
             }
-            deduplicated.put(item.getBizId().trim(), item);
-        }
-
-        List<BizUpsertRequest> ordered = new ArrayList<>(deduplicated.values());
-        if (index.getDimension() != null && index.getDimension() > 0) {
-            bizVectorService.ensureCollection(indexCode, index.getDimension());
-        }
-
-        for (int start = 0; start < ordered.size(); start += BATCH_CHUNK_SIZE) {
-            List<BizUpsertRequest> slice = ordered.subList(start, Math.min(start + BATCH_CHUNK_SIZE, ordered.size()));
-            List<String> searchTexts = new ArrayList<>(slice.size());
-            List<String> vectorIds = new ArrayList<>(slice.size());
-            List<String> bizIds = new ArrayList<>(slice.size());
-            List<String> ownerUserIds = new ArrayList<>(slice.size());
-            List<String> ownerOrgIds = new ArrayList<>(slice.size());
-            List<String> bizTypes = new ArrayList<>(slice.size());
-
-            for (BizUpsertRequest req : slice) {
-                String bizId = req.getBizId().trim();
-                String searchText = templateEngine.render(index.getTextTemplate(), req.getFields());
-                searchTexts.add(searchText);
-                vectorIds.add(UUID.randomUUID().toString());
-                bizIds.add(bizId);
-                ownerUserIds.add(nullToEmpty(req.getOwnerUserId()));
-                ownerOrgIds.add(nullToEmpty(req.getOwnerOrgId()));
-                bizTypes.add(nullToEmpty(req.getBizType()));
+            log.warn("Business record transaction failed, indexId={}, records={}, type={}",
+                    authorized.getId(), batch.size(), failure.getClass().getSimpleName());
+            for (var p : batch) {
+                results[p.position()] = new Item(p.request().getBizId(), p.request().getRevision(),
+                        "FAILED", "记录写入失败，请按原修订号重试");
             }
-
-            List<List<Float>> vectors = slice.size() == 1
-                    ? List.of(embeddingService.embed(modelInstanceId, searchTexts.get(0)))
-                    : embeddingService.embedBatch(modelInstanceId, searchTexts);
-
-            bizVectorService.deleteByBizIds(indexCode, bizIds);
-            bizVectorService.upsert(indexCode, vectorIds, bizIds, searchTexts,
-                    ownerUserIds, ownerOrgIds, bizTypes, vectors);
-
-            final List<BizUpsertRequest> sliceRef = slice;
-            runInShortTransaction(() -> {
-                List<BusinessIndexRecord> existingRows = recordRepository.selectList(
-                        new LambdaQueryWrapper<BusinessIndexRecord>()
-                                .eq(BusinessIndexRecord::getIndexCode, indexCode)
-                                .in(BusinessIndexRecord::getBizId, bizIds));
-                Map<String, BusinessIndexRecord> existingByBizId = new HashMap<>();
-                if (existingRows != null) {
-                    for (BusinessIndexRecord row : existingRows) {
-                        existingByBizId.put(row.getBizId(), row);
-                    }
-                }
-                for (int i = 0; i < sliceRef.size(); i++) {
-                    BizUpsertRequest req = sliceRef.get(i);
-                    String bizId = bizIds.get(i);
-                    BusinessIndexRecord record = buildRecord(indexCode, bizId, req, searchTexts.get(i), vectorIds.get(i));
-                    BusinessIndexRecord existing = existingByBizId.get(bizId);
-                    if (existing != null) {
-                        record.setId(existing.getId());
-                        recordRepository.updateById(record);
-                    } else {
-                        recordRepository.insert(record);
-                    }
-                }
-            });
         }
     }
 
-    private void deleteRecordInternal(BusinessIndex index, String bizId) {
-        String indexCode = index.getIndexCode();
-        BusinessIndexRecord record = recordRepository.selectOne(
-                new LambdaQueryWrapper<BusinessIndexRecord>()
-                        .eq(BusinessIndexRecord::getIndexCode, indexCode)
-                        .eq(BusinessIndexRecord::getBizId, bizId));
-        if (record == null) {
-            throw new IllegalArgumentException("记录不存在: " + indexCode + "/" + bizId);
+    /** Every writer locks the same index first. No external I/O may run under that lock. */
+    private Item persist(BusinessIndex index, BizUpsertRequest request, boolean delete, BizSchema active,
+                         BizSchema building, Map<String,BusinessIndexRecord> latest) {
+        String id = request.getBizId();
+        long revision = request.getRevision();
+        BusinessIndexRecord previous = latest.get(id);
+        if (previous != null && previous.getRevision() > revision) {
+            return new Item(id, revision, "STALE", "修订号低于当前记录");
         }
-
-        bizVectorService.deleteByBizId(indexCode, bizId);
-        runInShortTransaction(() -> recordRepository.deleteById(record.getId()));
-        log.info("业务数据 [{}/{}] 已删除", indexCode, bizId);
-    }
-
-    private void runInShortTransaction(Runnable action) {
-        if (transactionTemplate != null) {
-            transactionTemplate.executeWithoutResult(status -> action.run());
+        var row = new BusinessIndexRecord();
+        row.setIndexId(index.getId());
+        row.setBizId(id);
+        row.setRevision(revision);
+        row.setTombstone(delete);
+        Map<String, Object> values = Map.of();
+        String text = "";
+        try {
+            if (!delete) {
+                if (request.getSourceVersion() == null) request.setSourceVersion(Long.toString(revision));
+                requireLength(request.getSourceVersion(), 128);
+                requireLength(request.getBizType(), 64);
+                requireLength(request.getOwnerOrgId(), 64);
+                requireLength(request.getOwnerUserId(), 64);
+                values = active.normalize(request.getFields());
+                text = active.render(values);
+                request.setFields(values);
+                row.setFieldsJson(BizSchema.json(values));
+                row.setSourceVersion(request.getSourceVersion());
+                row.setBizType(request.getBizType());
+                row.setOwnerUserId(request.getOwnerUserId());
+                row.setOwnerOrgId(request.getOwnerOrgId());
+            }
+            row.setPayloadHash(hash((delete ? "D" : "U") + BizSchema.json(request)));
+        } catch (IllegalArgumentException invalid) {
+            return new Item(id, revision, "FAILED", invalid.getMessage());
+        }
+        if (previous != null && previous.getRevision() == revision) {
+            return previous.getPayloadHash().equals(row.getPayloadHash()) ? new Item(id, revision, "UNCHANGED", null)
+                    : new Item(id, revision, "FAILED", "同一修订号不能对应不同内容或操作");
+        }
+        if (previous == null) {
+            records.insert(row);
+            projections.insert(index.getCollectionName(), row, active, values, text, null);
         } else {
-            action.run();
+            row.setId(previous.getId());
+            records.updateById(row);
+            projections.replace(index.getCollectionName(), row, active, values, text, null);
         }
+        if (building != null) {
+            projections.stage(index.getBuildingCollection(), row, building, values);
+            if ("FAILED".equals(index.getStatus())) {
+                index.setStatus("REBUILDING");
+                indexes.updateById(index);
+            }
+        }
+        latest.put(id, row);
+        return new Item(id, revision, "ACCEPTED", null);
     }
 
-    private BusinessIndexRecord buildRecord(String indexCode,
-                                            String bizId,
-                                            BizUpsertRequest request,
-                                            String searchText,
-                                            String vectorId) {
-        BusinessIndexRecord record = new BusinessIndexRecord();
-        record.setIndexCode(indexCode);
-        record.setBizId(bizId);
-        record.setBizType(request.getBizType());
-        record.setSearchText(searchText);
-        record.setFieldsJson(toJson(request.getFields()));
-        record.setMetadataJson(toJson(request.getMetadata()));
-        record.setSourceVersion(request.getSourceVersion());
-        record.setSourceUpdatedAt(request.getSourceUpdatedAt());
-        record.setVectorId(vectorId);
-        record.setOwnerUserId(request.getOwnerUserId());
-        record.setOwnerOrgId(request.getOwnerOrgId());
-        return record;
+    private static void validateId(String id) {
+        if (id == null || id.isBlank() || !id.strip().equals(id) || id.length() > 128
+                || id.chars().anyMatch(Character::isISOControl)) throw new IllegalArgumentException("无效业务主键");
     }
 
-    private BusinessIndex getIndexOrThrow(String indexCode) {
-        BusinessIndex index = indexRepository.selectOne(
-                new LambdaQueryWrapper<BusinessIndex>().eq(BusinessIndex::getIndexCode, indexCode));
-        if (index == null) {
-            throw new IllegalArgumentException("索引不存在: " + indexCode);
-        }
-        return index;
+    private static void requireLength(String value, int max) {
+        if (value != null && (value.isBlank() || !value.equals(value.strip()) || value.length() > max
+                || value.chars().anyMatch(Character::isISOControl))) throw new IllegalArgumentException("标识或版本格式错误");
     }
 
-    private BusinessIndex getProjectIndexOrThrow(String projectCode, String indexCode) {
-        if (projectCode == null || projectCode.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "verified project identity is required");
-        }
-        BusinessIndex index = getIndexOrThrow(indexCode);
-        if (index.getProjectCode() == null
-                || !projectCode.trim().equals(index.getProjectCode().trim())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    "business index does not belong to the verified project");
-        }
-        return index;
-    }
-
-    private static String requireEmbeddingModelInstanceId(BusinessIndex index) {
-        if (index == null || index.getEmbeddingModelInstanceId() == null || index.getEmbeddingModelInstanceId().isBlank()) {
-            throw new IllegalArgumentException("embeddingModelInstanceId is required for business index");
-        }
-        return index.getEmbeddingModelInstanceId().trim();
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, String> parseFieldsJson(String json) {
-        if (json == null || json.isBlank()) return Map.of();
+    private static String hash(String value) {
         try {
-            return objectMapper.readValue(json, Map.class);
-        } catch (JsonProcessingException e) {
-            log.warn("解析 fieldsJson 失败: {}", e.getMessage());
-            return Map.of();
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
         }
-    }
-
-    private String toJson(Object obj) {
-        if (obj == null) return null;
-        try {
-            return objectMapper.writeValueAsString(obj);
-        } catch (JsonProcessingException e) {
-            log.warn("JSON 序列化失败: {}", e.getMessage());
-            return null;
-        }
-    }
-
-    private static String nullToEmpty(String s) {
-        return s != null ? s : "";
     }
 }

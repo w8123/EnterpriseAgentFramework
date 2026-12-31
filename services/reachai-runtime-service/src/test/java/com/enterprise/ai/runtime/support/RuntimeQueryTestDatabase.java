@@ -14,7 +14,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
-/** 从基线中加载指定表和补列语句的 H2 查询夹具，不代表执行了完整 MySQL 迁移。 */
+/** 从当前安装基线加载指定表的 H2 查询夹具。 */
 public final class RuntimeQueryTestDatabase implements AutoCloseable {
 
     /** MySQL SHA2(text,256) semantics for explicit H2 catalog/publication read fixtures. */
@@ -42,19 +42,14 @@ public final class RuntimeQueryTestDatabase implements AutoCloseable {
         for (String table : tables) {
             if (!table.matches("[a-z0-9_]+")) throw new IllegalArgumentException("Invalid table name: " + table);
             // Column comments may contain semicolons; the table ends at its ENGINE clause.
-            var definition = Pattern.compile("(?ism)CREATE TABLE IF NOT EXISTS `" + table
-                    + "`\\s*\\(.*?^\\)\\s*ENGINE=[^\\r\\n]*;").matcher(baseline);
+            var definition = Pattern.compile("(?ism)CREATE TABLE IF NOT EXISTS `?" + table
+                    + "`?\\s*\\(.*?^\\)\\s*ENGINE=[^\\r\\n]*;").matcher(baseline);
             if (!definition.find()) throw new IllegalArgumentException("Table missing from baseline: " + table);
             jdbc.execute(definition.group().replaceAll("(?im)^\\)\\s*ENGINE=[^\\r\\n]*;", ");")
                     .replaceAll("(?i)CHARACTER SET \\w+|COLLATE \\w+", "")
+                    // H2 computes generated columns without MySQL's storage modifier.
+                    .replaceAll("(?i)\\)\\s+STORED(?=\\s+COMMENT\\b|\\s*[,)])", ")")
                     .replaceAll("(?i)KEY `([^`]+)`", "KEY `" + table + "_$1`"));
-            var additions = Pattern.compile("CALL add_col_if_absent\\('" + table
-                    + "', '([^']+)', '((?:''|[^'])*)'\\);").matcher(baseline);
-            while (additions.find()) {
-                jdbc.execute("ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS `" + additions.group(1) + "` "
-                        + additions.group(2).replace("''", "'").replaceAll("(?i)CHARACTER SET \\w+|COLLATE \\w+", "")
-                        .replaceAll("(?i) AFTER `[^`]+`", ""));
-            }
         }
         session = createSession(source, mapperTypes);
     }

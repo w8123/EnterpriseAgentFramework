@@ -1,4 +1,108 @@
 {
+  "agent-ai-coding@0.1.4": {
+    "sourceSha256": "56e561a40115092c357c6f5c752c4d776cfd084e1425d02f54c4f0c983329120",
+    "contentTreeSha256": "97e5095961210561b1d84cdb34af9a61862f2f84df21adfb422d9c53aa2027fd"
+  },
+  "reachai-capability-retrofit@0.2.1": {
+    "sourceSha256": "207a13529cc66e4b55527e725b26ec358410befd0c00118ffda9385b0dd00eec",
+    "contentTreeSha256": "286b0053012b009d6297379b6483b1b842f6b79728251440c405c71ed46ab72f"
+  },
+  "reachai-onboarding@0.9.1": {
+    "sourceSha256": "fb183a68feff9cdb88ae98f0249120e5fa41cac660fd9e0d33ab58c4766d988e",
+    "contentTreeSha256": "7cc157a0c131512c7fd62ad6d7472cfb7e3266f1c9792f5cfa52cf9dc892796a"
+  },
+  "reachai-onboarding@0.9.0": {
+    "sourceSha256": "7f59d2b5395a81a531523bc723a7a55bbfa20345ed54e152d0e00e21cda3ff12",
+    "contentTreeSha256": "a1c1442bcbced4162a5e8b9d3d9500e44fd741800ef62425c173d33357f9f7a5"
+  },
+  "reachai-onboarding@0.8.1": {
+    "sourceSha256": "5c4be16c8d517efe6a71286de4a584cb6172c4743e66a3719d3b4c9bcabd81e2",
+    "contentTreeSha256": "da50f927f5d116a8ce54ab908499bd9f4163e715cfda4c56a80629e89666dc68"
+  },
+  "workflow-ai-coding@0.1.12": {
+    "sourceSha256": "22c04a2dd55342218899401c63181b03e5c91b9a08a12317330c70a705add375",
+    "contentTreeSha256": "94f9e65e3fd31c8b6b8f86fab2d52260c7d4afb11573cfbf7984f8143687292c"
+  },
+  "workflow-ai-coding@0.1.11": {
+    "sourceSha256": "90fb6f4374f2628a1cc51d7b7c302043ba2cebd5cad7b88ad00a70cea838037f",
+    "contentTreeSha256": "58f059b0e94c36c2b8a3f1546c2ccad2f097fe8bd91527c7251d52dfd03df1a8"
+  },
+  "reachai-onboarding@0.8.0": {
+    "sourceSha256": "1ff152ed8b76e443ee7434c963fedf79cce50f77e112f9c4b68093bcdc0fb343",
+    "contentTreeSha256": "6555161252783d3083c0c617c8e5771843b52518faf620a96c2232405539ae61"
+  },
+  "reachai-onboarding@0.7.0": {
+    "sourceSha256": "2869cd6a224a1be73df31b8583abf39a4edfa89ee7841bace4a4edc0cde6f8f3",
+    "contentTreeSha256": "70183da3a3c46a3e2563420f547a7dd412683223287f10c8a02ba75c39bf10b5"
+  },
+  "reachai-onboarding@0.6.39": {
+    "sourceSha256": "25211c1fef99a87c10c1aa9a4cbfe55d45537504cf1fa8e4a77fb590a5c03f31",
+    "contentTreeSha256": "03ef1ce690b8c91e6295d8569745dee3d79aaee52deee5cd07cfe69bee3def17"
+  },
+  "reachai-onboarding@0.6.38": {
+    "sourceSha256": "e175875f1268cea584d34e552c32e9aae6cdb2786c9b623d4c680b2d4b8baad6",
+    "contentTreeSha256": "e30171b97baa580aaf98f9df55144efdd28e5f490b312f4c214428697ff8da7f"
+  },
+  "reachai-onboarding@0.6.37": {
+    "sourceSha256": "d7db34523d038b333ac57deb2f77281fcc9a5390c42c53382393c15e8caea227",
+    "contentTreeSha256": "ffdcebbd863d72ce8fba6120e8629f6b7bdbd09f366ea9da547f060c627fedbd"
+  },
+  "reachai-onboarding@0.6.36": {
+    "sourceSha256": "c98e75bf9e02435743f59ecb57a8a2ccd698f8a164706b574260518c897b7921",
+    "contentTreeSha256": "b4b97fa3592c52ddcec45b69f37c9fa1536551e51a371ac86b6c8e68bf7fc3c0"
+  },
+  "reachai-onboarding@0.6.35": {
+    "sourceSha256": "68a635ce516383994c3a699b9bb4354ffafc0ee7999a77af9e514c9b75ab441b",
+    "contentTreeSha256": "3da0555547bedcc7399f77611d115dc7db92df35d1f63911c4fe264aee5ff55f"
+  },
+  "reachai-onboarding@0.6.34": {
+    "sourceSha256": "5720423f6629c902e461eeec131ae307a9c08c6829c9a89499d562b62529090c",
+    "contentTreeSha256": "34dddc52fab84a1a06c1fe0cf8c882d44bbd012355ed3256d31872f1f0e30ff7"
+  },
+  "reachai-onboarding@0.6.33": {
+    "sourceSha256": "c139c9242eaecc537bfa498a6b86ef0df8761340b65f2eab4bedca6270f0d31f",
+    "contentTreeSha256": "2cb232328cef98114fb584ef7a714cde4298a43dab9bd8d447950c5b427e0669"
+  },
+  "reachai-onboarding@0.6.32": {
+    "sourceSha256": "0104bf922e76209e3efc6e5e34f67b7b08bb9b46792268a097c30dfc311a9574",
+    "contentTreeSha256": "8f088263b618b7733e6506eb46f926d002681469f390900702e7170210397b89"
+  },
+  "reachai-onboarding@0.6.31": {
+    "sourceSha256": "c9964ecb4fd272ab6788717a8bc20296eca3f4cadba2c554bf60d09541d8bf43",
+    "contentTreeSha256": "c229b51ab973a20a63549fb93ae7f365a9e089d6fd74943f2fea7a00c1d238e9"
+  },
+  "reachai-onboarding@0.6.30": {
+    "sourceSha256": "a4efc920e52d19c938c401a3d75e7dbbedab65c8d0dd5d3937c00cb82ec2736d",
+    "contentTreeSha256": "fd219966f5215abc74d99442c9f9dbd8fdaa6203fb4f34f10d771039822bac71"
+  },
+  "reachai-onboarding@0.6.29": {
+    "sourceSha256": "be858f6d71d69835c6aefd626bd2a4063110ef9d4fcf938c98fcd6364937e1a4",
+    "contentTreeSha256": "fb8bbade4fdd4e1d8a0279f397d9e97224fff1245e2b750a9447d512f721d976"
+  },
+  "reachai-onboarding@0.6.28": {
+    "sourceSha256": "887bdd0fc83a7b6fcf042ee2cb68a568b8150e5b3e462d00ba5c6bd62467c8f5",
+    "contentTreeSha256": "e72a3b01bc2c5ccadc3364414d9610daf9f3e30afa84a4d9bfcf9bd72b919507"
+  },
+  "reachai-onboarding@0.6.27": {
+    "sourceSha256": "aba7b95a305df014884d929e1ee52dc865dbe1712eab9731e82ff37145e82c2a",
+    "contentTreeSha256": "ec6ad8ddf0978af13d0f27c0ef614b0942d793ebe8e6e3dd4407ac4829597d41"
+  },
+  "reachai-onboarding@0.6.26": {
+    "sourceSha256": "1685f76b43f2999b26c5a52953319250f02e53825bc570d4c222f3fc8526ef69",
+    "contentTreeSha256": "1936a620379a414068c48995d5fd2c0bd843aaf61f1121c763f33907e3300664"
+  },
+  "reachai-onboarding@0.6.25": {
+    "sourceSha256": "4d1bece6caa3f5eb889c59d84a74d631b327791c85c62fb509d81c0c80b501c0",
+    "contentTreeSha256": "fb1e3b38b844bdcdd229d60fcdaecad33dc62afd625bbc0f3373d64f08777fc4"
+  },
+  "reachai-onboarding@0.6.24": {
+    "sourceSha256": "ff6c71be0a1ffaded52ad8e215be305c1d546a9b2ad40d190934146825feadaf",
+    "contentTreeSha256": "7f1126777611eff15631f3116fa4d0cacb27daac41c3936f0726e855d02b8a9a"
+  },
+  "reachai-onboarding@0.6.23": {
+    "sourceSha256": "b7a91ca58d45db2bc2d4973fb5830587d37ddac126adb4346d4646e5629c965c",
+    "contentTreeSha256": "40f0713d98f6bb06ce18ca933698876170d71fca45013e966c064400386a3ac7"
+  },
   "reachai-onboarding@0.6.22": {
     "sourceSha256": "bf7fe954df35a5c773ad5b1729f107c935eeebdc86e7779d871fda6edb884a83",
     "contentTreeSha256": "deb6ea46ff5cd925d3e3d0d0932fb757bc053b91e6805faae948adf997c11979"
@@ -51,14 +155,6 @@
     "sourceSha256": "2459ef4a94d55f987b7faa909df0ddead4df7514013de5a729cca7f20e61031d",
     "contentTreeSha256": "5c0e0b5dbb913ea7f8cc4fa1742658a00ae57fd64c1a44c987012c1c5462ad84"
   },
-  "reachai-capability-retrofit@0.1.1": {
-    "sourceSha256": "128004f1d8248fdde9da47f19f97993c0dbf756e4489130620e9231a1e518017",
-    "contentTreeSha256": "383ddf6e060cdccd72a1dcfcec70971bf252cc7cb58c075afcf4f235b53075ed"
-  },
-  "reachai-onboarding@0.6.11": {
-    "sourceSha256": "ab64bb868f7afd6b7e53cdcdcdaaadf95bef7dae6b761ae8dfe10c1e3028f1b8",
-    "contentTreeSha256": "768d0188f808022c2c8d871ba7213bbf6f6ec605a06395aa66f3e53175ec0888"
-  },
   "reachai-onboarding@0.6.10": {
     "sourceSha256": "7843cfd7848c1d5f518cfabf1de9f7af25f19096793006dd459bd807ed40ad75",
     "contentTreeSha256": "ccbf2f548d52cff218c80938917670ce2d767d8925858a58705d014b24eb08fb"
@@ -86,6 +182,18 @@
   "reachai-onboarding@0.6.5": {
     "sourceSha256": "2d852e0442a850213650919629e17e92ea4ee82d61177d8297c192c848b1ccec",
     "contentTreeSha256": "19f3b3d71e472ff7c49707ea7223338225292267f412e5cbf27eaba6a4878a46"
+  },
+  "workflow-ai-coding@0.1.10": {
+    "sourceSha256": "187d3be8d351ef5f234333373d6b8891d4ab0b3870b0bd1e370f794080cf7193",
+    "contentTreeSha256": "9dec5f6bef9f57b5719a9a49af7bb86738f4e6cb571722ba5b6e572dee0c46ad"
+  },
+  "workflow-ai-coding@0.1.9": {
+    "sourceSha256": "5cf844be90513d47b38749f6ea649ea1fea0360a89c1bca79326d03de033e9bd",
+    "contentTreeSha256": "6183dd8d5926f934c54111d31bd914d93701768eb9e12677a8ec0c25224dc9e3"
+  },
+  "workflow-ai-coding@0.1.8": {
+    "sourceSha256": "202a386cfaf06b50ad1b54dfad94a9cbe157a257c4fa6fa03c9771e5759983d7",
+    "contentTreeSha256": "a8e68b98bc864e8f0983a8534aca25c55087f39965429d45e55f78a1314d64a2"
   },
   "workflow-ai-coding@0.1.7": {
     "sourceSha256": "6b0ef0f1404495db7cf1c852d4b4d0f73715971b3fab40ac373ad6afffee93c5",

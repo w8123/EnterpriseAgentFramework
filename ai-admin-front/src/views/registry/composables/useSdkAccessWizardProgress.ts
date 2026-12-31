@@ -4,8 +4,6 @@ import {
   Warning,
 } from '@element-plus/icons-vue'
 import type { ProjectInstance } from '@/types/registry'
-import type { AiCodingTask } from '@/types/aiCodingTask'
-import { aiCodingTaskStatusTagType } from '@/utils/aiCodingPresentation'
 import type {
   ScanProject,
   SdkAccessCheckResponse,
@@ -14,7 +12,6 @@ import type { SdkAccessLanguage } from './useSdkAccessWizardUiState'
 
 export type SdkAccessWizardStepKey =
   | 'starter'
-  | 'capabilities'
   | 'identity'
   | 'gateway'
   | 'backend-check'
@@ -22,21 +19,18 @@ export type SdkAccessWizardStepKey =
 
 export interface SdkAccessWizardManualChecks {
   starter: boolean
-  capabilities: boolean
   identity: boolean
   gateway: boolean
-  sync: boolean
+  connection: boolean
   frontend: boolean
 }
 
-const SDK_SYNC_CHECK_KEYS = ['REGISTRY_CREDENTIAL', 'SDK_SYNC_CALLBACK']
-const SDK_CHECK_KEYS = [...SDK_SYNC_CHECK_KEYS, 'INSTANCE_HEARTBEAT']
+const SDK_CHECK_KEYS = ['REGISTRY_CREDENTIAL', 'INSTANCE_HEARTBEAT']
 
 export interface UseSdkAccessWizardProgressDeps {
   activeStep: Ref<SdkAccessWizardStepKey>
   project: Ref<ScanProject | null>
   instances: Ref<ProjectInstance[]>
-  onboardingTask: Ref<AiCodingTask | null>
   checkResult: Ref<SdkAccessCheckResponse | null>
   isSdkBackedProject: Readonly<Ref<boolean>>
   onlineInstanceCount: Readonly<Ref<number>>
@@ -44,14 +38,12 @@ export interface UseSdkAccessWizardProgressDeps {
   manualChecks: SdkAccessWizardManualChecks
 }
 
-/** Missing language identifies legacy Java; malformed metadata never proves a language. */
 export function instanceMatchesSdkLanguage(instance: ProjectInstance, language: SdkAccessLanguage) {
-  if (!instance.metadataJson) return language === 'java'
+  if (!instance.metadataJson) return false
   try {
     const metadata: unknown = JSON.parse(instance.metadataJson)
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
     const declared = (metadata as Record<string, unknown>).sdkLanguage
-    if (declared == null) return language === 'java'
     return typeof declared === 'string' && declared.toLowerCase() === language
   } catch {
     return false
@@ -67,14 +59,9 @@ export function useSdkAccessWizardProgress(deps: UseSdkAccessWizardProgressDeps)
     return { checks, status }
   })
 
-  // Callback evidence is project-scoped. A matching heartbeat and a review of
-  // the target capabilities are required before the manual sync step is done.
-  const canConfirmSync = computed(() =>
+  const canConfirmConnection = computed(() =>
     manualSdkCheck.value?.status === 'PASS' && deps.onlineInstanceCount.value > 0,
   )
-  const syncEvidencePassed = computed(() => SDK_SYNC_CHECK_KEYS.every((key) =>
-    manualSdkCheck.value?.checks.some((item) => item.key === key && item.status === 'PASS'),
-  ))
 
   const steps = computed(() => {
     const starterRegistered = deps.instances.value.length > 0
@@ -85,12 +72,6 @@ export function useSdkAccessWizardProgress(deps: UseSdkAccessWizardProgressDeps)
         title: '后端 SDK',
         desc: '安装对应技术栈的 SDK，配置项目和后端注册凭据。',
         done: starterRegistered || checks.starter,
-      },
-      {
-        key: 'capabilities' as const,
-        title: '声明业务方法',
-        desc: '选择本次开放的方法，声明参数、返回值、副作用和身份要求。',
-        done: checks.capabilities,
       },
       {
         key: 'identity' as const,
@@ -106,35 +87,36 @@ export function useSdkAccessWizardProgress(deps: UseSdkAccessWizardProgressDeps)
       },
       {
         key: 'backend-check' as const,
-        title: '启动、同步与自检',
-        desc: '启动服务，检查实例心跳、签名回调和能力目录中的同步结果。',
-        done: starterRegistered && syncEvidencePassed.value && checks.sync,
+        title: '启动与自检',
+        desc: '启动服务，核对项目注册与当前技术栈的实例心跳。',
+        done: starterRegistered && checks.connection && manualSdkCheck.value?.checks.some(
+          item => item.key === 'REGISTRY_CREDENTIAL' && item.status === 'PASS',
+        ) === true,
       },
       {
         key: 'frontend' as const,
-        title: '嵌入业务页面',
+        title: '嵌入对话框与页面桥',
         desc: '需要页面对话时，配置 Agent、安装 Embed Chat SDK 并挂载对话。',
         done: Boolean(deps.embedTokenPath.value.trim() && checks.frontend),
       },
     ].map((step, index) => ({
       ...step,
       index: index + 1,
+      required: step.key === 'starter' || step.key === 'backend-check',
       status: step.key === 'starter' && starterRegistered ? '已注册'
-        : step.done ? '已确认' : step.key === 'frontend' ? '按需接入' : '待处理',
+        : step.done ? '已确认' : step.key === 'starter' || step.key === 'backend-check' ? '待处理' : '按需接入',
     }))
   })
 
   const activeStepIndex = computed(() => steps.value.findIndex((item) => item.key === deps.activeStep.value))
 
-  const completedStepCount = computed(() => steps.value.filter((item) => item.done).length)
+  const required = computed(() => steps.value.filter(step => step.required))
+  const requiredStepCount = computed(() => required.value.length)
+  const completedStepCount = computed(() => required.value.filter(step => step.done).length)
 
   const completedPercent = computed(() =>
-    steps.value.length ? Math.round((completedStepCount.value / steps.value.length) * 100) : 0,
+    requiredStepCount.value ? Math.round((completedStepCount.value / requiredStepCount.value) * 100) : 0,
   )
-
-  const accessSessionTagType = computed(() => {
-    return aiCodingTaskStatusTagType(deps.onboardingTask.value)
-  })
 
   const backendChecks = computed(() => [
     {
@@ -162,9 +144,9 @@ export function useSdkAccessWizardProgress(deps: UseSdkAccessWizardProgressDeps)
     activeStepIndex,
     completedStepCount,
     completedPercent,
-    accessSessionTagType,
     backendChecks,
     manualSdkCheck,
-    canConfirmSync,
+    canConfirmConnection,
+    requiredStepCount,
   }
 }

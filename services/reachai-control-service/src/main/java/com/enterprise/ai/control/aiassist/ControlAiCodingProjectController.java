@@ -1,7 +1,6 @@
 package com.enterprise.ai.control.aiassist;
 
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
-import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.FeignException;
@@ -30,18 +29,14 @@ public class ControlAiCodingProjectController {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final CapabilityProjectOnboardingClient capabilityClient;
-    private final RuntimeProxyClient runtimeClient;
     private final ControlProjectAgentProvisioningService provisioningService;
-    private ControlAiCodingWorkflowAttachmentGateway attachmentGateway;
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void setAttachmentGateway(ControlAiCodingWorkflowAttachmentGateway gateway) { this.attachmentGateway = gateway; }
+    private final ControlAiCodingWorkflowAttachmentGateway attachmentGateway;
 
     public ControlAiCodingProjectController(CapabilityProjectOnboardingClient capabilityClient,
-                                            RuntimeProxyClient runtimeClient,
+                                            ControlAiCodingWorkflowAttachmentGateway attachmentGateway,
                                             ControlProjectAgentProvisioningService provisioningService) {
         this.capabilityClient = capabilityClient;
-        this.runtimeClient = runtimeClient;
+        this.attachmentGateway = attachmentGateway;
         this.provisioningService = provisioningService;
     }
 
@@ -151,8 +146,6 @@ public class ControlAiCodingProjectController {
         }
         try {
             Map<String, Object> request = body == null ? Map.of() : body;
-            if (attachmentGateway == null) throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "signed attachment gateway is unavailable");
             ResponseEntity<Object> response = attachmentGateway.attach(projectId, project, request);
             return ResponseEntity.status(response.getStatusCode()).body(response.getBody());
         } catch (FeignException ex) {
@@ -209,7 +202,7 @@ public class ControlAiCodingProjectController {
                 true,
                 true,
                 true,
-                "REQUESTED_OR_FIRST_ACTIVE_LLM",
+                "REQUESTED_OR_CHEAPEST_PRICED_ACTIVE_LLM",
                 List.of(
                         "Call provisionAgentUrl before wiring embedded chat.",
                         "Use response.agent.keySlug as the business frontend agentId.",
@@ -279,16 +272,9 @@ public class ControlAiCodingProjectController {
     }
 
     private AiCodingGatewayEndpoints gatewayEndpoints(String baseUrl, String root) {
-        String taskProtocol = baseUrl + "/api/ai-coding/tasks/{taskId}";
         return new AiCodingGatewayEndpoints(
                 root + "/manifest",
                 root + "/onboarding-manifest",
-                null,
-                taskProtocol + "/context",
-                taskProtocol + "/heartbeat",
-                taskProtocol + "/events",
-                taskProtocol + "/questions",
-                taskProtocol + "/artifacts",
                 baseUrl + "/api/ai-assist/skills/agent-ai-coding/latest.zip",
                 root + "/agents",
                 root + "/agents/{agentId}",
@@ -317,15 +303,6 @@ public class ControlAiCodingProjectController {
                         "PROJECT",
                         root + "/onboarding-manifest",
                         List.of("Use for backend starter, registry credential, and SDK graph onboarding.")),
-                new AiCodingCapability(
-                        "AI_CODING_TASK_PROTOCOL",
-                        "AI Coding 任务协议",
-                        "TASK",
-                        baseUrl + "/api/ai-coding/tasks/{taskId}/context",
-                        List.of(
-                                "Activate the one-time handoff code first and use the returned task-scoped Bearer token.",
-                                "Read scoped context first and write progress, questions, artifacts, and acceptance evidence back to the same task.",
-                                "The project AI Coding key is not valid for task protocol endpoints.")),
                 new AiCodingCapability(
                         "AGENT_AI_CODING",
                         "Agent 与 Skill 编排",
@@ -423,12 +400,6 @@ public class ControlAiCodingProjectController {
 
     public record AiCodingGatewayEndpoints(String manifestUrl,
                                            String sdkAccessManifestUrl,
-                                           String handoffActivationUrlTemplate,
-                                           String taskContextUrlTemplate,
-                                           String taskHeartbeatUrlTemplate,
-                                           String taskEventsUrlTemplate,
-                                           String taskQuestionsUrlTemplate,
-                                           String taskArtifactsUrlTemplate,
                                            String agentSkillPackageUrl,
                                            String agentsUrl,
                                            String agentUrlTemplate,

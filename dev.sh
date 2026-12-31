@@ -25,7 +25,13 @@ port_of() {
 }
 
 uses_local_sidecar_sandbox() {
-  case "${REACHAI_SKILL_SANDBOX_BACKEND:-}" in sidecar|http|sidecar-http) ;; *) return 1 ;; esac
+  local backend
+  backend="$(printf '%s' "${REACHAI_SKILL_SANDBOX_BACKEND:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  case "$backend" in
+    sidecar) ;;
+    ''|disabled|opensandbox) return 1 ;;
+    *) fail "REACHAI_SKILL_SANDBOX_BACKEND 只接受 disabled、sidecar 或 opensandbox" ;;
+  esac
   local url="${REACHAI_SKILL_SANDBOX_URL:-http://localhost:18608}"
   case "$url" in
     http://127.0.0.1:*|http://localhost:*)
@@ -125,7 +131,24 @@ ensure_build() {
   fi
 }
 
-running() { [ -f "$PIDS/$1.pid" ] && kill -0 "$(cat "$PIDS/$1.pid")" 2>/dev/null; }
+pid_alive() {
+  [ -f "$PIDS/$1.pid" ] || return 1
+  recorded_pid="$(cat "$PIDS/$1.pid")" || fail "无法读取 $1 的 PID"
+  [[ "$recorded_pid" =~ ^[1-9][0-9]*$ ]] || fail "$1 的 PID 无效"
+  kill -0 "$recorded_pid" 2>/dev/null
+}
+
+running() {
+  local service="$1" cmd
+  pid_alive "$service" || return 1
+  cmd="$(ps -ww -p "$recorded_pid" -o args=)" || fail "无法核对 $service 的启动命令"
+  case "$service" in
+    front) [[ "$cmd" =~ ^([^[:space:]]*/)?node[[:space:]] && "$cmd" == *"node $ROOT/ai-admin-front/node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5200 --strictPort" ]] && return 0 ;;
+    sandbox) [[ "$cmd" =~ ^([^[:space:]]*/)?node[[:space:]] && "$cmd" == *"node $ROOT/workers/sandbox-worker/src/cli.mjs" ]] && return 0 ;;
+    *) [[ "$cmd" =~ ^([^[:space:]]*/)?java[[:space:]] && "$cmd" == *" -jar $(jar_of "$service")" ]] && return 0 ;;
+  esac
+  fail "无法确认 $service 的进程归属，请核对 PID $recorded_pid"
+}
 
 start_service() {
   local service="$1"
@@ -139,7 +162,7 @@ start_service() {
 wait_healthy() {
   local service="$1" waited=0
   until curl -fsS -m 2 "$(health_url "$service")" >/dev/null 2>&1; do
-    if ! running "$service"; then
+    if ! pid_alive "$service"; then
       say "$service 启动失败，日志最后几行："; tail -n 30 "$LOGS/$service.log" >&2; exit 1
     fi
     waited=$((waited + 2)); [ "$waited" -le 240 ] || fail "$service 4 分钟内没有就绪，请查看 .reachai/logs/$service.log"
@@ -165,11 +188,11 @@ start_sandbox() {
    REACHAI_SANDBOX_MAX_CONCURRENCY="${REACHAI_SANDBOX_MAX_CONCURRENCY:-8}" \
    REACHAI_SANDBOX_CACHE_DIR="$STATE/sandbox-cache" \
    REACHAI_SANDBOX_WORK_DIR="$STATE/sandbox-runs" \
-   nohup node src/cli.mjs >>"$LOGS/sandbox.log" 2>&1 </dev/null &
+   nohup node "$ROOT/workers/sandbox-worker/src/cli.mjs" >>"$LOGS/sandbox.log" 2>&1 </dev/null &
    echo $! >"$PIDS/sandbox.pid")
   local waited=0
   until curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; do
-    running sandbox || { say "sandbox 启动失败，日志最后几行："; tail -n 30 "$LOGS/sandbox.log" >&2; exit 1; }
+    pid_alive sandbox || { say "sandbox 启动失败，日志最后几行："; tail -n 30 "$LOGS/sandbox.log" >&2; exit 1; }
     waited=$((waited + 1)); [ "$waited" -le 30 ] || fail "sandbox 30 秒内没有就绪，请查看 .reachai/logs/sandbox.log"
     sleep 1
   done
@@ -192,11 +215,11 @@ start_front() {
   fi
   # 直接运行 vite，记下的就是它自己的进程号，down 时能停干净。
   (cd "$ROOT/ai-admin-front" || exit 1
-   nohup node node_modules/vite/bin/vite.js --host 127.0.0.1 >>"$LOGS/front.log" 2>&1 </dev/null &
+   nohup node "$ROOT/ai-admin-front/node_modules/vite/bin/vite.js" --host 127.0.0.1 --port 5200 --strictPort >>"$LOGS/front.log" 2>&1 </dev/null &
    echo $! >"$PIDS/front.pid")
   local waited=0
   until port_open "$(port_of front)"; do
-    running front || { say "管理端启动失败，日志最后几行："; tail -n 30 "$LOGS/front.log" >&2; exit 1; }
+    pid_alive front || { say "管理端启动失败，日志最后几行："; tail -n 30 "$LOGS/front.log" >&2; exit 1; }
     waited=$((waited + 1)); [ "$waited" -le 60 ] || fail "管理端一分钟内没有就绪，请查看 .reachai/logs/front.log"
     sleep 1
   done
@@ -207,6 +230,7 @@ up() {
   command -v java >/dev/null 2>&1 || fail "没有找到 Java。请安装 JDK 17"
   mkdir -p "$LOGS" "$PIDS"
   ensure_config
+  uses_local_sidecar_sandbox || true
   ensure_mysql
   ensure_build
   say "启动服务..."
@@ -220,8 +244,13 @@ up() {
 }
 
 down() {
+  local service
+  for service in front sandbox "${SERVICES[@]}"; do running "$service" || true; done
   for service in front sandbox "${SERVICES[@]}"; do
-    if running "$service"; then kill "$(cat "$PIDS/$service.pid")" 2>/dev/null || true; say "已停止 $service"; fi
+    if running "$service"; then
+      kill "$recorded_pid" || fail "无法停止 $service"
+      say "已请求停止 $service"
+    fi
     rm -f "$PIDS/$service.pid"
   done
   if [ "${ALL:-0}" = 1 ] && [ -f "$CONFIG" ]; then compose stop mysql >/dev/null 2>&1 || true; say "已停止 MySQL"; fi

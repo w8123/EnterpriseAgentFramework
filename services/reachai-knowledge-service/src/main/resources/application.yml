@@ -25,7 +25,6 @@ milvus:
   port: ${MILVUS_PORT:19530}
   username: ${MILVUS_USERNAME:}
   password: ${MILVUS_PASSWORD:}
-  dimension: 1536
 
 embedding:
   model-service:

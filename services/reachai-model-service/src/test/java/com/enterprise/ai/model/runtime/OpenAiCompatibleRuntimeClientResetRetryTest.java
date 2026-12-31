@@ -34,7 +34,7 @@ class OpenAiCompatibleRuntimeClientResetRetryTest {
     void chatRetriesOnceWhenTheFirstConnectionIsReset() throws Exception {
         String json = "{\"choices\":[{\"message\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}";
         try (ResettingProvider provider = new ResettingProvider("application/json", json)) {
-            OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(new ObjectMapper());
+            OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(new ObjectMapper());
 
             ChatResponse response = client.chat(provider.runtime(), request(), Duration.ofSeconds(5));
 
@@ -49,7 +49,7 @@ class OpenAiCompatibleRuntimeClientResetRetryTest {
         String sse = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n"
                 + "data: [DONE]\n\n";
         try (ResettingProvider provider = new ResettingProvider("text/event-stream", sse)) {
-            OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(new ObjectMapper());
+            OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(new ObjectMapper());
 
             List<ModelStreamEvent> events = client.chatStreamEvents(provider.runtime(), request())
                     .collectList().block(Duration.ofSeconds(5));

@@ -104,6 +104,38 @@ class ManagedExecutionServiceTest {
     }
 
     @Test
+    void defaultsHumanWaitIndependentlyOfTheExecutionLimit() {
+        ManagedExecutionService service = service(
+                ManagedExecutorPropertiesTest.properties(true, "PROJECT_A", "ANALYZE_READONLY", 2));
+        var execution = service.create("tenant-a", "user-a", createRequest(null)).execution();
+        assertThat(execution.maxWallTimeSeconds()).isEqualTo(600);
+        assertThat(execution.approvalTimeoutSeconds()).isEqualTo(1800);
+    }
+
+    @Test
+    void claimOnlyAllocatesWaitToInteractiveWorkersAndCannotRestartAnActiveClock() {
+        String token = tokens.generate();
+        var existing = claimedExecution(token);
+        when(executionMapper.selectOne(any())).thenReturn(existing);
+        ManagedExecutionService service = service(
+                ManagedExecutorPropertiesTest.properties(true, "PROJECT_A", "ANALYZE_READONLY", 2));
+        var claim = service.claim(existing.getExecutionId(), token, "worker-1");
+        assertThat(claim.maxWallTimeMs()).isEqualTo(600_000);
+        assertThat(claim.approvalTimeoutMs()).isEqualTo(120_000);
+        assertThat(claim.approvalWaitBudgetMs()).isEqualTo(7_200_000);
+        existing.setExecutorProvider("OPENCODE");
+        assertThat(service.claim(existing.getExecutionId(), token, "worker-1").approvalWaitBudgetMs()).isZero();
+        existing.setExecutorProvider("CODEX");
+        existing.setStatus("RUNNING");
+        assertThatThrownBy(() -> service.claim(existing.getExecutionId(), token, "worker-1"))
+                .isInstanceOf(ManagedExecutionException.class);
+        existing.setStatus("PROVISIONING");
+        existing.setLeaseExpiresAt(LocalDateTime.now().minusSeconds(1));
+        assertThatThrownBy(() -> service.claim(existing.getExecutionId(), token, "worker-1"))
+                .isInstanceOf(ManagedExecutionException.class);
+    }
+
+    @Test
     void replaysTheSameSourceRequestWithoutCreatingAnotherSandboxExecution() {
         ManagedExecutionEntity existing = claimedExecution(tokens.generate());
         existing.setExecutionId("mex_existing_1");
@@ -123,6 +155,18 @@ class ManagedExecutionServiceTest {
         CreatedView replay = service.create("tenant-a", "user-a", createRequest());
 
         assertThat(replay.execution().executionId()).isEqualTo("mex_existing_1");
+        for (int timeout : List.of(120, 600)) {
+            existing.setApprovalTimeoutSeconds(timeout);
+            assertThatThrownBy(() -> service.create("tenant-a", "user-a", createRequest(null)))
+                    .isInstanceOf(ManagedExecutionException.class);
+            assertThat(service.create("tenant-a", "user-a", createRequest(timeout)).execution().approvalTimeoutSeconds())
+                    .isEqualTo(timeout);
+        }
+        existing.setApprovalTimeoutSeconds(1800);
+        assertThat(service.create("tenant-a", "user-a", createRequest(null)).execution().approvalTimeoutSeconds())
+                .isEqualTo(1800);
+        assertThatThrownBy(() -> service.create("tenant-a", "user-a", createRequest(600)))
+                .isInstanceOf(ManagedExecutionException.class);
         verify(executionMapper, never()).insert(any());
         verify(executionMapper, never()).countActive();
         verify(outboxMapper, never()).insert(any());
@@ -156,6 +200,7 @@ class ManagedExecutionServiceTest {
         candidate.setWorkerTokenDigest(null);
         candidate.setWorkerTokenExpiresAt(null);
         candidate.setProvisionAttemptCount(0);
+        candidate.setMaxWallTimeSeconds(14_400);
         candidate.setProvisionMaxAttempts(3);
         candidate.setProvisionAvailableAt(LocalDateTime.now().minusSeconds(1));
         when(executionMapper.findProvisionCandidateId(any())).thenReturn(11L);
@@ -164,9 +209,11 @@ class ManagedExecutionServiceTest {
         ManagedExecutionService service = service(
                 ManagedExecutorPropertiesTest.properties(true, "PROJECT_A", "ANALYZE_READONLY", 2));
 
+        LocalDateTime before = LocalDateTime.now();
         ManagedExecutionService.ProvisioningReservation reservation = service.reserveProvisioning();
 
         assertThat(reservation).isNotNull();
+        assertThat(candidate.getWorkerTokenExpiresAt()).isAfterOrEqualTo(before.plusSeconds(14_400 + 7_200 + 300));
         assertThat(reservation.request().workerBootstrapToken()).hasSizeGreaterThanOrEqualTo(40);
         assertThat(reservation.tokenDigest()).isEqualTo(tokens.digest(
                 reservation.request().workerBootstrapToken()));
@@ -181,7 +228,7 @@ class ManagedExecutionServiceTest {
         ManagedExecutionEntity entity = claimedExecution(workerToken);
         when(executionMapper.selectOne(any())).thenReturn(entity);
         when(executionMapper.advanceEvent(
-                anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString(), any(), any()))
+                anyString(), anyString(), anyString(), anyInt(), anyInt(), anyString(), anyString(), any(), any()))
                 .thenReturn(1);
         when(eventMapper.insert(any())).thenReturn(1);
         when(outboxMapper.insert(any())).thenReturn(1);
@@ -283,6 +330,10 @@ class ManagedExecutionServiceTest {
     }
 
     private CreateRequest createRequest() {
+        return createRequest(120);
+    }
+
+    private CreateRequest createRequest(Integer approvalSeconds) {
         return new CreateRequest(
                 "project_a",
                 "AI_CODING_TASK",
@@ -294,7 +345,7 @@ class ManagedExecutionServiceTest {
                 "Inspect the repository.",
                 0,
                 600,
-                120);
+                approvalSeconds);
     }
 
     private ManagedExecutionEntity claimedExecution(String workerToken) {

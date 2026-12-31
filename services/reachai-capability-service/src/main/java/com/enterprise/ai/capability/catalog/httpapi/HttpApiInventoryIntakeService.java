@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -71,37 +72,65 @@ public class HttpApiInventoryIntakeService {
             observedBindings.add(assets.observe(operation).binding().getId());
             reportedKeys.add(operation.sourceKey());
         }
-        int removed = supported && complete ? removeAbsentBindings(scope, kind, reportedKeys) : 0;
+        int removed = supported && complete
+                ? removeAbsentBindings(scope, kind, reportedKeys, activeBindings(scope, kind, null)) : 0;
         inventories.record(scope, kind, supported, supported && complete,
                 reason, observedBindings);
         return new Summary(supported, supported && complete, operations.size(), removed);
     }
 
-    /** Single-source refresh never removes bindings or rotates an already supported inventory. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Summary observeSingle(HttpApiServiceScope scope, HttpApiSourceKind kind, boolean supported,
-                                 List<HttpApiAssetService.ObserveRequest> operations,
-                                 List<Long> unconfirmedBindingIds, String reason) {
-        if (operations.size() > 1 || (!supported && !operations.isEmpty()))
-            throw new IllegalArgumentException("Single-source HTTP API refresh requires at most one operation");
-        operations.forEach(request -> requireScope(scope, kind, request));
-        List<Long> confirmed = new ArrayList<>(operations.size());
-        for (HttpApiAssetService.ObserveRequest request : operations) confirmed.add(assets.observe(request).binding().getId());
-        inventories.recordSubset(scope, kind, confirmed, unconfirmedBindingIds, reason);
-        return new Summary(supported, false, operations.size(), 0);
+    public Summary observePartition(HttpApiServiceScope scope, HttpApiSourceKind kind, String sourceKeyPrefix,
+                                    boolean supported, List<HttpApiAssetService.ObserveRequest> operations,
+                                    String reason) {
+        if (!StringUtils.hasText(sourceKeyPrefix)) {
+            throw new IllegalArgumentException("HTTP API inventory partition requires a source key prefix");
+        }
+        if (!supported && !operations.isEmpty()) {
+            throw new IllegalArgumentException("Unsupported HTTP API inventory cannot contain operations");
+        }
+        for (var request : operations) {
+            requireScope(scope, kind, request);
+            if (request.sourceKey() == null || !request.sourceKey().startsWith(sourceKeyPrefix)) {
+                throw new IllegalArgumentException("HTTP API inventory operation does not belong to its partition");
+            }
+        }
+        // SQL LIKE treats '_' and '%' as wildcards. Only exact Java prefixes authorize changes.
+        var partitionActive = activeBindings(scope, kind, sourceKeyPrefix).stream()
+                .filter(binding -> binding.getSourceKey() != null && binding.getSourceKey().startsWith(sourceKeyPrefix))
+                .toList();
+        if (!supported) {
+            var unconfirmedIds = partitionActive.stream().map(HttpApiSourceBindingEntity::getId).toList();
+            inventories.recordPartition(scope, kind, false, List.of(), unconfirmedIds, reason);
+            return new Summary(false, false, 0, 0);
+        }
+        Set<String> reportedKeys = new HashSet<>();
+        List<Long> observedBindings = new ArrayList<>(operations.size());
+        for (var operation : operations) {
+            observedBindings.add(assets.observe(operation).binding().getId());
+            reportedKeys.add(operation.sourceKey());
+        }
+        int removed = removeAbsentBindings(scope, kind, reportedKeys, partitionActive);
+        inventories.recordPartition(scope, kind, true, observedBindings, List.of(), reason);
+        return new Summary(true, true, operations.size(), removed);
     }
 
-    private int removeAbsentBindings(HttpApiServiceScope scope, HttpApiSourceKind kind,
-                                     Set<String> reportedKeys) {
-        int removed = 0;
-        List<HttpApiSourceBindingEntity> active = bindings.selectList(
+    private List<HttpApiSourceBindingEntity> activeBindings(HttpApiServiceScope scope, HttpApiSourceKind kind,
+                                                             String prefix) {
+        return bindings.selectList(
                 Wrappers.<HttpApiSourceBindingEntity>lambdaQuery()
                         .eq(HttpApiSourceBindingEntity::getProjectId, scope.projectId())
                         .eq(HttpApiSourceBindingEntity::getProjectCode, scope.projectCode())
                         .eq(HttpApiSourceBindingEntity::getEnvironment, scope.environment())
                         .eq(HttpApiSourceBindingEntity::getSourceKind, kind.name())
                         .ne(HttpApiSourceBindingEntity::getStatus, HttpApiSourceBindingStatus.REMOVED.name())
+                        .likeRight(prefix != null, HttpApiSourceBindingEntity::getSourceKey, prefix)
                         .orderByAsc(HttpApiSourceBindingEntity::getId));
+    }
+
+    private int removeAbsentBindings(HttpApiServiceScope scope, HttpApiSourceKind kind, Set<String> reportedKeys,
+                                     List<HttpApiSourceBindingEntity> active) {
+        int removed = 0;
         for (HttpApiSourceBindingEntity binding : active) {
             if (!reportedKeys.contains(binding.getSourceKey()) && assets.remove(
                     new HttpApiAssetService.RemoveRequest(scope, kind, binding.getSourceKey())).changed()) {

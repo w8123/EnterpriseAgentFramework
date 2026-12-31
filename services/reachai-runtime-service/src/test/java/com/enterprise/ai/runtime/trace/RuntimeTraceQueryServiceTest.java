@@ -2,6 +2,7 @@ package com.enterprise.ai.runtime.trace;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
@@ -42,8 +43,8 @@ class RuntimeTraceQueryServiceTest {
     void mergesToolLogsAndTraceSpansIntoSortedTraceNodes() {
         RuntimeToolCallLogMapper toolLogMapper = mock(RuntimeToolCallLogMapper.class);
         RuntimeTraceSpanMapper spanMapper = mock(RuntimeTraceSpanMapper.class);
-        RuntimeTraceQueryService service = new RuntimeTraceQueryService(
-                toolLogMapper, spanMapper, new ObjectMapper());
+        var json = new ObjectMapper().registerModule(new JavaTimeModule());
+        RuntimeTraceQueryService service = new RuntimeTraceQueryService(toolLogMapper, spanMapper, json);
         when(toolLogMapper.selectList(org.mockito.ArgumentMatchers.<Wrapper<RuntimeToolCallLogEntity>>any())).thenReturn(List.of(toolLog(
                 20L,
                 "trace-1",
@@ -51,7 +52,7 @@ class RuntimeTraceQueryServiceTest {
                 "{\"orderId\":\"A-1\"}",
                 "lookup ok",
                 true,
-                "[{\"docId\":\"doc-1\",\"score\":0.91}]",
+                "{\"workflowResult\":{\"status\":\"SUCCESS\"}}",
                 LocalDateTime.parse("2026-06-29T12:00:02")
         )));
         when(spanMapper.selectList(org.mockito.ArgumentMatchers.<Wrapper<RuntimeTraceSpanEntity>>any())).thenReturn(List.of(span(
@@ -75,8 +76,8 @@ class RuntimeTraceQueryServiceTest {
         assertEquals("span:llm_1", detail.nodes().get(0).toolName());
         assertEquals("runtime_tool_call_log", detail.nodes().get(1).source());
         assertEquals("order.lookup", detail.nodes().get(1).toolName());
-        assertEquals(List.of(Map.of("docId", "doc-1", "score", 0.91D)),
-                detail.nodes().get(1).retrievalCandidates());
+        var node = json.valueToTree(detail.nodes().get(1));
+        assertTrue(!node.has("retrievalCandidates") && !node.has("retrievalTraceJson"));
     }
 
     @Test

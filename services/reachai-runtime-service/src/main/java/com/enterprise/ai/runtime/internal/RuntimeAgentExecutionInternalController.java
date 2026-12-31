@@ -1,12 +1,20 @@
 package com.enterprise.ai.runtime.internal;
 
+import com.enterprise.ai.common.agent.HostedAgentAccess;
+
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionEventSink;
+import com.enterprise.ai.runtime.api.AgentStreamExecutor;
+import com.enterprise.ai.runtime.api.AgentStreamResponse;
+import com.enterprise.ai.runtime.api.AgentExecutionResponse;
 import com.enterprise.ai.runtime.api.SseHeartbeatSupport;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionCancellation;
 import com.enterprise.ai.runtime.supervisor.RuntimeAgentExecutionService;
+import com.enterprise.ai.runtime.agent.RuntimeAgentModels;
 import com.enterprise.ai.runtime.execution.TrustedControlTiming;
 import com.enterprise.ai.runtime.execution.EmbedPageContext;
 import com.enterprise.ai.runtime.execution.TrustedPersonalMemoryContext;
+import com.enterprise.ai.runtime.interaction.a2ui.AgentUiTurn;
+import com.enterprise.ai.runtime.execution.AgentInputSessionService;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.internalauth.VerifiedInternalServiceAuth;
 import com.enterprise.ai.runtime.memory.RuntimeSessionRetentionException;
@@ -14,6 +22,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
@@ -27,8 +36,6 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ScheduledFuture;
 import static com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders.IDENTITY_SOURCE_A2A_REMOTE_AGENT;
 
 /**
@@ -39,23 +46,82 @@ import static com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders.I
 @Slf4j
 public class RuntimeAgentExecutionInternalController {
 
-    private static final long AGENT_STREAM_TIMEOUT_MS = 600_000L;
     private static final long DEFAULT_HEARTBEAT_INTERVAL_MS = 8_000L;
 
     private final RuntimeAgentExecutionService agentExecutionService;
     private final SseHeartbeatSupport heartbeatSupport;
+    private final AgentStreamExecutor streamExecutor;
     private final long agentStreamHeartbeatIntervalMs;
 
     public RuntimeAgentExecutionInternalController(
             RuntimeAgentExecutionService agentExecutionService,
+            SseHeartbeatSupport heartbeatSupport, long agentStreamHeartbeatIntervalMs) {
+        this(agentExecutionService, heartbeatSupport, agentStreamHeartbeatIntervalMs, new AgentStreamExecutor(2));
+    }
+
+    @Autowired
+    public RuntimeAgentExecutionInternalController(
+            RuntimeAgentExecutionService agentExecutionService,
             SseHeartbeatSupport heartbeatSupport,
             @Value("${reachai.runtime.agent-stream.heartbeat-interval-ms:8000}")
-            long agentStreamHeartbeatIntervalMs) {
+            long agentStreamHeartbeatIntervalMs, AgentStreamExecutor streamExecutor) {
+        this.streamExecutor = streamExecutor;
         this.agentExecutionService = agentExecutionService;
         this.heartbeatSupport = heartbeatSupport == null ? new SseHeartbeatSupport() : heartbeatSupport;
         this.agentStreamHeartbeatIntervalMs = agentStreamHeartbeatIntervalMs > 0
                 ? agentStreamHeartbeatIntervalMs
                 : DEFAULT_HEARTBEAT_INTERVAL_MS;
+    }
+
+    private static boolean a2uiAllowed(TrustedAgentExecuteRequest request, WorkflowExecutionIdentity identity) {
+        return request != null && "1.0".equals(request.a2uiVersion()) && identity != null && identity.userTrusted()
+                && (identity.source() == WorkflowExecutionIdentity.Source.AGENT
+                    || identity.source() == WorkflowExecutionIdentity.Source.EMBED_SESSION);
+    }
+
+    @PostMapping("/internal/runtime/agents/chat-options")
+    public ResponseEntity<RuntimeAgentModels.ChatOptions> chatOptions(HttpServletRequest httpRequest,
+                                                                     @RequestBody TrustedAgentExecuteRequest request) {
+        if (!(httpRequest.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR) instanceof VerifiedInternalServiceAuth auth)
+                || !com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders.CALLER_CONTROL.equals(auth.caller())
+                || request == null || request.body() == null) return ResponseEntity.status(403).build();
+        var body = request.body();
+        if (!(body.get("agentId") instanceof String id) || id.isBlank()) return ResponseEntity.badRequest().build();
+        WorkflowExecutionIdentity identity;
+        if ("HOSTED_APP".equals(auth.identitySource())) {
+            // Pre-session lookup. No host credentials or business capability is issued by this endpoint.
+            if (!"HOSTED_APP".equals(body.get("entryType")) || body.containsKey("hostAccess")
+                    || body.containsKey("userId") && !auth.identityUserId().equals(body.get("userId"))
+                    || !(body.get("agentConfigVersionId") instanceof Number version)) return ResponseEntity.status(403).build();
+            try {
+                identity = WorkflowExecutionIdentity.personalAgent(auth.identityUserId(), id, Long.valueOf(version.toString()));
+            } catch (IllegalArgumentException invalid) {
+                return ResponseEntity.status(403).build();
+            }
+        } else {
+            identity = requireVerifiedIdentity(httpRequest, request);
+            if (identity == null || identity.source() != WorkflowExecutionIdentity.Source.EMBED_SESSION
+                    || !identity.userTrusted() || !identity.projectCode().equals(body.get("projectCode")))
+                return ResponseEntity.status(403).build();
+        }
+        var options = agentExecutionService.chatOptions(id, identity);
+        return options == null ? ResponseEntity.notFound().build()
+                : ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(options);
+    }
+
+    @PostMapping("/internal/runtime/agents/active-input")
+    public ResponseEntity<Map<String, Object>> activeInput(HttpServletRequest httpRequest,
+                                                           @RequestBody TrustedAgentExecuteRequest request) {
+        WorkflowExecutionIdentity identity = requireVerifiedIdentity(httpRequest, request);
+        if (!a2uiAllowed(request, identity) || identity.source() != WorkflowExecutionIdentity.Source.EMBED_SESSION
+                || request.body() == null) return ResponseEntity.status(403).build();
+        try {
+            var ui = agentExecutionService.activeInput(request.body(), identity);
+            return ui.isEmpty() ? ResponseEntity.notFound().build() : ResponseEntity.ok(Map.of(request.body().containsKey("uiSubmit") ? "receipt" : "uiRequest", ui));
+        } catch (AgentInputSessionService.InputException ex) {
+            if ("AGENT_INPUT_EXPIRED".equals(ex.code())) return ResponseEntity.status(410).body(Map.of("code", ex.code()));
+            return ResponseEntity.notFound().build();
+        }
     }
 
     @PostMapping("/internal/runtime/agents/execute")
@@ -75,13 +141,27 @@ public class RuntimeAgentExecutionInternalController {
                     "metadata", Map.of("code", "RUNTIME_AGENT_BODY_REQUIRED")));
         }
         Map<String, Object> rawBody = new LinkedHashMap<>(request.body());
-        if (!rawBody.containsKey("workspace") && request.workspace() != null) {
-            rawBody.put("workspace", request.workspace());
+        if (identity.isPersonal()) {
+            // No console debugging, UI continuation, memory, session or caller-supplied role in the personal channel.
+            var personal = new LinkedHashMap<String, Object>(Map.of("agentId", identity.personalRootId(), "message", rawBody.get("message"),
+                            "entryType", identity.hostAccess() == null ? "PERSONAL_APP" : "HOSTED_APP",
+                            "userId", identity.userId(), "tenantId", "default",
+                            "roles", java.util.List.of()));
+            if (identity.hostAccess() != null && rawBody.containsKey("modelInstanceId"))
+                personal.put("modelInstanceId", rawBody.get("modelInstanceId"));
+            return AgentExecutionResponse.responseForAgentResult(agentExecutionService.execute(
+                    personal, false, RuntimeAgentExecutionEventSink.NOOP,
+                    RuntimeAgentExecutionCancellation.NOOP, identity));
         }
         // Extract only after HMAC/nonce/identity verification above succeeded.
         TrustedControlTiming controlTiming = TrustedControlTiming.extractAndRemoveFromBody(rawBody);
         Long debugConfigVersionId = extractDebugConfigVersionId(rawBody, identity);
         Map<String, Object> body = sanitizePublicBody(rawBody);
+        if (a2uiAllowed(request, identity)) {
+            body.put(AgentUiTurn.KEY, AgentUiTurn.Capability.BASIC_V1);
+            if (request.resultComponents() != null) body.put(AgentUiTurn.CATALOG_KEY, request.resultComponents());
+            if (request.typedInput()) body.put(AgentUiTurn.TYPED_KEY, AgentUiTurn.Capability.BASIC_V1);
+        }
         EmbedPageContext.attach(body, identity, request == null ? null : request.embedPage());
         Map<String, Object> result = agentExecutionService.execute(
                 body,
@@ -90,9 +170,8 @@ public class RuntimeAgentExecutionInternalController {
                 RuntimeAgentExecutionCancellation.NOOP,
                 identity,
                 controlTiming,
-                request.personalMemory(),
                 debugConfigVersionId);
-        return responseForAgentResult(result);
+        return AgentExecutionResponse.responseForAgentResult(result);
     }
 
     @PostMapping("/internal/runtime/documents/execute")
@@ -103,7 +182,7 @@ public class RuntimeAgentExecutionInternalController {
                 || !StringUtils.hasText(identity.userId())) {
             return ResponseEntity.status(401).body(Map.of("success", false, "answer", "文档会话无效"));
         }
-        return responseForAgentResult(agentExecutionService.executeDocument(request.body(), identity));
+        return AgentExecutionResponse.responseForAgentResult(agentExecutionService.executeDocument(request.body(), identity));
     }
 
     @DeleteMapping("/internal/runtime/agents/sessions/{sessionId}")
@@ -156,48 +235,21 @@ public class RuntimeAgentExecutionInternalController {
         Map<String, Object> rawBody = new LinkedHashMap<>(request == null || request.body() == null
                 ? Map.of()
                 : request.body());
-        if (!rawBody.containsKey("workspace") && request != null && request.workspace() != null) {
-            rawBody.put("workspace", request.workspace());
-        }
         // Extract only after HMAC/nonce/identity verification above succeeded.
         TrustedControlTiming controlTiming = TrustedControlTiming.extractAndRemoveFromBody(rawBody);
         Long debugConfigVersionId = extractDebugConfigVersionId(rawBody, identity);
         Map<String, Object> body = sanitizePublicBody(rawBody);
+        if (a2uiAllowed(request, identity)) {
+            body.put(AgentUiTurn.KEY, AgentUiTurn.Capability.BASIC_V1);
+            if (request.resultComponents() != null) body.put(AgentUiTurn.CATALOG_KEY, request.resultComponents());
+            if (request.typedInput()) body.put(AgentUiTurn.TYPED_KEY, AgentUiTurn.Capability.BASIC_V1);
+        }
         EmbedPageContext.attach(body, identity, request == null ? null : request.embedPage());
-        SseEmitter emitter = new SseEmitter(AGENT_STREAM_TIMEOUT_MS);
-        RuntimeAgentExecutionCancellation cancellation = new RuntimeAgentExecutionCancellation();
-        ScheduledFuture<?> heartbeat = heartbeatSupport.start(
-                emitter, agentStreamHeartbeatIntervalMs, cancellation::cancel);
-        Runnable stopHeartbeatAndCancel = () -> {
-            heartbeatSupport.stop(heartbeat);
-            cancellation.cancel();
-        };
-        emitter.onCompletion(stopHeartbeatAndCancel);
-        emitter.onTimeout(() -> {
-            stopHeartbeatAndCancel.run();
-            emitter.complete();
-        });
-        emitter.onError(error -> {
-            stopHeartbeatAndCancel.run();
-            log.debug("[InternalAgentStream] client stream closed: {}", error.getMessage());
-        });
         WorkflowExecutionIdentity trustedIdentity = identity;
         TrustedControlTiming trustedTiming = controlTiming;
-        CompletableFuture.runAsync(() -> {
-            try {
-                streamAgentExecution(emitter, body, cancellation, trustedIdentity, trustedTiming,
-                        request == null ? TrustedPersonalMemoryContext.empty() : request.personalMemory(),
-                        debugConfigVersionId);
-            } finally {
-                heartbeatSupport.stop(heartbeat);
-            }
-        });
-        return ResponseEntity.ok()
-                .cacheControl(CacheControl.noCache())
-                .header("X-Accel-Buffering", "no")
-                .header("Cache-Control", "no-cache, no-transform")
-                .contentType(MediaType.TEXT_EVENT_STREAM)
-                .body(emitter);
+        return AgentStreamResponse.start(streamExecutor, heartbeatSupport, agentStreamHeartbeatIntervalMs,
+                "InternalAgentStream", (emitter, cancellation) -> streamAgentExecution(
+                        emitter, body, cancellation, trustedIdentity, trustedTiming, debugConfigVersionId));
     }
 
     private void streamAgentExecution(SseEmitter emitter,
@@ -205,7 +257,6 @@ public class RuntimeAgentExecutionInternalController {
                                       RuntimeAgentExecutionCancellation cancellation,
                                       WorkflowExecutionIdentity identity,
                                       TrustedControlTiming controlTiming,
-                                      TrustedPersonalMemoryContext personalMemory,
                                       Long debugConfigVersionId) {
         try {
             Map<String, Object> started = new LinkedHashMap<>();
@@ -222,45 +273,13 @@ public class RuntimeAgentExecutionInternalController {
                     cancellation,
                     identity,
                     controlTiming,
-                    personalMemory,
                     debugConfigVersionId);
             if (cancellation.isCancelled()) {
                 return;
             }
-            if (isExecutionFailure(result)) {
-                if (!cancellation.isCancelled() && !isSupervisorCancelled(result)) {
-                    sendEvent(emitter, "execution.error", toExecutionErrorPayload(result, request), cancellation);
-                }
-                if (!cancellation.isCancelled()) {
-                    emitter.complete();
-                }
-                return;
-            }
-            Object answer = result.get("answer");
-            boolean waiting = isInteractionWaiting(result);
-            boolean contentAlreadyStreamed = isContentStreamed(result);
-            if (!waiting && !contentAlreadyStreamed && answer != null && !String.valueOf(answer).isEmpty()) {
-                sendEvent(emitter, "message.delta", Map.of("text", String.valueOf(answer)), cancellation);
-            }
-            if (result.get("uiRequest") != null) {
-                sendEvent(emitter, "ui.requested", result.get("uiRequest"), cancellation);
-            }
-            if (waiting) {
-                Map<String, Object> waitingPayload = new LinkedHashMap<>();
-                waitingPayload.put("status", "WAITING_USER");
-                Object metadata = result.get("metadata");
-                if (metadata instanceof Map<?, ?> map && map.get("interactionId") != null) {
-                    waitingPayload.put("interactionId", map.get("interactionId"));
-                }
-                if (result.get("uiRequest") != null) {
-                    waitingPayload.put("uiRequest", result.get("uiRequest"));
-                }
-                sendEvent(emitter, "turn.waiting", waitingPayload, cancellation);
-            }
-            sendEvent(emitter, "execution.completed", result, cancellation);
-            if (!cancellation.isCancelled()) {
-                emitter.complete();
-            }
+            AgentExecutionResponse.emitTerminal(result, request, false,
+                    (event, data) -> sendEvent(emitter, event, data, cancellation));
+            if (!cancellation.isCancelled()) emitter.complete();
         } catch (Exception ex) {
             if (cancellation.isCancelled()) {
                 return;
@@ -306,6 +325,22 @@ public class RuntimeAgentExecutionInternalController {
             if (StringUtils.hasText(bodyTenantId) && !bodyTenantId.equals(authTenantId)) {
                 return null;
             }
+        }
+        boolean hosted = "HOSTED_APP".equals(verified.identitySource());
+        if (hosted || "PERSONAL_APP".equals(verified.identitySource())) {
+            var body = request == null ? null : request.body();
+            if (body == null || !verified.identitySource().equals(body.get("entryType"))
+                    || !verified.identityUserId().equals(body.get("userId"))
+                    || !(body.get("agentId") instanceof String id)
+                    || !(body.get("agentConfigVersionId") instanceof Number version)
+                    || !(body.get("message") instanceof String message) || message.isBlank()) return null;
+            try {
+                if (hosted) return WorkflowExecutionIdentity.hostedAgent(verified.identityUserId(), id,
+                        Long.valueOf(version.toString()), new com.fasterxml.jackson.databind.ObjectMapper()
+                                .convertValue(body.get("hostAccess"), HostedAgentAccess.class));
+                if (body.containsKey("hostAccess")) return null;
+                return WorkflowExecutionIdentity.personalAgent(verified.identityUserId(), id, Long.valueOf(version.toString()));
+            } catch (IllegalArgumentException malformed) { return null; }
         }
         String businessProject = request != null && request.identity() != null
                 && "EMBED_SESSION".equals(verified.identitySource())
@@ -378,6 +413,12 @@ public class RuntimeAgentExecutionInternalController {
         Map<String, Object> safe = new LinkedHashMap<>(body);
         safe.remove("__workflowExecutionIdentity");
         safe.remove("trustedIdentity");
+        safe.remove("a2uiVersion");
+        safe.remove(AgentUiTurn.KEY);
+        safe.remove(AgentUiTurn.CATALOG_KEY);
+        safe.remove(AgentUiTurn.TYPED_KEY);
+        safe.remove("typedInput");
+        safe.remove("a2uiCapabilities");
         safe.remove("_trustedUserId");
         safe.remove("__memoryTurnId");
         safe.remove("__memoryUserMessage");
@@ -393,7 +434,9 @@ public class RuntimeAgentExecutionInternalController {
             rawMeta.forEach((k, v) -> {
                 String key = k == null ? null : String.valueOf(k);
                 if (key != null && !key.startsWith("control.") && !"controlTiming".equals(key)
-                        && !"workspaceResult".equals(key)) {
+                        && !"a2uiVersion".equals(key) && !AgentUiTurn.KEY.equals(key) && !AgentUiTurn.CATALOG_KEY.equals(key)
+                        && !AgentUiTurn.TYPED_KEY.equals(key) && !"typedInput".equals(key)
+                        && !"a2uiCapabilities".equals(key) && !"workspaceResult".equals(key)) {
                     metadata.put(key, v);
                 }
             });
@@ -404,25 +447,6 @@ public class RuntimeAgentExecutionInternalController {
             }
         }
         return safe;
-    }
-
-    private static ResponseEntity<Map<String, Object>> responseForAgentResult(Map<String, Object> result) {
-        if (result == null) {
-            return ResponseEntity.ok(Map.of("success", false));
-        }
-        Object code = result.get("metadata") instanceof Map<?, ?> meta ? meta.get("code") : result.get("code");
-        String codeText = code == null ? "" : String.valueOf(code);
-        if ("RUNTIME_INTERACTION_FORBIDDEN".equals(codeText)) {
-            return ResponseEntity.status(403).body(result);
-        }
-        if ("RUNTIME_INTERACTION_CONFLICT".equals(codeText)
-                || "RUNTIME_SESSION_OWNERSHIP_CONFLICT".equals(codeText)) {
-            return ResponseEntity.status(409).body(result);
-        }
-        if ("RUNTIME_INTERACTION_EXPIRED".equals(codeText)) {
-            return ResponseEntity.status(410).body(result);
-        }
-        return ResponseEntity.ok(result);
     }
 
     private void sendEvent(SseEmitter emitter,
@@ -449,75 +473,15 @@ public class RuntimeAgentExecutionInternalController {
         }
     }
 
-    private static boolean isExecutionFailure(Map<String, Object> result) {
-        if (result == null) {
-            return true;
-        }
-        // Waiting for a blocking interaction is a suspended turn, not an execution failure.
-        // Supervisor approval deliberately returns success=false until the user confirms.
-        if (isInteractionWaiting(result)) {
-            return false;
-        }
-        Object success = result.get("success");
-        return Boolean.FALSE.equals(success) || "false".equalsIgnoreCase(String.valueOf(success));
-    }
-
-    private static boolean isSupervisorCancelled(Map<String, Object> result) {
-        Object code = result.get("metadata") instanceof Map<?, ?> meta ? meta.get("code") : result.get("code");
-        return "RUNTIME_SUPERVISOR_CANCELLED".equals(String.valueOf(code));
-    }
-
-    private static boolean isInteractionWaiting(Map<String, Object> result) {
-        if (result == null) {
-            return false;
-        }
-        Object waiting = result.get("waiting");
-        if (waiting instanceof Boolean b) {
-            return b;
-        }
-        if (!(result.get("metadata") instanceof Map<?, ?> meta)) {
-            return false;
-        }
-        if (Boolean.TRUE.equals(meta.get("waiting")) || Boolean.TRUE.equals(meta.get("interactionPending"))) {
-            return true;
-        }
-        String code = String.valueOf(meta.get("code"));
-        return "RUNTIME_GRAPH_INTERACTION_WAITING".equals(code)
-                || "SUPERVISOR_CONFIRMATION_REQUIRED".equals(code);
-    }
-
-    private static boolean isContentStreamed(Map<String, Object> result) {
-        return result.get("metadata") instanceof Map<?, ?> meta && Boolean.TRUE.equals(meta.get("contentStreamed"));
-    }
-
-    private static Map<String, Object> toExecutionErrorPayload(Map<String, Object> result, Map<String, Object> request) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("success", false);
-        Object code = result.get("metadata") instanceof Map<?, ?> meta ? meta.get("code") : result.get("code");
-        putIfPresent(payload, "code", code);
-        putIfPresent(payload, "answer", result.get("answer"));
-        putIfPresent(payload, "message", result.get("answer"));
-        putIfPresent(payload, "agentId", request.get("agentId"));
-        putIfPresent(payload, "sessionId", request.get("sessionId"));
-        return payload;
-    }
-
     public record TrustedAgentExecuteRequest(
             Map<String, Object> body,
             TrustedIdentityPayload identity,
             TrustedPersonalMemoryContext personalMemory,
             Map<String, Object> embedPage,
-            Object workspace
+            String a2uiVersion,
+            java.util.List<String> resultComponents,
+            boolean typedInput
     ) {
-        public TrustedAgentExecuteRequest(Map<String, Object> body, TrustedIdentityPayload identity,
-                                          TrustedPersonalMemoryContext personalMemory) {
-            this(body, identity, personalMemory, null, null);
-        }
-        public TrustedAgentExecuteRequest(Map<String, Object> body, TrustedIdentityPayload identity,
-                                          TrustedPersonalMemoryContext personalMemory,
-                                          Map<String, Object> embedPage) {
-            this(body, identity, personalMemory, embedPage, null);
-        }
         public TrustedAgentExecuteRequest {
             personalMemory = personalMemory == null ? TrustedPersonalMemoryContext.empty() : personalMemory;
         }
@@ -534,8 +498,5 @@ public class RuntimeAgentExecutionInternalController {
             String projectCode,
             java.util.List<String> roles
     ) {
-        public TrustedIdentityPayload(String source, String tenantId, String userId, String projectCode) {
-            this(source, tenantId, userId, projectCode, null);
-        }
     }
 }

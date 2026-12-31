@@ -62,13 +62,7 @@ public class ManagedArtifactUploadService {
                         .eq(ManagedArtifactEntity::getExecutionId, execution.getExecutionId())
                         .eq(ManagedArtifactEntity::getArtifactType, type));
         if (existing != null) {
-            if (!trustedArtifactId.equals(existing.getArtifactId())
-                    || !sha256.equals(existing.getSha256())
-                    || existing.getSizeBytes() == null
-                    || contentLength != existing.getSizeBytes()
-                    || !mediaType.equals(existing.getMediaType())
-                    || !"VERIFIED".equals(existing.getValidationStatus())
-                    || !"CLEAN".equals(existing.getScanStatus())) {
+            if (!sameVerifiedArtifact(existing, trustedArtifactId, sha256, contentLength, mediaType)) {
                 throw conflict("MANAGED_ARTIFACT_CONFLICT",
                         "Managed execution artifact upload conflicts with existing evidence");
             }

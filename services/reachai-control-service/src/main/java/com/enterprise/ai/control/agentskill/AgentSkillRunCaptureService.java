@@ -114,7 +114,7 @@ public class AgentSkillRunCaptureService {
         Long projectId = collected.projectId() != null ? collected.projectId()
                 : access.map(McpEmployeeAccess::projectId).orElse(null);
         return new Draft(collected.projectCode(), projectId, systemName, name, displayName, description, skillMd,
-                steps, List.copyOf(new LinkedHashSet<>(warnings)), workflowInstruction(systemName, steps, collected),
+                steps, List.copyOf(new LinkedHashSet<>(warnings)), workflowInstruction(systemName, steps),
                 collected.sourceRef(), nextVersion(collected.projectCode(), name));
     }
 
@@ -268,19 +268,16 @@ public class AgentSkillRunCaptureService {
 
     /** Employee calls carry the exposed tool name; RunOps calls may carry the capability source ref. */
     static Optional<McpToolProjection> match(String toolName, List<McpToolProjection> tools) {
-        for (McpToolProjection tool : tools) {
-            if (tool.name().equals(toolName) || tool.sourceRef().equals(toolName)) {
-                return Optional.of(tool);
-            }
-        }
-        for (McpToolProjection tool : tools) {
+        if (!StringUtils.hasText(toolName)) return Optional.empty();
+        var exact = tools.stream().filter(tool -> toolName.equals(tool.name()) || toolName.equals(tool.sourceRef())).toList();
+        if (!exact.isEmpty()) return exact.size() == 1 ? Optional.of(exact.get(0)) : Optional.empty();
+        if (toolName.contains(":")) return Optional.empty();
+        var matches = tools.stream().filter(tool -> {
             String ref = tool.sourceRef();
-            String method = ref.contains(":") ? ref.substring(ref.lastIndexOf(':') + 1) : ref;
-            if (method.equals(toolName) || toolName.endsWith(":" + method) || tool.name().endsWith("_" + toolName)) {
-                return Optional.of(tool);
-            }
-        }
-        return Optional.empty();
+            return (ref != null && ref.endsWith(":" + toolName))
+                    || (tool.name() != null && tool.name().endsWith("_" + toolName));
+        }).toList();
+        return matches.size() == 1 ? Optional.of(matches.get(0)) : Optional.empty();
     }
 
     private Step step(int order, RecordedCall call, List<McpToolProjection> tools, boolean approvalOn,
@@ -407,7 +404,7 @@ public class AgentSkillRunCaptureService {
         return md.toString();
     }
 
-    private static String workflowInstruction(String systemName, List<Step> steps, Collected collected) {
+    private static String workflowInstruction(String systemName, List<Step> steps) {
         StringBuilder text = new StringBuilder("按员工在").append(systemName).append("的真实操作生成 Workflow：");
         int index = 1;
         for (Step step : steps) {

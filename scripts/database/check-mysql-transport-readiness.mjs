@@ -25,7 +25,7 @@ function isLoopback(hostname) {
 
 export function inspectMysqlJdbcUrl(rawValue) {
   if (typeof rawValue !== 'string' || !rawValue.startsWith('jdbc:mysql://')) {
-    throw new Error('AI_MYSQL_URL must be a jdbc:mysql:// URL')
+    throw new Error('MySQL transport checks require a jdbc:mysql:// URL')
   }
   const parsed = new URL(rawValue.slice('jdbc:'.length))
   const sslMode = String(parsed.searchParams.get('sslMode') || '').toUpperCase()
@@ -308,8 +308,22 @@ export async function evaluateMysqlTransport({ jdbcUrl, caFile, timeoutMs = 5000
   }
 }
 
+// Follow DatabaseSettings.from without probing an unrelated fallback host.
+export function mysqlTransportUrl(env) {
+  const configured = key => typeof env[key] === 'string' && env[key].trim() ? env[key] : undefined
+  const vendor = configured('REACHAI_DB_TYPE')?.trim().toUpperCase()
+  if (vendor && vendor !== 'MYSQL') throw new Error('MySQL transport checks require a MySQL target')
+  const explicit = configured('SPRING_DATASOURCE_URL') || configured('REACHAI_DB_URL')
+  const split = ['REACHAI_DB_HOST', 'REACHAI_DB_PORT', 'REACHAI_DB_SCHEMA'].some(configured)
+  const url = explicit || (!split && configured('AI_MYSQL_URL'))
+  if (!url || !url.startsWith('jdbc:mysql://')) {
+    throw new Error('Provide an explicit MySQL JDBC URL with TLS settings for the configured target')
+  }
+  return url
+}
+
 async function main() {
-  const jdbcUrl = process.env.AI_MYSQL_URL
+  const jdbcUrl = mysqlTransportUrl(process.env)
   const caFile = argument('ca') || process.env.REACHAI_MYSQL_CA_FILE || null
   const timeoutMs = Number(argument('timeout-ms') || 5000)
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 30000) {

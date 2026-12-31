@@ -25,6 +25,12 @@ public class PlatformEmbedChatEventService {
     private final PlatformEmbedChatEventMapper mapper;
     private final ObjectMapper objectMapper;
     private PlatformEmbedSessionMapper sessionMapper;
+    private PersonalConversationIndex conversations;
+
+    @Autowired
+    void setConversations(PersonalConversationIndex conversations) {
+        this.conversations = conversations;
+    }
 
     private static final String CLEAR = "CONTEXT_CLEAR";
     private static final String PENDING = "PENDING";
@@ -46,6 +52,7 @@ public class PlatformEmbedChatEventService {
         return epoch;
     }
 
+    @Transactional
     public void recordAssistantMessage(PlatformEmbedSessionEntity session, String answer,
                                        Map<String, Object> payload, String traceId, long epoch) {
         Map<String, Object> audited = new LinkedHashMap<>(payload == null ? Map.of() : payload);
@@ -227,6 +234,14 @@ public class PlatformEmbedChatEventService {
         entity.setTraceId(StringUtils.hasText(traceId) ? traceId : null);
         entity.setCreatedAt(LocalDateTime.now());
         if (mapper.insert(entity) != 1 || entity.getId() == null) throw new IllegalStateException("embed audit insert failed");
+        if (conversations != null && session.getId() != null) {
+            if (CLEAR.equals(eventType)) {
+                conversations.reset(session.getId(), entity.getId());
+            } else if ("MESSAGE".equals(eventType) && StringUtils.hasText(content)
+                    && payload.get(EPOCH) instanceof Long epoch && eventEpoch(entity) == epoch) {
+                conversations.append(session.getId(), epoch, entity.getId(), "user".equals(role));
+            }
+        }
         return entity;
     }
 
@@ -239,7 +254,13 @@ public class PlatformEmbedChatEventService {
     }
 
     public record HistoryMessage(String id, String role, String text, LocalDateTime createdAt) { }
-    public record HistoryPage(List<HistoryMessage> messages, String nextBeforeId, String epoch) { }
+    public record HistoryPage(List<HistoryMessage> messages, String nextBeforeId, String epoch,
+                              @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                              Map<String, Object> pendingUiRequest) {
+        public HistoryPage(List<HistoryMessage> messages, String nextBeforeId, String epoch) {
+            this(messages, nextBeforeId, epoch, null);
+        }
+    }
     public static final class HistoryClearPendingException extends IllegalStateException {
         public HistoryClearPendingException() { super("embed context clear is pending"); }
     }

@@ -14,6 +14,7 @@ record SupervisorSandboxConfig(
         String environmentId,
         boolean python,
         boolean javascript,
+        boolean visionEnabled,
         boolean readFiles,
         boolean writeFiles,
         boolean reuseFiles) {
@@ -25,7 +26,7 @@ record SupervisorSandboxConfig(
     }
 
     static SupervisorSandboxConfig disabled() {
-        return new SupervisorSandboxConfig(false, "", false, false, false, false, false);
+        return new SupervisorSandboxConfig(false, "", false, false, false, false, false, false);
     }
 
     static SupervisorSandboxConfig parse(ObjectMapper mapper, String configJson) {
@@ -47,6 +48,7 @@ record SupervisorSandboxConfig(
             boolean python = bool(node, "python", false);
             boolean javascript = bool(node, "javascript", false);
             boolean readFiles = bool(node, "readFiles", false);
+            boolean visionEnabled = readFiles && bool(node, "visionEnabled", false);
             boolean writeFiles = bool(node, "writeFiles", false);
             boolean reuseFiles = bool(node, "reuseFiles", false);
             return new SupervisorSandboxConfig(
@@ -54,6 +56,7 @@ record SupervisorSandboxConfig(
                     envId,
                     python,
                     javascript,
+                    visionEnabled,
                     readFiles,
                     writeFiles,
                     reuseFiles);
@@ -75,8 +78,8 @@ record SupervisorSandboxConfig(
             return false;
         }
         return switch (runtime.trim().toLowerCase(Locale.ROOT)) {
-            case "python", "py" -> python;
-            case "node", "javascript", "js" -> javascript;
+            case "python" -> python;
+            case "javascript" -> javascript;
             default -> false;
         };
     }

@@ -1,14 +1,12 @@
 package com.enterprise.ai.control.aicoding.application;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationCommand;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationView;
+import com.enterprise.ai.control.aicoding.security.AiCodingTaskTokenGuard;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ConnectionView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ActivationStatus;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ActorType;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ExecutionStatus;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ExecutorProvider;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEventEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEventMapper;
@@ -36,9 +34,6 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class AiCodingHandoffApplicationService {
 
-    public static final String ACTIVATION_SCHEMA = "reachai.ai-coding.activation.v1";
-    private static final String ACTIVATION_RESULT_SCHEMA =
-            "reachai.ai-coding.activation-result.v1";
     private static final String MCP_ONLY_ISSUED_SESSION = "mcp-claim-only";
 
     private final AiCodingTaskMapper taskMapper;
@@ -48,14 +43,6 @@ public class AiCodingHandoffApplicationService {
     private final AiCodingCredentialPolicyService credentialPolicyService;
     private final AiCodingSecretDigester secretDigester;
     private final AiCodingActivationAttemptService attemptService;
-
-    /** Legacy PowerShell handoff issuance is retired; callers must use the platform MCP connection. */
-    public Void issue(
-            String taskId,
-            String publicBaseUrl,
-            String issuedBy) {
-        throw retiredLegacyHandoff();
-    }
 
     /** Issues a one-time activation for an MCP connection without creating a client-facing script. */
     @Transactional
@@ -74,11 +61,6 @@ public class AiCodingHandoffApplicationService {
 
     public record ClaimCodeView(String taskId, String activationCode, LocalDateTime activationExpiresAt) { }
 
-    private static ResponseStatusException retiredLegacyHandoff() {
-        return new ResponseStatusException(HttpStatus.GONE,
-                "legacy handoff is retired; use the platform MCP connection");
-    }
-
     public record ConnectionActivation(String handoffId, String activationCode) { }
 
     private record IssuedHandoff(AiCodingTaskEntity task, AiCodingTaskHandoffEntity handoff, String activationCode) { }
@@ -87,7 +69,7 @@ public class AiCodingHandoffApplicationService {
         AiCodingTaskEntity task = requireTask(taskId);
         if ("MANAGED_SANDBOX".equalsIgnoreCase(task.getExecutionMode())) {
             throw new IllegalStateException(
-                    "managed sandbox tasks do not support external handoff packages");
+                    "managed sandbox tasks do not support external claims");
         }
         String normalizedIssuedBy = textOrNull(
                 issuedBy,
@@ -131,30 +113,11 @@ public class AiCodingHandoffApplicationService {
         return new IssuedHandoff(task, handoff, activationCode);
     }
 
-    /** Legacy PowerShell handoff activation is retired; callers must claim via the platform MCP connection. */
-    public ActivationView activate(
-            String handoffId,
-            ActivationCommand command,
-            String publicBaseUrl) {
-        throw retiredLegacyHandoff();
-    }
+    public record ClaimLease(LocalDateTime tokenExpiresAt, LocalDateTime leaseExpiresAt) { }
 
-    /** Activates an MCP-bound handoff without generating shell setup instructions. */
     @Transactional(noRollbackFor = ResponseStatusException.class)
-    public ActivationView activateForConnection(
-            String handoffId,
-            ActivationCommand command,
-            String publicBaseUrl) {
-        if (command == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "activation request is required");
-        }
-        if (!ACTIVATION_SCHEMA.equals(command.schema())) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "activation schema must be " + ACTIVATION_SCHEMA);
-        }
+    public ClaimLease activateForConnection(String handoffId, String code, long connectionId) {
+        String clientSessionRef = AiCodingTaskTokenGuard.connectionSessionRef(connectionId);
         AiCodingTaskHandoffEntity handoff = handoffMapper.selectById(
                 requireText(handoffId, "handoffId"));
         if (handoff == null) {
@@ -214,7 +177,7 @@ public class AiCodingHandoffApplicationService {
                     "handoff activation attempts exceeded");
         }
         String activationCode = requireText(
-                command.activationCode(),
+                code,
                 "activationCode",
                 256);
         if (!secretDigester.matches(
@@ -228,21 +191,7 @@ public class AiCodingHandoffApplicationService {
                     "activation code is invalid");
         }
 
-        String clientProvider = requiredProvider(
-                command.client() == null ? null : command.client().provider());
-        if (!task.getExecutorProvider().equals(clientProvider)) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "activation client provider does not match task executorProvider");
-        }
-        String clientSessionRef = textOrNull(
-                command.client() == null
-                        ? null
-                        : command.client().sessionRef(),
-                "client.sessionRef",
-                AiCodingTaskValues.CLIENT_SESSION_REF_MAX_CHARACTERS);
-
-        String taskToken = secretDigester.generate("rtt_");
+        String clientProvider = task.getExecutorProvider();
         LocalDateTime tokenExpiresAt = now.plus(
                 credentialPolicyService.taskTokenTtl(task.getProjectId()));
         LocalDateTime leaseExpiresAt = now.plus(properties.getConnectionLease());
@@ -254,8 +203,6 @@ public class AiCodingHandoffApplicationService {
                                 ActivationStatus.ISSUED.name())
                         .set(AiCodingTaskHandoffEntity::getActivationStatus,
                                 ActivationStatus.ACTIVATED.name())
-                        .set(AiCodingTaskHandoffEntity::getTaskTokenHash,
-                                secretDigester.digest(taskToken))
                         .set(AiCodingTaskHandoffEntity::getTokenExpiresAt, tokenExpiresAt)
                         .set(AiCodingTaskHandoffEntity::getClientProvider, clientProvider)
                         .set(AiCodingTaskHandoffEntity::getClientSessionRef,
@@ -280,16 +227,7 @@ public class AiCodingHandoffApplicationService {
                 ActorType.AI_CODING,
                 clientProvider);
 
-        String taskRoot = trimTrailingSlash(publicBaseUrl)
-                + "/api/ai-coding/tasks/" + task.getTaskId();
-        return new ActivationView(
-                ACTIVATION_RESULT_SCHEMA,
-                task.getTaskId(),
-                task.getProtocolVersion(),
-                taskToken,
-                taskRoot,
-                tokenExpiresAt,
-                leaseExpiresAt);
+        return new ClaimLease(tokenExpiresAt, leaseExpiresAt);
     }
 
     public AiCodingTaskHandoffEntity latest(String taskId) {
@@ -385,7 +323,7 @@ public class AiCodingHandoffApplicationService {
 
     /**
      * Marks the currently active connection lease expired immediately (e.g. when an AI coding
-     * client reports {@code DISCONNECTED} upon ending its session) without revoking the task token,
+     * client reports {@code DISCONNECTED} upon ending its session) without revoking the connection claim,
      * so the UI reflects disconnected status right away while allowing seamless resumption.
      */
     @Transactional
@@ -469,13 +407,6 @@ public class AiCodingHandoffApplicationService {
         return ExecutionStatus.valueOf(task.getExecutionStatus());
     }
 
-    private static String requiredProvider(String value) {
-        return AiCodingTaskValues.requiredEnum(
-                ExecutorProvider.class,
-                value,
-                "client.provider").name();
-    }
-
     private static String requireText(String value, String field) {
         if (!StringUtils.hasText(value)) {
             throw new IllegalArgumentException(field + " is required");
@@ -505,13 +436,6 @@ public class AiCodingHandoffApplicationService {
                 value,
                 field,
                 maxCharacters);
-    }
-
-    private static String trimTrailingSlash(String value) {
-        String normalized = requireText(value, "publicBaseUrl");
-        return normalized.endsWith("/")
-                ? normalized.substring(0, normalized.length() - 1)
-                : normalized;
     }
 
     private static String newId(String prefix) {

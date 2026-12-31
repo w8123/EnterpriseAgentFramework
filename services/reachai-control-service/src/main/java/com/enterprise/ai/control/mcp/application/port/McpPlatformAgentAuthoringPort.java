@@ -13,4 +13,6 @@ public interface McpPlatformAgentAuthoringPort {
     ResponseEntity<?> publicationContext(PlatformAuthenticatedSession actor, String agentId, Long configVersionId, String baseRevision);
     ResponseEntity<?> publishApproved(PlatformAuthenticatedSession actor, String agentId, Long configVersionId, String baseRevision,
                                       Long projectId, String projectCode, Map<String, Long> workflowVersions);
+    ResponseEntity<?> publishReviewed(PlatformAuthenticatedSession actor, String agentId, Long configVersionId, String baseRevision,
+                                      Long projectId, String projectCode, Map<String, Long> workflowVersions, String businessDigest);
 }

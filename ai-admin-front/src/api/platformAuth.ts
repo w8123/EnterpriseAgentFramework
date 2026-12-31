@@ -147,15 +147,15 @@ export interface BusinessSsoProviderView {
   userNamePath?: string
   extraHeaders: Record<string, string>
   active: boolean
-  mode?: 'OAUTH' | 'PASSWORD'
-  loginContentType?: 'JSON' | 'FORM'
+  mode: 'OAUTH' | 'PASSWORD'
+  loginContentType: 'JSON' | 'FORM'
   loginBody?: string
   tokenPath?: string
   tokenHeader?: string
   tokenPrefix?: string
   defaultRole?: string
   /** 「用员工自己的令牌调用」：OFF 不用，PREFERRED 优先用，REQUIRED 只用员工自己的 */
-  employeeToken?: 'OFF' | 'PREFERRED' | 'REQUIRED'
+  employeeToken: 'OFF' | 'PREFERRED' | 'REQUIRED'
 }
 
 export interface BusinessSsoProviderList {
@@ -291,11 +291,12 @@ export function savePlatformAuthProvider(body: PlatformAuthProviderCommand) {
   return controlRequest.post<PlatformAuthProviderView>('/api/platform/auth-providers', body)
 }
 
-export function savePlatformUserRoleGrants(userId: number, body: PlatformUserRoleGrantCommand[], revision?: string) {
+export function savePlatformUserRoleGrants(userId: number, body: PlatformUserRoleGrantCommand[], revision: string) {
+  if (!revision?.trim()) throw new Error('请刷新人员目录后再保存授权')
   return controlRequest.put<PlatformUserRoleGrant[]>(
     `/api/platform/account-management/users/${userId}/grants`,
     body,
-    revision ? { headers: { 'X-ReachAI-Directory-Revision': revision } } : undefined,
+    { headers: { 'X-ReachAI-Directory-Revision': revision } },
   )
 }
 

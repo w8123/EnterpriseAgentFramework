@@ -1,5 +1,7 @@
 package com.enterprise.ai.control.a2a.application.publication;
 
+import static com.enterprise.ai.control.a2a.domain.publication.A2aPublicationRevision.INPUT_MEDIA_TYPES;
+import static com.enterprise.ai.control.a2a.domain.publication.A2aPublicationRevision.OUTPUT_MEDIA_TYPES;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import org.springframework.stereotype.Component;
 
@@ -14,10 +16,6 @@ import java.util.Set;
  */
 @Component
 public class A2aPublishedCapabilityPolicy {
-
-    private static final Set<String> INPUT_MEDIA_TYPES = Set.of(
-            "text/plain", "application/json", "text/uri-list");
-    private static final Set<String> OUTPUT_MEDIA_TYPES = Set.of("text/plain");
 
     public void validate(A2aPublicationContracts.RevisionDraftRequest request) {
         if (request == null) {

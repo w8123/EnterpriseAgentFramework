@@ -19,6 +19,11 @@ final class ActivityMcpPlatformReadAdapter implements McpPlatformActivityReadPor
     }
 
     @Override
+    public ResponseEntity<?> setting(PlatformAuthenticatedSession actor, String projectCode) {
+        return scope.run(actor, request -> ResponseEntity.ok(controller.setting(request, projectCode)));
+    }
+
+    @Override
     public ResponseEntity<?> insights(PlatformAuthenticatedSession actor, String projectCode) {
         return scope.run(actor, request -> ResponseEntity.ok(controller.insights(request, projectCode)));
     }

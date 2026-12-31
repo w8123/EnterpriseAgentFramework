@@ -104,7 +104,7 @@ public class RuntimeWorkflowOtelTraceExporter {
                 String nodeType = stringVal(traceMap.get("nodeType"), "UNKNOWN");
                 String status = stringVal(traceMap.get("status"), "SUCCESS");
                 long startMs = longVal(traceMap.get("startedAt"), rootStartNs / 1_000_000L);
-                long endMs = longVal(traceMap.get("endedAt"), startMs + longVal(traceMap.get("elapsedMs"), 0L));
+                long endMs = longVal(traceMap.get("endedAt"), startMs + longVal(traceMap.get("latencyMs"), 0L));
                 long startNs = startMs * 1_000_000L;
                 long endNs = Math.max(startNs, endMs * 1_000_000L);
 
@@ -112,11 +112,11 @@ public class RuntimeWorkflowOtelTraceExporter {
                 addStringAttr(attrs, "reachai.node.id", nodeId);
                 addStringAttr(attrs, "reachai.node.type", nodeType);
                 addStringAttr(attrs, "reachai.node.status", status);
-                if (traceMap.get("elapsedMs") instanceof Number elapsed) {
+                if (traceMap.get("latencyMs") instanceof Number elapsed) {
                     addIntAttr(attrs, "reachai.node.elapsed_ms", elapsed.longValue());
                 }
-                if (traceMap.get("code") != null) {
-                    addStringAttr(attrs, "reachai.node.code", String.valueOf(traceMap.get("code")));
+                if (traceMap.get("failureCode") != null) {
+                    addStringAttr(attrs, "reachai.node.code", String.valueOf(traceMap.get("failureCode")));
                 }
                 if (Boolean.TRUE.equals(traceMap.get("parallelBranch"))) {
                     addBoolAttr(attrs, "reachai.parallel_branch", true);
@@ -132,7 +132,7 @@ public class RuntimeWorkflowOtelTraceExporter {
                 child.put("startTimeUnixNano", String.valueOf(startNs));
                 child.put("endTimeUnixNano", String.valueOf(endNs));
                 child.put("attributes", attrs);
-                child.put("status", otelStatus("FAILED".equalsIgnoreCase(status), stringVal(traceMap.get("summary"), null)));
+                child.put("status", otelStatus("FAILED".equalsIgnoreCase(status), stringVal(traceMap.get("failureReason"), null)));
                 spans.add(child);
                 seq++;
             }

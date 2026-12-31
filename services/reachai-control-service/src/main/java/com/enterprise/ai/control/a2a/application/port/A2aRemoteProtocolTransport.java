@@ -31,9 +31,7 @@ public interface A2aRemoteProtocolTransport {
 
     record Response(
             byte[] body,
-            String contentType,
             int httpStatus,
-            String tlsIdentitySha256,
             long latencyMs) {
 
         public Response {

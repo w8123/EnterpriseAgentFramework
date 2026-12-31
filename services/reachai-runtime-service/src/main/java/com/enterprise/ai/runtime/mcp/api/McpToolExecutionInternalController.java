@@ -121,7 +121,6 @@ public class McpToolExecutionInternalController {
     }
 
     private static List<String> employeeRoles(Object value) {
-        if (value == null) return List.of(); // older signed Control requests
         if (!(value instanceof List<?> raw) || raw.size() > 100) return null;
         List<String> result = new ArrayList<>();
         for (Object item : raw) {

@@ -18,8 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
- * Representative end-to-end latency gate for the additive V2 facade/event/trace projection layer.
- * The direct engine is the mechanically moved pre-facade execution baseline; the simulated 20 ms
+ * Compare graph execution with and without the facade and trace projection.
+ * Both paths use the same engine. The simulated 20 ms
  * model boundary keeps this benchmark representative of production I/O instead of a parser microbench.
  */
 class RuntimeKernelFacadePerformanceTest {
@@ -34,7 +34,7 @@ class RuntimeKernelFacadePerformanceTest {
               "entryNodeId":"llm",
               "exitNodeIds":["llm"],
               "nodes":[{"id":"llm","type":"LLM","config":{
-                "modelInstanceId":"benchmark-model","userPrompt":"{{ input }}"
+                "modelInstanceId":"benchmark-model","messages":[{"role":"user","content":"{{ input }}"}]
               }}],
               "edges":[]
             }
@@ -65,7 +65,7 @@ class RuntimeKernelFacadePerformanceTest {
         RuntimeGraphSpecExecutionEngine baseline =
                 new RuntimeGraphSpecExecutionEngine(mapper, model, capability, control);
         RuntimeGraphSpecExecutor candidate =
-                new RuntimeGraphSpecExecutor(mapper, model, capability, control);
+                new RuntimeGraphSpecExecutor(mapper, model, capability, control, null, null, null);
 
         for (int i = 0; i < WARMUP_ROUNDS; i++) {
             assertTrue(baseline.execute(GRAPH, INPUT).success());

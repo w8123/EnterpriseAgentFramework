@@ -1,6 +1,9 @@
 package com.enterprise.ai.control.mcp.application.employee;
 
 import com.enterprise.ai.control.identity.BusinessUserSyncService;
+import com.enterprise.ai.control.governance.ControlToolAclDecisionService;
+import com.enterprise.ai.control.identity.BusinessUserSyncService.BusinessSystemAccount;
+import com.enterprise.ai.control.mcp.domain.employee.AiToolKind;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.EmployeeOwner;
 import com.enterprise.ai.control.mcp.application.port.AiToolConnectionRepository;
 import com.enterprise.ai.control.mcp.application.port.McpEmployeeAccessRepository;
@@ -44,6 +47,7 @@ class AiToolConnectionServiceTest {
     private final McpPublicationRepository publications = mock(McpPublicationRepository.class);
     private final BusinessUserSyncService sync = mock(BusinessUserSyncService.class);
     private final McpHubProperties properties = new McpHubProperties();
+    private final ControlToolAclDecisionService acl = mock(ControlToolAclDecisionService.class);
     private AiToolConnectionService service;
 
     private final EmployeeOwner zhangSan = new EmployeeOwner(
@@ -51,10 +55,16 @@ class AiToolConnectionServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new AiToolConnectionService(connections, access, publications, sync, properties);
-        access.save(new McpEmployeeAccess(null, 11L, "yudao-erp", "芋道 ERP", true));
-        access.save(new McpEmployeeAccess(null, 12L, "crm", "客户管理", true));
-        access.save(new McpEmployeeAccess(null, 13L, "draft-sys", "未发布系统", true));
+        service = new AiToolConnectionService(connections, access, publications, sync, properties, acl);
+        when(sync.activeAccount("default", 7L, "yudao-erp")).thenReturn(Optional.of(
+                new BusinessSystemAccount("yudao-erp", "1", "张三", List.of("erp_user"))));
+        when(sync.activeAccount("default", 7L, "crm")).thenReturn(Optional.of(
+                new BusinessSystemAccount("crm", "other", "张三", List.of("crm_reader"))));
+        when(acl.decideAll(eq(List.of("erp_user")), eq(1L), eq("yudao-erp"), any())).thenReturn(
+                Map.of("ref0", "ALLOW", "ref1", "ALLOW", "ref2", "ALLOW", "r1", "ALLOW", "r2", "ALLOW", "r3", "ALLOW"));
+        access.save(new McpEmployeeAccess(null, 11L, 1L, "yudao-erp", "芋道 ERP", true, true));
+        access.save(new McpEmployeeAccess(null, 12L, 3L, "crm", "客户管理", true, true));
+        access.save(new McpEmployeeAccess(null, 13L, 4L, "draft-sys", "未发布系统", true, true));
         published(11L, 3);
         published(12L, 2);
         when(publications.findById(13L)).thenReturn(Optional.of(new McpPublication(
@@ -80,6 +90,32 @@ class AiToolConnectionServiceTest {
         var codes = service.options(zhangSan).stream().map(AiToolConnectionService.SystemOption::projectCode).toList();
 
         assertEquals(List.of("yudao-erp", "crm"), codes);
+    }
+
+    @Test
+    void optionsAndDetailsUseTheTargetAccountRolesAndFailClosedOnMissingDecisions() {
+        when(sync.activeAppIds(any(), anyLong())).thenReturn(Set.of("yudao-erp", "crm"));
+        when(acl.decideAll(eq(List.of("crm_reader")), eq(3L), eq("crm"), any()))
+                .thenReturn(Map.of("ref1", "ALLOW", "ref0", "DENY"));
+        when(acl.decideAll(eq(List.of("erp_user")), eq(1L), eq("yudao-erp"), any()))
+                .thenReturn(Map.of("ref0", "ALLOW", "ref1", "DENY"));
+        assertEquals(List.of(1, 1), service.options(zhangSan).stream().map(AiToolConnectionService.SystemOption::toolCount).toList());
+        var systems = service.capabilities(zhangSan);
+        assertEquals("tool0", systems.get(0).tools().get(0).name());
+        assertEquals("tool1", systems.get(1).tools().get(0).name());
+        when(sync.activeAccount("default", 7L, "crm")).thenReturn(Optional.empty());
+        assertEquals(List.of("yudao-erp"), service.options(zhangSan).stream()
+                .map(AiToolConnectionService.SystemOption::projectCode).toList());
+    }
+
+    @Test
+    void internalAssistantNeverGetsAnExternalConnectionRecipe() {
+        assertThrows(McpDomainException.class, () -> service.create(zhangSan, "ASSISTANT", List.of("yudao-erp")));
+        assertThrows(IllegalArgumentException.class, () -> AiToolSetupInstructions.forTool(AiToolKind.ASSISTANT, "https://app", "secret"));
+        var generic = AiToolSetupInstructions.forTool(AiToolKind.OTHER, "https://app", "secret");
+        var buddy = AiToolSetupInstructions.forTool(AiToolKind.WORKBUDDY, "https://app", "secret");
+        assertEquals(generic.content(), buddy.content());
+        assertNotEquals(generic.hint(), buddy.hint());
     }
 
     @Test

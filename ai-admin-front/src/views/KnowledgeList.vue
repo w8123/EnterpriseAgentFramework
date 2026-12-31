@@ -55,9 +55,9 @@
             <el-option label="外部知识库" value="EXTERNAL" />
           </LiquidGlassSelect>
           <LiquidGlassSelect v-model="scopeFilter" clearable placeholder="可见范围" aria-label="可见范围">
+            <el-option label="独立授权" value="RESOURCE" />
             <el-option label="工作区共享" value="WORKSPACE" />
             <el-option label="指定项目" value="PROJECT" />
-            <el-option label="全局共享" value="SHARED" />
           </LiquidGlassSelect>
         </LiquidGlassFilterBar>
       </template>
@@ -135,12 +135,12 @@
             </template>
             <span
               class="stat-chip stat-chip--agent"
-              :class="{ 'is-connected': agentSummaryBadge(kb.code).connected }"
+              :class="{ 'is-connected': agentSummaryBadge(kb).connected }"
               :title="usageTitle(kb.code)"
               @click.stop="viewUsage(kb)"
             >
               <el-icon><Connection /></el-icon>
-              <span>{{ agentSummaryBadge(kb.code).label }}</span>
+              <span>{{ agentSummaryBadge(kb).label }}</span>
             </span>
           </div>
 
@@ -170,11 +170,7 @@
                       <el-icon><Right /></el-icon>
                       <span>查看详情</span>
                     </el-dropdown-item>
-                    <el-dropdown-item v-if="kb.sourceType !== 'EXTERNAL'" command="files">
-                      <el-icon><Document /></el-icon>
-                      <span>文件管理</span>
-                    </el-dropdown-item>
-                    <el-dropdown-item v-if="canAttachAgent" command="attach">
+                    <el-dropdown-item v-if="canAttach(kb)" command="attach">
                       <el-icon><Connection /></el-icon>
                       <span>接入 Agent</span>
                     </el-dropdown-item>
@@ -182,7 +178,7 @@
                       <el-icon><Setting /></el-icon>
                       <span>知识库设置</span>
                     </el-dropdown-item>
-                    <el-dropdown-item v-if="canWriteKnowledge" command="delete" divided class="is-danger">
+                    <el-dropdown-item v-if="canDelete(kb)" command="delete" divided class="is-danger">
                       <el-icon><Delete /></el-icon>
                       <span>删除知识库</span>
                     </el-dropdown-item>
@@ -229,7 +225,7 @@
         </el-table-column>
         <el-table-column label="引用关系" min-width="134">
           <template #default="{ row }">
-            <el-button link :title="usageTitle(row.code)" @click="viewUsage(row)">{{ agentSummaryBadge(row.code).label }}</el-button>
+            <el-button link :title="usageTitle(row.code)" @click="viewUsage(row)">{{ agentSummaryBadge(row).label }}</el-button>
           </template>
         </el-table-column>
         <el-table-column prop="description" label="用途" min-width="140" show-overflow-tooltip />
@@ -238,7 +234,7 @@
           <template #default="{ row }">
             <el-button type="primary" link size="small" @click="openTab(row, 'retrieval')">验证</el-button>
             <el-button link size="small" @click="openTab(row, 'settings')">设置</el-button>
-            <el-button v-if="canWriteKnowledge" type="danger" link size="small" @click="confirmDelete(row)">删除</el-button>
+            <el-button v-if="canDelete(row)" type="danger" link size="small" @click="confirmDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -307,6 +303,7 @@
             </el-form-item>
             <el-form-item label="可见范围" prop="scope">
               <el-select v-model="form.scope" style="width: 100%" @change="handleScopeChange">
+                <el-option v-if="canCreateIndependentBase" label="独立授权（按人员、团队和应用授权）" value="RESOURCE" />
                 <el-option label="工作区共享（当前工作区可检索）" value="WORKSPACE" />
                 <el-option label="指定项目（支持同项目工作流写入与检索）" value="PROJECT" />
               </el-select>
@@ -357,7 +354,7 @@
         <section v-else class="glass-dialog-section glass-surface-control">
           <GlassSectionHeader
             title="模型配置"
-            description="回答模型由 Agent 或 Workflow 指定。"
+            :description="form.scope === 'RESOURCE' ? '仅列出当前账号获准使用的向量和重排模型。回答模型由应用指定。' : '回答模型由 Agent 或 Workflow 指定。'"
             meta="2 项"
           >
             <template #icon><el-icon><Coin /></el-icon></template>
@@ -437,6 +434,7 @@
       v-model="attachDialogVisible"
       :kb-code="targetAttachKb?.code || ''"
       :kb-name="targetAttachKb?.name || ''"
+      :resource-id="targetAttachKb?.scope === 'RESOURCE' ? targetAttachKb.id : undefined"
       :project-code="targetAttachKb?.scope === 'PROJECT' ? targetAttachKb.projectCode : null"
       @attached="handleAgentAttached"
     />
@@ -453,6 +451,7 @@ import KnowledgeAttachAgentDialog from './knowledge/KnowledgeAttachAgentDialog.v
 import KnowledgeDependencyNotice from './knowledge/KnowledgeDependencyNotice.vue'
 import ExternalKnowledgeConnectionFields from './knowledge/ExternalKnowledgeConnectionFields.vue'
 import { computed, ref, reactive, onMounted, watch } from 'vue'
+import { copyAiCodingText } from '@/utils/aiCodingClipboard'
 import { useRouter } from 'vue-router'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 import {
@@ -464,7 +463,8 @@ import {
   platformProjectPermissionScopes,
 } from '@/auth/platformAccess'
 import { platformSessionUser } from '@/auth/platformSession'
-import { canLoadModelCatalog } from '@/auth/modelCatalogAccess'
+import { canCreateIndependent } from '@/auth/independentResources'
+import { useKnowledgeModels } from '@/views/knowledge/useKnowledgeModels'
 import type { FormInstance, FormRules } from 'element-plus'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -487,19 +487,21 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import { LiquidGlassButton, LiquidGlassFilterBar, LiquidGlassInput, LiquidGlassSelect, LiquidGlassTable, LiquidGlassViewToggle, LiquidGlassPage } from '@/components/common/liquid-glass'
 import { useKnowledgeStore } from '@/store/knowledge'
 import { createKnowledge, deleteKnowledge, getKnowledgeUsage } from '@/api/knowledge'
-import { getModelInstances } from '@/api/model'
 import { getScanProjects } from '@/api/scanProject'
 import type { ExternalKnowledgeConnectionForm, KnowledgeBase, KnowledgeBaseForm, KnowledgeUsage } from '@/types/knowledge'
 import type { ScanProject } from '@/types/scanProject'
 import { scopeLabel, usageFor, usageSummary, agentNames } from './knowledge/knowledgeDetailModel'
 import { formatRelativeTime } from '@/utils/relativeTime'
-import type { ModelInstance } from '@/types/model'
-import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 
 const router = useRouter()
 const { can } = usePlatformCan()
+const canCreateIndependentBase = computed(() => canCreateIndependent(platformSessionUser.value, PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
 const canWriteKnowledge = computed(() => can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
 const canAttachAgent = computed(() => can(PLATFORM_PERMISSION_AGENT_PUBLISH) && can(PLATFORM_PERMISSION_WORKFLOW_PUBLISH))
+const canDelete = (kb: KnowledgeBase) => kb.scope === 'RESOURCE'
+  ? kb.resourceActions?.includes('WRITE') && kb.resourceActions.includes('DELETE') : canWriteKnowledge.value
+const canAttach = (kb: KnowledgeBase) => canAttachAgent.value
+  && (kb.scope !== 'RESOURCE' || kb.resourceActions?.includes('MANAGE'))
 const knowledgeStore = useKnowledgeStore()
 const usages = ref<KnowledgeUsage[]>([])
 const attachDialogVisible = ref(false)
@@ -515,10 +517,11 @@ function openTab(kb: KnowledgeBase, tab: string) {
   void router.push({ path: '/knowledge/' + encodeURIComponent(kb.code), query: { tab } })
 }
 function viewUsage(kb: KnowledgeBase) {
-  if (agentSummaryBadge(kb.code).label === '+ 接入 Agent' && canAttachAgent.value && kb.status === 1) openAttachDialog(kb)
+  if (agentSummaryBadge(kb).label === '+ 接入 Agent' && canAttach(kb) && kb.status === 1) openAttachDialog(kb)
   else openTab(kb, 'hits')
 }
-function agentSummaryBadge(code: string): { connected: boolean; label: string } {
+function agentSummaryBadge(kb: KnowledgeBase): { connected: boolean; label: string } {
+  const code = kb.code
   const usage = usageFor(usages.value, code)
   if (!usages.value.some(row => row.knowledgeBaseCode === code)) return { connected: false, label: usageTitle(code) }
   const count = (usage.workflows?.length || 0) + (usage.hiddenWorkflowCount || 0)
@@ -529,10 +532,11 @@ function agentSummaryBadge(code: string): { connected: boolean; label: string } 
     }
     return { connected: true, label: `${count} 个 Workflow` }
   }
-  return { connected: false, label: canAttachAgent.value ? '+ 接入 Agent' : '暂无引用' }
+  return { connected: false, label: canAttach(kb) ? '+ 接入 Agent' : '暂无引用' }
 }
 
 function openAttachDialog(kb: KnowledgeBase) {
+  if (!canAttach(kb)) return
   targetAttachKb.value = kb
   attachDialogVisible.value = true
 }
@@ -546,30 +550,15 @@ async function handleAgentAttached() {
 
 async function copyKbCode(code: string, e?: Event) {
   e?.stopPropagation()
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(code)
-    } else {
-      const input = document.createElement('input')
-      input.value = code
-      document.body.appendChild(input)
-      input.select()
-      document.execCommand('copy')
-      document.body.removeChild(input)
-    }
-    ElMessage.success({ message: `已复制编码：${code}`, duration: 1800 })
-  } catch {
-    ElMessage.error('复制失败')
-  }
+  const { copied } = await copyAiCodingText(code)
+  if (copied) ElMessage.success({ message: `已复制编码：${code}`, duration: 1800 })
+  else ElMessage.error('复制失败，请手动复制编码')
 }
 
 function handleDropdownCommand(command: string, kb: KnowledgeBase) {
   switch (command) {
     case 'detail':
       router.push(`/knowledge/${kb.code}`)
-      break
-    case 'files':
-      router.push({ path: `/knowledge/${kb.code}`, query: { tab: 'files' } })
       break
     case 'attach':
       openAttachDialog(kb)
@@ -584,6 +573,7 @@ function handleDropdownCommand(command: string, kb: KnowledgeBase) {
 }
 
 async function confirmDelete(kb: KnowledgeBase) {
+  if (!canDelete(kb)) return
   try {
     await ElMessageBox.confirm(
       `${usageTitle(kb.code)}。确定删除知识库「${kb.name}」？该库的本地资料将清除，引用工作流可能失效。此操作不可撤销。`,
@@ -619,10 +609,10 @@ async function fetchUsages(codes: string[]) {
 const viewMode = ref<'table' | 'card'>('table')
 const keyword = ref('')
 const sourceTypeFilter = ref<'' | 'LOCAL' | 'EXTERNAL'>('')
-const scopeFilter = ref<'' | 'WORKSPACE' | 'PROJECT' | 'SHARED'>('')
+const scopeFilter = ref<'' | 'WORKSPACE' | 'PROJECT' | 'SHARED' | 'RESOURCE'>('')
 const appliedKeyword = ref('')
 const appliedSourceTypeFilter = ref<'' | 'LOCAL' | 'EXTERNAL'>('')
-const appliedScopeFilter = ref<'' | 'WORKSPACE' | 'PROJECT' | 'SHARED'>('')
+const appliedScopeFilter = ref<'' | 'WORKSPACE' | 'PROJECT' | 'SHARED' | 'RESOURCE'>('')
 const currentPage = ref(1)
 const pageSize = ref(10)
 const hasActiveFilters = computed(() =>
@@ -654,12 +644,6 @@ const emptyDescription = computed(() => hasActiveFilters.value
 const dialogVisible = ref(false)
 const submitLoading = ref(false)
 const formRef = ref<FormInstance>()
-const embeddingInstances = ref<ModelInstance[]>([])
-const rerankInstances = ref<ModelInstance[]>([])
-const embeddingInstancesLoading = ref(false)
-const rerankInstancesLoading = ref(false)
-const embeddingInstancesLoadError = ref(false)
-const rerankInstancesLoadError = ref(false)
 const scanProjects = ref<ScanProject[]>([])
 const projectsLoading = ref(false)
 
@@ -701,6 +685,11 @@ function emptyExternalForm(): ExternalKnowledgeConnectionForm {
 }
 const externalForm = ref<ExternalKnowledgeConnectionForm>(emptyExternalForm())
 const isExternalForm = computed(() => form.sourceType === 'EXTERNAL')
+const modelScope = () => dialogVisible.value && !isExternalForm.value ? form.scope : undefined
+const { models: embeddingInstances, loading: embeddingInstancesLoading, failed: embeddingInstancesLoadError,
+  load: fetchEmbeddingInstances } = useKnowledgeModels('EMBEDDING', modelScope)
+const { models: rerankInstances, loading: rerankInstancesLoading, failed: rerankInstancesLoadError,
+  load: fetchRerankInstances } = useKnowledgeModels('RERANKER', modelScope)
 
 function externalLabel(kb: KnowledgeBase) {
   return kb.external?.providerName || kb.externalProvider || '外部'
@@ -735,11 +724,12 @@ const formRules: FormRules = {
   embeddingModelInstanceId: [requiredForLocal('请选择向量模型')],
 }
 
-function defaultScopeForCurrentUser(): { scope: 'WORKSPACE' | 'PROJECT'; projectCode: string } {
+function defaultScopeForCurrentUser(): { scope: 'WORKSPACE' | 'PROJECT' | 'RESOURCE'; projectCode: string } {
   const grants = platformSessionUser.value?.permissionGrants
   const hasGlobal = !grants || grants.length === 0
     || hasPlatformGlobalPermissionGrant(grants, PLATFORM_PERMISSION_KNOWLEDGE_WRITE)
   if (hasGlobal) return { scope: 'WORKSPACE', projectCode: '' }
+  if (canCreateIndependentBase.value) return { scope: 'RESOURCE', projectCode: '' }
   const projects = platformProjectPermissionScopes(grants, PLATFORM_PERMISSION_KNOWLEDGE_WRITE)
   if (projects.length > 0) return { scope: 'PROJECT', projectCode: projects[0] }
   return { scope: 'WORKSPACE', projectCode: '' }
@@ -759,6 +749,8 @@ function resetForm() {
 }
 
 function handleScopeChange(nextScope: string) {
+  form.embeddingModelInstanceId = ''
+  form.rerankModelInstanceId = ''
   if (nextScope !== 'PROJECT') {
     form.projectCode = ''
   } else if (!form.projectCode && projectOptions.value.length === 1) {
@@ -796,34 +788,6 @@ function handlePageChange(page: number) {
 function handlePageSizeChange(size: number) {
   pageSize.value = size
   currentPage.value = 1
-}
-
-async function fetchEmbeddingInstances() {
-  embeddingInstancesLoading.value = true
-  embeddingInstancesLoadError.value = false
-  try {
-    const { data } = await getModelInstances({ modelType: 'EMBEDDING' })
-    embeddingInstances.value = normalizeActiveModelInstances(data, 'EMBEDDING')
-  } catch {
-    embeddingInstances.value = []
-    embeddingInstancesLoadError.value = true
-  } finally {
-    embeddingInstancesLoading.value = false
-  }
-}
-
-async function fetchRerankInstances() {
-  rerankInstancesLoading.value = true
-  rerankInstancesLoadError.value = false
-  try {
-    const { data } = await getModelInstances({ modelType: 'RERANKER' })
-    rerankInstances.value = normalizeActiveModelInstances(data, 'RERANKER')
-  } catch {
-    rerankInstances.value = []
-    rerankInstancesLoadError.value = true
-  } finally {
-    rerankInstancesLoading.value = false
-  }
 }
 
 async function fetchProjects() {
@@ -933,9 +897,6 @@ watch(
 
 onMounted(() => {
   knowledgeStore.fetchList()
-  if (!canLoadModelCatalog()) return
-  fetchEmbeddingInstances()
-  fetchRerankInstances()
 })
 </script>
 
@@ -1179,16 +1140,6 @@ onMounted(() => {
         background: var(--status-success);
         box-shadow: 0 0 6px var(--status-success), 0 0 2px #fff;
         animation: pulse-dot 2s infinite;
-      }
-    }
-
-    &.is-disabled {
-      background: var(--surface-hover);
-      color: var(--text-muted);
-      border-color: var(--border-subtle);
-
-      .kb-status-pill__dot {
-        background: var(--text-muted);
       }
     }
 

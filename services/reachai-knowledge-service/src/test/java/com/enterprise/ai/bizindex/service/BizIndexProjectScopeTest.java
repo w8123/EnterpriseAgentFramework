@@ -1,43 +1,37 @@
 package com.enterprise.ai.bizindex.service;
 
-import com.enterprise.ai.bizindex.domain.dto.BizUpsertRequest;
 import com.enterprise.ai.bizindex.domain.entity.BusinessIndex;
-import com.enterprise.ai.bizindex.repository.BusinessIndexRecordRepository;
 import com.enterprise.ai.bizindex.repository.BusinessIndexRepository;
-import com.enterprise.ai.bizindex.service.impl.BizIndexDataServiceImpl;
-import com.enterprise.ai.bizindex.template.TemplateEngine;
-import com.enterprise.ai.bizindex.vector.BizVectorService;
-import com.enterprise.ai.embedding.EmbeddingService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class BizIndexProjectScopeTest {
-
     @Test
-    void projectCredentialCannotMutateAnotherProjectsIndex() {
-        BusinessIndexRepository indexes = mock(BusinessIndexRepository.class);
-        BusinessIndex index = new BusinessIndex();
+    void credentialMustMatchBothProjectIdentifiersAndTheIndependentGrant() {
+        var indexes = mock(BusinessIndexRepository.class);
+        var index = new BusinessIndex();
         index.setIndexCode("orders_idx");
-        index.setProjectCode("other-project");
-        when(indexes.selectOne(any())).thenReturn(index);
-        BizIndexDataServiceImpl service = new BizIndexDataServiceImpl(
-                indexes,
-                mock(BusinessIndexRecordRepository.class),
-                mock(BizVectorService.class),
-                mock(EmbeddingService.class),
-                mock(TemplateEngine.class),
-                new ObjectMapper());
-
-        ResponseStatusException failure = assertThrows(ResponseStatusException.class,
-                () -> service.upsertForProject("orders", "orders_idx", new BizUpsertRequest()));
-
-        assertEquals(403, failure.getStatusCode().value());
+        index.setConsoleTenantId("a");
+        index.setProjectCode("orders");
+        index.setProjectId(10L);
+        index.setCollectionName("biz_active");
+        index.setSdkWriteEnabled(true);
+        when(indexes.byCode("orders_idx")).thenReturn(index);
+        var access = new BizIndexAccess(indexes);
+        assertSame(index, access.project(new BizIndexAccess.Project(10L, "orders"), "orders_idx", false));
+        assertThrows(ResponseStatusException.class,
+                () -> access.project(new BizIndexAccess.Project(10L, "orders"), "orders_idx", true));
+        for (var wrong : java.util.List.of(new BizIndexAccess.Project(10L, "duplicate"),
+                new BizIndexAccess.Project(11L, "orders"))) {
+            var failure = assertThrows(ResponseStatusException.class, () -> access.project(wrong, "orders_idx", false));
+            assertEquals(403, failure.getStatusCode().value());
+        }
+        assertThrows(ResponseStatusException.class, () -> access.console("b", "orders_idx"));
+        index.setStatus("DELETED");
+        assertThrows(ResponseStatusException.class,
+                () -> access.project(new BizIndexAccess.Project(10L, "orders"), "orders_idx", false));
     }
 }

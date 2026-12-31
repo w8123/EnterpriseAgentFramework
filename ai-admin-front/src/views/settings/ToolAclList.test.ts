@@ -52,7 +52,7 @@ async function openDiagnosis() {
   await flushPromises()
   await chooseScope(7)
   await setDiagnosisRoles(['ops'])
-  await fill('每行一个能力标识，例如 orders.search', 'TOOL:orders:lookup')
+  await fill('每行一个能力标识，例如 orders.search', 'orders:lookup')
 }
 function diagnosisRows() {
   return wrapper!.findAllComponents({ name: 'ElTable' })
@@ -170,10 +170,10 @@ describe('Tool ACL project scope', () => {
     await chooseScope(7)
     const roleSelect = wrapper!.findAllComponents({ name: 'ElSelect' }).find(select => select.props('multiple'))!
     roleSelect.vm.$emit('update:modelValue', ['ops']); await flushPromises()
-    await fill('每行一个能力标识，例如 orders.search', 'TOOL:orders:lookup')
+    await fill('每行一个能力标识，例如 orders.search', 'TOOL:orders:lookup\nALL:invoices:read')
     button('开始检查').click(); await flushPromises()
     expect(mocks.explain).toHaveBeenCalledWith({ projectId: 7, projectCode: 'orders', roles: ['ops'],
-      targets: [{ kind: 'TOOL', name: 'orders:lookup' }] })
+      targets: [{ kind: 'TOOL', name: 'TOOL:orders:lookup' }, { kind: 'TOOL', name: 'ALL:invoices:read' }] })
     expect(document.body.textContent).not.toContain('不拦截，仅 warn')
   })
 

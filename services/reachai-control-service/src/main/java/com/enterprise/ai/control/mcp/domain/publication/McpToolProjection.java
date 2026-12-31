@@ -1,5 +1,7 @@
 package com.enterprise.ai.control.mcp.domain.publication;
 
+import com.enterprise.ai.common.capability.InputDefaultPolicy;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.enterprise.ai.control.mcp.domain.McpDomainText;
 
@@ -22,7 +24,30 @@ public record McpToolProjection(
         String capabilityContractHash,
         String minimumRiskLevel,
         Integer riskContractVersion,
-        SdkWorkflowContract sdkWorkflow) {
+        SdkWorkflowContract sdkWorkflow,
+        @JsonInclude(JsonInclude.Include.NON_NULL) InputDefaultPolicy inputDefaults,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Long businessMethodAssetId) {
+
+    public McpToolProjection(String name, String description, String inputSchemaJson,
+            McpPublicationItemKind sourceKind, String sourceRef, Long workflowVersionId, String riskLevel,
+            String capabilityContractHash, String minimumRiskLevel, Integer riskContractVersion,
+            SdkWorkflowContract sdkWorkflow, InputDefaultPolicy inputDefaults) {
+        this(name, description, inputSchemaJson, sourceKind, sourceRef, workflowVersionId, riskLevel,
+                capabilityContractHash, minimumRiskLevel, riskContractVersion, sdkWorkflow, inputDefaults, null);
+    }
+
+    public McpToolProjection(String name, String description, String inputSchemaJson,
+            McpPublicationItemKind sourceKind, String sourceRef, Long workflowVersionId, String riskLevel,
+            String capabilityContractHash, String minimumRiskLevel, Integer riskContractVersion,
+            SdkWorkflowContract sdkWorkflow) {
+        this(name, description, inputSchemaJson, sourceKind, sourceRef, workflowVersionId, riskLevel,
+                capabilityContractHash, minimumRiskLevel, riskContractVersion, sdkWorkflow, null);
+    }
+
+    public McpToolProjection withInputDefaults(InputDefaultPolicy policy) {
+        return new McpToolProjection(name, description, inputSchemaJson, sourceKind, sourceRef, workflowVersionId,
+                riskLevel, capabilityContractHash, minimumRiskLevel, riskContractVersion, sdkWorkflow, policy, businessMethodAssetId);
+    }
 
     /** Source identity and schema digests from the same release as workflowVersionId. */
     public record SdkWorkflowContract(long projectId, String projectCode, String workflowCode,
@@ -33,25 +58,6 @@ public record McpToolProjection(
             String capabilityContractHash, String minimumRiskLevel, Integer riskContractVersion) {
         this(name, description, inputSchemaJson, sourceKind, sourceRef, workflowVersionId, riskLevel,
                 capabilityContractHash, minimumRiskLevel, riskContractVersion, null);
-    }
-
-    public McpToolProjection(String name, String description, String inputSchemaJson,
-            McpPublicationItemKind sourceKind, String sourceRef, Long workflowVersionId,
-            String riskLevel, String capabilityContractHash, String minimumRiskLevel) {
-        this(name, description, inputSchemaJson, sourceKind, sourceRef, workflowVersionId,
-                riskLevel, capabilityContractHash, minimumRiskLevel, null);
-    }
-
-    public McpToolProjection(String name, String description, String inputSchemaJson,
-            McpPublicationItemKind sourceKind, String sourceRef, Long workflowVersionId,
-            String riskLevel, String capabilityContractHash) {
-        this(name, description, inputSchemaJson, sourceKind, sourceRef, workflowVersionId,
-                riskLevel, capabilityContractHash, null);
-    }
-
-    public McpToolProjection(String name, String description, String inputSchemaJson,
-            McpPublicationItemKind sourceKind, String sourceRef, Long workflowVersionId, String riskLevel) {
-        this(name, description, inputSchemaJson, sourceKind, sourceRef, workflowVersionId, riskLevel, null, null);
     }
 
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-zA-Z][a-zA-Z0-9_-]{0,127}");

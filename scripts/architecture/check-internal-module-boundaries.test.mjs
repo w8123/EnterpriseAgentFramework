@@ -21,6 +21,7 @@ function policy(root, overrides = {}) {
       packagePrefix: 'com.enterprise.ai.control',
       modules: ['(root)', 'a2a', 'aicoding', 'context', 'managed', 'pageworkbench'],
       allowedReciprocalPairs: [],
+      allowedCycleEdges: [],
       forbiddenEdges: ['managed->aicoding'],
       allowedCrossModulePersistenceImports: [],
       ...overrides
@@ -71,6 +72,11 @@ java(cycleRoot, 'context', 'ContextService',
 result = run(cycleRoot, policy(cycleRoot))
 assert.notStrictEqual(result.status, 0)
 assert.match(result.stderr, /new reciprocal module dependency/)
+
+result = run(cycleRoot, policy(cycleRoot, { allowedReciprocalPairs: ['a2a|context'], allowedCycleEdges: undefined }))
+assert.notStrictEqual(result.status, 0)
+assert.match(result.stderr, /missing explicit allowedCycleEdges/)
+assert.match(result.stderr, /new cyclic module dependency/)
 
 const persistenceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-module-boundary-db-'))
 java(persistenceRoot, 'aicoding/persistence', 'TaskEntity')
@@ -142,4 +148,14 @@ java(flatRoot, 'pageworkbench', 'Workbench',
   '// com.enterprise.ai.control.aicoding.TaskEntity ignored;\nString example = "com.enterprise.ai.control.aicoding.TaskMapper";')
 result = run(flatRoot, policy(flatRoot))
 assert.strictEqual(result.status, 0, result.stderr)
+
+// Keep all services under review, even when the policy itself is edited.
+const live = JSON.parse(fs.readFileSync(path.resolve('scripts/architecture/internal-module-boundaries.json'), 'utf8'))
+for (const name of ['control', 'runtime', 'capability', 'knowledge', 'model', 'document']) {
+  const service = live.services.find(item => item.name === name)
+  assert.equal(service?.root, `services/reachai-${name}-service/src/main/java`)
+  assert.equal(service.ignoredImportPrefixes.some(prefix => prefix.startsWith(service.packagePrefix + '.')
+    && service.modules.includes(prefix.slice(service.packagePrefix.length + 1).split('.')[0])), false)
+}
+
 console.log('internal module boundary regression tests passed (long cycles, cyclic edge growth, flat persistence, wildcard/FQN and comment exclusion)')

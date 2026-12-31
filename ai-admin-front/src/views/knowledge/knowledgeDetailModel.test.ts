@@ -9,10 +9,12 @@ import {
 } from './knowledgeDetailModel'
 
 describe('knowledge detail model', () => {
-  it('maps old tabs and unknown values onto the four tabs', () => {
+  it('accepts the current tabs and defaults unknown values to files', () => {
     expect(resolveKnowledgeDetailTab('retrieval')).toBe('retrieval')
-    expect(resolveKnowledgeDetailTab('policy')).toBe('settings')
-    expect(resolveKnowledgeDetailTab('overview')).toBe('hits')
+    expect(resolveKnowledgeDetailTab('settings')).toBe('settings')
+    expect(resolveKnowledgeDetailTab('hits')).toBe('hits')
+    expect(resolveKnowledgeDetailTab('policy')).toBe('files')
+    expect(resolveKnowledgeDetailTab('overview')).toBe('files')
     expect(resolveKnowledgeDetailTab('tags')).toBe('files')
     expect(resolveKnowledgeDetailTab(undefined)).toBe('files')
   })
@@ -37,7 +39,7 @@ describe('knowledge detail model', () => {
       knowledgeBaseCode: 'kb',
       workflows: [{ id: 'w1', name: '草稿', keySlug: 'd', status: 'DRAFT', agents: [] }],
       hiddenWorkflowCount: 1,
-    })).toBe('2 个 Workflow，未接入 Agent')
+    })).toBe('2 个 Workflow，部分引用不可见')
   })
 
   it('formats knowledge base scope labels and retrieval hints consistently', () => {

@@ -9,7 +9,7 @@ import java.util.Map;
  * Debug / Agent / Embed must consume this shape via normalizeUiRequest.
  */
 public record WorkflowInteractionUiRequest(
-        String protocolVersion,
+        String schemaVersion,
         String interactionId,
         String type,
         String component,
@@ -35,8 +35,7 @@ public record WorkflowInteractionUiRequest(
 ) {
     public Map<String, Object> toMap() {
         Map<String, Object> body = new LinkedHashMap<>();
-        put(body, "protocolVersion", protocolVersion);
-        put(body, "schemaVersion", protocolVersion);
+        put(body, "schemaVersion", schemaVersion);
         put(body, "interactionId", interactionId);
         put(body, "type", type);
         put(body, "component", component);

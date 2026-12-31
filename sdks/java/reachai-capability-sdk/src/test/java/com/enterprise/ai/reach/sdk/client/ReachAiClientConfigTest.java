@@ -3,7 +3,6 @@ package com.enterprise.ai.reach.sdk.client;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,51 +26,14 @@ class ReachAiClientConfigTest {
         ReachAiClientConfig config = ReachAiClientConfig.builder()
                 .endpoint("  https://reachai.example.com/api/v1///  ")
                 .projectCode("  demo  ")
-                .projectName("  Demo Project  ")
                 .appKey("  rak_demo  ")
                 .appSecret("  ras_demo_secret  ")
                 .build();
 
         assertEquals("https://reachai.example.com/api/v1", config.getEndpoint());
         assertEquals("demo", config.getProjectCode());
-        assertEquals("Demo Project", config.getProjectName());
         assertEquals("rak_demo", config.getAppKey());
         assertEquals("ras_demo_secret", config.getAppSecret());
-    }
-
-    @Test
-    void normalizesNullBlankAndWhitespaceProjectNameToNull() {
-        assertNull(build("https://reachai.example.com/api/v1", "demo",
-                "rak_demo", "ras_demo_secret").getProjectName());
-        assertNull(ReachAiClientConfig.builder()
-                .endpoint("https://reachai.example.com/api/v1")
-                .projectCode("demo")
-                .appKey("rak_demo")
-                .appSecret("ras_demo_secret")
-                .projectName(null)
-                .build().getProjectName());
-        assertNull(ReachAiClientConfig.builder()
-                .endpoint("https://reachai.example.com/api/v1")
-                .projectCode("demo")
-                .appKey("rak_demo")
-                .appSecret("ras_demo_secret")
-                .projectName("")
-                .build().getProjectName());
-        assertNull(ReachAiClientConfig.builder()
-                .endpoint("https://reachai.example.com/api/v1")
-                .projectCode("demo")
-                .appKey("rak_demo")
-                .appSecret("ras_demo_secret")
-                .projectName("   ")
-                .build().getProjectName());
-
-        assertEquals("Demo", ReachAiClientConfig.builder()
-                .endpoint("https://reachai.example.com/api/v1")
-                .projectCode("demo")
-                .appKey("rak_demo")
-                .appSecret("ras_demo_secret")
-                .projectName("  Demo  ")
-                .build().getProjectName());
     }
 
     @Test

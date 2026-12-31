@@ -4,7 +4,7 @@ import lombok.Data;
 
 @Data
 public class ChunkUpdateRequest {
-    /** Editor's last observed version. Legacy callers may omit the snapshot. */
+    /** 编辑时读到的完整版本。无向量或无标题时，对应字段传空字符串。 */
     private String expectedVectorId;
     private String expectedTitle;
     private Integer expectedEnabled;

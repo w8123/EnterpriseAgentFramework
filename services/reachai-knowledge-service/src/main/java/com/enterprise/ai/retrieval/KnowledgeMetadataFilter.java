@@ -66,7 +66,7 @@ public record KnowledgeMetadataFilter(String field, String operator, String valu
                 }
                 yield false;
             }
-            default -> a.equals(e);
+            default -> false;
         };
     }
 }

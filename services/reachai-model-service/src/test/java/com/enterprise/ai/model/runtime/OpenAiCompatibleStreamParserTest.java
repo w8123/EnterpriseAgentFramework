@@ -14,7 +14,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -22,14 +21,20 @@ class OpenAiCompatibleStreamParserTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    private List<ModelStreamEvent> events(OpenAiCompatibleStreamParser parser, String data) throws Exception {
+        List<ModelStreamEvent> events = new ArrayList<>();
+        parser.acceptChunk(objectMapper.readTree(data), events::add);
+        return events;
+    }
+
     @Test
     void parsesReasoningContentAndStopCompleted() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
         List<ModelStreamEvent> events = new ArrayList<>();
-        events.addAll(parser.acceptChunkJson("""
+        events.addAll(events(parser, """
                 {"choices":[{"delta":{"reasoning_content":"think"},"finish_reason":null}]}
                 """));
-        events.addAll(parser.acceptChunkJson("""
+        events.addAll(events(parser, """
                 {"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}
                 """));
 
@@ -44,8 +49,8 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void parsesLengthFinishReasonWithReasoningOnly() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
-        List<ModelStreamEvent> events = parser.acceptChunkJson("""
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
+        List<ModelStreamEvent> events = events(parser, """
                 {"choices":[{"delta":{"reasoning_content":"long-chain"},"finish_reason":"length"}]}
                 """);
         assertEquals(1, events.size());
@@ -55,8 +60,8 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void parsesContentFilterFinishReason() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
-        parser.acceptChunkJson("""
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
+        events(parser, """
                 {"choices":[{"delta":{},"finish_reason":"content_filter"}]}
                 """);
         assertEquals("content_filter", parser.finishReason());
@@ -64,8 +69,8 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void parsesInsufficientSystemResourceFinishReason() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
-        parser.acceptChunkJson("""
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
+        events(parser, """
                 {"choices":[{"delta":{},"finish_reason":"insufficient_system_resource"}]}
                 """);
         assertEquals("insufficient_system_resource", parser.finishReason());
@@ -73,10 +78,10 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void parsesUsageWithReasoningTokens() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
-        List<ModelStreamEvent> events = parser.acceptChunkJson("""
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
+        List<ModelStreamEvent> events = events(parser, """
                 {"choices":[{"delta":{},"finish_reason":"stop"}],
-                 "usage":{"prompt_tokens":10,"completion_tokens":100,"total_tokens":110,
+                 "usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":6},"completion_tokens":100,"total_tokens":110,
                           "completion_tokens_details":{"reasoning_tokens":80}}}
                 """);
         ModelStreamEvent usageEvent = events.stream()
@@ -89,18 +94,19 @@ class OpenAiCompatibleStreamParserTest {
         assertEquals(100, usageEvent.getUsage().getCompletionTokens());
         assertEquals(110, usageEvent.getUsage().getTotalTokens());
         assertEquals(80, usageEvent.getUsage().getReasoningTokens());
+        assertEquals(6, usageEvent.getUsage().getCachedInputTokens());
     }
 
     @Test
     void aggregatesToolCallDeltas() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
         List<ModelStreamEvent> events = new ArrayList<>();
         String first = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\","
                 + "\"function\":{\"name\":\"plan\",\"arguments\":\"{\\\"a\\\"\"}}]},\"finish_reason\":null}]}";
         String second = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\":1}\"}}]},"
                 + "\"finish_reason\":\"tool_calls\"}]}";
-        events.addAll(parser.acceptChunkJson(first));
-        events.addAll(parser.acceptChunkJson(second));
+        events.addAll(events(parser, first));
+        events.addAll(events(parser, second));
         List<ModelStreamEvent> toolEvents = events.stream()
                 .filter(e -> ModelStreamEvent.TOOL_CALL_DELTA.equals(e.getType()))
                 .toList();
@@ -111,8 +117,8 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void doesNotExposeReasoningInUsageOrCompletedFields() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
-        List<ModelStreamEvent> events = parser.acceptChunkJson("""
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
+        List<ModelStreamEvent> events = events(parser, """
                 {"choices":[{"delta":{"reasoning_content":"secret-chain"},"finish_reason":"length"}],
                  "usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}
                 """);
@@ -125,43 +131,36 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void startsWithoutFinishReasonAndMissingChoicesEmitNoEvents() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
 
         assertNull(parser.finishReason());
-        List<ModelStreamEvent> events = parser.acceptChunkJson("{}");
+        List<ModelStreamEvent> events = events(parser, "{}");
 
         assertEquals(0, events.size());
         assertNull(parser.finishReason());
     }
 
     @Test
-    void emitsReasoningBeforeContentAndMirrorsSameEventsToSink() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+    void emitsReasoningBeforeContent() throws Exception {
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
         List<ModelStreamEvent> sink = new ArrayList<>();
         JsonNode root = objectMapper.readTree("""
                 {"choices":[{"delta":{"reasoning_content":"think","content":"answer"},"finish_reason":null}]}
                 """);
 
-        List<ModelStreamEvent> emitted = parser.acceptChunk(root, sink::add);
-
-        assertEquals(2, emitted.size());
-        assertEquals(ModelStreamEvent.REASONING_DELTA, emitted.get(0).getType());
-        assertEquals("think", emitted.get(0).getText());
-        assertEquals(ModelStreamEvent.CONTENT_DELTA, emitted.get(1).getType());
-        assertEquals("answer", emitted.get(1).getText());
-
+        parser.acceptChunk(root, sink::add);
         assertEquals(2, sink.size());
-        assertSame(emitted.get(0), sink.get(0));
-        assertSame(emitted.get(1), sink.get(1));
         assertEquals(ModelStreamEvent.REASONING_DELTA, sink.get(0).getType());
+        assertEquals("think", sink.get(0).getText());
         assertEquals(ModelStreamEvent.CONTENT_DELTA, sink.get(1).getType());
+        assertEquals("answer", sink.get(1).getText());
     }
 
     @Test
     void ignoresEmptyReasoningAndContentDeltas() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
 
-        List<ModelStreamEvent> events = parser.acceptChunkJson(
+        List<ModelStreamEvent> events = events(parser,
                 "{\"choices\":[{\"delta\":{\"reasoning_content\":\"\",\"content\":\"\"},\"finish_reason\":null}]}");
 
         assertEquals(0, events.size());
@@ -169,9 +168,9 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void readsOnlyFirstChoice() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
 
-        List<ModelStreamEvent> events = parser.acceptChunkJson("""
+        List<ModelStreamEvent> events = events(parser, """
                 {"choices":[
                   {"delta":{"content":"first"},"finish_reason":null},
                   {"delta":{"content":"second"},"finish_reason":null}
@@ -185,36 +184,37 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void trimsFinishReasonAndBlankDoesNotOverwritePreviousValue() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
 
-        parser.acceptChunkJson("{\"choices\":[{\"delta\":{},\"finish_reason\":\" stop \"}]}");
+        events(parser, "{\"choices\":[{\"delta\":{},\"finish_reason\":\" stop \"}]}");
         assertEquals("stop", parser.finishReason());
 
-        parser.acceptChunkJson("{\"choices\":[{\"delta\":{},\"finish_reason\":\"   \"}]}");
+        events(parser, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"   \"}]}");
         assertEquals("stop", parser.finishReason());
     }
 
     @Test
-    void usageDefaultsMissingTokenCountsToZeroAndReasoningToNull() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
-
-        List<ModelStreamEvent> events = parser.acceptChunkJson("{\"choices\":[],\"usage\":{}}");
-
-        assertEquals(1, events.size());
-        assertEquals(ModelStreamEvent.USAGE, events.get(0).getType());
-        ChatResponse.Usage usage = events.get(0).getUsage();
-        assertNotNull(usage);
-        assertEquals(0, usage.getPromptTokens());
-        assertEquals(0, usage.getCompletionTokens());
-        assertEquals(0, usage.getTotalTokens());
-        assertNull(usage.getReasoningTokens());
+    void missingOrInvalidUsageCannotLookLikeZeroConsumption() throws Exception {
+        var parser = new OpenAiCompatibleStreamParser();
+        for (String receipt : List.of("{}", "{\"usage\":{}}", "{\"usage\":{\"prompt_tokens\":3}}",
+                "{\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":-1}}")) {
+            assertNull(OpenAiCompatibleStreamParser.parseUsage(objectMapper.readTree(receipt)));
+            assertTrue(events(parser, receipt).isEmpty());
+        }
+        assertFalse(parser.usageSeen());
+        var zero = events(parser, "{\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0}}");
+        assertTrue(parser.usageSeen());
+        assertEquals(0, zero.get(0).getUsage().getPromptTokens());
+        assertEquals(0, zero.get(0).getUsage().getCompletionTokens());
+        assertNull(zero.get(0).getUsage().getReasoningTokens());
+        assertNull(zero.get(0).getUsage().getCachedInputTokens());
     }
 
     @Test
     void usesTopLevelReasoningTokensWhenDetailsAreMissing() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
 
-        List<ModelStreamEvent> events = parser.acceptChunkJson("""
+        List<ModelStreamEvent> events = events(parser, """
                 {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":6,"total_tokens":11,"reasoning_tokens":7}}
                 """);
 
@@ -230,9 +230,9 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void prefersNestedReasoningTokensOverTopLevelFallback() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
 
-        List<ModelStreamEvent> events = parser.acceptChunkJson("""
+        List<ModelStreamEvent> events = events(parser, """
                 {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3,
                  "reasoning_tokens":99,"completion_tokens_details":{"reasoning_tokens":42}}}
                 """);
@@ -245,9 +245,9 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void ignoresNullUsageWithoutSuppressingContentEvent() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
 
-        List<ModelStreamEvent> events = parser.acceptChunkJson("""
+        List<ModelStreamEvent> events = events(parser, """
                 {"choices":[{"delta":{"content":"hi"},"finish_reason":null}],"usage":null}
                 """);
 
@@ -258,12 +258,12 @@ class OpenAiCompatibleStreamParserTest {
 
     @Test
     void malformedJsonFailsWithoutMutatingFinishReason() throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
 
-        parser.acceptChunkJson("{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}");
+        events(parser, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}");
         assertEquals("stop", parser.finishReason());
 
-        assertThrows(JsonProcessingException.class, () -> parser.acceptChunkJson("{bad"));
+        assertThrows(JsonProcessingException.class, () -> events(parser, "{bad"));
 
         assertEquals("stop", parser.finishReason());
     }

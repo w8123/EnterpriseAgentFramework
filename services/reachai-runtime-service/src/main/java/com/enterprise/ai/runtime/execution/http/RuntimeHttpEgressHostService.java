@@ -65,7 +65,8 @@ public class RuntimeHttpEgressHostService {
                 cachedRules = List.copyOf(freshRules);
                 cached = Set.copyOf(fresh);
             } catch (RuntimeException unavailable) {
-                // Before the table exists the environment allowlist alone applies.
+                cachedRules = List.of();
+                cached = Set.of();
                 log.debug("HTTP egress host list unavailable: {}", unavailable.getMessage());
             }
             cachedAt = now;
@@ -77,10 +78,6 @@ public class RuntimeHttpEgressHostService {
                 .orderByAsc(RuntimeHttpEgressHostEntity::getHost)
                 .orderByAsc(RuntimeHttpEgressHostEntity::getPort)
                 .orderByAsc(RuntimeHttpEgressHostEntity::getProjectCode));
-    }
-
-    public RuntimeHttpEgressHostEntity add(String rawHost, String note, String actor) {
-        return add(rawHost, null, null, note, actor);
     }
 
     public RuntimeHttpEgressHostEntity add(String rawHost, Integer explicitPort, String rawProjectCode,
@@ -118,10 +115,6 @@ public class RuntimeHttpEgressHostService {
         cachedAt = 0;
     }
 
-    /** A bare host name or IPv4 address; a pasted URL is reduced to its host. */
-    static String normalize(String rawHost) {
-        return parseHostAndPort(rawHost, null).host();
-    }
 
     static ParsedHostPort parseHostAndPort(String rawHost, Integer explicitPort) {
         String candidate = rawHost == null ? "" : rawHost.trim().toLowerCase(Locale.ROOT);

@@ -13,7 +13,6 @@ import {
   Search,
   WarningFilled,
 } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
 import { probeSandboxImage } from '@/api/sandbox'
 import SandboxImageImport from './SandboxImageImport.vue'
 import AppDialog from '@/components/common/AppDialog.vue'
@@ -44,6 +43,10 @@ import {
   formatEpochTime,
   formatSandboxImageRef,
   formatTaskStateLabel,
+  countEnvTasks,
+  environmentName,
+  summarizeChecks,
+  isDisabledBackendCheck,
   isEphemeralProbeCacheCheck,
   normalizeComponentId,
   SANDBOX_COMPONENT_GROUPS,
@@ -93,6 +96,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  'copy-image': [image: string]
   'update:panel': [panel: SandboxDrawerPanel]
   'run-check': []
   'reload-overview': []
@@ -101,7 +105,6 @@ const emit = defineEmits<{
   'edit-env': [envId: string | null]
   'publish-env': [environment: SandboxEnvironment]
   'delete-env': [env: SandboxEnvironment]
-  'manifest-downloaded': [manifest: SandboxBuildManifest]
 }>()
 
 const componentFilterKind = ref<SandboxComponentFilterKind>('all')
@@ -119,7 +122,6 @@ const syncSkillDepsOnConfirm = ref(true)
 
 const reviewDialogVisible = ref(false)
 const discardConfirmVisible = ref(false)
-const templateEnvId = ref('')
 const localError = ref('')
 
 const draftEnv = ref<SandboxEnvironment>({
@@ -243,17 +245,6 @@ async function testImage() {
   }
 }
 
-async function copyImageText(rawImage: string) {
-  const clean = rawImage.trim()
-  if (!clean) return
-  try {
-    await navigator.clipboard?.writeText(clean)
-    ElMessage.success('已复制完整镜像地址')
-  } catch {
-    ElMessage.info(clean)
-  }
-}
-
 const matchingWorkers = computed(() => {
   if (isDefaultEnv.value || draftReadiness.value.canEnable) return []
   return workers.value.filter(w => {
@@ -273,11 +264,11 @@ function useMatchingWorker(worker: SandboxWorker) {
 }
 
 function runningCountForEnv(envId: string): number {
-  return tasks.value.filter((t) => t.state === 'RUNNING' && t.envId === envId).length
+  return countEnvTasks(tasks.value, envId)
 }
 
 function activeOrQueuedCountForEnv(envId: string): number {
-  return tasks.value.filter((t) => (t.state === 'RUNNING' || t.state === 'QUEUED') && t.envId === envId).length
+  return countEnvTasks(tasks.value, envId, true)
 }
 
 function workerSharedEnvNames(workerId: string, excludeEnvId?: string): string[] {
@@ -297,7 +288,6 @@ function initDraftForEdit(envId: string | null) {
 
   if (envId === null) {
     const base = environments.value.find((e) => e.id === 'default') ?? environments.value[0] ?? null
-    templateEnvId.value = base?.id ?? ''
     const defaultWorker = workers.value[0]?.id ?? 'default'
     draftEnv.value = {
       id: '',
@@ -317,7 +307,6 @@ function initDraftForEdit(envId: string | null) {
 
   const target = environments.value.find((e) => e.id === envId)
   if (!target) return
-  templateEnvId.value = ''
   draftEnv.value = {
     id: target.id,
     name: target.name,
@@ -336,7 +325,6 @@ function initDraftForEdit(envId: string | null) {
 function applyTemplate(envId: string) {
   const tpl = environments.value.find((e) => e.id === envId)
   if (!tpl) return
-  templateEnvId.value = envId
   draftEnv.value = {
     ...draftEnv.value,
     worker: tpl.worker,
@@ -504,7 +492,6 @@ function downloadManifest(manifest: SandboxBuildManifest, envName: string) {
   link.click()
   document.body.removeChild(link)
   URL.revokeObjectURL(url)
-  emit('manifest-downloaded', manifest)
 }
 
 interface DisplayComponentRow {
@@ -993,7 +980,7 @@ const taskLinkedEnv = computed<SandboxEnvironment | null>(() => {
 })
 
 function resolveEnvName(envId: string): string {
-  return environments.value.find((e) => e.id === envId)?.name || envId || '未知环境'
+  return environmentName(environments.value, envId)
 }
 
 const checkSummary = computed(() => {
@@ -1006,12 +993,18 @@ const checkSummary = computed(() => {
   if (checks.value.length === 0) {
     return { type: 'warning' as const, text: '尚未返回自检明细项，可点击下方「重新自检」触发实时检查。' }
   }
-  const realFailed = checks.value.filter((c) => !c.ok && !isEphemeralProbeCacheCheck(c, props.overview?.backend)).length
-  const cachePending = checks.value.filter((c) => isEphemeralProbeCacheCheck(c, props.overview?.backend)).length
+  const backend = props.overview?.backend
+  const { realFailed, cachePending } = summarizeChecks(checks.value, backend)
   if (realFailed > 0) {
     return {
       type: 'error' as const,
       text: `自检发现 ${realFailed} 项异常${props.lastCheckedAt ? ` · ${props.lastCheckedAt}` : ''}`,
+    }
+  }
+  if (backend === 'disabled') {
+    return {
+      type: 'info' as const,
+      text: `Skill 脚本沙箱当前未启用（可选功能）；其余配置检查均正常${props.lastCheckedAt ? ` · ${props.lastCheckedAt}` : ''}`,
     }
   }
   if (cachePending > 0) {
@@ -1060,7 +1053,13 @@ const combinedError = computed(() => localError.value || props.submitError)
             <small>{{ item.message || '—' }}</small>
           </div>
           <span
-            v-if="isEphemeralProbeCacheCheck(item, props.overview?.backend)"
+            v-if="isDisabledBackendCheck(item, props.overview?.backend)"
+            class="sandbox-pill is-neutral"
+          >
+            未启用
+          </span>
+          <span
+            v-else-if="isEphemeralProbeCacheCheck(item, props.overview?.backend)"
             class="sandbox-pill is-neutral"
           >
             按需复检
@@ -1137,7 +1136,7 @@ const combinedError = computed(() => localError.value || props.submitError)
               class="sandbox-copy-btn"
               title="复制完整镜像地址"
               aria-label="复制完整镜像地址"
-              @click="copyImageText(inspectedFormattedImage.full)"
+              @click="emit('copy-image', inspectedFormattedImage.full)"
             >
               <el-icon aria-hidden="true"><CopyDocument /></el-icon>
             </button>
@@ -1375,7 +1374,7 @@ const combinedError = computed(() => localError.value || props.submitError)
                     class="sandbox-copy-btn"
                     title="复制完整镜像地址"
                     aria-label="复制完整镜像地址"
-                    @click="copyImageText(draftFormattedImage.full)"
+                    @click="emit('copy-image', draftFormattedImage.full)"
                   >
                     <el-icon aria-hidden="true"><CopyDocument /></el-icon>
                   </button>

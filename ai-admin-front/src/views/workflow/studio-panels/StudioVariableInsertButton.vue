@@ -4,11 +4,11 @@
     placement="bottom-end"
     trigger="click"
     :width="320"
-    :disabled="disabled"
+    :disabled="effectiveDisabled"
     popper-class="studio-variable-insert-popover app-frosted-overlay"
   >
     <template #reference>
-      <el-button size="small" plain :disabled="disabled" class="var-insert-trigger">
+      <el-button size="small" plain :disabled="effectiveDisabled" class="var-insert-trigger">
         <code>{x}</code>
         <span>{{ label }}</span>
       </el-button>
@@ -28,6 +28,7 @@
             :key="item.value"
             type="button"
             class="var-insert-item"
+            :disabled="effectiveDisabled"
             @click="pick(item.value)"
           >
             <div class="var-insert-item-head">
@@ -46,38 +47,37 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
+import { formContextKey } from 'element-plus'
 import type { StudioVariableOption } from '@/types/studio'
 import { formatVariableTypeBadge, groupStudioVariableOptions } from './variableOptions'
 
 const props = withDefaults(defineProps<{
   variableOptions?: Array<string | StudioVariableOption>
-  extraOptions?: StudioVariableOption[]
   label?: string
   disabled?: boolean
-  /** When true, emits `{{ path }}`; when false, emits raw `path`. */
-  wrapMustache?: boolean
 }>(), {
   label: '插入变量',
   disabled: false,
-  wrapMustache: true,
 })
 
 const emit = defineEmits<{
   insert: [value: string]
 }>()
 
+const formContext = inject(formContextKey, undefined)
+const effectiveDisabled = computed(() => Boolean(props.disabled || formContext?.disabled))
 const open = ref(false)
 const keyword = ref('')
 
 const grouped = computed(() => groupStudioVariableOptions(
   props.variableOptions,
   keyword.value,
-  props.extraOptions || [],
 ))
 
 function pick(path: string) {
-  emit('insert', props.wrapMustache ? `{{ ${path} }}` : path)
+  if (effectiveDisabled.value) return
+  emit('insert', '{{ ' + path + ' }}')
   open.value = false
   keyword.value = ''
 }

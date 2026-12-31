@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 class AcceptanceError extends Error {}
 const PYTHON_SCRIPT = `
 import json, sys, zipfile, openpyxl
@@ -50,9 +51,16 @@ function readConfig() {
 async function requestJson(url, token, init, timeoutMs, stage) {
   const res = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs), headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...init.headers } }).catch(() => { throw new AcceptanceError(`Network failure at ${stage}`) })
   if (!res.ok) throw new AcceptanceError(`HTTP ${res.status} at ${stage}`)
-  const body = await res.json().catch(() => null)
-  if (!body || typeof body !== 'object' || (body.code !== 0 && body.code !== 200) || body.success === false || body.data == null) throw new AcceptanceError(`Invalid API code at ${stage}`)
+  return embedData(await res.json().catch(() => null), stage)
+}
+export function embedData(body, stage) {
+  if (!body || typeof body !== 'object' || body.code !== 200 || body.success === false || body.data == null) throw new AcceptanceError(`Invalid API code at ${stage}`)
   return body.data
+}
+export function checkedSessionId(session, agent) {
+  const id = typeof session?.sessionId === 'string' ? session.sessionId.trim() : ''
+  if (!id || String(session.agentId || '').trim() !== agent) throw new AcceptanceError('Session or agent mismatch')
+  return id
 }
 async function main() {
   const { baseUrl, token, agent, pageInstanceId } = readConfig()
@@ -67,8 +75,7 @@ async function main() {
     const fixtureBytes = await readFile(fixturePath)
     const fixtureSha = createHash('sha256').update(fixtureBytes).digest('hex')
     const session = await requestJson(`${baseUrl}/chat/sessions`, token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pageKey: 'office-acceptance', pageInstanceId, route: '/office-acceptance', bridgeActions: [], sdkVersion: '1.0.0' }) }, 30_000, 'session_create')
-    const sessionId = String(session.sessionId || session.id || '').trim()
-    if (!sessionId || String(session.agentId || '').trim() !== agent) throw new AcceptanceError('Session or agent mismatch')
+    const sessionId = checkedSessionId(session, agent)
     const form = new FormData()
     form.append('file', new Blob([fixtureBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'fixture.xlsx')
     const uploaded = await requestJson(`${baseUrl}/chat/sessions/${encodeURIComponent(sessionId)}/files`, token, { method: 'POST', body: form }, 30_000, 'file_upload')
@@ -118,4 +125,9 @@ async function main() {
     console.log(`OK files=4 sheets=${counts.sheets} departments=${counts.departments} total=${counts.total} wordVersion=${revised.version} pptxSlides=${counts.pptxSlides}`)
   } finally { await rm(tempDir, { recursive: true, force: true }).catch(() => {}) }
 }
-main().catch((error) => { console.error(error instanceof AcceptanceError ? error.message : 'Office acceptance failed'); process.exitCode = 1 })
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main().catch((error) => {
+    console.error(error instanceof AcceptanceError ? error.message : 'Office acceptance failed')
+    process.exitCode = 1
+  })
+}

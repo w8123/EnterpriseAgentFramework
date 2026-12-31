@@ -18,7 +18,7 @@ const graph = (extra: any[] = []) => ({
   nodes: [
     { id: 'input', type: 'USER_INPUT', name: '开始', config: {} },
     { id: 'method', type: 'TOOL', name: '查询产品', ref: { kind: 'TOOL', qualifiedName: 'orders:findProduct' }, config: {} },
-    { id: 'extract', type: 'PARAMETER_EXTRACT', name: '提取产品 ID', config: {} },
+    { id: 'extract', type: 'PARAMETER_EXTRACT', name: '提取产品 ID', config: { extractMode: 'expression', inputExpression: 'input', fields: [{ name: 'productId', type: 'string', source: 'input' }] } },
     { id: 'api', type: 'TOOL', name: '查询库存', ref: { kind: 'TOOL', qualifiedName: 'http-api:orders:dev:stock' },
       config: { httpApiAssetId: 7 } },
     { id: 'answer', type: 'ANSWER', name: '回答', config: {} },

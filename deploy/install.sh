@@ -68,6 +68,7 @@ set_env() {
 get_env() { grep -E "^$1=" "$INSTALL_DIR/reachai.env" 2>/dev/null | tail -n1 | cut -d= -f2- || true; }
 
 parse_args() {
+  VERSION_FROM_ARGS=0; REGISTRY_FROM_ARGS=0
   MODE=local; INSTALL_DIR=""; PORT=8080; PUBLIC_URL=""; WITH_MILVUS=0; EXTERNAL_DB=0
   VERSION="${REACHAI_VERSION:-dev}"; REGISTRY="${REACHAI_IMAGE_REGISTRY:-ghcr.io/w8123}"; BUILD=0; NO_PULL=0; ASSUME_YES=0
   while [ $# -gt 0 ]; do
@@ -86,8 +87,8 @@ parse_args() {
       --with-milvus) WITH_MILVUS=1 ;;
       --external-db) EXTERNAL_DB=1 ;;
       --dm) EXTERNAL_DB=dm ;;
-      --version) VERSION="$2"; shift ;;
-      --registry) REGISTRY="${2%/}"; shift ;;
+      --version) VERSION="$2"; VERSION_FROM_ARGS=1; shift ;;
+      --registry) REGISTRY="${2%/}"; REGISTRY_FROM_ARGS=1; shift ;;
       --build) BUILD=1 ;;
       --no-pull) NO_PULL=1 ;;
       --yes|-y) ASSUME_YES=1 ;;
@@ -273,7 +274,8 @@ configure() {
 
 configure_existing() {
   # 重复安装：只更新显式传入的版本和镜像仓库，其余保持不变
-  [ -n "${VERSION_FROM_ARGS:-}" ] && set_env REACHAI_VERSION "$VERSION"
+  [ "$VERSION_FROM_ARGS" = 1 ] && set_env REACHAI_VERSION "$VERSION"
+  [ "$REGISTRY_FROM_ARGS" = 1 ] && set_env REACHAI_IMAGE_REGISTRY "$REGISTRY"
   if [ "$WITH_MILVUS" = 1 ]; then
     local profiles; profiles="$(get_env COMPOSE_PROFILES)"
     case ",$profiles," in *,milvus,*) ;; *) set_env COMPOSE_PROFILES "${profiles:+$profiles,}milvus" ;; esac
@@ -412,7 +414,6 @@ main() {
     */*) [ -f "${BASH_SOURCE[0]}" ] && SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ;;
     install.sh) SCRIPT_DIR="$(pwd)" ;;
   esac
-  for arg in "$@"; do [ "$arg" = --version ] && VERSION_FROM_ARGS=1; done
   parse_args "$@"
   if [ -n "${DESTDIR:-}" ]; then stage_files; return; fi
   say "ReachAI 安装（$([ "$MODE" = server ] && echo 服务器模式 || echo 本机试用模式)）"

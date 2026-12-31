@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.platform;
 
 import com.enterprise.ai.control.mcp.application.calllog.McpCallLogReader;
+import com.enterprise.ai.control.platform.sso.EmployeeBusinessTokens;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.ConnectedSystemView;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.ConnectionView;
@@ -32,9 +33,10 @@ class EmployeePortalControllerTest {
     private final EmployeePortalSessionService sessions = new EmployeePortalSessionService();
     private final AiToolConnectionService connections = mock(AiToolConnectionService.class);
     private final McpCallLogReader callLogs = mock(McpCallLogReader.class);
+    private final EmployeeBusinessTokens businessTokens = mock(EmployeeBusinessTokens.class);
     private final EmployeePortalController controller = new EmployeePortalController(sessions, connections,
             mock(McpWriteApprovalService.class), callLogs, new McpHubProperties(),
-            mock(com.enterprise.ai.control.agentskill.AgentSkillEmployeeCatalog.class));
+            mock(com.enterprise.ai.control.agentskill.AgentSkillEmployeeCatalog.class), businessTokens);
 
     @Test
     void ticketFromTheChatPanelSignsInWithoutAPassword() {
@@ -66,7 +68,7 @@ class EmployeePortalControllerTest {
         String token = sessions.redeem(sessions.issueTicket(OWNER).value()).orElseThrow().value();
         when(connections.list(OWNER)).thenReturn(List.of(new ConnectionView(3L, "CLAUDE_CODE", "rai_abc", "ACTIVE",
                 List.of(new ConnectedSystemView("yudao-erp", "芋道 ERP")), LocalDateTime.now(), null, null)));
-        McpCallLogReader.Entry entry = new McpCallLogReader.Entry(41L, "INBOUND", 1L, null, "张三", "tools/call",
+        McpCallLogReader.Entry entry = new McpCallLogReader.Entry(41L, "OUTBOUND", 1L, null, "张三", "tools/call",
                 "yudao_erp_customer_create", 1L, "yudao-erp", null, "t", false, 120L, "APPROVAL_PENDING",
                 null, null, null, null, null, null, LocalDateTime.now(), 3L, "1", "claude-code");
         when(callLogs.recentByConnections(anyList(), anyInt())).thenReturn(List.of(entry));
@@ -75,9 +77,19 @@ class EmployeePortalControllerTest {
 
         verify(callLogs).recentByConnections(List.of(3L), EmployeePortalController.RECENT_CALL_LIMIT);
         assertEquals(1, calls.size());
+        assertEquals(3L, calls.get(0).connectionId());
         assertEquals("CLAUDE_CODE", calls.get(0).toolKind());
+        assertEquals("yudao_erp_customer_create", calls.get(0).toolName());
         assertEquals("芋道 ERP", calls.get(0).businessSystem());
         assertFalse(calls.get(0).success());
+    }
+
+    @Test
+    void revocationFailureStillEndsThePortalSession() {
+        String token = sessions.redeem(sessions.issueTicket(OWNER).value()).orElseThrow().value();
+        org.mockito.Mockito.doThrow(new IllegalStateException("unavailable")).when(businessTokens).revokeUser("t", "1");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> controller.signOut("Bearer " + token));
+        assertTrue(sessions.resolve(token).isEmpty());
     }
 
     @Test
@@ -85,6 +97,7 @@ class EmployeePortalControllerTest {
         String token = sessions.redeem(sessions.issueTicket(OWNER).value()).orElseThrow().value();
 
         controller.signOut("Bearer " + token);
+        verify(businessTokens).revokeUser("t", "1");
 
         assertEquals(HttpStatus.UNAUTHORIZED, controller.list("Bearer " + token).getStatusCode());
         assertTrue(sessions.resolve(token).isEmpty());

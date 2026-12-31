@@ -1,3 +1,4 @@
+import { adaptAgentStreamEvent } from './adapters/adaptAgentStreamEvent'
 import { describe, expect, it, vi } from 'vitest'
 import { parseSseBuffer, parseSseFrame, parseSseStream, isAbortError } from './parseSseStream'
 
@@ -41,6 +42,22 @@ describe('parseSseFrame / parseSseBuffer', () => {
 })
 
 describe('parseSseStream', () => {
+  it('delivers a single failed turn at every byte boundary, including split CRLF and UTF-8', async () => {
+    const bytes = new TextEncoder().encode('event: execution.completed\r\ndata: {"success":false,"message":"失败"}\r\n\r\n')
+    for (let i = 1; i < bytes.length; i++) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, i))
+          controller.enqueue(bytes.slice(i))
+          controller.close()
+        },
+      })
+      const events = []
+      for await (const frame of parseSseStream(stream)) events.push(adaptAgentStreamEvent(frame.event, frame.data))
+      expect(events, 'cut ' + i).toMatchObject([{ type: 'turn.failed', data: { message: '失败' } }])
+    }
+  })
+
   it('handles cross-chunk frames', async () => {
     const encoder = new TextEncoder()
     const stream = new ReadableStream<Uint8Array>({

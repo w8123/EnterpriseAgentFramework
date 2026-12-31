@@ -36,6 +36,9 @@ class ModelCatalogAiAnalyzer {
             Include a model only when its exact API id is present in the document. Do not convert product
             display names into guessed API ids. Lifecycle dates must be explicit in the source. Set a
             supports* flag true only when the official document explicitly evidences that endpoint/protocol.
+            For LLM capabilities include only explicit evidence: supportsVision, supportsTools,
+            supportsParallelTools, supportsStreaming, supportsReasoning, supportsStructuredOutput,
+            supportsJsonSchema (strict JSON Schema only). Omit unknown flags. Use booleans.
             The evidenceExcerpt must be copied from the document and must support lifecycle, replacement,
             and endpoint/protocol claims for that model; otherwise omit those claims or omit the model.
             """;
@@ -72,7 +75,7 @@ class ModelCatalogAiAnalyzer {
         } catch (Exception ex) {
             throw new ModelCatalogSyncException(
                     "MODEL_CATALOG_ANALYZER_FAILED",
-                    safeMessage(ex),
+                    ModelCatalogSyncException.safeMessage(ex, 1_000),
                     true,
                     ex);
         }
@@ -159,10 +162,4 @@ class ModelCatalogAiAnalyzer {
         return StringUtils.hasText(value) ? value.trim().toUpperCase(Locale.ROOT) : fallback;
     }
 
-    private String safeMessage(Exception error) {
-        String value = error.getMessage();
-        if (!StringUtils.hasText(value)) value = error.getClass().getSimpleName();
-        value = value.replaceAll("(?i)(api[_-]?key|authorization|bearer)\\s*[:=]?\\s*[^\\s,;]+", "$1=[REDACTED]");
-        return value.length() <= 1_000 ? value : value.substring(0, 1_000);
-    }
 }

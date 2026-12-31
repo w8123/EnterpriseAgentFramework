@@ -4,7 +4,20 @@ import java.util.Map;
 
 /** Workflow delivery requests an Agent attachment without depending on Agent configuration storage. */
 public interface RuntimeWorkflowAgentAttachmentPort {
-    AttachmentResult attach(Long projectId, AttachRequest request);
+    /** The proposed tool and the attachment response must display the same generated name. */
+    static String fallbackToolName(String keySlug) {
+        String source = keySlug != null && !keySlug.isBlank() ? keySlug.trim() : "workflow_tool";
+        String normalized = source.replaceAll("[^A-Za-z0-9_]", "_")
+                .replaceAll("_+", "_")
+                .replaceAll("^_+|_+$", "");
+        if (normalized.isEmpty() || !Character.isLetter(normalized.charAt(0))) {
+            normalized = "workflow_" + normalized;
+        }
+        if (normalized.length() < 2) {
+            normalized = "workflow_tool";
+        }
+        return normalized.length() <= 128 ? normalized : normalized.substring(0, 128);
+    }
 
     /**
      * Attaches within a project the caller already read from Runtime-owned records (for example the
@@ -37,39 +50,6 @@ public interface RuntimeWorkflowAgentAttachmentPort {
             String replaceWorkflowId,
             String baseRevision
     ) {
-        public AttachRequest(String workflowId, String agentId, String agentKeySlug, String modelInstanceId, String publishedBy,
-                             String toolName, String descriptionOverride, Map<String, Object> inputSchema, Map<String, Object> outputSchema,
-                             String riskLevel, String permissionKey, Boolean readOnly, Integer priority, String replaceWorkflowId) {
-            this(workflowId, agentId, agentKeySlug, modelInstanceId, publishedBy, toolName, descriptionOverride, inputSchema,
-                    outputSchema, riskLevel, permissionKey, readOnly, priority, replaceWorkflowId, null);
-        }
-        public AttachRequest(String workflowId,
-                             String agentId,
-                             String agentKeySlug,
-                             String modelInstanceId,
-                             String publishedBy) {
-            this(workflowId, agentId, agentKeySlug, modelInstanceId, publishedBy,
-                    null, null, null, null, null, null, null, null, null);
-        }
-
-        public AttachRequest(
-                String workflowId,
-                String agentId,
-                String agentKeySlug,
-                String modelInstanceId,
-                String publishedBy,
-                String toolName,
-                String descriptionOverride,
-                Map<String, Object> inputSchema,
-                Map<String, Object> outputSchema,
-                String riskLevel,
-                String permissionKey,
-                Boolean readOnly,
-                Integer priority) {
-            this(workflowId, agentId, agentKeySlug, modelInstanceId, publishedBy,
-                    toolName, descriptionOverride, inputSchema, outputSchema,
-                    riskLevel, permissionKey, readOnly, priority, null);
-        }
     }
 
     public record PageAssistantAttachRequest(
@@ -82,24 +62,6 @@ public interface RuntimeWorkflowAgentAttachmentPort {
             String baseRevision,
             boolean createTarget
     ) {
-        public PageAssistantAttachRequest(
-                Long projectId,
-                String projectCode,
-                String agentId,
-                String modelInstanceId,
-                String publishedBy,
-                String replaceWorkflowId) {
-            this(projectId, projectCode, agentId, modelInstanceId, publishedBy, replaceWorkflowId, null, false);
-        }
-
-        public PageAssistantAttachRequest(
-                Long projectId,
-                String projectCode,
-                String agentId,
-                String modelInstanceId,
-                String publishedBy) {
-            this(projectId, projectCode, agentId, modelInstanceId, publishedBy, null);
-        }
     }
 
     public record AttachmentResult(
@@ -114,19 +76,6 @@ public interface RuntimeWorkflowAgentAttachmentPort {
             boolean reused,
             String replacedWorkflowId
     ) {
-        public AttachmentResult(
-                String schema,
-                Long projectId,
-                String projectCode,
-                AgentRef agent,
-                WorkflowRef workflow,
-                ActiveConfigRef activeConfig,
-                String toolName,
-                boolean created,
-                boolean reused) {
-            this(schema, projectId, projectCode, agent, workflow, activeConfig,
-                    toolName, created, reused, null);
-        }
     }
 
     /**

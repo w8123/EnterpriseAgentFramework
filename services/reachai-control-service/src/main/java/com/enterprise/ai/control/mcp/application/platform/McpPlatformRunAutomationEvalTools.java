@@ -43,7 +43,9 @@ final class McpPlatformRunAutomationEvalTools {
                     PlatformPermissions.AUTOMATION_WRITE, Map.of("automationKey", text("自动化标识"), "expectedRevision", integer("当前修订号")),
                     List.of("automationKey", "expectedRevision"), false),
             new Tool("reachai_automation_run_now", "立即运行一次自动化，与页面上的「立即运行」相同，按生效版本的授权和身份策略执行目标。结果未知时先查看运行记录，不要直接再次运行。",
-                    PlatformPermissions.AUTOMATION_OPERATE, Map.of("automationKey", text("自动化标识")), List.of("automationKey"), false),
+                    PlatformPermissions.AUTOMATION_OPERATE, Map.of("automationKey", text("自动化标识"),
+                    "expectedRevision", integer("当前修订号"), "invocationId", text("操作 UUID，同一请求保持不变")),
+                    List.of("automationKey", "expectedRevision", "invocationId"), false),
             new Tool("reachai_automation_occurrence_retry", "仅在 retryAllowed 为 true 时才能用原版本和原始输入重试。结果未知时先核对业务回执。",
                     PlatformPermissions.AUTOMATION_OPERATE, Map.of("automationKey", text("自动化标识"), "occurrenceId", integer("运行编号")),
                     List.of("automationKey", "occurrenceId"), false),
@@ -58,7 +60,7 @@ final class McpPlatformRunAutomationEvalTools {
                                     "projectCode", text("项目编码"), "activate", Map.of("type", "boolean", "description", "保存后立即启用"),
                                     "target", Map.of("type", "object", "description", "type（AGENT/WORKFLOW）、id、versionId"),
                                     "schedule", Map.of("type", "object", "description", "type、cronExpression 或 fireAt、timeZone、misfirePolicy 等"),
-                                    "executionPolicy", Map.of("type", "object", "description", "员工账号要求 requireEmployee、并发、超时与重试策略"),
+                                    "executionPolicy", Map.of("type", "object", "description", "必填 requireEmployee 布尔值，true 委托原员工，false 仅使用服务账号。可选并发、超时与重试策略"),
                                     "draftVersionId", integer("编辑已有草稿时传入读取到的草稿版本编号"),
                                     "input", Map.of("type", "object", "description", "每次运行的输入"))),
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "invocationId"), false),
@@ -71,7 +73,7 @@ final class McpPlatformRunAutomationEvalTools {
                     PlatformPermissions.RUNOPS_READ, Map.of("traceId", text("基准运行"), "candidateTraceId", text("对比运行")),
                     List.of("traceId", "candidateTraceId")),
             new Tool("reachai_run_request_replay", "申请本人审核一次运行重放：用新的输入再次执行该运行的已发布 Agent 版本，以你的身份运行，工具可能产生真实副作用，所以需要本人批准。原始输入不保存，必须提供 messageOverride。",
-                    PlatformPermissions.RUNOPS_OPERATE, Map.of("traceId", text("要重放的运行"), "messageOverride", text("重放输入，最多 8000 字"),
+                    PlatformPermissions.RUNOPS_OPERATE, Map.of("traceId", text("要重放的运行"), "messageOverride", Map.of("type", "string", "maxLength", 8000, "description", "重放输入，最多 8000 字"),
                     "sessionId", text("会话标识，可选"), "invocationId", text("本次申请的小写 UUID")),
                     List.of("traceId", "messageOverride", "invocationId"), false),
             new Tool("reachai_run_execute_approved_replay", "执行本人已批准的一次运行重放；结果未知时查询原审批并在最近运行中查找，不新建申请重试。",
@@ -109,6 +111,10 @@ final class McpPlatformRunAutomationEvalTools {
                     PlatformPermissions.AGENT_EVALUATE, Map.of("agentId", text("可选，评测目标 Agent 标识")), List.of()),
             new Tool("reachai_eval_experiment_get", "读取一个评测实验的配置、进度与汇总结果，按所属项目授权；查询不会重新运行。",
                     PlatformPermissions.AGENT_EVALUATE, Map.of("experimentId", integer("实验编号")), List.of("experimentId")),
+            new Tool("reachai_run_overview", "运行概览聚合统计：按时间窗口（1–90 天）全量统计运行总次数、运行类型构成、使用人数、已记录 Token、时段趋势、TOP Agent、按项目汇总及当前待处理的挂起运行，不受列表 100 条上限截断；按全局或已授权项目范围统计。",
+                    PlatformPermissions.RUNOPS_READ, Map.of(
+                    "projectCode", text("可选，项目编码；不传时汇总全部已授权项目"),
+                    "days", integer("最近天数，1–90，默认 1")), List.of()),
             new Tool("reachai_runs_list", "查询运行记录，可按项目、状态和 Agent 筛选。",
                     PlatformPermissions.RUNOPS_READ, Map.of(
                     "projectCode", text("项目编码"), "status", text("运行状态"), "agentId", text("Agent 标识"),
@@ -149,7 +155,7 @@ final class McpPlatformRunAutomationEvalTools {
             case "reachai_run_compare" -> ctx.runOps.direct(identity, McpPlatformRunOpsPort.Operation.COMPARE,
                         requiredText(arguments, "traceId"), requiredText(arguments, "candidateTraceId"), Map.of(), null);
             case "reachai_run_request_replay" -> ctx.runOps.requestReplay(identity, requiredText(arguments, "traceId"),
-                        requiredText(arguments, "messageOverride"), optionalText(arguments, "sessionId"), invocationId(arguments));
+                        requiredText(arguments, "messageOverride", 8000), optionalText(arguments, "sessionId"), invocationId(arguments));
             case "reachai_run_execute_approved_replay" -> ctx.runOps.executeReplay(identity, requiredText(arguments, "approvalId"));
             case "reachai_eval_dataset_create" -> ctx.runOps.direct(identity, McpPlatformRunOpsPort.Operation.EVAL_DATASET_CREATE,
                         null, null, Map.of(), requiredObject(arguments, "dataset"));
@@ -183,7 +189,8 @@ final class McpPlatformRunAutomationEvalTools {
                 }
             case "reachai_automation_pause" -> ctx.automationChanges.pause(identity, requiredText(arguments, "automationKey"), requiredLong(arguments, "expectedRevision"));
             case "reachai_automation_run_now" -> ctx.automationChanges.operate(identity, McpPlatformAutomationPort.Operation.RUN,
-                        requiredText(arguments, "automationKey"), null, null);
+                        requiredText(arguments, "automationKey"), null, Map.of("requestId", invocationId(arguments),
+                                "expectedRevision", requiredLong(arguments, "expectedRevision")));
             case "reachai_automation_occurrence_retry" -> ctx.automationChanges.operate(identity, McpPlatformAutomationPort.Operation.RETRY,
                         requiredText(arguments, "automationKey"), requiredLong(arguments, "occurrenceId"), null);
             case "reachai_automation_occurrence_cancel" -> {
@@ -202,6 +209,8 @@ final class McpPlatformRunAutomationEvalTools {
             case "reachai_eval_dataset_get" -> ctx.reads.getEvalDataset(actor, requiredLong(arguments, "datasetId"));
             case "reachai_eval_experiments" -> ctx.reads.listEvalExperiments(actor, optionalText(arguments, "agentId"));
             case "reachai_eval_experiment_get" -> ctx.reads.getEvalExperiment(actor, requiredLong(arguments, "experimentId"));
+            case "reachai_run_overview" -> ctx.reads.getRunOpsOverview(actor, optionalText(arguments, "projectCode"),
+                        boundedInt(arguments, "days", 1, 90));
             case "reachai_runs_list" -> ctx.reads.listRunOps(actor, optionalText(arguments, "projectCode"),
                         optionalText(arguments, "status"), optionalText(arguments, "agentId"),
                         optionalText(arguments, "keyword"), boundedInt(arguments, "limit", 50, 100),

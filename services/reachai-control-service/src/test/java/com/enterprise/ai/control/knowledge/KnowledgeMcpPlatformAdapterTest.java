@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.knowledge;
 
+import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformAuthorizationService;
@@ -39,7 +40,7 @@ class KnowledgeMcpPlatformAdapterTest {
         var audit = mock(PlatformAuthAuditService.class);
         var json = new ObjectMapper();
         var controller = new KnowledgeBizIndexConsoleController(gateway,
-                new PlatformAuthorizationService(null, null, null, null), audit, json, "default");
+                new PlatformAuthorizationService(null, null, null, null), audit, json, "default", mock(CapabilityProjectOnboardingClient.class), mock(KnowledgeModelAccess.class));
         var adapter = new KnowledgeMcpPlatformAdapter(controller, new PlatformDelegatedRequestScope(), json);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         byte[] data = "{\"code\":200,\"data\":[{\"indexCode\":\"orders\"}]}".getBytes(StandardCharsets.UTF_8);
@@ -63,7 +64,7 @@ class KnowledgeMcpPlatformAdapterTest {
         var audit = mock(PlatformAuthAuditService.class);
         var json = new ObjectMapper();
         var controller = new KnowledgeBizIndexConsoleController(gateway,
-                new PlatformAuthorizationService(null, null, null, null), audit, json, "default");
+                new PlatformAuthorizationService(null, null, null, null), audit, json, "default", mock(CapabilityProjectOnboardingClient.class), mock(KnowledgeModelAccess.class));
         var adapter = new KnowledgeMcpPlatformAdapter(controller, new PlatformDelegatedRequestScope(), json);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         when(gateway.exchange(eq("POST"), eq(KnowledgeBizIndexGateway.INTERNAL_ROOT + "/orders/search"),

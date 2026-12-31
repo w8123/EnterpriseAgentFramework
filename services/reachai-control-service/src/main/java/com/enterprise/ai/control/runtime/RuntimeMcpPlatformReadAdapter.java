@@ -34,6 +34,11 @@ final class RuntimeMcpPlatformReadAdapter implements McpPlatformReadPort {
     @Override
     public ResponseEntity<?> listWorkflows(PlatformAuthenticatedSession actor, Long projectId, String projectCode,
                                           String workflowKind, String status) {
+        if (projectId == null && !org.springframework.util.StringUtils.hasText(projectCode)
+                && !actor.hasGlobalPermission("workflow:read")) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN,
+                    "连接未获跨项目查询权限");
+        }
         return actorScope.run(actor, () -> runtime.listWorkflows(projectId, projectCode, workflowKind, null, status));
     }
 
@@ -64,6 +69,11 @@ final class RuntimeMcpPlatformReadAdapter implements McpPlatformReadPort {
 
     @Override
     public ResponseEntity<?> listAgents(PlatformAuthenticatedSession actor, Long projectId, String projectCode) {
+        if (projectId == null && !org.springframework.util.StringUtils.hasText(projectCode)
+                && !actor.hasGlobalPermission("agent:read")) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN,
+                    "连接未获跨项目查询权限");
+        }
         return actorScope.run(actor, () -> runtime.listAgents(projectId, projectCode));
     }
 
@@ -78,6 +88,19 @@ final class RuntimeMcpPlatformReadAdapter implements McpPlatformReadPort {
     }
 
     @Override
+    public ResponseEntity<?> getAgentConfigVersion(PlatformAuthenticatedSession actor, String agentId, long configVersionId) {
+        return actorScope.run(actor, () -> {
+            var response = runtime.getAgentVersion(agentId, configVersionId);
+            if (response == null) return ResponseEntity.status(502).build();
+            if (!response.getStatusCode().is2xxSuccessful()) return response;
+            if (!(response.getBody() instanceof java.util.Map<?, ?> version)
+                    || !agentId.equals(version.get("agentId")) || !(version.get("id") instanceof Number id)
+                    || !Long.toString(configVersionId).equals(id.toString())) return ResponseEntity.status(502).build();
+            return response;
+        });
+    }
+
+    @Override
     public ResponseEntity<?> getAgentWorkflowFreshness(PlatformAuthenticatedSession actor, String agentId) {
         return actorScope.run(actor, () -> runtime.getAgentWorkflowFreshness(agentId));
     }
@@ -86,6 +109,11 @@ final class RuntimeMcpPlatformReadAdapter implements McpPlatformReadPort {
     public ResponseEntity<?> listRunOps(PlatformAuthenticatedSession actor, String projectCode, String status,
                                         String agentId, String keyword, int limit, int days) {
         return actorScope.run(actor, () -> runtime.runOpsRecent(projectCode, status, null, null, agentId, null, keyword, limit, days));
+    }
+
+    @Override
+    public ResponseEntity<?> getRunOpsOverview(PlatformAuthenticatedSession actor, String projectCode, int days) {
+        return actorScope.run(actor, () -> runtime.runOpsOverview(projectCode, days));
     }
 
     @Override
@@ -136,7 +164,7 @@ final class RuntimeMcpPlatformReadAdapter implements McpPlatformReadPort {
 
     @Override
     public ResponseEntity<?> listEvalDatasets(PlatformAuthenticatedSession actor, String agentId) {
-        return actorScope.run(actor, () -> runtime.listEvalOpsDatasets(agentId));
+        return actorScope.run(actor, () -> runtime.listEvalOpsDatasets(agentId, "AGENT"));
     }
 
     @Override
@@ -146,22 +174,12 @@ final class RuntimeMcpPlatformReadAdapter implements McpPlatformReadPort {
 
     @Override
     public ResponseEntity<?> listEvalExperiments(PlatformAuthenticatedSession actor, String agentId) {
-        return actorScope.run(actor, () -> runtime.listEvalOpsExperiments(agentId));
+        return actorScope.run(actor, () -> runtime.listEvalOpsExperiments(agentId, "AGENT"));
     }
 
     @Override
     public ResponseEntity<?> getEvalExperiment(PlatformAuthenticatedSession actor, long experimentId) {
         return actorScope.run(actor, () -> runtime.getEvalOpsExperiment(experimentId));
-    }
-
-    @Override
-    public ResponseEntity<?> listAgentLearnedFlows(PlatformAuthenticatedSession actor, String agentId, Integer days) {
-        return actorScope.run(actor, () -> runtime.listLearnedFlows(agentId, days));
-    }
-
-    @Override
-    public ResponseEntity<?> listPendingLearnedFlows(PlatformAuthenticatedSession actor, String projectCode, Integer days) {
-        return actorScope.run(actor, () -> runtime.listPendingLearnedFlows(projectCode, days));
     }
 
     @Override

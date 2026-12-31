@@ -1,31 +1,18 @@
 package com.enterprise.ai.bizindex.service;
 
-import com.enterprise.ai.bizindex.domain.dto.BizIndexRequest;
-import com.enterprise.ai.bizindex.domain.dto.BizIndexStatsVO;
-import com.enterprise.ai.bizindex.domain.dto.BizIndexVO;
-
+import com.enterprise.ai.bizindex.domain.dto.*;
 import java.util.List;
 
-/**
- * 业务索引管理服务 —— 索引注册、更新、删除、查询。
- */
 public interface BizIndexService {
-
-    /** 注册新索引（同时创建 Milvus Collection） */
-    void create(BizIndexRequest request);
-
-    /** 更新索引配置（模板、字段定义等） */
-    void update(String indexCode, BizIndexRequest request);
-
-    /** 删除索引（同时销毁 Milvus Collection 和所有关联数据） */
-    void delete(String indexCode);
-
-    /** 查询索引列表 */
-    List<BizIndexVO> list();
-
-    /** 查询索引详情 */
-    BizIndexVO detail(String indexCode);
-
-    /** 查询索引统计信息 */
-    BizIndexStatsVO stats(String indexCode);
+    void create(String tenant, BizIndexRequest request);
+    void update(String tenant, String indexCode, BizIndexRequest request);
+    void delete(String tenant, String indexCode);
+    List<BizIndexVO> list(String tenant);
+    BizIndexVO detail(String tenant, String indexCode);
+    BizIndexStatsVO stats(String tenant, String indexCode);
+    void rebuild(String tenant, String indexCode);
+    List<BizReceipts.Item> failures(String tenant, String indexCode);
+    BizReceipts.Retry retry(String tenant, String indexCode, List<String> ids);
+    BizReceipts.Declaration declare(String tenant, BizIndexAccess.Project project, String indexCode,
+                                    String name, String source, String fields, String template);
 }

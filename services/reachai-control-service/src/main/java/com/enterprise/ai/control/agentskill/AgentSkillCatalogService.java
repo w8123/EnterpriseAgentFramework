@@ -1,5 +1,9 @@
 package com.enterprise.ai.control.agentskill;
 
+import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.ResourceAccessService;
+import org.springframework.beans.factory.annotation.Autowired;
+import java.util.UUID;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.ImportCommand;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.ImportResult;
@@ -41,7 +45,7 @@ public class AgentSkillCatalogService {
 
     private static final Pattern PUBLISHER = Pattern.compile("^[a-z0-9][a-z0-9._-]{0,63}$");
     private static final Pattern VERSION = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$");
-    private static final Set<String> VISIBILITIES = Set.of("PRIVATE", "PROJECT", "SHARED", "PUBLIC");
+    private static final Set<String> VISIBILITIES = Set.of("PRIVATE", "PROJECT", "SHARED", "PUBLIC", "INDEPENDENT");
     private static final Set<String> SOURCE_TYPES = Set.of("UPLOAD", "GIT", "MARKET", "BUILTIN", "RUN_CAPTURE");
     private static final Set<String> RESERVED_PUBLISHERS = Set.of("reachai");
     private static final int CONCURRENT_CREATE_LOOKUPS = 20;
@@ -53,6 +57,21 @@ public class AgentSkillCatalogService {
     private final AgentSkillPackageInspector packageInspector;
     private final AgentSkillArtifactStore artifactStore;
     private final ObjectMapper objectMapper;
+    private ResourceAccessService resources;
+
+    @Autowired
+    void setResources(ResourceAccessService resources) {
+        this.resources = resources;
+    }
+
+    public Set<Long> independentIds(Set<Long> ids) {
+        if (ids.isEmpty()) return Set.of();
+        return skillMapper.selectList(Wrappers.<AgentSkillEntity>lambdaQuery()
+                        .select(AgentSkillEntity::getId)
+                        .in(AgentSkillEntity::getId, ids)
+                        .eq(AgentSkillEntity::getVisibility, "INDEPENDENT"))
+                .stream().map(AgentSkillEntity::getId).collect(java.util.stream.Collectors.toSet());
+    }
 
     public List<SkillSummary> list(String search, String status) {
         String normalizedSearch = trimToNull(search, 128, "search");
@@ -152,6 +171,44 @@ public class AgentSkillCatalogService {
 
     @Transactional
     public ImportResult importPackage(byte[] archive, ImportCommand command) {
+        if (command != null && "INDEPENDENT".equals(visibility(command.visibility()))) {
+            throw AgentSkillException.forbidden("Independent Skill import requires an authenticated resource owner");
+        }
+        return persistPackage(archive, command, null, null);
+    }
+
+    @Transactional
+    public ImportResult importIndependent(byte[] archive, ImportCommand command, PlatformAuthenticatedSession actor,
+                                          Long skillId, boolean onlineEdit) {
+        if (command == null || !"INDEPENDENT".equals(visibility(command.visibility()))
+                || resources == null || StringUtils.hasText(command.projectCode())) {
+            throw AgentSkillException.forbidden("Invalid independent Skill import scope");
+        }
+        String scopeKey;
+        if (skillId == null) {
+            if (!resources.canCreate(actor, "SKILL") || !actor.user().getId().equals(command.ownerUserId())) {
+                throw AgentSkillException.forbidden("Independent Skill creation denied");
+            }
+            scopeKey = "INDEPENDENT:" + UUID.randomUUID();
+        } else {
+            if (!resources.allows(actor, "SKILL", skillId.toString(), onlineEdit ? "WRITE" : "IMPORT")) {
+                throw AgentSkillException.forbidden("Independent Skill version import denied");
+            }
+            AgentSkillEntity skill = requireSkill(skillId);
+            scopeKey = skill.getScopeKey();
+            if (!"INDEPENDENT".equals(skill.getVisibility()) || skill.getProjectCode() != null
+                    || scopeKey == null || !scopeKey.startsWith("INDEPENDENT:")) {
+                throw AgentSkillException.forbidden("Invalid independent Skill scope");
+            }
+        }
+        ImportResult result = persistPackage(archive, command, scopeKey, skillId);
+        if (skillId == null) {
+            resources.register(actor, "SKILL", result.skill().id().toString());
+        }
+        return result;
+    }
+
+    private ImportResult persistPackage(byte[] archive, ImportCommand command, String independentScope, Long targetSkillId) {
         PackageInspection inspection = packageInspector.inspect(archive);
         ImportCommand input = command == null
                 ? new ImportCommand(null, null, null, null, null, null, null, null, null)
@@ -160,7 +217,7 @@ public class AgentSkillCatalogService {
         String version = version(input.version(), inspection.declaredVersion());
         String visibility = visibility(input.visibility());
         String projectCode = projectCode(visibility, input.projectCode());
-        String scopeKey = scopeKey(visibility, input.ownerUserId(), projectCode);
+        String scopeKey = independentScope != null ? independentScope : scopeKey(visibility, input.ownerUserId(), projectCode);
         String sourceType = sourceType(input.sourceType());
         if (RESERVED_PUBLISHERS.contains(publisher) && !"BUILTIN".equals(sourceType)) {
             throw AgentSkillException.forbidden(
@@ -171,6 +228,9 @@ public class AgentSkillCatalogService {
         LocalDateTime now = LocalDateTime.now();
 
         AgentSkillEntity skill = findSkill(scopeKey, publisher, inspection.name());
+        if (targetSkillId != null && (skill == null || !targetSkillId.equals(skill.getId()))) {
+            throw AgentSkillException.conflict("Independent Skill publisher and name must match the target ID");
+        }
         boolean createdSkill = false;
         if (skill == null) {
             AgentSkillEntity candidate = new AgentSkillEntity();
@@ -773,7 +833,7 @@ public class AgentSkillCatalogService {
         String visibility = StringUtils.hasText(value) ? value.trim().toUpperCase(Locale.ROOT) : "PRIVATE";
         if (!VISIBILITIES.contains(visibility)) {
             throw new AgentSkillException("SKILL_VISIBILITY_INVALID", HttpStatus.BAD_REQUEST,
-                    "Skill visibility must be PRIVATE, PROJECT, SHARED, or PUBLIC");
+                    "Skill visibility must be PRIVATE, PROJECT, SHARED, PUBLIC or INDEPENDENT");
         }
         return visibility;
     }

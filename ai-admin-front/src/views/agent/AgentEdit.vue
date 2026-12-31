@@ -4,11 +4,12 @@
       <nav class="agent-links" aria-label="Agent 操作">
         <el-button v-if="activeSection !== 'config' && !codeDefined && !canWriteAgent" link :icon="EditPen" @click="activeSection = 'config'">返回配置</el-button>
         <el-button v-if="activeSection !== 'overview' && (codeDefined || !canWriteAgent)" link @click="activeSection = 'overview'">查看详情</el-button>
+        <ResourceAccessButton v-if="canManageAgent" resource-type="AGENT" :id="agentId" :name="form.name" />
         <el-button link :icon="Clock" @click="showVersionSection">版本记录</el-button>
         <el-button v-if="canReadEmbed" link :icon="Connection" @click="activeSection = 'embed'">嵌入</el-button>
         <el-button v-if="canReadRuns" link :icon="DataAnalysis" @click="openRunRecords()">运行记录</el-button>
         <el-button v-if="canEvaluateAgent" link :icon="Finished" @click="openAgentEval">评测</el-button>
-        <el-button v-if="canWriteAgent" link type="primary" :icon="Plus" @click="router.push({ path:'/agent/new/edit', query: { projectId: form.projectId } })">新建 Agent</el-button>
+        <el-button v-if="canWriteAgent" link type="primary" :icon="Plus" @click="router.push({ path:'/agent/new/edit', query: independentAgent ? { scope: 'all' } : { projectId: form.projectId } })">新建 Agent</el-button>
       </nav>
     </Teleport>
     <PageHeader
@@ -37,9 +38,11 @@
             <span>
               <el-icon><Folder /></el-icon>
               <el-select
-                v-model="form.projectId" class="agent-project" aria-label="所属项目" placeholder="平台级 / 全局"
-                :clearable="isNew || canWriteGlobalAgent" filterable :disabled="identityBusy" @change="handleProjectChange"
+                :model-value="form.projectId ?? (independentAgent ? 'independent' : undefined)" class="agent-project" aria-label="所属范围" placeholder="请选择范围"
+                filterable :disabled="identityBusy || (!slugEditable && independentAgent)"
+                @change="form.projectId = $event === 'independent' ? null : $event; handleProjectChange(form.projectId)"
               >
+                <el-option v-if="(slugEditable && canCreateIndependentAgent) || independentAgent" value="independent" label="独立应用（无所属项目）" />
                 <el-option v-for="project in writableScanProjects" :key="project.id" :label="projectOptionLabel(project)" :value="project.id" />
                 <template #label>{{ projectSummaryLabel }}</template>
               </el-select>
@@ -52,7 +55,7 @@
               />
               <template v-else>{{ form.keySlug }}</template>
             </code>
-            <span>
+            <span v-if="!independentAgent">
               <el-icon><User /></el-icon>
               <AgentRoleInput
                 v-model="form.allowedRoles" class="agent-roles" placeholder="不限角色"
@@ -63,11 +66,12 @@
           <template v-else>
             <span><el-icon><Folder /></el-icon>{{ projectSummaryLabel }}</span>
             <code>{{ form.keySlug }}</code>
-            <span><el-icon><User /></el-icon>{{ form.allowedRoles?.join('、') || '不限角色' }}</span>
+            <span v-if="!independentAgent"><el-icon><User /></el-icon>{{ form.allowedRoles?.join('、') || '不限角色' }}</span>
           </template>
         </div>
       </template>
       <template #tags>
+        <ApplicationUsageHint v-if="independentAgent && !pageLoading" kind="AGENT" :id="isNew ? undefined : agentId" />
         <el-button v-if="editableIdentity" link :disabled="identityBusy" :icon="EditPen" aria-label="基本信息" title="基本信息" @click="showConfigSection('basic')" />
         <StatusTag v-if="hasChanges && canWriteAgent" label="未保存" tone="warning" />
         <StatusTag v-if="sourceDefinition" :label="`代码定义 · ${sourceDefinition.sourceCode || form.keySlug} · r${sourceDefinition.sourceRevision}`" tone="info" />
@@ -84,17 +88,17 @@
         <StatusTag v-if="!isNew && draftConfig" :label="`草稿 v${draftConfig.versionNo} 待发布`" tone="warning" />
       </template>
       <template #actions>
-        <template v-if="activeSection === 'config'">
+        <template v-if="activeSection === 'config' && !codeDefined">
           <el-button v-if="isNew" :disabled="saving" @click="router.push('/agent')">取消</el-button>
           <AiHandoffButton
-            v-if="isNew && slugEditable" scenario="agent-create" :context="creationContext"
+            v-if="isNew && slugEditable && !independentAgent" scenario="agent-create" :context="creationContext"
             :disabled="identityBusy || !canWriteAgent || !form.projectCode"
             :title="!canWriteAgent || !form.projectCode ? '请先选择可编辑的项目' : undefined"
           />
           <AiHandoffButton v-if="!isNew && canWriteAgent && !codeDefined" scenario="agent-config" :context="{ agentId }" />
           <el-button v-if="!isNew && canDebugAgent" :icon="VideoPlay" :aria-expanded="debugOpen" @click="toggleDebug">{{ debugOpen ? '收起调试' : '调试' }}</el-button>
-          <el-button v-if="isNew || canWriteAgent" :type="isNew ? 'primary' : 'default'" :disabled="publishing || publishingLatestWorkflows || debugBusy || pageLoading" :loading="saving" @click="handleSave">保存草稿</el-button>
-          <el-button v-if="!isNew && canPublishAgent && (!codeDefined || draftConfig)" type="primary" :disabled="identityBusy || hasChanges || !draftConfig" :title="hasChanges || !draftConfig ? '请先保存草稿' : '核对草稿及 Workflow 版本后发布'" :loading="publishing" @click="handlePublish">发布配置</el-button>
+          <el-button v-if="isNew || canWriteAgent" :type="isNew ? 'primary' : 'default'" :disabled="!canWriteAgent || publishing || publishingLatestWorkflows || debugBusy || pageLoading" :loading="saving" @click="handleSave">保存草稿</el-button>
+          <el-button v-if="!isNew && canPublishAgent" type="primary" :disabled="identityBusy || hasChanges || !draftConfig" :title="hasChanges || !draftConfig ? '请先保存草稿' : '核对草稿及 Workflow 版本后发布'" :loading="publishing" @click="handlePublish">发布配置</el-button>
         </template>
         <template v-else>
           <AiHandoffButton v-if="!isNew && canWriteAgent && !codeDefined" scenario="agent-config" :context="{ agentId }" />
@@ -140,11 +144,11 @@
       v-if="!isNew && isDevelopmentPolicy"
       class="agent-workflow-freshness-alert"
       type="warning"
-      title="这个 Agent 使用研发模式：运行时不检查租户和权限角色"
+      title="当前 Agent 处于研发模式：跳过租户匹配与工具级角色映射校验，仍校验项目归属与 Agent 允许角色"
     >
-      给业务用户使用前，请在「高级运行设置」里改为标准策略，保存后先调试草稿再发布。
+      面向业务员工正式开放前，请在「对话与决策」中切换回标准策略并重新发布。
       <template v-if="canWriteAgent" #actions>
-        <LiquidGlassButton size="small" type="warning" @click="openPolicySettings">打开高级运行设置</LiquidGlassButton>
+        <LiquidGlassButton size="small" type="warning" @click="openPolicySettings">查看运行策略</LiquidGlassButton>
       </template>
     </LiquidGlassNotice>
 
@@ -161,12 +165,14 @@
       :system-prompt="supervisor.systemPrompt"
       :business-summary="businessSummary.text"
       :business-managed-by-code="codeDefined"
+      :independent="independentAgent"
       :workflow-tools="generalWorkflowTools"
       :knowledge-tools="knowledgeTools"
       :agent-id="agentId"
       :can-read-runs="canReadRuns"
       :can-evaluate="canEvaluateAgent"
       :remote-agents="remoteAgentBindings"
+      :handoff-agent-count="handoffAgents.length"
       :skills="skillBindings"
       :sandbox-enabled="sandboxExecutionActive"
       :sandbox-label="sandboxSummaryLabel"
@@ -221,8 +227,12 @@
       </template>
     </AgentDetailOverview>
 
+    <HostedAgentPanel
+      v-if="!isNew && canReadEmbed && independentAgent && activeSection === 'embed'"
+      class="agent-overview-scroll" :agent-id="agentId" :version-id="activeConfig?.id" :config="activeConfig?.configJson"
+    />
     <AgentEmbedPanel
-      v-if="!isNew && canReadEmbed && activeSection === 'embed'"
+      v-if="!isNew && canReadEmbed && !independentAgent && activeSection === 'embed'"
       class="agent-overview-scroll"
       :agent-id="agentId"
       :agent-key-slug="form.keySlug"
@@ -238,6 +248,7 @@
         ref="formRef"
         class="agent-config-form"
         :model="form"
+        :disabled="!isNew && !canWriteAgent"
         @submit.prevent
         label-position="top"
         v-loading="pageLoading"
@@ -251,7 +262,7 @@
             <AgentPluginBindings v-model="entryConfigText" :disabled="!canWriteAgent" />
           </WorkbenchPanel>
           <AgentKnowledgeSection />
-          <AgentCollaborationSection />
+          <AgentCollaborationSection v-if="!independentAgent" />
           <AgentSandboxSection />
           <WorkbenchPanel v-if="activeConfigSection === 'executor'" id="agent-config-executor" density="compact">
             <ExecutorChoice v-model="entryConfigText" :disabled="!canWriteAgent" />
@@ -259,11 +270,11 @@
           <AgentMemorySection />
           <AgentGuardrails />
           <WorkbenchPanel v-if="activeConfigSection === 'suggestions'" id="agent-config-suggestions" density="compact">
-            <AgentLearnedFlowPanel v-if="!isNew && !codeDefined && useProjectCapabilities && !pageLoading" :agent-id="agentId" :readonly="!canWriteAgent || hasChanges || debugBusy" @enabled="loadAgentConfig" />
+            <AgentFlowEvolutionLink v-if="!isNew && form.projectCode && !pageLoading" :agent-id="agentId" :project-code="form.projectCode" :disabled="hasChanges || debugBusy" />
             <div v-else class="suggestion-empty">
               <el-icon><Opportunity /></el-icon>
-              <strong>暂无沉淀建议</strong>
-              <span>{{ isNew ? '创建并发布 Agent 后，才能根据运行记录查看建议。' : '请先在能力管理中启用项目业务能力。' }}</span>
+              <strong>流程改进</strong>
+              <span>{{ isNew ? '创建并发布 Agent 后，才能根据运行记录查看建议。' : '此处仅展示业务系统内嵌助手的改进建议。' }}</span>
             </div>
           </WorkbenchPanel>
         </section>
@@ -287,8 +298,8 @@
       :project-id="form.projectId"
       :project-code="form.projectCode"
       :can-write="canWriteProjectResources"
+      initial-usage="definitions"
       :initial-model-alias="resourceGrantsInitialModelAlias"
-      :initial-executor-alias="resourceGrantsInitialExecutorAlias"
       @saved="sdkReadinessRefresh++"
     />
 
@@ -301,11 +312,14 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 import { Clock, Close, Connection, DataAnalysis, Finished, Folder, FullScreen, Opportunity, Plus, User } from '@element-plus/icons-vue'
 import AgentGuardrails from './edit/AgentGuardrails.vue'
-import AgentLearnedFlowPanel from './edit/AgentLearnedFlowPanel.vue'
+import ApplicationUsageHint from '@/components/common/ApplicationUsageHint.vue'
+import ResourceAccessButton from '@/components/common/ResourceAccessButton.vue'
+import AgentFlowEvolutionLink from './edit/AgentFlowEvolutionLink.vue'
 import ExecutorChoice from './edit/ExecutorChoice.vue'
 import { Cpu, EditPen, VideoPlay } from '@element-plus/icons-vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import AgentDetailOverview from '@/components/agent/AgentDetailOverview.vue'
+import HostedAgentPanel from '@/components/agent/HostedAgentPanel.vue'
 import AgentEmbedPanel from '@/components/agent/AgentEmbedPanel.vue'
 import SdkAgentReadinessDetail from '@/components/agent/SdkAgentReadinessDetail.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -313,8 +327,8 @@ import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { LiquidGlassButton, LiquidGlassNotice } from '@/components/common/liquid-glass'
-import { platformSessionUser } from '@/auth/platformSession'
-import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
+import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
+import { hasPlatformResourcePermission, PLATFORM_PERMISSION_READ, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
 import ProjectResourceGrantsDrawer from '@/views/registry/components/ProjectResourceGrantsDrawer.vue'
 import AgentVersionsPanel from './edit/AgentVersionsPanel.vue'
 import AgentConfigNav from './edit/AgentConfigNav.vue'
@@ -358,6 +372,7 @@ const {
   publishingLatestWorkflows,
   workflowFreshness,
   remoteAgentBindings,
+  handoffAgents,
   skillBindings,
   sandboxExecutionActive,
   sandboxSummaryLabel,
@@ -376,7 +391,9 @@ const {
   openPolicySettings,
   form,
   slugEditable,
-  canWriteGlobalAgent,
+  canCreateIndependentAgent,
+  canManageAgent,
+  independentAgent,
   writableScanProjects,
   handleProjectChange,
   projectOptionLabel,
@@ -395,8 +412,6 @@ const {
   router,
   hasChanges,
   debugRevision,
-  useProjectCapabilities,
-  loadAgentConfig,
   entryConfigText,
   handlePublish,
   openDebug,
@@ -442,18 +457,17 @@ const sdkReadinessLoading = ref(false)
 const sdkReadinessScanning = ref(false)
 const resourceGrantsDrawerVisible = ref(false)
 const resourceGrantsInitialModelAlias = ref('')
-const resourceGrantsInitialExecutorAlias = ref('')
-const canWriteProjectResources = computed(() => hasPlatformResourcePermission(
-  platformSessionUser.value?.permissionGrants,
-  PLATFORM_PERMISSION_WRITE,
-  'PROJECT',
-  null,
-  form.projectCode,
-))
+const canWriteProjectResources = computed(() => !!platformSessionId.value
+  && [PLATFORM_PERMISSION_READ, PLATFORM_PERMISSION_WRITE].every(permission => hasPlatformResourcePermission(
+    platformSessionUser.value?.permissionGrants, permission, 'PROJECT', null, form.projectCode,
+  )))
+watch([platformSessionId, canWriteProjectResources, () => form.projectId, () => form.projectCode], () => {
+  resourceGrantsDrawerVisible.value = false
+}, { flush: 'sync' })
 
-function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlias?: string }) {
+function openProjectResourceGrants(payload?: { modelAlias?: string }) {
+  if (!canWriteProjectResources.value || !codeDefined.value || !form.projectId || !form.projectCode) return
   resourceGrantsInitialModelAlias.value = payload?.modelAlias || ''
-  resourceGrantsInitialExecutorAlias.value = payload?.executorAlias || ''
   resourceGrantsDrawerVisible.value = true
 }
 </script>
@@ -536,6 +550,8 @@ function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlia
   margin-inline:auto;
 }
 .agent-workbench__main > :deep(.workbench-panel) { min-height:100%; padding:20px 24px; }
+.agent-workbench__main > :deep(#agent-config-owner) { min-height:0; margin-bottom:14px; }
+.agent-workbench__main > :deep(#agent-config-owner + #agent-config-business) { min-height:0; }
 .agent-workbench__main :deep(.workbench-panel) { box-sizing:border-box; --panel-padding:18px; }
 .agent-workbench__main :deep(.agent-split .workbench-panel) { padding:18px 22px; }
 @container editor (max-width:1050px) {

@@ -9,7 +9,7 @@ import {
   formatTokenPair,
   type StepTokenBreakdown,
 } from '@/views/workflow/studio-canvas/workflowTraceMetrics'
-import { debugStepStatus } from '@/views/workflow/composables/workflowStudioTrace'
+import { debugNodeOutput, debugStepStatus } from '@/views/workflow/composables/workflowStudioTrace'
 
 export type DebugPanelTab = 'steps' | 'variables' | 'runs'
 
@@ -97,17 +97,14 @@ export function hasContent(value: unknown): boolean {
 }
 
 export function runStatusClass(status?: string) {
-  const normalized = (status || '').toUpperCase()
-  if (['SUCCESS', 'COMPLETED', 'OK'].includes(normalized)) return 'is-success'
-  if (['FAILED', 'ERROR', 'TIMED_OUT', 'CANCELLED'].includes(normalized)) return 'is-error'
-  return 'is-waiting'
+  return debugStepStatusClass(status)
 }
 
 export function runStatusText(status?: string) {
   const cls = runStatusClass(status)
   if (cls === 'is-success') return '成功'
   if (cls === 'is-error') return '失败'
-  return status || '进行中'
+  return status || '未知'
 }
 
 export function debugStepStatusClass(status?: string) {
@@ -115,10 +112,7 @@ export function debugStepStatusClass(status?: string) {
 }
 
 export function debugSessionVisualClass(status?: string) {
-  const normalized = (status || '').trim().toUpperCase()
-  if (normalized === 'RUNNING') return 'is-running'
-  if (!normalized) return 'is-idle'
-  return debugStepStatusClass(status)
+  return status?.trim() ? debugStepStatusClass(status) : 'is-idle'
 }
 
 export function computeRunSummaryMeta(
@@ -131,7 +125,7 @@ export function computeRunSummaryMeta(
   const rawStatus =
     session?.status ||
     runResult?.status ||
-    (steps.some((s) => debugStepStatus(s.status) === 'error') ? 'FAILED' : 'COMPLETED')
+    (steps.some(s => debugStepStatus(s.status) === 'error') ? 'FAILED' : steps[steps.length - 1]?.status)
   const totalElapsedMs = steps.reduce(
     (acc, s) => acc + (typeof s.elapsedMs === 'number' && Number.isFinite(s.elapsedMs) ? s.elapsedMs : 0),
     0,
@@ -173,19 +167,8 @@ export function stepMetricsInfo(step: WorkflowDebugStepResult, totalElapsed: num
 }
 
 export function extractStructuredOutput(step: WorkflowDebugStepResult): Record<string, unknown> | null {
-  const candidates = [step.rawOutput, step.artifact, step.output]
-  for (const candidate of candidates) {
-    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
-    const record = candidate as Record<string, unknown>
-    if (
-      record.structuredOutput &&
-      typeof record.structuredOutput === 'object' &&
-      !Array.isArray(record.structuredOutput)
-    ) {
-      return record.structuredOutput as Record<string, unknown>
-    }
-  }
-  return null
+  const output = debugNodeOutput(step)
+  return output && typeof output === 'object' && !Array.isArray(output) ? output as Record<string, unknown> : null
 }
 
 export function extractStepLogs(step: WorkflowDebugStepResult): string[] {
@@ -298,13 +281,10 @@ export function resolveWorkflowStatusHint(message: ConversationMessage, steps: W
 }
 
 export function workflowThinkingStepState(status?: string): 'complete' | 'active' | 'pending' | 'error' {
-  const normalized = (status || '').trim().toUpperCase()
-  if (normalized === 'RUNNING' || normalized === 'EXECUTING' || normalized === 'WAITING') return 'active'
-  if (normalized === 'ERROR' || normalized === 'FAILED' || normalized === 'FAILURE' || normalized === 'FAIL') {
-    return 'error'
-  }
-  if (['SUCCESS', 'OK', 'COMPLETED'].includes(normalized)) return 'complete'
-  return 'pending'
+  const state = debugStepStatus(status)
+  if (state === 'running' || state === 'waiting') return 'active'
+  if (state === 'error') return 'error'
+  return state === 'success' ? 'complete' : 'pending'
 }
 
 /** 仅展示安全节点结构信息；input/output/statePatch 留在右侧轨迹面板 */

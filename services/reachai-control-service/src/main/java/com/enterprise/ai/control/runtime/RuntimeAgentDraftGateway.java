@@ -30,6 +30,9 @@ public class RuntimeAgentDraftGateway {
     private final RuntimeProxyClient runtime;
     private final InternalServiceAuthSigner signer;
     private final ObjectMapper json;
+    private final AgentBusinessPublication publication;
+    @org.springframework.beans.factory.annotation.Value("${reachai.internal.auth.max-body-bytes:1048576}")
+    private int maxInternalBytes = 1024 * 1024;
 
     public ResponseEntity<Object> context(String agentId, Long projectId, String projectCode, PlatformAuthenticatedSession actor) {
         byte[] body = command(agentId, projectId, projectCode, null, null, null, null);
@@ -77,19 +80,64 @@ public class RuntimeAgentDraftGateway {
     public ResponseEntity<Object> publicationContext(String agentId, Long projectId, String projectCode, String revision,
                                                       Long versionId, PlatformAuthenticatedSession actor) {
         byte[] body = versionCommand(agentId, projectId, projectCode, revision, versionId);
-        return call(() -> runtime.readAgentDraftPublicationContext(headers(PUBLICATION_CONTEXT, projectCode, actor, body), body));
+        var response = call(() -> runtime.readAgentDraftPublicationContext(headers(PUBLICATION_CONTEXT, projectCode, actor, body), body));
+        if (!response.getStatusCode().is2xxSuccessful()) return response;
+        var selected = publication.resolve(projectId, projectCode, agentId, versionId, revision, response.getBody());
+        if (selected == null) return response;
+        var result = json.convertValue(response.getBody(), new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
+        result.put("businessReview", json.convertValue(selected.review(), Map.class));
+        return ResponseEntity.ok(result);
     }
 
     public ResponseEntity<Object> publishApproved(String agentId, Long projectId, String projectCode, String revision,
                                                   Long versionId, Map<String, Long> workflowVersions, PlatformAuthenticatedSession actor) {
+        var current = context(agentId, projectId, projectCode, actor);
+        if (!current.getStatusCode().is2xxSuccessful()) return current;
+        if (publication.resolve(projectId, projectCode, agentId, versionId, revision, current.getBody()) != null)
+            throw AgentBusinessPublication.changed();
+        return dispatch(agentId, projectId, projectCode, revision, versionId, workflowVersions, actor, null);
+    }
+
+    public ResponseEntity<Object> publishReviewed(String agentId, Long projectId, String projectCode, String revision,
+                                                 Long versionId, Map<String, Long> workflowVersions,
+                                                 PlatformAuthenticatedSession actor, String digest) {
+        var current = context(agentId, projectId, projectCode, actor);
+        if (!current.getStatusCode().is2xxSuccessful()) return current;
+        var selection = publication.resolve(projectId, projectCode, agentId, versionId, revision, current.getBody());
+        if (selection == null || !selection.review().digest().equals(digest)) throw AgentBusinessPublication.changed();
+        return dispatch(agentId, projectId, projectCode, revision, versionId, workflowVersions, actor, selection);
+    }
+
+    /** Initial onboarding binds no writes and cannot replace an existing published configuration. */
+    public ResponseEntity<Object> publishInitial(String agentId, Long projectId, String projectCode, String revision,
+                                                Long versionId, PlatformAuthenticatedSession actor) {
+        var current = context(agentId, projectId, projectCode, actor);
+        if (!current.getStatusCode().is2xxSuccessful()) return current;
+        var selection = publication.resolve(projectId, projectCode, agentId, versionId, revision, current.getBody());
+        if (selection == null || !selection.systems().isEmpty() || !selection.review().writes().isEmpty() || json.valueToTree(current.getBody()).hasNonNull("active"))
+            throw AgentBusinessPublication.changed();
+        return dispatch(agentId, projectId, projectCode, revision, versionId, Map.of(), actor, selection);
+    }
+
+    private ResponseEntity<Object> dispatch(String agentId, Long projectId, String projectCode, String revision,
+                                            Long versionId, Map<String, Long> workflowVersions,
+                                            PlatformAuthenticatedSession actor, AgentBusinessPublication.Selection selection) {
         if (workflowVersions == null) throw new IllegalArgumentException("Approved Workflow versions are required");
         byte[] base = versionCommand(agentId, projectId, projectCode, revision, versionId);
         byte[] body;
         try {
             var command = json.readValue(base, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
             command.put("workflowVersions", workflowVersions);
+            if (selection != null && selection.scope() != null) command.put("businessScope", selection.scope());
+            if (selection != null && !selection.systems().isEmpty()) command.put("businessSystems", selection.systems());
             body = json.writeValueAsBytes(command);
         } catch (Exception invalid) { throw new IllegalArgumentException("Approved publication cannot be serialized", invalid); }
+        // Exact signed bytes matter. Never truncate pins or convert a rejected payload into a partial grant.
+        if (selection != null && body.length > maxInternalBytes) {
+            return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(Map.of(
+                    "code", "AGENT_CAPABILITY_SCOPE_TOO_LARGE",
+                    "message", "本次发布的授权清单过大，请缩小范围或核对 Control 与 Runtime 的内部请求大小设置"));
+        }
         return call(() -> runtime.publishApprovedAgentDraft(headers(PUBLISH_APPROVED, projectCode, actor, body), body));
     }
 
@@ -135,6 +183,11 @@ public class RuntimeAgentDraftGateway {
                     var body = json.readTree(failure.contentUTF8());
                     if ("BUSINESS_METHOD_WORKFLOW_RISK_DOWNGRADE".equals(body.path("code").asText())) {
                         code = "BUSINESS_METHOD_WORKFLOW_RISK_DOWNGRADE";
+                    }
+                    if ("AGENT_PLANNER_INVALID".equals(body.path("code").asText())
+                            || "AGENT_PLANNER_UNAVAILABLE".equals(body.path("code").asText())) {
+                        return ResponseEntity.badRequest().body(Map.of("code", body.get("code").textValue(),
+                                "message", "交互式查询方案无效或已不可用，请刷新后重新选择"));
                     }
                 } catch (Exception ignored) { /* Unknown upstream responses stay generic. */ }
                 return ResponseEntity.badRequest().body(Map.of("code", code));

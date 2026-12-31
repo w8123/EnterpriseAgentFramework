@@ -1,3 +1,5 @@
+import { graphLoopConfig, graphParallelConfig } from './studio/defaults'
+
 /**
  * Pure structural GraphSpec v2 diff engine for Workflow Studio version history and pre-publish review.
  * Compares execution semantics (nodes, configs, policies, edges, env, entry/exit) while ignoring visual canvas layout.
@@ -36,6 +38,7 @@ export interface WorkflowGraphDiffResult {
   addedEdges: WorkflowDiffEdgeItem[]
   removedEdges: WorkflowDiffEdgeItem[]
   envChanges: WorkflowDiffEnvChange[]
+  graphChanges: string[]
   entryChanged: { before: string; after: string } | null
   exitsChanged: { before: string[]; after: string[] } | null
   stats: {
@@ -45,6 +48,7 @@ export interface WorkflowGraphDiffResult {
     addedEdges: number
     removedEdges: number
     envChanges: number
+    graphChanges: number
     totalChanges: number
   }
 }
@@ -154,35 +158,26 @@ const CONFIG_SEMANTIC_GROUPS: Array<{ keys: string[]; label: string }> = [
   { keys: ['assignments', 'operations'], label: '变量赋值 / 列表操作' },
   { keys: ['inputMapping', 'args', 'qualifiedName', 'httpApiAssetId', 'ref'], label: '入参映射 / 能力绑定' },
   { keys: ['knowledgeBaseCodes', 'knowledgeBaseCode', 'query', 'topK', 'similarityThreshold', 'evidencePolicy', 'searchMode'], label: '知识库配置' },
-  { keys: ['method', 'url', 'headers', 'queryParams', 'bodyType', 'body', 'credentialRef'], label: 'HTTP 请求配置' },
+  { keys: ['method', 'url', 'headers', 'queryParams', 'bodyType', 'body', 'credentialRef', 'httpConfig'], label: 'HTTP 请求配置' },
   { keys: ['language', 'code', 'inputs', 'outputs', 'timeoutMs', 'executionMode', 'environmentId'], label: '代码与沙箱配置' },
   { keys: ['skillId', 'skillVersionId', 'scriptPath'], label: 'Skill 版本与脚本绑定' },
   { keys: ['mode', 'collection', 'bodyEntry', 'bodyExit', 'bodyNodeIds', 'maxIterations', 'parallelism', 'breakConditions', 'loopVariables', 'maxConcurrency', 'failureMode'], label: '循环 / 并行配置' },
-  { keys: ['title', 'approverUserIds', 'approverRoleCodes', 'assigneeMode', 'timeoutSeconds'], label: '审批 / 交互配置' },
+  { keys: ['title', 'approverUsers', 'approverRoles', 'approverMode', 'allowRunnerApprove', 'timeoutSeconds'], label: '审批 / 交互配置' },
   { keys: ['sourceExpression', 'format', 'fields'], label: '抽取 / 输入字段' },
   { keys: ['workflowId', 'versionId'], label: '子流程版本绑定' },
   { keys: ['outputAlias'], label: '输出别名' },
 ]
 
-function flattenConfig(rawConfig: Record<string, unknown>): Record<string, unknown> {
+function comparableConfig(rawConfig: Record<string, unknown>, type: string): Record<string, unknown> {
   const result: Record<string, unknown> = {}
-  const nestedKeys = new Set([
-    'llmConfig', 'toolConfig', 'knowledgeConfig', 'knowledgeWriteConfig', 'conditionConfig',
-    'classifierConfig', 'parameterConfig', 'httpConfig', 'codeConfig', 'listConfig',
-    'loopConfig', 'parallelConfig', 'subWorkflowConfig', 'approvalConfig', 'interactionConfig',
-    'answerConfig', 'aggregateConfig', 'userInputConfig', 'documentExtractConfig', 'pageActionConfig',
-    'mcpConfig', 'skillConfig',
-  ])
-  for (const nestedKey of nestedKeys) {
-    const nested = asRecord(rawConfig[nestedKey])
-    for (const [k, v] of Object.entries(nested)) {
-      if (v !== undefined) result[k] = v
-    }
+  for (const [key, value] of Object.entries(rawConfig)) {
+    if (key !== 'configVersion' && value != null) result[key] = value
   }
-  for (const [k, v] of Object.entries(rawConfig)) {
-    if (!nestedKeys.has(k) && k !== 'configVersion' && v !== undefined) {
-      result[k] = v
-    }
+  if (type === 'LOOP') {
+    Object.assign(result, graphLoopConfig(rawConfig))
+  }
+  if (type === 'PARALLEL') {
+    Object.assign(result, graphParallelConfig(rawConfig), { outputAlias: rawConfig.outputAlias })
   }
   return result
 }
@@ -210,8 +205,8 @@ function summarizeNodeChanges(before: RawNode, after: RawNode): string[] {
     changes.push('超时 / 异常处理策略变更')
   }
 
-  const bCfg = flattenConfig(asRecord(before.config))
-  const aCfg = flattenConfig(asRecord(after.config))
+  const bCfg = comparableConfig(asRecord(before.config), bType)
+  const aCfg = comparableConfig(asRecord(after.config), aType)
   const allCfgKeys = new Set([...Object.keys(bCfg), ...Object.keys(aCfg)])
   const changedKeys = new Set<string>()
   for (const key of allCfgKeys) {
@@ -331,6 +326,12 @@ export function diffWorkflowGraphSpecs(baseRaw: unknown, targetRaw: unknown): Wo
     }
   }
 
+  const graphChanges = [
+    ['conversationVariables', '会话变量'],
+    ['inputSchema', '输入结构'],
+    ['stateSchema', '状态结构'],
+  ].filter(([key]) => canonicalJson(base[key]) !== canonicalJson(target[key])).map(([, label]) => label)
+
   const baseEntry = str(base.entryNodeId)
   const targetEntry = str(target.entryNodeId)
   const entryChanged = baseEntry !== targetEntry ? { before: baseEntry, after: targetEntry } : null
@@ -346,6 +347,7 @@ export function diffWorkflowGraphSpecs(baseRaw: unknown, targetRaw: unknown): Wo
     + modifiedNodes.length
     + addedEdges.length
     + removedEdges.length
+    + graphChanges.length
     + envChanges.length
     + (entryChanged ? 1 : 0)
     + (exitsChanged ? 1 : 0)
@@ -358,6 +360,7 @@ export function diffWorkflowGraphSpecs(baseRaw: unknown, targetRaw: unknown): Wo
     addedEdges,
     removedEdges,
     envChanges,
+    graphChanges,
     entryChanged,
     exitsChanged,
     stats: {
@@ -367,6 +370,7 @@ export function diffWorkflowGraphSpecs(baseRaw: unknown, targetRaw: unknown): Wo
       addedEdges: addedEdges.length,
       removedEdges: removedEdges.length,
       envChanges: envChanges.length,
+      graphChanges: graphChanges.length,
       totalChanges,
     },
   }

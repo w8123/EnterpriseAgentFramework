@@ -160,7 +160,7 @@ export function createEmbedClient(connection: EmbedConnection): WorkspaceClient 
       })
         .then(async (r) => {
           const data = await r.json().catch(() => null)
-          if (!r.ok || !data?.data?.sessionId)
+          if (!r.ok || data?.code !== 200 || typeof data.data?.sessionId !== 'string' || !data.data.sessionId.trim())
             throw new DocumentError(data?.message || '无法建立嵌入会话', r.status)
           return String(data.data.sessionId)
         })
@@ -200,10 +200,12 @@ export function createEmbedClient(connection: EmbedConnection): WorkspaceClient 
     )
     if (download && resp.ok) return resp.blob()
     const payload = await resp.json().catch(() => null)
-    if (!resp.ok || !payload || (typeof payload.code === 'number' && ![0, 200].includes(payload.code))) {
+    const documentCommand = path === '/documents/commands'
+    if (!resp.ok || !payload || typeof payload !== 'object' || Array.isArray(payload)
+      || (documentCommand ? 'code' in payload : payload.code !== 200 || !payload.data)) {
       throw new DocumentError(payload?.message || '文档请求失败', resp.status)
     }
-    return typeof payload.code === 'number' ? payload.data : payload
+    return documentCommand ? payload : payload.data
   }
   return {
     command: (cmd) => request('/documents/commands', cmd),

@@ -1,7 +1,6 @@
 package com.enterprise.ai.bizindex.template;
 
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.stereotype.Component;
 
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -24,7 +23,6 @@ import java.util.regex.Pattern;
  * </pre>
  */
 @Slf4j
-@Component
 public class TemplateEngine {
 
     /** 匹配 {fieldName} 或 {fieldName|defaultValue} */
@@ -62,16 +60,5 @@ public class TemplateEngine {
         }
         sb.append(template, cursor, template.length());
         return sb.toString().trim();
-    }
-
-    /**
-     * 校验模板语法是否合法：至少包含一个占位符
-     */
-    public boolean validate(String template) {
-        if (template == null || template.isBlank()) {
-            return false;
-        }
-        Matcher start = PLACEHOLDER_START.matcher(template);
-        return start.find() && template.indexOf('}', start.end() - 1) >= 0;
     }
 }

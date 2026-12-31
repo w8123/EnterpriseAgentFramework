@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -34,7 +35,28 @@ class ReachAgent:
     handoff_agents: tuple[str, ...] = ()
     middleware: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
+    business_discovery: Mapping[str, Any] | None = None
+    market_tools: tuple[Mapping[str, Any], ...] = ()
+
     def __post_init__(self) -> None:
+        if self.business_discovery is not None:
+            sources = deepcopy(dict(self.business_discovery))
+            if sources.get("sourceVersion") != 2 or not isinstance(sources.get("ownerEnabled"), bool):
+                raise ValueError("Invalid businessDiscovery sourceVersion or ownerEnabled")
+            object.__setattr__(self, "business_discovery", MappingProxyType(sources))
+        if len(self.market_tools) > 16:
+            raise ValueError("At most 16 API Market references")
+        seen: set[int] = set()
+        for tool in self.market_tools:
+            if (any(type(tool.get(k)) is not int or tool[k] <= 0
+                    for k in ("connectionId", "connectionRevision", "operationId"))
+                    or not isinstance(tool.get("sourceRevision"), str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", tool["sourceRevision"])):
+                raise ValueError("Invalid API Market reference")
+            if tool["connectionId"] in seen:
+                raise ValueError("Duplicate API Market connection")
+            seen.add(tool["connectionId"])
+        object.__setattr__(self, "market_tools", tuple(MappingProxyType(dict(t)) for t in self.market_tools))
         if not _AGENT_CODE_RE.fullmatch(self.code or ""):
             raise ValueError("Agent code must be a lowercase project-local identifier")
         if isinstance(self.revision, bool) or not isinstance(self.revision, int) or self.revision < 1:
@@ -94,6 +116,10 @@ class ReachAgent:
             payload["managedExecutor"] = self.managed_executor
         if self.handoff_agents:
             payload["handoffAgents"] = list(self.handoff_agents)
+        if self.business_discovery is not None:
+            payload["businessDiscovery"] = deepcopy(dict(self.business_discovery))
+        if self.market_tools:
+            payload["marketTools"] = [dict(tool) for tool in self.market_tools]
         if self.middleware:
             payload["middleware"] = dict(self.middleware)
         return payload
@@ -113,6 +139,8 @@ class ReachAgentBuilder:
         self._model: str | None = None
         self._managed_executor: str | None = None
         self._workflows: list[str] = []
+        self._business_discovery: Mapping[str, Any] | None = None
+        self._market_tools: tuple[Mapping[str, Any], ...] = ()
         self._skills: dict[str, str] = {}
         self._handoff_agents: list[str] = []
         self._middleware: dict[str, Any] = {}
@@ -216,6 +244,14 @@ class ReachAgentBuilder:
         self._middleware["blockMessage"] = _required_text(message, "blockMessage", 512)
         return self
 
+    def business_discovery(self, config: Mapping[str, Any]) -> ReachAgentBuilder:
+        self._business_discovery = config
+        return self
+
+    def market_tools(self, references: list[Mapping[str, Any]]) -> ReachAgentBuilder:
+        self._market_tools = tuple(references)
+        return self
+
     def build(self) -> ReachAgent:
         return ReachAgent(
             code=self._code,
@@ -229,4 +265,6 @@ class ReachAgentBuilder:
             skills=dict(self._skills),
             handoff_agents=tuple(self._handoff_agents),
             middleware=dict(self._middleware),
+            business_discovery=self._business_discovery,
+            market_tools=self._market_tools,
         )

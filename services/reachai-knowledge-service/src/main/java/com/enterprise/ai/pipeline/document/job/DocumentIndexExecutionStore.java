@@ -26,6 +26,8 @@ import java.util.UUID;
 /** Short database transactions; never hold a database lock across a Milvus call. */
 @Component
 public class DocumentIndexExecutionStore {
+    private static final java.util.Set<String> RECOVERABLE_OPERATIONS =
+            java.util.Set.of("JOB", "WORKFLOW_UPSERT", "REEMBED", "RETIRED_VECTOR");
     private final DocumentImportJobRepository jobs;
     private final DocumentIndexExecutionRepository executions;
     private final KnowledgeBaseRepository bases;
@@ -156,6 +158,7 @@ public class DocumentIndexExecutionStore {
     public java.util.List<DocumentIndexExecution> findReclaimable(int limit) {
         int boundedLimit = Math.max(1, limit);
         return executions.selectList(new QueryWrapper<DocumentIndexExecution>()
+                .in("operation_type", RECOVERABLE_OPERATIONS)
                 .apply("next_cleanup_at <= CURRENT_TIMESTAMP")
                 .apply("(cleanup_lease_until IS NULL OR cleanup_lease_until <= CURRENT_TIMESTAMP)")
                 .apply("(state = 'RECLAIMING' OR (state = 'REGISTERED' AND ("
@@ -180,7 +183,8 @@ public class DocumentIndexExecutionStore {
             if (candidate.getJobId() != null) jobs.selectOne(new LambdaQueryWrapper<DocumentImportJob>()
                     .eq(DocumentImportJob::getJobId, candidate.getJobId()).last("FOR UPDATE"));
             var execution = executions.lock(candidate.getLeaseOwner());
-            if (execution == null || !Objects.equals(candidate.getJobId(), execution.getJobId())) return null;
+            if (execution == null || !Objects.equals(candidate.getJobId(), execution.getJobId())
+                    || execution.getOperationType() == null || !RECOVERABLE_OPERATIONS.contains(execution.getOperationType())) return null;
             if ("RETIRED_VECTOR".equals(execution.getOperationType()) && chunks.selectCount(new LambdaQueryWrapper<Chunk>()
                     .eq(Chunk::getCollectionName, execution.getCollectionName()).eq(Chunk::getVectorId, execution.getSingleVectorId())) > 0) {
                 executions.deferReferencedRetirement(execution.getLeaseOwner());
@@ -262,7 +266,7 @@ public class DocumentIndexExecutionStore {
             return "JOB";
         }
         String operation = context.getIndexOperation();
-        if (!java.util.Set.of("DIRECT", "PIPELINE", "REEMBED", "WORKFLOW_UPSERT").contains(operation == null ? "" : operation)) throw denied(context);
+        if (!"REEMBED".equals(operation) && !"WORKFLOW_UPSERT".equals(operation)) throw denied(context);
         if ("REEMBED".equals(operation) != (context.getIndexTarget() != null)) throw denied(context);
         return operation;
     }
@@ -290,10 +294,6 @@ public class DocumentIndexExecutionStore {
                     || !file.hasRecordIdentity(expectedRowId, expectedGeneration)) {
                 throw denied(context);
             }
-            return;
-        }
-        if (!"REEMBED".equals(op)) {
-            if (file != null) throw denied(context);
             return;
         }
         var target = context.getIndexTarget();
@@ -334,7 +334,7 @@ public class DocumentIndexExecutionStore {
                 .eq(Chunk::getKnowledgeBaseId, knowledgeBaseId)
                 .eq(Chunk::getFileId, fileId)
                 .orderByAsc(Chunk::getId).last("FOR UPDATE"));
-        var covered = workflowReferenceCoverage(oldExecutions);
+        var covered = referenceCoverage(oldExecutions);
         for (var chunk : oldChunks) {
             if (chunk.getVectorId() == null || chunk.getVectorId().isBlank()) {
                 continue;
@@ -351,36 +351,32 @@ public class DocumentIndexExecutionStore {
         }
     }
 
-    private java.util.function.Predicate<Chunk> workflowReferenceCoverage(java.util.List<DocumentIndexExecution> records) {
-        var exact = new java.util.HashSet<String>();
-        var prefixes = new java.util.HashMap<String, DocumentIndexVectorManifest>();
+    public static java.util.function.Predicate<Chunk> referenceCoverage(java.util.List<DocumentIndexExecution> records) {
+        var exact = new java.util.HashSet<VectorTarget>();
+        var prefixes = new java.util.HashMap<VectorTarget, DocumentIndexVectorManifest>();
         for (var execution : records) {
             try {
-                var manifest = new DocumentIndexVectorManifest(
-                        execution.getVectorPrefix(), execution.getVectorCount(), execution.getSingleVectorId());
-                if (manifest.singleVectorId() != null) {
-                    exact.add(execution.getCollectionName() + "\u0000" + manifest.singleVectorId());
-                } else {
-                    prefixes.put(execution.getCollectionName() + "\u0000" + manifest.prefix(), manifest);
-                }
-            } catch (IllegalArgumentException ignored) {
-                // Ignore malformed historical records and retire exact vector id explicitly.
+                var manifest = new DocumentIndexVectorManifest(execution.getVectorPrefix(), execution.getVectorCount(), execution.getSingleVectorId());
+                if (manifest.singleVectorId() != null) exact.add(new VectorTarget(execution.getCollectionName(), manifest.singleVectorId()));
+                else prefixes.put(new VectorTarget(execution.getCollectionName(), manifest.prefix()), manifest);
+            } catch (IllegalArgumentException failure) {
+                // A malformed manifest cannot stand in for an exact surviving reference.
             }
         }
         return chunk -> {
             String id = chunk.getVectorId();
-            if (exact.contains(chunk.getCollectionName() + "\u0000" + id)) return true;
+            if (exact.contains(new VectorTarget(chunk.getCollectionName(), id))) return true;
             if (id.length() <= 71 || !id.startsWith("_chunk_", 64)) return false;
-            var manifest = prefixes.get(chunk.getCollectionName() + "\u0000" + id.substring(0, 64));
+            var manifest = prefixes.get(new VectorTarget(chunk.getCollectionName(), id.substring(0, 64)));
             if (manifest == null) return false;
             try {
                 int index = Integer.parseInt(id.substring(71));
                 return index >= 0 && index < manifest.count() && manifest.vectorId(index).equals(id);
-            } catch (NumberFormatException ignored) {
-                return false;
-            }
+            } catch (NumberFormatException failure) { return false; }
         };
     }
+
+    private record VectorTarget(String collection, String identity) {}
 
     private void retirePreviousVector(PipelineContext context, DocumentIndexTargetSnapshot target) {
         String old = target.vectorId();

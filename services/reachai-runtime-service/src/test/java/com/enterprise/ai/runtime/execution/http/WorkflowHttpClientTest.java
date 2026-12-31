@@ -12,6 +12,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentMatchers;
 
 import java.io.IOException;
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +45,8 @@ import static org.mockito.Mockito.when;
 class WorkflowHttpClientTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final RuntimeWorkflowCredentialCipher cipher =
+            new RuntimeWorkflowCredentialCipher("test-secret-for-workflow-http-client-unit");
     private final AtomicInteger resolveCalls = new AtomicInteger();
     private HttpServer server;
     private String baseUrl;
@@ -62,8 +67,6 @@ class WorkflowHttpClientTest {
             return new InetAddress[]{decoy, loopback};
         };
         credentialMapper = mock(RuntimeWorkflowCredentialMapper.class);
-        RuntimeWorkflowCredentialCipher cipher =
-                new RuntimeWorkflowCredentialCipher("test-secret-for-workflow-http-client-unit");
         RuntimeWorkflowCredentialService credentialService = new RuntimeWorkflowCredentialService(
                 credentialMapper, cipher, objectMapper);
         client = new WorkflowHttpClient(
@@ -352,7 +355,7 @@ class WorkflowHttpClientTest {
     }
 
     @Test
-    void postDefaultsNotRetryableEvenOn500() throws Exception {
+    void retryableTransportStatusDoesNotMakePostIdempotent() throws Exception {
         server.createContext("/post", exchange -> respond(exchange, 500, "err"));
         server.start();
         WorkflowHttpClient.HttpExecutionResult result = client.execute(new WorkflowHttpClient.HttpExecutionRequest(
@@ -360,7 +363,6 @@ class WorkflowHttpClientTest {
                 WorkflowExecutionIdentity.untrustedDebug()));
         assertFalse(result.success());
         assertTrue(result.retryableFailure(), "transport marks status retryable");
-        // Method-level default no-retry is enforced by RuntimeGraphSpecExecutor, not client flag alone.
         assertFalse(client.isIdempotentMethod("POST"));
     }
 
@@ -433,6 +435,123 @@ class WorkflowHttpClientTest {
         var renewed = loginClient.execute(getRequest(url("/orders"), "cred_login"));
         assertTrue(String.valueOf(renewed.body()).contains("[1]"));
         assertEquals(2, logins.get());
+        loginClient.close();
+    }
+
+    private AtomicInteger installSharedLogin() throws Exception {
+        client.close();
+        client = new WorkflowHttpClient(objectMapper,
+                WorkflowHttpEgressPolicy.permissiveForTests(host -> new InetAddress[]{InetAddress.getByName("127.0.0.1")}),
+                new RuntimeWorkflowCredentialService(credentialMapper, cipher, objectMapper));
+        var logins = new AtomicInteger();
+        server.createContext("/login", exchange -> {
+            logins.incrementAndGet();
+            // The issuer can return the same token text on a new login.
+            respond(exchange, 200, "{\"data\":\"session-token\"}");
+        });
+        stubCredential("cred_login", "BEARER", "GLOBAL", null, null,
+                Map.of("login", Map.of("url", url("/login"), "body", "{}")));
+        return logins;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"POST,false,401", "POST,true,200", "PUT,true,401", "PATCH,false,200", "DELETE,true,200", "GET,false,401"})
+    void expiredSharedLoginNeverReplaysWritesOrSingleDispatchRequests(
+            String method, boolean followRedirects, int status) throws Exception {
+        var logins = installSharedLogin();
+        var calls = new AtomicInteger();
+        server.createContext("/operation", exchange -> {
+            calls.incrementAndGet();
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            respond(exchange, status, "{\"resultCode\":419,\"data\":null}");
+        });
+        server.createContext("/next", exchange -> respond(exchange,
+                "Bearer session-token".equals(exchange.getRequestHeaders().getFirst("Authorization")) ? 200 : 403, "{}"));
+        server.start();
+
+        var result = client.execute(new WorkflowHttpClient.HttpExecutionRequest(method, url("/operation"),
+                Map.of(), Map.of(), "none", null, 5000, "cred_login",
+                WorkflowExecutionIdentity.untrustedDebug(), null, followRedirects));
+        assertEquals(1, calls.get());
+        assertEquals(1, logins.get());
+        assertFalse(result.success());
+        assertFalse(result.retryableFailure());
+        assertEquals(status, result.statusCode());
+        assertEquals(status == 401 ? "RUNTIME_HTTP_STATUS_401" : "RUNTIME_HTTP_LOGIN_EXPIRED", result.code());
+
+        assertTrue(client.execute(getRequest(url("/next"), "cred_login")).success());
+        assertEquals(2, logins.get(), "the next request must not reuse the rejected token");
+        assertEquals(1, calls.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"GET,401,200,true", "GET,401,401,false", "GET,200,200,false", "HEAD,401,200,true", "OPTIONS,401,200,true"})
+    void sharedLoginRetriesSafeReadsOnlyOnce(String method, int firstStatus, int nextStatus, boolean accepted) throws Exception {
+        var logins = installSharedLogin();
+        var calls = new AtomicInteger();
+        server.createContext("/read", exchange -> {
+            int attempt = calls.incrementAndGet();
+            int status = attempt == 1 ? firstStatus : nextStatus;
+            if ("HEAD".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(status, -1);
+                exchange.close();
+                return;
+            }
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            respond(exchange, status, accepted && attempt == 2 ? "{\"data\":[1]}" : "{\"code\":401}");
+        });
+        server.start();
+        var result = client.execute(new WorkflowHttpClient.HttpExecutionRequest(method, url("/read"),
+                Map.of(), Map.of(), "none", null, 5000, "cred_login", WorkflowExecutionIdentity.untrustedDebug()));
+        assertEquals(2, calls.get());
+        assertEquals(2, logins.get());
+        assertEquals(accepted, result.success());
+        assertEquals(nextStatus, result.statusCode());
+        assertFalse(result.retryableFailure());
+    }
+
+    @Test
+    void lateWriteRejectionDoesNotEvictAConcurrentReadRefresh() throws Exception {
+        var logins = installSharedLogin();
+        var writes = new AtomicInteger();
+        var reads = new AtomicInteger();
+        var writeArrived = new CountDownLatch(1);
+        var releaseWrite = new CountDownLatch(1);
+        var handlers = Executors.newFixedThreadPool(2);
+        var writer = Executors.newSingleThreadExecutor();
+        server.setExecutor(handlers);
+        server.createContext("/write", exchange -> {
+            writes.incrementAndGet();
+            writeArrived.countDown();
+            try {
+                respond(exchange, releaseWrite.await(10, TimeUnit.SECONDS) ? 401 : 500, "{}");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                exchange.close();
+            }
+        });
+        server.createContext("/read", exchange ->
+                respond(exchange, reads.incrementAndGet() == 1 ? 401 : 200, "{}"));
+        server.start();
+        try {
+            var pending = writer.submit(() -> client.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                    "POST", url("/write"), Map.of(), Map.of(), "json", "{}", 15000, "cred_login",
+                    WorkflowExecutionIdentity.untrustedDebug(), null, false)));
+            assertTrue(writeArrived.await(5, TimeUnit.SECONDS));
+            var read = getRequest(url("/read"), "cred_login");
+            assertTrue(client.execute(read).success());
+            assertEquals(2, logins.get());
+            releaseWrite.countDown();
+            assertEquals(401, pending.get(5, TimeUnit.SECONDS).statusCode());
+            assertEquals(1, writes.get());
+            assertTrue(client.execute(read).success());
+            assertEquals(3, reads.get());
+            assertEquals(2, logins.get(), "the delayed rejection belonged to the earlier login");
+        } finally {
+            releaseWrite.countDown();
+            writer.shutdownNow();
+            handlers.shutdownNow();
+        }
     }
 
     @Test
@@ -494,6 +613,57 @@ class WorkflowHttpClientTest {
                                                                     WorkflowExecutionIdentity identity) {
         return new WorkflowHttpClient.HttpExecutionRequest(
                 "GET", url, Map.of(), Map.of(), "none", null, 5000, credentialRef, identity);
+    }
+
+    @Test
+    void personalApplicationNeverUsesAProjectCredentialForMissingOrExpiredEmployeeTokens() throws Exception {
+        var own = new FakeEmployeeTokens();
+        var personal = new WorkflowHttpClient(objectMapper,
+                WorkflowHttpEgressPolicy.permissiveForTests(host -> new InetAddress[]{InetAddress.getByName("127.0.0.1")}),
+                new RuntimeWorkflowCredentialService(credentialMapper,
+                        new RuntimeWorkflowCredentialCipher("test-secret-for-workflow-http-client-unit"), objectMapper), own);
+        var seen = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        server.createContext("/orders", exchange -> {
+            String auth = exchange.getRequestHeaders().getFirst("Authorization");
+            seen.add(String.valueOf(auth));
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            respond(exchange, "Bearer stale".equals(auth) ? 401 : 200, "Bearer echoed".equals(auth)
+                    ? "{\"message\":\"Bearer echoed\"}" : "{}");
+        });
+        server.start();
+        stubCredential("cred_shared", "BEARER", "PROJECT", 7L, "mall", Map.of("token", "shared"));
+        var employee = WorkflowExecutionIdentity.fromMcpEmployee("east", 7L, "mall", "u1", List.of("ops"));
+        var request = new WorkflowHttpClient.HttpExecutionRequest(
+                "GET", url("/orders"), Map.of(), Map.of(), "none", null, 5000, "cred_shared", employee, null, false, true);
+        try {
+            assertThrows(WorkflowHttpClient.WorkflowHttpExecutionException.class,
+                    () -> personal.preflightEmployeeWrite(request));
+            assertFalse(personal.execute(request).success());
+            own.mode = EmployeeBusinessTokenSource.PREFERRED;
+            own.origins = List.of(baseOrigin());
+            assertFalse(personal.execute(request).success());
+            own.token = "mine";
+            assertFalse(personal.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                    "GET", url("/orders"), Map.of(), Map.of(), "none", null, 5000, null, employee, null, false, true)).success());
+            own.origins = List.of("https://other.example.com:443");
+            assertFalse(personal.execute(request).success());
+            assertTrue(seen.isEmpty());
+            own.origins = List.of(baseOrigin());
+            personal.preflightEmployeeWrite(request);
+            assertTrue(seen.isEmpty());
+            assertTrue(personal.execute(request).success());
+            own.token = "echoed";
+            var echo = personal.execute(request);
+            assertEquals("RUNTIME_HTTP_EMPLOYEE_TOKEN_EXPOSED", echo.code());
+            assertFalse(String.valueOf(echo.body()).contains("echoed"));
+            own.token = "stale";
+            assertEquals("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED", personal.execute(request).code());
+            assertEquals(1, own.expired.get());
+            assertFalse(personal.execute(request).success());
+            assertEquals(List.of("Bearer mine", "Bearer echoed", "Bearer stale"), seen);
+        } finally {
+            personal.close();
+        }
     }
 
     @Test
@@ -609,6 +779,21 @@ class WorkflowHttpClientTest {
         assertFalse(postAfterGetRevocation.success());
         assertEquals("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED", postAfterGetRevocation.code());
         assertTrue(seen.isEmpty());
+
+        own.token = "stale";
+        var expiredWrite = employeeClient.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                "POST", url("/orders"), Map.of(), Map.of(), "json", "{}", 5000, "cred_shared", employee));
+        assertEquals("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED", expiredWrite.code());
+        assertFalse(expiredWrite.retryableFailure());
+        assertEquals(List.of("POST Bearer stale"), seen);
+        assertEquals(2, own.expired.get());
+
+        seen.clear();
+        own.token = "stale";
+        var singleRead = employeeClient.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                "GET", url("/orders"), Map.of(), Map.of(), "none", null, 5000, "cred_shared", employee, null, false));
+        assertEquals("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED", singleRead.code());
+        assertEquals(List.of("GET Bearer stale"), seen);
         employeeClient.close();
     }
 
@@ -810,7 +995,7 @@ class WorkflowHttpClientTest {
         entity.setStatus("ACTIVE");
         entity.setProjectId(projectId);
         entity.setProjectCode(projectCode);
-        entity.setSecretJson(objectMapper.writeValueAsString(secret));
+        entity.setSecretJson(cipher.encrypt(objectMapper.writeValueAsString(secret)));
         when(credentialMapper.selectOne(ArgumentMatchers.any())).thenReturn(entity);
     }
 

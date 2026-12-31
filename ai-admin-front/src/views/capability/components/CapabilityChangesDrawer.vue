@@ -1,7 +1,7 @@
 <template>
   <AppDrawer
     :model-value="modelValue"
-    title="契约变更确认"
+    :title="route.query.changes === 'history' ? '变更记录' : '契约变更确认'"
     size="min(880px, 96vw)"
     class="capability-changes-drawer"
     append-to-body
@@ -10,9 +10,10 @@
   >
     <CapabilityReviewPanel
       v-if="projectCode"
-      ref="panelRef"
       :project-code="projectCode"
+      :method-titles="methodTitles"
       presentation="panel"
+      @close="emit('update:modelValue', false)"
       @summary-change="emit('summaryChange', $event)"
       @catalog-change="emit('catalogChange')"
     />
@@ -21,13 +22,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { useRoute } from 'vue-router'
 import AppDrawer from '@/components/common/AppDrawer.vue'
 import CapabilityReviewPanel from '@/views/registry/components/CapabilityReviewPanel.vue'
 
 defineProps<{
   modelValue: boolean
   projectCode: string
+  methodTitles?: ReadonlyMap<string, string>
 }>()
 
 const emit = defineEmits<{
@@ -36,13 +38,7 @@ const emit = defineEmits<{
   catalogChange: []
 }>()
 
-const panelRef = ref<InstanceType<typeof CapabilityReviewPanel> | null>(null)
-
-async function refresh() {
-  await panelRef.value?.refresh()
-}
-
-defineExpose({ refresh })
+const route = useRoute()
 </script>
 
 <style scoped lang="scss">

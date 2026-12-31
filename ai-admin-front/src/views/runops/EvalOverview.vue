@@ -5,7 +5,7 @@
       presentation="plain"
       action-presentation="inline"
       domain="governance"
-      title="评测"
+      title="运行中心"
       description="发布新配置前，用同一批用例对比新旧版本，确认没有变差。"
     >
       <template #meta>
@@ -21,18 +21,18 @@
 
     <LiquidGlassNotice v-if="loadError" source="wallpaper" type="error" :title="loadError" />
 
-    <LiquidGlassTable class="eval-section" :loading="loading" :show-pagination="false">
+    <LiquidGlassTable v-for="section in targetSections" :key="section.label" class="eval-section" :loading="loading" :show-pagination="false">
       <template #toolbar>
         <header class="eval-section__head">
-          <h2>按 Agent</h2>
-          <p>每个 Agent 的评测数据集和最近一次对比实验。</p>
+          <h2>按 {{ section.label }}</h2>
+          <p>{{ section.description }}</p>
         </header>
       </template>
-      <el-table :data="agentRows" row-key="agentId" empty-text="还没有评测。点「新建评测」为某个 Agent 建立数据集。">
-        <el-table-column label="Agent" min-width="200">
+      <el-table :data="section.rows" row-key="targetId" :empty-text="section.empty">
+        <el-table-column :label="section.label" min-width="200">
           <template #default="{ row }">
             <div class="cell-stack">
-              <strong>{{ row.agentName }}</strong>
+              <strong>{{ row.targetName }}</strong>
               <small>{{ row.projectCode || '-' }}</small>
             </div>
           </template>
@@ -63,55 +63,7 @@
         </el-table-column>
         <el-table-column label="操作" width="100" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openAgent(row.agentId)">打开</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </LiquidGlassTable>
-
-    <LiquidGlassTable class="eval-section" :loading="loading" :show-pagination="false">
-      <template #toolbar>
-        <header class="eval-section__head">
-          <h2>按 Workflow</h2>
-          <p>工作流的独立评测数据集和最近一次回归 / LLM 裁判实验。</p>
-        </header>
-      </template>
-      <el-table :data="workflowRows" row-key="workflowId" empty-text="还没有工作流评测。点「新建评测」切换为 Workflow 创建数据集。">
-        <el-table-column label="Workflow" min-width="200">
-          <template #default="{ row }">
-            <div class="cell-stack">
-              <strong>{{ row.workflowName }}</strong>
-              <small>{{ row.projectCode || '-' }}</small>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column prop="datasetCount" label="数据集" width="90" align="right" />
-        <el-table-column prop="experimentCount" label="实验" width="90" align="right" />
-        <el-table-column label="最近实验" min-width="220">
-          <template #default="{ row }">
-            <template v-if="row.latestExperiment">
-              <div class="cell-stack">
-                <span>{{ row.latestExperiment.name }}</span>
-                <small>{{ formatTime(row.latestExperiment.createdAt) }}</small>
-              </div>
-            </template>
-            <span v-else class="muted">还没有实验</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="结论" width="130">
-          <template #default="{ row }">
-            <el-tag
-              v-if="row.latestExperiment"
-              :type="gateStatusView(row.latestExperiment.gateStatus).tone"
-              effect="light"
-            >
-              {{ gateStatusView(row.latestExperiment.gateStatus).label }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="100" align="center">
-          <template #default="{ row }">
-            <el-button link type="primary" @click="openWorkflow(row.workflowId)">打开</el-button>
+            <el-button link type="primary" @click="section.open(row.targetId)">打开</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -229,8 +181,7 @@ import type { Agent, WorkflowWorkingCopy } from '@/types/workflow'
 import RunCenterNav from './components/RunCenterNav.vue'
 import EvalWorkerNotice from './components/EvalWorkerNotice.vue'
 import {
-  buildEvalAgentRows,
-  buildEvalWorkflowRows,
+  buildEvalTargetRows,
   experimentStatusView,
   gateStatusView,
   sortExperimentsByRecent,
@@ -252,8 +203,18 @@ const createTargetType = ref<'AGENT' | 'WORKFLOW'>('AGENT')
 const createAgentId = ref('')
 const createWorkflowId = ref('')
 
-const agentRows = computed(() => buildEvalAgentRows(agents.value, datasets.value, experiments.value))
-const workflowRows = computed(() => buildEvalWorkflowRows(workflows.value, datasets.value, experiments.value))
+const targetSections = computed(() => [
+  {
+    label: 'Agent', description: '每个 Agent 的评测数据集和最近一次对比实验。',
+    empty: '还没有评测。点「新建评测」为某个 Agent 建立数据集。',
+    rows: buildEvalTargetRows('AGENT', agents.value, datasets.value, experiments.value), open: openAgent,
+  },
+  {
+    label: 'Workflow', description: '工作流的独立评测数据集和最近一次回归 / LLM 裁判实验。',
+    empty: '还没有工作流评测。点「新建评测」切换为 Workflow 创建数据集。',
+    rows: buildEvalTargetRows('WORKFLOW', workflows.value, datasets.value, experiments.value), open: openWorkflow,
+  },
+])
 const recentExperiments = computed(() => sortExperimentsByRecent(experiments.value).slice(0, RECENT_EXPERIMENT_LIMIT))
 
 function agentName(agentId: string) {

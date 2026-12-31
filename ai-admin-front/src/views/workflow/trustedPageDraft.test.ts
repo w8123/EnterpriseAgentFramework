@@ -25,6 +25,8 @@ describe('reviewed page draft Studio round trip', () => {
     const saved = JSON.parse(workflowCanvasToSaveRequest(studio, snapshot).graphSpecJson)
     expect(saved.inputSchema).toEqual(preview.inputSchema)
     expect(saved.env).toEqual({ warehouse: 'north', reachaiTrustedPageDraft: true })
+    expect(saved.nodes[1].config).toMatchObject({ routePattern: preview.routePattern, confirm: true })
+    expect(saved.nodes[1].config).not.toHaveProperty('route')
     expect(saved.nodes[1].config.inputMapping).toEqual({ nickName: 'params.nickName',
       introduceSign: 'params.introduceSign', address: 'params.address' })
     expect(saved.edges[0].condition).toBeUndefined()

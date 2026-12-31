@@ -144,7 +144,7 @@ export function convertN8nWorkflow(value: unknown): ForeignImportResult {
     const base = `nodeOutput.${id}`
     const tail = (parts: string[]) => (parts.length ? `${base}.${parts.join('.')}` : base)
     if (role === 'trigger') return triggerPath(node, rest)
-    if (role === 'pass' || ['if', 'switch', 'filter'].includes(node.short)) {
+    if (role === 'pass' || ['if', 'switch'].includes(node.short)) {
       const prev = inputsOf(name)[0]
       return prev ? outputPath(prev, rest, depth + 1) : 'lastOutput'
     }
@@ -365,22 +365,27 @@ export function convertN8nWorkflow(value: unknown): ForeignImportResult {
       case 'chainSummarization':
       case 'chainRetrievalQa': {
         const options = asRecord(p.options)
-        let system = text(options.systemMessage, name)
-        let user = str(p.promptType) === 'define' || p.text ? text(p.text, name) : ''
+        const prompts: Array<{ role: string; content: string }> = []
+        const system = text(options.systemMessage, name)
+        if (system) prompts.push({ role: 'system', content: system })
         const messages = asList(asRecord(p.messages).values ?? asRecord(p.messages).messageValues).map(asRecord)
         for (const message of messages) {
           const content = text(message.content ?? message.message, name)
-          const role = str(message.role) || (str(message.type).startsWith('System') ? 'system' : 'user')
-          if (role === 'system') system = [system, content].filter(Boolean).join('\n\n')
-          else user = [user, content].filter(Boolean).join('\n\n')
+          const type = str(message.type)
+          const role = str(message.role) || (type.startsWith('System') ? 'system'
+            : type.startsWith('AI') ? 'assistant' : !type || type.startsWith('Human') ? 'user' : type)
+          if (content) prompts.push({ role, content })
         }
-        if (!user) user = '{{ input.message }}'
+        const query = text(p.text, name)
+        if (query || !prompts.some(item => item.role === 'user')) {
+          prompts.push({ role: 'user', content: query || '{{ input.message }}' })
+        }
         const feeds = aiFeeds.get(name) || []
         const tools = feeds.filter((feed) => feed.kind === 'ai_tool').map((feed) => feed.from)
         const memory = feeds.some((feed) => feed.kind === 'ai_memory')
         const retriever = feeds.some((feed) => ['ai_retriever', 'ai_vectorStore'].includes(feed.kind))
         add(node, 'llm', {
-          ...llmData(system, user, { json: p.hasOutputParser === true }),
+          ...llmData(prompts, { json: p.hasOutputParser === true }),
           ...(tools.length ? { needsConfiguration: true, placeholderReason: `原来挂了工具：${tools.join('、')}，请改用工具节点或业务能力` } : {}),
         } as Partial<CanvasNodeData>)
         const extras: string[] = ['现用工作流默认模型']
@@ -545,7 +550,6 @@ export function convertN8nWorkflow(value: unknown): ForeignImportResult {
     }
   }
   draft.breakCycles()
-  draft.serializeFanOut()
 
   // Trigger fields are discovered while rewriting references.
   const triggerNode = trigger ? draft.nodes.find((node) => node.id === ids.get((trigger as N8nNode).name)) : null

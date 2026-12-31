@@ -16,12 +16,12 @@ import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryStateService
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingEntity;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceKind;
-import com.enterprise.ai.capability.catalog.scan.CapabilityScannerClient;
 import com.enterprise.ai.capability.catalog.scan.ScannerHttpApiIntakeService;
 import com.enterprise.ai.capability.catalog.scan.ScannerHttpApiContractAdapter;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryIntakeService;
 import com.enterprise.ai.common.capability.HttpApiConsoleContracts;
 import com.enterprise.ai.common.capability.HttpApiFirstCallPolicy;
+import com.enterprise.ai.common.capability.HttpApiRequestPolicy;
 import com.enterprise.ai.control.capability.CapabilityReviewGateway;
 import com.enterprise.ai.control.capability.CatalogReadAuthorization;
 import com.enterprise.ai.control.capability.HttpApiConsoleController;
@@ -49,8 +49,7 @@ import com.enterprise.ai.runtime.trace.RuntimeTraceSpanMapper;
 import com.enterprise.ai.runtime.trace.RuntimeToolCallLogMapper;
 import com.enterprise.ai.runtime.trace.RuntimeTraceQueryService;
 import com.enterprise.ai.capability.catalog.scan.openapi.HttpApiOperation;
-import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiToolManifestScanner;
-import com.enterprise.ai.capability.catalog.scan.openapi.ProjectMetadata;
+import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiHttpApiInventoryExtractor;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -66,6 +65,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -128,8 +128,8 @@ public final class HttpApiBrowserFixtureHost {
         private String sourceRevision;
 
         Fixture(int port) throws Exception {
-            db = new RuntimeQueryTestDatabase(List.of("capability_scan_project", "capability_scan_module", "capability_catalog_group_member", "capability_http_api_asset",
-                    "capability_scan_project_tool", "capability_catalog_classification_state",
+            db = new RuntimeQueryTestDatabase(List.of("capability_scan_project", "capability_http_api_asset",
+                    "capability_scan_project_tool",
                     "capability_business_method_asset", "capability_business_method_revision", "capability_snapshot",
                     "capability_diff_item",
                     "capability_http_api_source_binding", "capability_http_api_inventory_state",
@@ -138,10 +138,6 @@ public final class HttpApiBrowserFixtureHost {
                     "runtime_trace_span", "runtime_tool_call_log", "runtime_guard_decision_log",
                     "runtime_console_capability_invocation"),
                     ScanProjectMapper.class, HttpApiAssetMapper.class, HttpApiSourceBindingMapper.class,
-                    com.enterprise.ai.agent.capability.catalog.scan.ScanModuleMapper.class,
-                    com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper.class,
-                    com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberMapper.class,
-                    com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class,
                     com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetMapper.class,
                     com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodRevisionMapper.class,
                     com.enterprise.ai.agent.registry.CapabilitySnapshotMapper.class,
@@ -157,13 +153,8 @@ public final class HttpApiBrowserFixtureHost {
                     + "VALUES (41,'Orders','orders','dev','https://not-an-execution-origin.invalid','orders.yaml','scanned')");
             HttpApiAssetMapper assets = db.mapper(HttpApiAssetMapper.class);
             HttpApiSourceBindingMapper bindings = db.mapper(HttpApiSourceBindingMapper.class);
-            var grouping = transactional(new com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService(
-                    db.mapper(com.enterprise.ai.agent.capability.catalog.scan.ScanModuleMapper.class), db.mapper(ScanProjectMapper.class),
-                    db.mapper(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper.class),
-                    db.mapper(com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberMapper.class),
-                    db.mapper(com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class), JSON));
             assetService = new HttpApiAssetService(assets, bindings,
-                    new HttpApiContractCanonicalizer(JSON), grouping);
+                    new HttpApiContractCanonicalizer(JSON), db.mapper(ScanProjectMapper.class));
             sourceBindings = bindings;
             catalog = new HttpApiCatalogService(assets, bindings, db.mapper(HttpApiInventoryStateMapper.class),
                     db.mapper(HttpApiInventoryMemberMapper.class), db.mapper(HttpApiAcceptanceMapper.class),
@@ -205,14 +196,15 @@ public final class HttpApiBrowserFixtureHost {
             return (T) proxy.getProxy();
         }
 
-        private long importOpenApi(HttpApiAssetService assetService, HttpApiSourceBindingMapper bindings) {
+        private long importOpenApi(HttpApiAssetService assetService, HttpApiSourceBindingMapper bindings) throws IOException {
             Path root = Path.of("src/test/resources/bmapi3b1");
-            var manifest = new OpenApiToolManifestScanner().scan(root.resolve("orders.yaml"),
-                    new ProjectMetadata(PROJECT_CODE, "https://not-an-execution-origin.invalid", ""), null);
-            if (!manifest.httpApiInventoryComplete() || manifest.httpApis().size() != 1) {
+            Path source = root.resolve("orders.yaml");
+            var manifest = new OpenApiHttpApiInventoryExtractor().scan(
+                    source.getFileName().toString(), Files.readString(source), "");
+            if (!manifest.complete() || manifest.operations().size() != 1) {
                 throw new IllegalStateException("OpenAPI fixture must yield exactly one complete API");
             }
-            HttpApiOperation operation = manifest.httpApis().get(0);
+            HttpApiOperation operation = manifest.operations().get(0);
             recordSource(operation);
             ScanProjectEntity project = new ScanProjectEntity();
             project.setId(PROJECT_ID); project.setProjectCode(PROJECT_CODE);
@@ -220,7 +212,7 @@ public final class HttpApiBrowserFixtureHost {
             var intake = scannerIntake(assetService, bindings,
                     new HttpApiInventoryStateService(db.mapper(HttpApiInventoryStateMapper.class),
                             db.mapper(HttpApiInventoryMemberMapper.class)));
-            var plan = intake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, List.of(scannerData(operation)), true);
+            var plan = intake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, List.of(operation), true);
             var observed = tx.execute(status -> intake.observe(plan));
             if (observed == null || !observed.supported() || !observed.inventoryComplete()
                     || observed.observed() != 1) {
@@ -248,12 +240,13 @@ public final class HttpApiBrowserFixtureHost {
             var detail = catalog.detail(apiId);
             var summary = detail.summary();
             String unsupported = HttpApiFirstCallPolicy.unsupportedReason(detail.acceptedContract());
+            String consoleUnsupported = HttpApiRequestPolicy.unsupportedReason(detail.acceptedContract());
             return new HttpApiConsoleContracts.ExecutionContext(1, apiId, summary.qualifiedName(),
                     summary.projectId(), summary.projectCode(), summary.environment(),
                     summary.httpMethod(), summary.routeTemplate(), summary.sourceConfirmed(),
                     summary.sourceStatus(), summary.sourceReason(), summary.candidateContractHash(),
                     summary.acceptedContractHash(), summary.sourceSetRevision(), detail.acceptedContract(),
-                    unsupported == null, unsupported);
+                    unsupported == null, unsupported, consoleUnsupported == null, consoleUnsupported);
         }
 
         private HttpApiConsoleController controller(RuntimeHttpApiConnectionService connections,
@@ -262,26 +255,19 @@ public final class HttpApiBrowserFixtureHost {
             when(capability.getProjectById(eq(PROJECT_ID), anyString())).thenReturn(ResponseEntity.ok(
                     Map.of("projectId", PROJECT_ID, "projectCode", PROJECT_CODE)));
             when(capability.listHttpApis(eq(PROJECT_ID), any(), any(), any(), any(), anyInt(), anyInt(), anyString(),
-                    nullable(Long.class), anyBoolean(), anyMap())).thenAnswer(call -> {
-                Map<?, ?> body = call.getArgument(10);
+                    anyMap())).thenAnswer(call -> {
+                Map<?, ?> body = call.getArgument(8);
                 if (!(body.get("catalogReadGrant") instanceof Map<?, ?> grant)
                         || !Objects.equals(grant.get("requestedProjectId"), PROJECT_ID)
                         || !(Boolean.TRUE.equals(grant.get("global"))
                         || grant.get("projects") instanceof List<?> projects && projects.contains(PROJECT_CODE))) {
                     return ResponseEntity.status(403).body((Object) Map.of("code", "CAPABILITY_PROJECT_READ_DENIED"));
                 }
-                Long groupId = call.getArgument(8); boolean ungrouped = call.getArgument(9);
-                if (ungrouped && groupId != null || groupId != null && db.jdbc().queryForObject(
-                        "SELECT COUNT(*) FROM capability_scan_module WHERE id=? AND project_id=?", Integer.class, groupId, PROJECT_ID) == 0) {
-                    return ResponseEntity.badRequest().body((Object) Map.of("code", "CATALOG_GROUP_INVALID"));
-                }
-                var filter = groupId == null && !ungrouped ? null
-                        : new com.enterprise.ai.capability.catalog.enrichment.CatalogGroupSelection.Filter(PROJECT_ID, groupId, ungrouped);
                 return ResponseEntity.ok().header(CatalogReadAuthorization.SCOPE, "PROJECT")
                         .header(CatalogReadAuthorization.PROJECT_ID, String.valueOf(PROJECT_ID))
                         .header(CatalogReadAuthorization.PROJECT_CODE, PROJECT_CODE)
-                        .body((Object) catalog.listFiltered(PROJECT_ID, call.getArgument(1), call.getArgument(2),
-                                call.getArgument(3), call.getArgument(4), call.getArgument(5), call.getArgument(6), filter));
+                        .body((Object) catalog.list(PROJECT_ID, call.getArgument(1), call.getArgument(2),
+                                call.getArgument(3), call.getArgument(4), call.getArgument(5), call.getArgument(6)));
             });
             when(capability.getHttpApi(eq(apiId), anyString(), org.mockito.ArgumentMatchers.anyMap())).thenAnswer(call -> detailResponse());
             when(capability.getHttpApiIdentity(eq(apiId), anyString(), org.mockito.ArgumentMatchers.anyMap())).thenAnswer(call -> {
@@ -380,7 +366,9 @@ public final class HttpApiBrowserFixtureHost {
                 }
                 if ("GET".equals(method) && "/api/apis".equals(path)) {
                     Map<String, String> query = query(exchange);
-                    writeController(exchange, control.list(request, PROJECT_ID, query.get("environment"),
+                    var listRequest = new MockHttpServletRequest();
+                query.forEach(listRequest::addParameter);
+                writeController(exchange, control.list(listRequest, PROJECT_ID, query.get("environment"),
                             query.get("keyword"), query.get("method"), query.get("sourceStatus"),
                             integer(query.get("current"), 1), integer(query.get("size"), 20))); return;
                 }
@@ -581,7 +569,7 @@ public final class HttpApiBrowserFixtureHost {
             view.put("projectKind", "SCAN"); view.put("environment", "dev"); view.put("owner", "fixture");
             view.put("visibility", "PROJECT"); view.put("baseUrl", "https://not-an-execution-origin.invalid");
             view.put("contextPath", ""); view.put("specFile", "orders.yaml"); view.put("openapiDocumentUploaded", true);
-            view.put("toolCount", 1); view.put("status", "scanned");
+            view.put("apiCount", 1); view.put("status", "scanned");
             return view;
         }
 
@@ -596,22 +584,6 @@ public final class HttpApiBrowserFixtureHost {
             exchange.sendResponseHeaders(status, bytes.length);
             if (bytes.length > 0) exchange.getResponseBody().write(bytes);
             exchange.close();
-        }
-
-        private CapabilityScannerClient.HttpApiData scannerData(HttpApiOperation operation) {
-            return new CapabilityScannerClient.HttpApiData(operation.sourceKey(), operation.sourceLocation(),
-                    operation.sourceRevision(), operation.httpMethod(), operation.contextPath(), operation.endpointPath(),
-                    operation.consumes(), operation.produces(), operation.mappingConditions().stream().map(item ->
-                    new CapabilityScannerClient.HttpApiMappingConditionData(item.kind(), item.name(),
-                            item.operator(), item.value())).toList(), operation.parameters().stream().map(item ->
-                    new CapabilityScannerClient.HttpApiParameterData(item.name(), item.location(), item.required(),
-                            item.schema(), item.contentTypes())).toList(), operation.requestBody() == null ? null
-                    : new CapabilityScannerClient.HttpApiRequestBodyData(operation.requestBody().location(),
-                            operation.requestBody().required(), operation.requestBody().schema(),
-                            operation.requestBody().contentTypes()), operation.responses().stream().map(item ->
-                    new CapabilityScannerClient.HttpApiResponseData(item.status(), item.schema(),
-                            item.contentTypes())).toList(), operation.authenticationState(),
-                    operation.authenticationSchemes(), operation.requiredHeaderNames(), operation.sideEffect());
         }
 
         void start() { publicServer.start(); }

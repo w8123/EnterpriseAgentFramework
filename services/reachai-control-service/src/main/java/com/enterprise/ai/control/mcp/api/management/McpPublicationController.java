@@ -68,7 +68,7 @@ public class McpPublicationController {
         McpPublication created = service.create(body.name(), body.description());
         auditService.record(session, "MCP_PUBLICATION_CREATED", "MCP_PUBLICATION",
                 created.id().toString(), Map.of("name", created.name()));
-        return view(created);
+        return PublicationView.from(created);
     }
 
     @PutMapping("/{publicationId}")
@@ -80,7 +80,7 @@ public class McpPublicationController {
         McpPublication renamed = service.rename(publicationId, body.name(), body.description());
         auditService.record(session, "MCP_PUBLICATION_RENAMED", "MCP_PUBLICATION",
                 String.valueOf(publicationId), Map.of("name", renamed.name()));
-        return view(renamed);
+        return PublicationView.from(renamed);
     }
 
     @PostMapping("/{publicationId}/items")
@@ -97,7 +97,33 @@ public class McpPublicationController {
         auditService.record(session, "MCP_PUBLICATION_ITEM_ADDED", "MCP_PUBLICATION_ITEM",
                 item.id().toString(), Map.of("publicationId", publicationId,
                         "sourceKind", item.sourceKind().name(), "sourceRef", item.sourceRef()));
-        return itemView(item);
+        return ItemView.from(item);
+    }
+
+    @PostMapping("/{publicationId}/items/batch")
+    @ResponseStatus(HttpStatus.CREATED)
+    public McpPublicationApplicationService.BatchAddItemsResult addItemsBatch(
+            HttpServletRequest request,
+            @PathVariable long publicationId,
+            @RequestBody BatchAddItemsRequest body) {
+        PlatformAuthenticatedSession session = access.require(
+                request, McpHubManagementAccess.MANAGE_PUBLICATIONS);
+        List<McpPublicationApplicationService.BatchItemInput> specs = body == null || body.items() == null
+                ? List.of()
+                : body.items().stream()
+                .map(row -> row == null ? null : new McpPublicationApplicationService.BatchItemInput(
+                        McpPublicationItemKind.parse(row.sourceKind()),
+                        row.sourceRef(), row.alias(), row.descriptionOverride(), row.riskLevelOverride()))
+                .toList();
+        boolean skipExisting = body == null || body.skipExisting() == null || body.skipExisting();
+        var result = service.addItemsBatch(publicationId, specs, skipExisting);
+        auditService.record(session, "MCP_PUBLICATION_ITEMS_BATCH_ADDED", "MCP_PUBLICATION",
+                String.valueOf(publicationId), Map.of(
+                        "publicationId", publicationId,
+                        "requested", result.requested(),
+                        "added", result.added(),
+                        "skippedExisting", result.skippedExisting()));
+        return result;
     }
 
     @DeleteMapping("/{publicationId}/items/{itemId}")
@@ -193,20 +219,6 @@ public class McpPublicationController {
         return service.revisions(publicationId);
     }
 
-    private PublicationView view(McpPublication publication) {
-        return new PublicationView(
-                publication.id(), publication.name(), publication.description(),
-                publication.state().name(), publication.currentRevisionId(),
-                publication.createdAt(), publication.updatedAt());
-    }
-
-    private ItemView itemView(McpPublicationItem item) {
-        return new ItemView(
-                item.id(), item.publicationId(), item.sourceKind().name(), item.sourceRef(),
-                item.alias(), item.descriptionOverride(), item.riskLevelOverride(), item.enabled(),
-                item.createdAt(), item.updatedAt());
-    }
-
     public record CreateRequest(String name, String description) {
     }
 
@@ -215,6 +227,9 @@ public class McpPublicationController {
 
     public record AddItemRequest(String sourceKind, String sourceRef, String alias,
                                  String descriptionOverride, String riskLevelOverride) {
+    }
+
+    public record BatchAddItemsRequest(List<AddItemRequest> items, Boolean skipExisting) {
     }
 
     public record PublishRequest(Boolean irreversibleAcknowledged) {

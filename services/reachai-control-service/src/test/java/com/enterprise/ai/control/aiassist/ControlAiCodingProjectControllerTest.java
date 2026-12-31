@@ -15,7 +15,6 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -27,8 +26,7 @@ class ControlAiCodingProjectControllerTest {
     @Test
     void exposesAiCodingGatewayManifestWithoutEchoingRawProjectKey() {
         CapabilityProjectOnboardingClient client = mock(CapabilityProjectOnboardingClient.class);
-        RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
-        ControlAiCodingProjectController controller = new ControlAiCodingProjectController(client, runtimeClient,
+        ControlAiCodingProjectController controller = new ControlAiCodingProjectController(client, mock(ControlAiCodingWorkflowAttachmentGateway.class),
                 mock(ControlProjectAgentProvisioningService.class));
         when(client.getOnboardingProjectById(7L)).thenReturn(Map.of(
                 "id", 7L,
@@ -55,16 +53,8 @@ class ControlAiCodingProjectControllerTest {
         assertEquals("X-ReachAI-AiCoding-Key", response.getBody().auth().headerName());
         assertEquals("http://localhost:18603/api/ai-coding/projects/7/manifest",
                 response.getBody().endpoints().manifestUrl());
-        assertNull(response.getBody().endpoints().handoffActivationUrlTemplate());
-        assertEquals(
-                "http://localhost:18603/api/ai-coding/tasks/{taskId}/context",
-                response.getBody().endpoints().taskContextUrlTemplate());
-        assertEquals(
-                "http://localhost:18603/api/ai-coding/tasks/{taskId}/events",
-                response.getBody().endpoints().taskEventsUrlTemplate());
-        assertEquals(
-                "http://localhost:18603/api/ai-coding/tasks/{taskId}/artifacts",
-                response.getBody().endpoints().taskArtifactsUrlTemplate());
+        assertTrue(response.getBody().capabilities().stream()
+                .noneMatch(capability -> "AI_CODING_TASK_PROTOCOL".equals(capability.key())));
         assertEquals(
                 "http://localhost:18603/api/workflows/{workflowId}/ai-coding/resource-bindings",
                 response.getBody().endpoints().workflowResourceBindingsUrlTemplate());
@@ -81,7 +71,7 @@ class ControlAiCodingProjectControllerTest {
         assertEquals("platform-artifact-tarball",
                 response.getBody().sdkArtifacts().get(2).sourcePolicy());
         assertNotNull(response.getBody().sdkArtifacts().get(2).integritySha256());
-        assertTrue(response.getBody().sdkArtifacts().get(2).installCommand()
+        assertTrue(response.getBody().sdkArtifacts().get(2).installCommandTemplate()
                 .contains("scripts/install-embed-chat.mjs"));
         assertEquals("business-frontend-package-root",
                 response.getBody().sdkArtifacts().get(2).installWorkingDirectory());
@@ -106,8 +96,8 @@ class ControlAiCodingProjectControllerTest {
     @Test
     void attachForwardsRuntimeAiCodingErrorBodyInsteadOfEmptyNotFound() {
         CapabilityProjectOnboardingClient client = mock(CapabilityProjectOnboardingClient.class);
-        RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
-        ControlAiCodingProjectController controller = new ControlAiCodingProjectController(client, runtimeClient,
+        var gateway = mock(ControlAiCodingWorkflowAttachmentGateway.class);
+        ControlAiCodingProjectController controller = new ControlAiCodingProjectController(client, gateway,
                 mock(ControlProjectAgentProvisioningService.class));
         when(client.getOnboardingProjectById(7L)).thenReturn(Map.of("id", 7L, "projectCode", "orders"));
         feign.Request feignRequest = feign.Request.create(
@@ -120,13 +110,11 @@ class ControlAiCodingProjectControllerTest {
         byte[] body = """
                 {"schema":"ai-coding-error.v1","code":"WORKFLOW_NOT_FOUND","message":"workflow not found: missing","details":{},"requestId":"abc123"}
                 """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        var gateway = mock(ControlAiCodingWorkflowAttachmentGateway.class);
-        controller.setAttachmentGateway(gateway);
         when(gateway.attach(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.anyMap(),
                 org.mockito.ArgumentMatchers.anyMap()))
                 .thenThrow(new feign.FeignException.NotFound("not found", feignRequest, body, Map.of()));
 
-        ResponseEntity<Object> response = controller.attachAgentSupervisorWorkflowTool(7L, Map.of("workflowId", "missing"));
+        ResponseEntity<Object> response = controller.attachAgentSupervisorWorkflowTool(7L, Map.of("agentId", "agent-1", "baseRevision", "a".repeat(64), "workflowId", "missing"));
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
         @SuppressWarnings("unchecked")
@@ -138,8 +126,8 @@ class ControlAiCodingProjectControllerTest {
     @Test
     void attachDistinguishesCapabilityProjectNotFoundFromRuntimeWorkflowNotFound() {
         CapabilityProjectOnboardingClient client = mock(CapabilityProjectOnboardingClient.class);
-        RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
-        ControlAiCodingProjectController controller = new ControlAiCodingProjectController(client, runtimeClient,
+        var gateway = mock(ControlAiCodingWorkflowAttachmentGateway.class);
+        ControlAiCodingProjectController controller = new ControlAiCodingProjectController(client, gateway,
                 mock(ControlProjectAgentProvisioningService.class));
         feign.Request feignRequest = feign.Request.create(
                 feign.Request.HttpMethod.GET,
@@ -151,15 +139,14 @@ class ControlAiCodingProjectControllerTest {
         when(client.getOnboardingProjectById(99L))
                 .thenThrow(new feign.FeignException.NotFound("missing project", feignRequest, null, Map.of()));
 
-        ResponseEntity<Object> response = controller.attachAgentSupervisorWorkflowTool(99L, Map.of("workflowId", "wf-1"));
+        ResponseEntity<Object> response = controller.attachAgentSupervisorWorkflowTool(99L, Map.of("agentId", "agent-1", "baseRevision", "a".repeat(64), "workflowId", "wf-1"));
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
         @SuppressWarnings("unchecked")
         Map<String, Object> error = (Map<String, Object>) response.getBody();
         assertEquals("ai-coding-error.v1", error.get("schema"));
         assertEquals("CAPABILITY_PROJECT_NOT_FOUND", error.get("code"));
-        verify(runtimeClient, never()).attachAgentSupervisorWorkflowTool(
-                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyMap());
+        org.mockito.Mockito.verifyNoInteractions(gateway);
     }
 
     @Test
@@ -177,8 +164,8 @@ class ControlAiCodingProjectControllerTest {
                 new ControlProjectAgentProvisioningService(
                         client,
                         runtimeClient,
-                        modelClient, draftGateway);
-        ControlAiCodingProjectController controller = new ControlAiCodingProjectController(client, runtimeClient,
+                        modelClient, draftGateway, new com.fasterxml.jackson.databind.ObjectMapper());
+        ControlAiCodingProjectController controller = new ControlAiCodingProjectController(client, mock(ControlAiCodingWorkflowAttachmentGateway.class),
                 provisioningService);
         when(client.getOnboardingProjectById(7L)).thenReturn(Map.of(
                 "id", 7L,
@@ -203,8 +190,6 @@ class ControlAiCodingProjectControllerTest {
                         "id", "model-1",
                         "modelType", "LLM",
                         "status", "ACTIVE")))));
-        when(runtimeClient.listAgentConfigVersions("agent-1"))
-                .thenReturn(ResponseEntity.ok(List.of()));
         when(drafts.save(org.mockito.ArgumentMatchers.eq("agent-1"), org.mockito.ArgumentMatchers.eq("a".repeat(64)),
                 org.mockito.ArgumentMatchers.anyMap()))
                 .thenReturn(Map.of("revision", "b".repeat(64), "base", Map.of(
@@ -228,7 +213,7 @@ class ControlAiCodingProjectControllerTest {
                 )));
 
         ResponseEntity<Map<String, Object>> response =
-                controller.provisionProjectAgent(7L, Map.of("requestedBy", "Codex"));
+                controller.provisionProjectAgent(7L, Map.of());
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals("agent-provisioning.v2", response.getBody().get("schema"));
@@ -266,7 +251,8 @@ class ControlAiCodingProjectControllerTest {
         when(drafts.context("agent-1")).thenReturn(Map.of("revision", "a".repeat(64), "base", Map.of(
                 "id", 20L, "agentId", "agent-1", "status", "ACTIVE", "systemPrompt", "你是班组档案查询助手。", "tools", List.of())));
         ControlProjectAgentProvisioningService provisioningService =
-                new ControlProjectAgentProvisioningService(client, runtimeClient, modelClient, draftGateway);
+                new ControlProjectAgentProvisioningService(client, runtimeClient, modelClient, draftGateway,
+                        new com.fasterxml.jackson.databind.ObjectMapper());
         when(client.getOnboardingProjectById(7L)).thenReturn(Map.of(
                 "id", 7L,
                 "name", "班组建设16",
@@ -282,11 +268,6 @@ class ControlAiCodingProjectControllerTest {
                         "id", "model-1",
                         "modelType", "LLM",
                         "status", "ACTIVE")))));
-        when(runtimeClient.listAgentConfigVersions("agent-1")).thenReturn(ResponseEntity.ok(List.of(Map.of(
-                "id", 20L,
-                "status", "ACTIVE",
-                "systemPrompt", "你是班组档案查询助手。",
-                "tools", List.of()))));
 
         Map<String, Object> result = provisioningService.provision(7L, Map.of());
 

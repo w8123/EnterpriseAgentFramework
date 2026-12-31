@@ -10,7 +10,6 @@ import com.enterprise.ai.agent.registry.RegistryEnrollmentService;
 import com.enterprise.ai.agent.registry.RegistryEnrollmentService.RegistryCredential;
 import com.enterprise.ai.capability.aicoding.AiCodingAccessKeys;
 import lombok.RequiredArgsConstructor;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -30,74 +29,93 @@ public class RegistryProjectRegistrationService {
     public RegistryProjectResponse registerProject(ProjectRegisterRequest request,
                                                    String enrollmentToken,
                                                    RegistrySecurityService.RegistrySignatureHeaders signatureHeaders) {
-        validateProjectRequest(request);
+        String serviceCode = validateProjectRequest(request);
         String projectCode = RegistryEnrollmentService.normalizeProjectCode(request.projectCode());
         ScanProjectEntity project = findProject(projectCode);
-        if (project != null && RegistryEnrollmentService.isPending(project)) {
-            project = scanProjectMapper.selectByIdForUpdate(project.getId());
-            if (project == null || !projectCode.equals(project.getProjectCode())) {
-                throw new IllegalArgumentException("registry project changed during enrollment; retry registration");
-            }
+        if (project == null) {
+            throw new IllegalArgumentException("请先在平台创建待接入项目，再使用绑定的接入令牌注册");
         }
-        boolean inserting = project == null;
-        boolean enrolling = inserting || RegistryEnrollmentService.isPending(project);
-        if (enrolling) {
-            if (!StringUtils.hasText(enrollmentToken)) {
-                throw new IllegalArgumentException("first registry registration requires a one-time enrollment token");
-            }
-            if (inserting) {
-                registryEnrollmentService.checkLegacyToken(enrollmentToken, projectCode);
-            } else {
-                registryEnrollmentService.consume(enrollmentToken, projectCode, project.getId());
-            }
-        } else {
-            registrySecurityService.verifyRequired(projectCode, signatureHeaders);
+        boolean enrolling = RegistryEnrollmentService.isPending(project);
+        if (!enrolling) registrySecurityService.verifyRequired(projectCode, signatureHeaders);
+        project = scanProjectMapper.selectByIdForUpdate(project.getId());
+        if (project == null || !projectCode.equals(project.getProjectCode())
+                || enrolling != RegistryEnrollmentService.isPending(project)) {
+            throw new IllegalArgumentException("项目接入状态已变化，请重试注册");
         }
-        boolean registrationChanged = inserting || registrationChanged(project, projectCode, request);
-        if (inserting) {
-            project = new ScanProjectEntity();
-            project.setCreateTime(LocalDateTime.now());
+        String environment = ScanProjectEntity.normalizeEnvironment(request.environment());
+        String current = ScanProjectEntity.normalizeEnvironment(project.getEnvironment());
+        boolean bound = project.getSdkPartitioned() != null
+                || RegistryEnrollmentService.REGISTERED.equals(project.getSdkRegistrationStatus());
+        if ((bound || !"default".equals(current)) && !current.equals(environment)) {
+            throw new IllegalArgumentException("SDK environment 与项目环境不一致，请使用相同环境或独立项目");
         }
+        if (enrolling) registryEnrollmentService.consume(enrollmentToken, projectCode, project.getId());
+        ServicePartitionSupport.bindProjectMode(scanProjectMapper, project, serviceCode);
+        boolean subService = !enrolling && serviceCode != null;
+        boolean preserveEndpoint = subService && StringUtils.hasText(project.getBaseUrl());
+        String name = subService && StringUtils.hasText(project.getName()) ? project.getName() : request.name();
+        String baseUrl = preserveEndpoint ? project.getBaseUrl() : request.baseUrl();
+        String contextPath = preserveEndpoint ? project.getContextPath() : defaultString(request.contextPath(), "");
+        String owner = subService ? project.getOwner() : request.owner();
+        String visibility = subService && StringUtils.hasText(project.getVisibility())
+                ? project.getVisibility() : defaultString(request.visibility(), "PRIVATE");
+        String kind = subService && "HYBRID".equals(project.getProjectKind()) ? "HYBRID" : "REGISTERED";
+        boolean registrationChanged = !Objects.equals(project.getName(), name)
+                || !Objects.equals(project.getProjectCode(), projectCode)
+                || !Objects.equals(project.getProjectKind(), kind)
+                || !Objects.equals(project.getSdkRegistrationStatus(), RegistryEnrollmentService.REGISTERED)
+                || !Objects.equals(project.getEnvironment(), environment)
+                || !Objects.equals(project.getOwner(), owner)
+                || !Objects.equals(project.getVisibility(), visibility)
+                || !Objects.equals(project.getBaseUrl(), baseUrl)
+                || !Objects.equals(project.getContextPath(), contextPath);
         if (enrolling) {
             project.setAiCodingAccessKey(AiCodingAccessKeys.generate());
             project.setAiCodingAccessEnabled(true);
         }
-        project.setName(request.name());
+        project.setName(name);
         project.setProjectCode(projectCode);
-        project.setProjectKind("REGISTERED");
+        project.setProjectKind(kind);
         project.setSdkRegistrationStatus(RegistryEnrollmentService.REGISTERED);
-        project.setEnvironment(defaultString(request.environment(), "default"));
-        project.setOwner(request.owner());
-        project.setVisibility(defaultString(request.visibility(), "PRIVATE"));
-        project.setBaseUrl(request.baseUrl());
-        project.setContextPath(defaultString(request.contextPath(), ""));
+        project.setEnvironment(environment);
+        project.setOwner(owner);
+        project.setVisibility(visibility);
+        project.setBaseUrl(baseUrl);
+        project.setContextPath(contextPath);
         if (registrationChanged) {
             project.setUpdateTime(LocalDateTime.now());
         }
-        try {
-            if (inserting) {
-                scanProjectMapper.insert(project);
-            } else if (registrationChanged) {
-                updateRegistrationMetadata(project, enrolling);
-            }
-        } catch (DuplicateKeyException conflict) {
-            throw new IllegalArgumentException("registry project registration conflicts with an existing project");
+        if (registrationChanged) {
+            updateRegistrationMetadata(project, enrolling);
         }
         RegistryCredential issuedCredential = null;
         if (enrolling) {
-            if (inserting) {
-                registryEnrollmentService.consume(enrollmentToken, projectCode, project.getId());
-            }
-            issuedCredential = registryEnrollmentService.issueCredential(project.getId(), projectCode);
+            issuedCredential = registryEnrollmentService.issueCredential(projectCode);
             registrySecurityService.savePrimaryCredential(project.getId(), project.getProjectCode(),
                     issuedCredential.appKey(), issuedCredential.appSecret());
         }
-        registrySecurityService.updateEmbedPolicy(
-                project.getProjectCode(),
-                issuedCredential == null ? signatureHeaders.appKey() : issuedCredential.appKey(),
-                request.allowedOrigins(),
-                request.allowedAgentIds(),
-                request.tokenTtlSeconds());
+        // A fresh enrollment can seed the policy. Signed retries and sibling services
+        // must not undo subsequent project-owner decisions.
+        if (enrolling) {
+            java.util.Set<String> initialOrigins = new java.util.LinkedHashSet<>();
+            String businessOrigin = RegistrySecurityService.extractHttpOrigin(project.getBusinessPageUrl());
+            if (businessOrigin != null) {
+                initialOrigins.add(businessOrigin);
+            }
+            if (request.allowedOrigins() != null) {
+                request.allowedOrigins().stream()
+                        .filter(org.springframework.util.StringUtils::hasText)
+                        .map(String::trim)
+                        .forEach(initialOrigins::add);
+            }
+            registrySecurityService.updateEmbedPolicy(projectCode,
+                    issuedCredential.appKey(),
+                    java.util.List.copyOf(initialOrigins), request.allowedAgentIds(), request.tokenTtlSeconds());
+        } else if (registrySecurityService.embedPolicyDiffers(projectCode, signatureHeaders.appKey(),
+                request.allowedOrigins(), request.allowedAgentIds(), request.tokenTtlSeconds())) {
+            org.slf4j.LoggerFactory.getLogger(RegistryProjectRegistrationService.class)
+                    .warn("SDK embed settings differ from project {}. Retaining the project embed policy.", projectCode);
+        }
         return toProjectResponse(project, issuedCredential);
     }
 
@@ -119,20 +137,6 @@ public class RegistryProjectRegistrationService {
                 .set(enrolling, ScanProjectEntity::getAiCodingAccessEnabled, project.getAiCodingAccessEnabled()));
     }
 
-    private boolean registrationChanged(ScanProjectEntity project,
-                                        String projectCode,
-                                        ProjectRegisterRequest request) {
-        return !Objects.equals(project.getName(), request.name())
-                || !Objects.equals(project.getProjectCode(), projectCode)
-                || !Objects.equals(project.getProjectKind(), "REGISTERED")
-                || !Objects.equals(project.getSdkRegistrationStatus(), RegistryEnrollmentService.REGISTERED)
-                || !Objects.equals(project.getEnvironment(), defaultString(request.environment(), "default"))
-                || !Objects.equals(project.getOwner(), request.owner())
-                || !Objects.equals(project.getVisibility(), defaultString(request.visibility(), "PRIVATE"))
-                || !Objects.equals(project.getBaseUrl(), request.baseUrl())
-                || !Objects.equals(project.getContextPath(), defaultString(request.contextPath(), ""));
-    }
-
     private ScanProjectEntity findProject(String projectCode) {
         return scanProjectMapper.selectOne(Wrappers.<ScanProjectEntity>lambdaQuery()
                 .eq(ScanProjectEntity::getProjectCode, projectCode)
@@ -146,7 +150,7 @@ public class RegistryProjectRegistrationService {
                 issuedCredential == null ? null : issuedCredential.appSecret());
     }
 
-    private void validateProjectRequest(ProjectRegisterRequest request) {
+    private String validateProjectRequest(ProjectRegisterRequest request) {
         if (request == null || !StringUtils.hasText(request.projectCode())) {
             throw new IllegalArgumentException("projectCode 不能为空");
         }
@@ -156,6 +160,7 @@ public class RegistryProjectRegistrationService {
         if (!StringUtils.hasText(request.baseUrl())) {
             throw new IllegalArgumentException("baseUrl 不能为空");
         }
+        return ServicePartitionSupport.fromMetadataMap(request.metadata());
     }
 
     private String defaultString(String value, String fallback) {

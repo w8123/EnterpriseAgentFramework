@@ -21,11 +21,11 @@ class KnowledgeWorkflowWriteChunkTest {
 
         String longParagraph = "x".repeat(1700);
         List<String> chunks = KnowledgeWorkflowWriteInternalController.chunk(
-                "第一段\n\n第二段\n\n" + longParagraph, paragraphKb, null);
+                "第一段\n\n第二段\n\n" + longParagraph, paragraphKb, ChunkStrategyTestSupport.factory());
         assertEquals("第一段\n第二段", chunks.get(0));
         assertTrue(chunks.stream().allMatch(chunk -> chunk.length() <= 800));
         assertEquals(1700, chunks.stream().skip(1).mapToInt(String::length).sum());
-        assertTrue(KnowledgeWorkflowWriteInternalController.chunk("  ", paragraphKb, null).isEmpty());
+        assertTrue(KnowledgeWorkflowWriteInternalController.chunk("  ", paragraphKb, ChunkStrategyTestSupport.factory()).isEmpty());
     }
 
     @Test
@@ -36,7 +36,7 @@ class KnowledgeWorkflowWriteChunkTest {
         semanticKb.setChunkOverlap(20);
 
         String unpunctuated = "汉".repeat(550);
-        List<String> chunks = KnowledgeWorkflowWriteInternalController.chunk(unpunctuated, semanticKb, null);
+        List<String> chunks = KnowledgeWorkflowWriteInternalController.chunk(unpunctuated, semanticKb, ChunkStrategyTestSupport.factory());
         assertTrue(chunks.size() >= 3);
         assertTrue(chunks.stream().allMatch(chunk -> chunk.length() <= 200));
     }

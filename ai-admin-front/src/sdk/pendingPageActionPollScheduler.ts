@@ -15,8 +15,6 @@ export const PENDING_POLL_DEFAULTS = {
   activeWindowMs: 5_000,
   activeIntervalMs: 1_000,
   idleIntervalMs: 10_000,
-  /** Kept for timing compatibility; visible active sessions continue low-frequency polling. */
-  recoveryWindowMs: 20_000,
   /** 第 1..n 次连续失败后的等待间隔（ms），封顶取最后一项 */
   backoffMs: [5_000, 10_000, 20_000, 40_000, 60_000] as readonly number[],
 } as const
@@ -25,7 +23,6 @@ export type PendingPollTimings = {
   activeWindowMs: number
   activeIntervalMs: number
   idleIntervalMs: number
-  recoveryWindowMs: number
   backoffMs: readonly number[]
 }
 
@@ -62,10 +59,6 @@ export function createPendingPageActionPollScheduler(
     activeWindowMs: deps.timings?.activeWindowMs ?? PENDING_POLL_DEFAULTS.activeWindowMs,
     activeIntervalMs: deps.timings?.activeIntervalMs ?? PENDING_POLL_DEFAULTS.activeIntervalMs,
     idleIntervalMs: deps.timings?.idleIntervalMs ?? PENDING_POLL_DEFAULTS.idleIntervalMs,
-    recoveryWindowMs: Math.max(
-      deps.timings?.recoveryWindowMs ?? PENDING_POLL_DEFAULTS.recoveryWindowMs,
-      deps.timings?.activeWindowMs ?? PENDING_POLL_DEFAULTS.activeWindowMs,
-    ),
     backoffMs: deps.timings?.backoffMs ?? PENDING_POLL_DEFAULTS.backoffMs,
   }
 
@@ -111,7 +104,7 @@ export function createPendingPageActionPollScheduler(
     return timings.backoffMs[idx]
   }
 
-  function computeDelayMs(at: number): number | null {
+  function computeDelayMs(at: number): number {
     if (backoffUntilMs > at) {
       return backoffUntilMs - at
     }
@@ -153,7 +146,6 @@ export function createPendingPageActionPollScheduler(
 
     const at = now()
     const delay = computeDelayMs(at)
-    if (delay === null) return
     timerId = setTimeoutFn(() => {
       timerId = undefined
       void runPoll()

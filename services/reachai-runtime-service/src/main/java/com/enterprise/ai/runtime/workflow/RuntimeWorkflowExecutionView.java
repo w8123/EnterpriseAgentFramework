@@ -22,6 +22,7 @@ public class RuntimeWorkflowExecutionView {
     String defaultResourceConfigJson;
     String status;
     String definitionAuthority;
+    String revision;
 
     public static RuntimeWorkflowExecutionView fromEntity(RuntimeWorkflowDefinitionEntity entity) {
         if (entity == null) return null;
@@ -41,6 +42,7 @@ public class RuntimeWorkflowExecutionView {
                 .defaultResourceConfigJson(entity.getDefaultResourceConfigJson())
                 .status(entity.getStatus())
                 .definitionAuthority(entity.getDefinitionAuthority())
+                .revision(entity.getUpdatedAt() == null ? null : entity.getUpdatedAt().toString())
                 .build();
     }
 }

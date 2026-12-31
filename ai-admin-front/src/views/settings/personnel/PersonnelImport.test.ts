@@ -104,27 +104,15 @@ describe('PersonnelImport dialog workflow', () => {
   })
 
   it('supports optional header mapping, blocks invalid rows locally, then previews and confirms with revision', async () => {
-    requestMocks.post
-      .mockResolvedValueOnce({
-        data: {
-          revision: 'rev-20261216-01',
-          rows: [
-            { employeeNo: 'E1001', name: '张明远', action: 'CREATE', message: '新建人员与任职' },
-            { employeeNo: 'E1002', name: '林知夏', action: 'UPDATE', message: '更新部门与岗位' },
-            { employeeNo: 'E1003', name: '周建华', action: 'SKIP', message: '档案无变化' },
-          ],
-        },
-      })
-      .mockResolvedValueOnce({
-        data: {
-          revision: 'rev-20261216-02',
-          rows: [
-            { employeeNo: 'E1001', name: '张明远', action: 'CREATE', message: '已创建' },
-            { employeeNo: 'E1002', name: '林知夏', action: 'UPDATE', message: '已更新' },
-            { employeeNo: 'E1003', name: '周建华', action: 'SKIP', message: '已跳过' },
-          ],
-        },
-      })
+    const preview = {
+      revision: 'rev-20261216-01',
+      rows: [
+        { employeeNo: 'E1001', name: '张明远', action: 'CREATE', message: '新建人员与任职' },
+        { employeeNo: 'E1002', name: '林知夏', action: 'UPDATE', message: '更新部门与岗位' },
+        { employeeNo: 'E1003', name: '周建华', action: 'SKIP', message: '档案无变化' },
+      ],
+    }
+    requestMocks.post.mockResolvedValueOnce({ data: preview }).mockResolvedValueOnce({ data: preview })
 
     mountDialog(true)
     await flushPromises()
@@ -220,7 +208,7 @@ describe('PersonnelImport dialog workflow', () => {
           revision: 'rev-err',
           rows: [
             { employeeNo: 'E1001', name: '张明远', action: 'CREATE', message: '可新建' },
-            { employeeNo: 'E1002', name: '林知夏', action: 'ERROR', message: '所属组织不存在，请先创建组织' },
+            { employeeNo: 'E1002', name: '林知夏', action: 'ERROR', message: '人员已停用，不能自动恢复' },
           ],
         },
       })
@@ -243,9 +231,9 @@ describe('PersonnelImport dialog workflow', () => {
       })
       .mockResolvedValueOnce({
         data: {
-          revision: 'rev-committed',
+          revision: 'rev-fresh',
           rows: [
-            { employeeNo: 'E1001', name: '张明远', action: 'CREATE', message: '创建完成' },
+            { employeeNo: 'E1001', name: '张明远', action: 'CREATE', message: '可新建' },
           ],
         },
       })
@@ -264,7 +252,7 @@ describe('PersonnelImport dialog workflow', () => {
     findButton('生成变更预览')!.click()
     await flushPromises()
 
-    expect(document.body.textContent).toContain('所属组织不存在')
+    expect(document.body.textContent).toContain('人员已停用')
     expect(findButton('确认导入')?.disabled).toBe(true)
 
     // Return to step 1 and upload a corrected 1-row file
@@ -317,6 +305,28 @@ describe('PersonnelImport dialog workflow', () => {
     )
     expect(wrapper!.emitted('saved')).toHaveLength(1)
     expect(wrapper!.emitted('update:modelValue')).toContainEqual([false])
+  })
+
+  it.each(['裸响应', '双层响应', '版本变化', '新增人员', '工号错位', '姓名错位', '动作变化'])('阻止异常回执 %s 并要求核对实际结果', async kind => {
+    const row = { employeeNo: 'E1001', name: '张明远', action: 'CREATE', message: '建档' }
+    const preview = { revision: 'rev', rows: [row] }
+    const result = { revision: kind === '版本变化' ? 'other' : 'rev', rows: [{ ...row }] }
+    if (kind === '新增人员') result.rows.push({ ...row, employeeNo: 'E1002' })
+    if (kind === '工号错位') result.rows[0].employeeNo = 'E1002'
+    if (kind === '姓名错位') result.rows[0].name = '林知夏'
+    if (kind === '动作变化') result.rows[0].action = 'UPDATE'
+    requestMocks.post.mockResolvedValueOnce({ data: preview })
+      .mockResolvedValueOnce(kind === '裸响应' ? result : kind === '双层响应' ? { data: { data: result } } : { data: result })
+    mountDialog(true)
+    await flushPromises()
+    await uploadFile(makeXlsxFile([PERSONNEL_TEMPLATE_HEADERS, ['E1001', '张明远', '', '', '']]))
+    findButton('生成变更预览')!.click()
+    await flushPromises()
+    findButton('确认导入')!.click()
+    await flushPromises()
+    expect(wrapper!.emitted('saved')).toBeUndefined()
+    expect(document.body.textContent).toContain('核对实际导入结果')
+    expect(findButton('确认导入')?.disabled).toBe(true)
   })
 
   it('keeps dialog open without emitting saved if confirm business response returns ERROR rows', async () => {

@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.a2a.infrastructure.persistence;
 
 import com.enterprise.ai.control.a2a.application.port.A2aTaskManagementReader;
+import com.enterprise.ai.control.a2a.domain.A2aContentRetention;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -36,8 +37,7 @@ public class MybatisA2aTaskManagementReader implements A2aTaskManagementReader {
         return mapper.findEvents(taskRefId).stream().map(value -> new EventRow(
                 number(value.getSequenceNo()), value.getEventId(), value.getEventType(),
                 value.getFromState(), value.getToState(), value.getActorType(), value.getActorId(),
-                value.getResourceType(), value.getResourceId(), value.getSafeSummary(),
-                value.getRuntimeSequence(), value.getTraceId(), value.getCreatedAt())).toList();
+                value.getResourceType(), value.getResourceId(), value.getSafeSummary(), value.getTraceId(), value.getCreatedAt())).toList();
     }
 
     @Override
@@ -46,7 +46,7 @@ public class MybatisA2aTaskManagementReader implements A2aTaskManagementReader {
         return mapper.findMessages(taskRefId).stream().map(value -> new MessageRow(
                 value.getMessageId(), value.getRole(), number(value.getPayloadBytes()),
                 value.getPayloadSha256(), value.getContentClassification(), value.getSafeSummary(),
-                available(value.getPayloadCiphertext(), value.getPayloadObjectRef(),
+                A2aContentRetention.available(value.getPayloadCiphertext(),
                         value.getContentDeletedAt(), value.getRetentionExpiresAt(), now),
                 value.getRetentionExpiresAt(), value.getCreatedAt())).toList();
     }
@@ -57,9 +57,8 @@ public class MybatisA2aTaskManagementReader implements A2aTaskManagementReader {
         return mapper.findArtifacts(taskRefId).stream().map(value -> new ArtifactRow(
                 value.getArtifactId(), value.getName(), value.getDescription(),
                 number(value.getPayloadBytes()), value.getPayloadSha256(), mediaTypes(value.getMediaTypesJson()),
-                value.getContentClassification(), value.getSafeSummary(), integer(value.getAppendRevision()),
-                Boolean.TRUE.equals(value.getLastChunk()),
-                available(value.getPayloadCiphertext(), value.getPayloadObjectRef(),
+                value.getContentClassification(), value.getSafeSummary(),
+                A2aContentRetention.available(value.getPayloadCiphertext(),
                         value.getContentDeletedAt(), value.getRetentionExpiresAt(), now),
                 value.getRetentionExpiresAt(), value.getUpdatedAt())).toList();
     }
@@ -80,13 +79,6 @@ public class MybatisA2aTaskManagementReader implements A2aTaskManagementReader {
                 integer(value.getAttemptCount()), number(value.getLastEventSequence()),
                 value.getSubmittedAt(), value.getStartedAt(), value.getCompletedAt(), value.getDeadlineAt(),
                 value.getRetentionExpiresAt(), value.getUpdatedAt());
-    }
-
-    private boolean available(
-            String ciphertext, String objectRef, LocalDateTime deletedAt,
-            LocalDateTime expiresAt, LocalDateTime now) {
-        return deletedAt == null && (ciphertext != null || objectRef != null)
-                && (expiresAt == null || !expiresAt.isBefore(now));
     }
 
     private long number(Long value) {

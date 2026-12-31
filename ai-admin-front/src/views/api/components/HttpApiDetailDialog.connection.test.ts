@@ -3,12 +3,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { Ref } from 'vue'
 import ElementPlus from 'element-plus'
 import HttpApiDetailDialog from './HttpApiDetailDialog.vue'
+import ProjectApiAuthDialog from './ProjectApiAuthDialog.vue'
 
 const mocks = vi.hoisted(() => ({ detail: vi.fn(), connection: vi.fn(), references: vi.fn(), credentials: vi.fn(),
-  save: vi.fn(), saveDefault: vi.fn(), removeOverride: vi.fn(), invoke: vi.fn(),
+  projectDefault: vi.fn(), save: vi.fn(), saveDefault: vi.fn(), removeOverride: vi.fn(), invoke: vi.fn(),
   user: null as Ref<any> | null }))
 vi.mock('@/api/httpApi', () => ({ getHttpApi: mocks.detail, getHttpApiConnection: mocks.connection,
   getHttpApiReferences: mocks.references, invokeHttpApi: mocks.invoke, getHttpApiInvocation: vi.fn(), acceptHttpApi: vi.fn(),
+  getHttpApiProjectDefaultConnection: mocks.projectDefault,
   saveHttpApiConnection: mocks.save, saveHttpApiProjectDefaultConnection: mocks.saveDefault,
   removeHttpApiConnectionOverride: mocks.removeOverride, removeManualHttpApi: vi.fn() }))
 vi.mock('@/api/workflowCredential', () => ({ listWorkflowCredentials: mocks.credentials }))
@@ -16,15 +18,9 @@ vi.mock('@/auth/platformSession', async () => {
   const { ref } = await import('vue'); mocks.user = ref({ userId: 7, permissionGrants: [] })
   return { platformSessionId: ref('session-a'), platformSessionUser: mocks.user }
 })
-vi.mock('@/composables/usePageProjectScope', async () => {
-  const { ref } = await import('vue')
-  return { usePageProjectScope: () => ({ requestKey: ref('orders:41'), requestParams: ref({ projectId: 41 }),
-    canLoadData: ref(true), status: ref('ready'), feedbackMessage: ref(''), recoveryAction: ref('') }) }
-})
-vi.mock('vue-router', async () => {
-  const { reactive } = await import('vue'); const route = reactive({ params: {}, query: { apiDetail: '1' } })
-  return { useRoute: () => route, useRouter: () => ({ push: vi.fn() }), onBeforeRouteLeave: () => undefined }
-})
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn() }), onBeforeRouteLeave: vi.fn(), onBeforeRouteUpdate: vi.fn(),
+}))
 
 const hash = 'a'.repeat(64), source = 'b'.repeat(64)
 const grants = ['platform:read', 'platform:write', 'capability:invoke']
@@ -33,8 +29,8 @@ function owner() {
   const contract = { identity: { method: 'GET', routeTemplate: '/orders' }, sideEffect: 'READ_ONLY',
     authentication: { state: 'NONE', schemes: [], requiredHeaderNames: [] }, parameters: [], requestBody: null,
     responses: [{ status: '200', schema: { type: 'object' }, contentTypes: ['application/json'] }] }
-  return { summary: { id: 1, qualifiedName: 'orders.dev.GET./orders', projectId: 41, projectCode: 'orders', environment: 'dev',
-    httpMethod: 'GET', routeTemplate: '/orders', sourceStatus: 'ACCEPTED', sourceConfirmed: true,
+  return { summary: { id: 1, qualifiedName: 'http-api:orders:dev:' + '1'.repeat(64), projectId: 41, projectCode: 'orders', environment: 'dev',
+    httpMethod: 'GET', routeTemplate: '/orders', sourceKinds: ['MANUAL'], sourceStatus: 'ACCEPTED', sourceConfirmed: true,
     candidateContractHash: hash, acceptedContractHash: hash, sourceSetRevision: source }, contract, acceptedContract: contract, sources: [] }
 }
 function projectDefault(revision: number | null, origin: string | null) {
@@ -43,7 +39,7 @@ function projectDefault(revision: number | null, origin: string | null) {
     blockingReason: origin ? null : '尚未保存本项目默认连接', configurationAllowed: true }
 }
 function inheritedView(revision = 3) {
-  return { qualifiedName: 'orders.dev.GET./orders', projectId: 41, projectCode: 'orders', environment: 'dev',
+  return { qualifiedName: 'http-api:orders:dev:' + '1'.repeat(64), projectId: 41, projectCode: 'orders', environment: 'dev',
     origin: 'http://gateway.test', authMode: 'NONE', credentialRef: null, credentialName: null, credentialRevision: null,
     revision: revision * 2, status: 'CONFIGURED', blockingReason: null, previewUrl: 'http://gateway.test/orders',
     configurationAllowed: true, connectionSource: 'PROJECT_DEFAULT', inherited: true, overrideActive: false,
@@ -56,7 +52,7 @@ function overrideView() {
 let wrapper: ReturnType<typeof mount> | null = null
 function start() {
   wrapper = mount(HttpApiDetailDialog, {
-    props: { modelValue: true, apiId: 1 },
+    props: { modelValue: true, apiId: 1, resourceOwner: owner().summary },
     attachTo: document.body,
     global: { plugins: [ElementPlus], stubs: { RouterLink: { props: ['to'], template: '<a><slot /></a>' } } },
   })
@@ -79,6 +75,36 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = null; document.body.innerHTML = '' })
 
 describe('HTTP API project default connection (D27)', () => {
+  it('keeps failed credential reads distinct from an empty project directory and retries', async () => {
+    mocks.projectDefault.mockResolvedValue({ data: { ...projectDefault(1, 'http://gateway.test'), authMode: 'BEARER' } })
+    mocks.credentials.mockRejectedValueOnce(new Error('unavailable'))
+    wrapper = mount(ProjectApiAuthDialog, {
+      props: { modelValue: true, projectId: 41, projectCode: 'orders', sampleApiId: 1, canWrite: true, canManageCredential: false },
+      attachTo: document.body,
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+    expect(document.body.textContent).toContain('项目凭据读取失败')
+    expect(document.body.textContent).not.toContain('还没有这种类型的凭据')
+    expect(button('保存')?.disabled).toBe(true)
+    await click('重读凭据')
+    expect(mocks.credentials).toHaveBeenCalledTimes(2)
+    expect(document.body.textContent).toContain('还没有这种类型的凭据')
+    expect(mocks.saveDefault).not.toHaveBeenCalled()
+  })
+
+  it('blocks acceptance for uncertain effects even for a project editor', async () => {
+    const item = owner()
+    mocks.detail.mockResolvedValue({ data: { ...item, acceptedContract: null,
+      contract: { ...item.contract, sideEffect: 'REVIEW_REQUIRED' },
+      summary: { ...item.summary, sourceStatus: 'DISCOVERED', acceptedContractHash: null } } })
+    mocks.connection.mockResolvedValue({ data: inheritedView(3) })
+    start(); await flushPromises()
+    expect(document.body.textContent).toContain('操作性质待核实')
+    expect(document.body.textContent).toContain('请先核实操作性质并更新来源')
+    expect(button('接纳当前契约')).toBeUndefined()
+  })
+
   it('shows the inherited project default and saves it with the project default revision', async () => {
     mocks.connection.mockResolvedValue({ data: inheritedView(3) })
     mocks.saveDefault.mockResolvedValue({ data: inheritedView(4) })
@@ -116,6 +142,23 @@ describe('HTTP API project default connection (D27)', () => {
       credentialRef: null, expectedRevision: null })
   })
 
+  it('does not infer override status or edit rights from the effective revision and status', async () => {
+    mocks.connection.mockResolvedValue({ data: { ...overrideView(), overrideActive: undefined,
+      configurationAllowed: undefined, overrideRevision: undefined } })
+    start(); await flushPromises()
+    expect(button('移除覆盖，改用项目默认')).toBeUndefined()
+    expect(button('保存覆盖连接')?.disabled).toBe(true)
+    expect(mocks.save).not.toHaveBeenCalled()
+  })
+
+  it('blocks an active override without its own revision', async () => {
+    mocks.connection.mockResolvedValue({ data: { ...overrideView(), overrideRevision: undefined } })
+    start(); await flushPromises()
+    expect(button('保存覆盖连接')?.disabled).toBe(true)
+    expect(button('移除覆盖，改用项目默认')?.disabled).toBe(true)
+    expect(mocks.removeOverride).not.toHaveBeenCalled()
+  })
+
   it('saves an override with the override revision and removes it back to inheriting', async () => {
     mocks.connection.mockResolvedValue({ data: inheritedView() })
     mocks.save.mockResolvedValue({ data: { ...overrideView(), overrideRevision: 1, revision: 3 } })
@@ -136,7 +179,7 @@ describe('HTTP API project default connection (D27)', () => {
   it('pins a trial call to the effective revision of the inherited connection', async () => {
     mocks.connection.mockResolvedValue({ data: inheritedView(3) })
     mocks.invoke.mockResolvedValue({ data: { contractVersion: 1, invocationId: 'x', targetType: 'HTTP_API',
-      qualifiedName: 'orders.dev.GET./orders', projectId: 41, projectCode: 'orders', environment: 'dev', status: 'SUCCEEDED', terminal: true } })
+      qualifiedName: 'http-api:orders:dev:' + '1'.repeat(64), projectId: 41, projectCode: 'orders', environment: 'dev', status: 'SUCCEEDED', terminal: true } })
     vi.stubGlobal('crypto', { randomUUID: () => '123e4567-e89b-42d3-a456-426614174000' })
     start(); await flushPromises()
     const call = Array.from(document.querySelectorAll('button')).find(item => item.textContent?.includes('试调用')

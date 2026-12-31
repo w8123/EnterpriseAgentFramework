@@ -169,7 +169,7 @@ class MybatisAiUsageReaderPersistenceTest {
         jdbc.update("INSERT INTO control_business_user (id, display_name) VALUES (11, '张三（销售）'), (12, NULL)");
 
         List<AiUsageReader.AccountRow> accounts = reader.accounts(List.of(
-                new AiUsageReader.AccountKey("yudao-erp", "101"), new AiUsageReader.AccountKey("billing", "102")));
+                new AiUsageReader.AccountKey("default", "yudao-erp", "101"), new AiUsageReader.AccountKey("default", "billing", "102")));
         assertEquals(Set.of(11L, 12L), Set.copyOf(accounts.stream().map(AiUsageReader.AccountRow::businessUserId).toList()));
         assertEquals("张三（销售）", reader.businessUserNames(Set.of(11L, 12L)).get(11L));
         assertEquals(1, reader.businessUserNames(Set.of(11L, 12L)).size());

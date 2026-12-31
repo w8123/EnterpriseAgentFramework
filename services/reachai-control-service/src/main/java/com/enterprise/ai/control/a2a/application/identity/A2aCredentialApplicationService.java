@@ -46,8 +46,8 @@ public class A2aCredentialApplicationService {
     @Transactional(readOnly = true)
     public A2aPageView<CredentialView> list(
             String search, String requestedStatus, Integer requestedLimit, Integer requestedOffset) {
-        int limit = requestedLimit == null ? 20 : Math.max(1, Math.min(requestedLimit, 100));
-        int offset = requestedOffset == null ? 0 : Math.max(0, requestedOffset);
+        int limit = A2aPageView.limit(requestedLimit);
+        int offset = A2aPageView.offset(requestedOffset);
         String status = requestedStatus == null || requestedStatus.isBlank()
                 ? null : A2aCredentialStatus.parse(requestedStatus).name();
         A2aCredentialRepository.Page page = repository.findPage(search, status, limit, offset);
@@ -80,14 +80,14 @@ public class A2aCredentialApplicationService {
             throw new A2aDomainException("A2A_CREDENTIAL_ROTATION_MODE_INVALID",
                     "outbound credentials require a replacement secret");
         }
-        if (current.status() != A2aCredentialStatus.ACTIVE
-                && current.status() != A2aCredentialStatus.GRACE) {
+        if (!current.usableAt(LocalDateTime.now(clock))) {
             throw new A2aDomainException("A2A_CREDENTIAL_NOT_ROTATABLE",
-                    "only an active credential can be rotated");
+                    "credential is revoked, not yet valid, or expired");
         }
         ApiKeyIssueView issued = issue(current.credentialKey(), current.name(), current.expiresAt(),
                 current.id(), repository.nextVersion(current.credentialKey()), actor);
-        principalRepository.rebindCredential(current.id(), issued.credential().id());
+        principalRepository.rebindCredential(current.id(), issued.credential().id(),
+                A2aPrincipalApplicationService.apiKeySubject(issued.credential().fingerprint()));
         repository.save(current.withStatus(A2aCredentialStatus.REVOKED));
         return issued;
     }
@@ -108,7 +108,7 @@ public class A2aCredentialApplicationService {
             throw new A2aDomainException("A2A_CREDENTIAL_KEY_CONFLICT",
                     "credentialKey already exists; use outbound rotation to create a new version");
         }
-        A2aCredentialType type = outboundType(request.credentialType());
+        A2aCredentialType type = A2aCredentialType.parse(request.credentialType());
         A2aCredential saved = issueOutbound(
                 request.credentialKey(), request.name(), type, request.secret(), request.expiresAt(),
                 null, 1, actor);
@@ -121,10 +121,9 @@ public class A2aCredentialApplicationService {
         A2aCredential current = requireCredential(credentialId);
         if (current.direction() != A2aDirection.OUTBOUND
                 || !"ENCRYPTED".equals(current.materialMode())
-                || (current.status() != A2aCredentialStatus.ACTIVE
-                    && current.status() != A2aCredentialStatus.GRACE)) {
+                || !current.usableAt(LocalDateTime.now(clock))) {
             throw new A2aDomainException("A2A_CREDENTIAL_NOT_ROTATABLE",
-                    "only an active encrypted outbound credential can be rotated");
+                    "outbound credential must be active, encrypted, and not expired");
         }
         if (request == null) {
             throw new A2aDomainException("A2A_CREDENTIAL_REQUEST_REQUIRED", "request is required");
@@ -153,7 +152,7 @@ public class A2aCredentialApplicationService {
         String raw = "ra2a_" + credentialKey + "." + versionNo + "." + secret;
         A2aCredential saved = repository.save(new A2aCredential(
                 null, credentialKey, name, A2aDirection.INBOUND, A2aCredentialType.API_KEY,
-                "HASHED", A2aApiKeyHash.encode(passwordEncoder, raw), null, null, null, null,
+                "HASHED", A2aApiKeyHash.encode(passwordEncoder, raw), null, null, null,
                 sha256(raw), versionNo,
                 A2aCredentialStatus.ACTIVE, now, expiresAt, null, rotatedFromId,
                 actor, null, null));
@@ -188,21 +187,12 @@ public class A2aCredentialApplicationService {
                     plaintext, A2aCredentialBinding.outbound(credentialKey, versionNo));
             return repository.save(new A2aCredential(
                     null, credentialKey, name, A2aDirection.OUTBOUND, type, "ENCRYPTED", null,
-                    encrypted.ciphertext(), encrypted.keyId(), encrypted.nonce(), null,
+                    encrypted.ciphertext(), encrypted.keyId(), encrypted.nonce(),
                     sha256(secret), versionNo, A2aCredentialStatus.ACTIVE, now, expiresAt,
                     null, rotatedFromId, actor, null, null));
         } finally {
             Arrays.fill(plaintext, (byte) 0);
         }
-    }
-
-    private A2aCredentialType outboundType(String value) {
-        A2aCredentialType type = A2aCredentialType.parse(value);
-        if (type != A2aCredentialType.API_KEY && type != A2aCredentialType.BEARER) {
-            throw new A2aDomainException("A2A_OUTBOUND_CREDENTIAL_TYPE_UNSUPPORTED",
-                    "the first outbound transport supports API_KEY and BEARER credentials");
-        }
-        return type;
     }
 
     private OutboundSecretStoredView stored(A2aCredential credential) {

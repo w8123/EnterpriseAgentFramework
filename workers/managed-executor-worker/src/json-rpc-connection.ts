@@ -175,10 +175,7 @@ export class JsonRpcConnection {
     if (Buffer.byteLength(line, 'utf8') > this.maxMessageBytes) {
       throw new Error('Codex app-server request exceeded the configured byte limit');
     }
-    const accepted = this.output.write(line, 'utf8');
-    if (!accepted) {
-      this.events.emit('backpressure');
-    }
+    this.output.write(line, 'utf8');
   }
 
   private requireOpen(): void {

@@ -1,5 +1,6 @@
 package com.enterprise.ai.document;
 
+import com.enterprise.ai.common.document.DocumentWire;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,10 +37,6 @@ import java.util.UUID;
 @Service
 public class DocumentWorkspaceService {
 
-    public static final String SOURCE_PLATFORM = "PLATFORM";
-    public static final String SOURCE_EMBED_SESSION = "EMBED_SESSION";
-    public static final String PERSONAL_PROJECT_CODE = "_personal";
-
     private static final int MAX_TENANT_ID_LENGTH = 96;
     private static final int MAX_USER_ID_LENGTH = 128;
     private static final int MAX_PROJECT_CODE_LENGTH = 96;
@@ -66,7 +63,7 @@ public class DocumentWorkspaceService {
             @Value("${reachai.document.pdf.font:${REACHAI_PDF_FONT:}}") String font) {
         Objects.requireNonNull(jdbcTemplate, "jdbcTemplate must not be null");
         Objects.requireNonNull(transactionManager, "transactionManager must not be null");
-        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+        this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
         this.repository = new DocumentWorkspaceRepository(jdbcTemplate);
         this.pdf = new PdfEngine(this.objectMapper, interpreter, font);
         this.contentValidator = new DocumentContentValidator(this.objectMapper, maxContentBytes);
@@ -80,24 +77,6 @@ public class DocumentWorkspaceService {
         this.readTx = new TransactionTemplate(transactionManager);
         this.readTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_SUPPORTS);
         this.readTx.setReadOnly(true);
-    }
-
-    public DocumentWorkspaceService(JdbcTemplate jdbcTemplate, PlatformTransactionManager transactionManager,
-                                    ObjectMapper objectMapper, int maxContentBytes) {
-        this(jdbcTemplate, transactionManager, objectMapper, maxContentBytes, "", "");
-    }
-
-    public DocumentWorkspaceService(
-            JdbcTemplate jdbcTemplate,
-            PlatformTransactionManager transactionManager,
-            ObjectMapper objectMapper) {
-        this(jdbcTemplate, transactionManager, objectMapper, DocumentContentValidator.DEFAULT_MAX_CONTENT_BYTES);
-    }
-
-    public DocumentWorkspaceService(
-            JdbcTemplate jdbcTemplate,
-            PlatformTransactionManager transactionManager) {
-        this(jdbcTemplate, transactionManager, new ObjectMapper(), DocumentContentValidator.DEFAULT_MAX_CONTENT_BYTES);
     }
 
     public Object execute(
@@ -378,17 +357,17 @@ public class DocumentWorkspaceService {
             String userId,
             String projectCode) {
         String cleanSource = requireIdentitySegment(source, "source", 32);
-        if (!SOURCE_PLATFORM.equals(cleanSource) && !SOURCE_EMBED_SESSION.equals(cleanSource)) {
+        if (!DocumentWire.PLATFORM.equals(cleanSource) && !DocumentWire.EMBED.equals(cleanSource)) {
             throw forbidden("非法的身份来源: " + cleanSource);
         }
         String cleanTenant = requireIdentitySegment(tenantId, "tenantId", MAX_TENANT_ID_LENGTH);
         String cleanUser = requireIdentitySegment(userId, "userId", MAX_USER_ID_LENGTH);
         String cleanProject = requireIdentitySegment(projectCode, "projectCode", MAX_PROJECT_CODE_LENGTH);
 
-        if (SOURCE_PLATFORM.equals(cleanSource) && !PERSONAL_PROJECT_CODE.equals(cleanProject)) {
+        if (DocumentWire.PLATFORM.equals(cleanSource) && !DocumentWire.PERSONAL.equals(cleanProject)) {
             throw forbidden("平台身份的 projectCode 必须固定为 _personal");
         }
-        if (SOURCE_EMBED_SESSION.equals(cleanSource) && PERSONAL_PROJECT_CODE.equals(cleanProject)) {
+        if (DocumentWire.EMBED.equals(cleanSource) && DocumentWire.PERSONAL.equals(cleanProject)) {
             throw forbidden("嵌入会话身份禁止访问 _personal 项目空间");
         }
         return DocumentWorkspaceRepository.IdentityScope.of(cleanSource, cleanTenant, cleanUser, cleanProject);
@@ -505,17 +484,7 @@ public class DocumentWorkspaceService {
             String label,
             String externalRef,
             JsonNode content) {
-        Map<String, Object> map = new LinkedHashMap<>(7);
-        map.put("id", id);
-        map.put("title", title);
-        map.put("revision", revision);
-        map.put("updatedAt", updatedAt.truncatedTo(ChronoUnit.MILLIS).toString());
-        if (label != null && !label.isEmpty()) {
-            map.put("label", label);
-        }
-        if (externalRef != null && !externalRef.isEmpty()) {
-            map.put("externalRef", externalRef);
-        }
+        Map<String, Object> map = new LinkedHashMap<>(toSummaryMap(id, title, revision, updatedAt, label, externalRef));
         map.put("content", content);
         return Collections.unmodifiableMap(map);
     }

@@ -20,13 +20,17 @@ class ConsoleBusinessMethodInputValidatorTest {
     void distinguishesMissingAndNullWhenSourceExplicitlyDeclaresNullability() {
         ToolDefinitionEntity tool = tool("[{\"name\":\"requiredNullable\",\"type\":\"string\",\"required\":true,\"metadata\":{\"nullable\":true}},"
                 + "{\"name\":\"optionalNonNull\",\"type\":\"string\",\"required\":false,\"metadata\":{\"nullable\":false}},"
-                + "{\"name\":\"legacyOptional\",\"type\":\"string\",\"required\":false},"
+                + "{\"name\":\"optionalString\",\"type\":\"string\",\"required\":false},"
                 + "{\"name\":\"items\",\"type\":\"array\",\"required\":false,\"metadata\":{\"itemsType\":\"string\",\"itemsMetadata\":{\"nullable\":true}}}]");
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("requiredNullable", null);
-        input.put("legacyOptional", null);
         input.put("items", Arrays.asList("value", null));
         assertDoesNotThrow(() -> ConsoleBusinessMethodInputValidator.validate(tool, input));
+        input.put("optionalString", null);
+        var notDeclaredNullable = assertThrows(ConsoleBusinessMethodInputValidator.InvalidInputException.class,
+                () -> ConsoleBusinessMethodInputValidator.validate(tool, input));
+        assertEquals("NULL_NOT_ALLOWED", notDeclaredNullable.diagnostics().get(0).reason());
+        input.remove("optionalString");
         input.put("optionalNonNull", null);
         var nonNull = assertThrows(ConsoleBusinessMethodInputValidator.InvalidInputException.class,
                 () -> ConsoleBusinessMethodInputValidator.validate(tool, input));

@@ -64,7 +64,7 @@ export function runPluginTool(item: Installation, key: string, inputs: Record<st
 }
 export function runPluginPage(item: Installation, key: string, inputs: Record<string, unknown>) {
   return controlRequest.post<{ result: string | number | boolean }>(`/api/plugins/${item.manifest.id}/pages/${key}/run`,
-    { revision: item.revision, reviewed: true, inputs }, local)
+    { revision: item.revision, inputs }, local)
 }
 export function loadContribution(item: Installation, key: string) {
   return controlRequest.get<Contribution>(`/api/plugins/${item.manifest.id}/contributions/${key}`, {

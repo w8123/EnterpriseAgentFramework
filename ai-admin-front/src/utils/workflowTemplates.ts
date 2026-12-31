@@ -1,4 +1,3 @@
-import type { AgentForm } from '@/types/agent'
 import type { CanvasEdge, CanvasNode, CanvasNodeData, CanvasNodeKind, CanvasSnapshot } from '@/types/studio'
 import { canvasToDefinition, createDefaultNodeData } from '@/utils/studio'
 import { defaultLlmMessages } from '@/utils/studio/defaults'
@@ -39,25 +38,9 @@ interface TemplateCanvas {
   edges: TemplateEdge[]
 }
 
-const TEMPLATE_BASE: AgentForm = {
-  keySlug: 'template',
-  name: 'template',
-  description: '',
-  intentType: '',
-  systemPrompt: '',
-  tools: [],
-  modelInstanceId: '',
-  maxSteps: 10,
-  type: 'workflow',
-  enabled: true,
-  extra: {},
-} as unknown as AgentForm
-
 function llm(systemPrompt: string, userPrompt: string): Partial<CanvasNodeData> {
   return {
     llmConfig: {
-      systemPrompt,
-      userPrompt,
       messages: defaultLlmMessages(systemPrompt, userPrompt),
       outputFormat: 'text',
       modelParams: {},
@@ -90,7 +73,7 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
         {
           id: 'input', kind: 'userInput', label: '开始输入', x: 260, y: 220,
           data: { userInputConfig: { outputAlias: 'params', fields: [
-            { name: 'threshold', type: 'number', required: false, source: 'params.threshold', defaultValue: '10', description: '低于这个数量就预警' },
+            { name: 'threshold', type: 'number', required: false, source: 'params.threshold', defaultValue: 10, description: '低于这个数量就预警' },
           ] } } as Partial<CanvasNodeData>,
         },
         { id: 'query_stock', kind: 'tool', label: '查询库存', x: 500, y: 220, data: unboundTool('返回商品列表，每项包含 name 和 quantity。') },
@@ -154,7 +137,6 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
           data: { approvalConfig: {
             title: '确认新建客户',
             prompt: '将新建客户：{{ params.name }}，电话 {{ params.phone }}，等级 {{ params.level }}。确认吗？',
-            approvers: [],
             timeoutSeconds: 3600,
           } } as Partial<CanvasNodeData>,
         },
@@ -308,7 +290,7 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
   {
     key: 'ticket-routing',
     name: '工单分类分派',
-    description: '按关键词判断工单类型：账务类转财务，技术类在系统里建工单，其他的让 AI 先回复。',
+    description: '按关键词判断工单类型：账务类提示联系财务，技术类在系统里建工单，其他的让 AI 先回复。',
     setupHint: '把「创建技术工单」绑定到你的工单系统，按需要调整分类关键词。',
     tags: ['分类', '分派'],
     build: () => ({
@@ -335,12 +317,12 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
             ],
           } } as Partial<CanvasNodeData>,
         },
-        { id: 'billing_answer', kind: 'answer', label: '转财务', x: 760, y: 80, data: answer('已转给财务同事处理，会尽快联系你。') },
+        { id: 'billing_answer', kind: 'answer', label: '联系财务', x: 760, y: 80, data: answer('这是账务问题，请联系财务同事处理。') },
         { id: 'create_ticket', kind: 'tool', label: '创建技术工单', x: 760, y: 220, data: unboundTool('创建工单，内容用 params.content。') },
         { id: 'tech_answer', kind: 'answer', label: '已建工单', x: 1000, y: 220, data: answer('已为你创建技术工单，技术同事会跟进。') },
         {
           id: 'general_reply', kind: 'llm', label: '先回复', x: 760, y: 380,
-          data: llm('你是客服，礼貌地用中文简短回复用户，并说明会有同事跟进。', '{{ params.content }}'),
+          data: llm('你是客服，礼貌地用中文简短回复用户，不要承诺已转交或有人跟进。', '{{ params.content }}'),
         },
         { id: 'general_answer', kind: 'answer', label: '回复', x: 1000, y: 380, data: answer('{{ lastOutput }}') },
       ],
@@ -375,7 +357,7 @@ export function templateCanvas(template: WorkflowTemplate): CanvasSnapshot {
       id: node.id,
       type: node.kind,
       position: { x: node.x, y: node.y },
-      data: { ...createDefaultNodeData(node.kind, node.label, TEMPLATE_BASE), ...node.data, label: node.label } as CanvasNodeData,
+      data: { ...createDefaultNodeData(node.kind, node.label), ...node.data, label: node.label } as CanvasNodeData,
     })),
     { id: 'end', type: 'end', position: { x: lastX + 260, y: 220 }, data: { label: '结束', kind: 'end', configVersion: 2 } },
   ]
@@ -394,9 +376,8 @@ export function templateCanvas(template: WorkflowTemplate): CanvasSnapshot {
 }
 
 /** GraphSpec + canvas layout JSON ready for createWorkflow. */
-export function templateDocuments(template: WorkflowTemplate, modelInstanceId?: string) {
-  const base = { ...TEMPLATE_BASE, modelInstanceId: modelInstanceId || '' } as AgentForm
-  const definition = canvasToDefinition(base, templateCanvas(template))
+export function templateDocuments(template: WorkflowTemplate) {
+  const definition = canvasToDefinition({}, templateCanvas(template))
   return {
     graphSpecJson: JSON.stringify(definition.graphSpec),
     canvasJson: definition.canvasJson || '',

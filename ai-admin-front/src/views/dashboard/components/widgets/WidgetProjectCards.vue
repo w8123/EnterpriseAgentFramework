@@ -13,7 +13,6 @@ defineProps<{
 
 defineEmits<{
   open: [project: DashboardProjectSummaryItem]
-  viewAll: []
   retry: []
 }>()
 </script>

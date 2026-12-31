@@ -10,6 +10,7 @@ import {
   type EafChatAuthState,
   type EafChatTokenProviderContext,
   type EafChatThemePreset,
+  type EafChatLauncherVariant,
 } from './index'
 
 const bridge = createEafPageBridge({
@@ -54,23 +55,42 @@ const splitGatewayOptions: EafChatOptions = {
     const status: 'loading' | 'ready' | 'error' = state.status
     void status
   },
+  onOpenChange: (open: boolean) => {
+    void open
+  },
   apiBase: 'https://gateway.example.com',
   embedPathPrefix: '/api/reachai/embed',
   position: 'bottom-right',
   initialOpen: false,
+  launcher: false,
   resizable: true,
   launcherDraggable: true,
   theme: {
     preset: 'metro-green',
     brandName: 'ReachAI',
+    brandSubtitle: '本人身份执行',
+    brandLogoUrl: '/logo.svg',
+    launcherVariant: 'none',
+    panelRadius: 12,
+    cardRadius: 10,
+    offsetX: 16,
+    panelOffsetY: 64,
+    launcherOffsetY: 24,
   },
 }
+
+const launcherVariant: EafChatLauncherVariant = 'badge'
+void launcherVariant
 
 const preset: EafChatThemePreset = 'solar-gold'
 const resolved = resolveEafChatThemePrimary({ preset: 'metro-green' })
 const metroPrimary: string = EAF_CHAT_THEME_PRESETS['metro-green'].primary
 const chatPromise = createEafChat(splitGatewayOptions)
-void chatPromise.then((chat) => chat.retry())
+void chatPromise.then((chat) => {
+  const open: boolean = chat.isOpen()
+  void open
+  return chat.retry()
+})
 
 void pageKey
 void pageInstanceId

@@ -17,8 +17,41 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ReachGraphTest {
 
     @Test
+    void buildsSharedWorkflowContractWithTypedArguments() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        com.fasterxml.jackson.databind.JsonNode expected = mapper.readTree(
+                new java.io.File("../../../scripts/fixtures/workflow-contract.json"));
+        Map<String, Object> arguments = new java.util.LinkedHashMap<>();
+        arguments.put("id", 42);
+        arguments.put("active", false);
+        arguments.put("info", Collections.singletonMap("flag", true));
+        arguments.put("values", java.util.Arrays.asList(1, 2));
+        ReachAgentGraph graph = ReachGraph.workflow("policy").revision(3)
+                .entry("kb").exit("lookup", "stop")
+                .retrieve("kb", "faq", "params.query")
+                .llm("llm").systemPrompt("one").userPrompt("question")
+                .modelParam("temperature", 0.2).modelParam("topP", 0.8).modelParam("maxTokens", 128)
+                .humanApproval("review", "Review", "Accept?").timeoutSeconds(125).onTimeout("route_timeout")
+                .tool("lookup").qualifiedName("demo:lookup").config("inputMapping", arguments)
+                .answer("stop", "stop")
+                .routeEdge("kb", "evidence", "llm")
+                .routeEdge("kb", "no_evidence", "stop")
+                .edge("llm", "review")
+                .routeEdge("review", "approved", "lookup")
+                .routeEdge("review", "rejected", "stop")
+                .routeEdge("review", "timeout", "stop")
+                .build();
+
+        assertEquals(expected.path("code").asText(), graph.getCode());
+        assertEquals(expected.path("name").asText(), graph.getName());
+        assertEquals(expected.path("executionEngine").asText(), graph.getExecutionEngine());
+        assertEquals(expected.path("sourceRevision").asLong(), graph.getSourceRevision().longValue());
+        assertEquals(expected.path("graphSpec"), mapper.readTree(ReachGraphSerializer.toJson(graph.getGraphSpec())));
+    }
+
+    @Test
     void buildsWorkflowGraphSpecForCentralRuntime() {
-        ReachAgentGraph graph = ReachGraph.agent("contract-review")
+        ReachAgentGraph graph = ReachGraph.workflow("contract-review").revision(2L)
                 .name("合同审查助手")
                 .description("审查合同风险")
                 .modelInstanceId("default-qwen")
@@ -26,14 +59,13 @@ class ReachGraphTest {
                 .nodeName("识别审查类型")
                 .systemPrompt("判断用户需要审查合同风险、抽取条款还是生成意见")
                 .outputAlias("intent")
-                .capability("queryContract")
+                .tool("queryContract")
                 .nodeName("查询合同")
                 .qualifiedName("contract.query")
-                .input("contractNo", ReachVars.input("contractNo"))
+                .input("contractNo", ReachVars.params("contractNo"))
                 .outputAlias("contract")
-                .answer("final")
+                .answer("final", ReachVars.expr(ReachVars.varPath("contract")))
                 .nodeName("最终回答")
-                .from(ReachVars.var("contract"))
                 .edge(ReachGraph.START, "classify")
                 .edge("classify", "queryContract")
                 .edge("queryContract", "final")
@@ -41,6 +73,7 @@ class ReachGraphTest {
                 .build();
 
         assertEquals("contract-review", graph.getCode());
+        assertEquals(2L, graph.getSourceRevision());
         assertEquals("GRAPH_SPEC", graph.getExecutionEngine());
         assertEquals("default-qwen", graph.getModelInstanceId());
 
@@ -53,14 +86,29 @@ class ReachGraphTest {
 
         ReachGraphSpec.Node llm = spec.getNodes().get(0);
         assertEquals("LLM", llm.getType());
+        assertFalse(llm.getConfig().containsKey("systemPrompt"));
+        assertEquals(1, ((List<?>) llm.getConfig().get("messages")).size());
         assertEquals("default-qwen", llm.getConfig().get("modelInstanceId"));
         assertEquals("intent", llm.getConfig().get("outputAlias"));
 
         ReachGraphSpec.Node capability = spec.getNodes().get(1);
         assertEquals("TOOL", capability.getType());
         assertEquals("contract.query", capability.getRef().getQualifiedName());
+        assertFalse(capability.getConfig().containsKey("qualifiedName"));
         Map<?, ?> inputMapping = (Map<?, ?>) capability.getConfig().get("inputMapping");
-        assertEquals("${input.contractNo}", inputMapping.get("contractNo"));
+        assertEquals("params.contractNo", inputMapping.get("contractNo"));
+        assertEquals("{{ var.contract }}", spec.getNodes().get(2).getConfig().get("template"));
+        assertFalse(spec.getNodes().get(2).getConfig().containsKey("inputExpression"));
+    }
+
+    @Test
+    void emitsInteractionDefaultAndDistinctPageMapping() {
+        List<ReachGraphSpec.Node> nodes = ReachGraph.workflow("page").interaction("input", null, null)
+                .pageAction("page", "fill").routePattern("/new")
+                .config("inputMapping", Collections.singletonMap("id", "params.id")).build().getGraphSpec().getNodes();
+        assertEquals("COLLECT_INPUT", nodes.get(0).getConfig().get("interactionType"));
+        assertEquals(Collections.singletonMap("id", "params.id"), nodes.get(1).getConfig().get("inputMapping"));
+        assertFalse(nodes.get(1).getConfig().containsKey("args"));
     }
 
     @Test
@@ -73,14 +121,13 @@ class ReachGraphTest {
 
     @Test
     void serializesGraphSpecUsingPlatformContractNames() throws Exception {
-        ReachAgentGraph graph = ReachGraph.agent("contract-review")
+        ReachAgentGraph graph = ReachGraph.workflow("contract-review").revision(2L)
                 .name("合同审查助手")
                 .modelInstanceId("default-qwen")
                 .llm("classify")
                 .systemPrompt("识别用户意图")
                 .outputAlias("intent")
-                .answer("final")
-                .from(ReachVars.var("intent"))
+                .answer("final", ReachVars.expr(ReachVars.varPath("intent")))
                 .edge(ReachGraph.START, "classify")
                 .edge("classify", "final")
                 .edge("final", ReachGraph.END)

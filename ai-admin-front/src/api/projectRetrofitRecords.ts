@@ -66,10 +66,17 @@ export interface RetrofitExcludedItem {
 }
 
 export interface RetrofitRelatedAsset {
-  kind: 'PAGE_ACTION' | 'WORKFLOW' | 'AGENT' | 'IDENTITY_BRIDGE' | 'EMBED_PAGE' | 'OTHER' | string
+  kind: 'PAGE_ACTION' | 'WORKFLOW' | 'AGENT' | 'IDENTITY_BRIDGE' | 'EMBED_PAGE' | 'PAGE' | 'OTHER' | string
   key: string
   title?: string | null
   note?: string | null
+  platformState?: 'NOT_SYNCED' | 'DISCOVERED' | 'PENDING_REVIEW' | 'APPROVED' | 'VERIFIED' | 'DISABLED' | string | null
+  actualTitle?: string | null
+  matchedPageId?: number | null
+  matchedPageKey?: string | null
+  matchedActionKey?: string | null
+  reviewStatus?: string | null
+  verificationState?: string | null
 }
 
 export interface RetrofitTestItem {
@@ -92,6 +99,8 @@ export interface RetrofitNextAction {
     | 'TRIGGER_SDK_SYNC'
     | 'IMPORT_HTTP_API'
     | 'REVIEW_CAPABILITIES'
+    | 'REVIEW_PAGES'
+    | 'VERIFY_PAGES'
     | 'FIX_CONTRACT_MISMATCH'
     | 'PUBLISH_TO_MCP'
     | 'NONE'
@@ -112,6 +121,10 @@ export interface RetrofitRecordStats {
   publishedCount: number
   mismatchCount: number
   riskDowngradeCount: number
+  totalPageAssets?: number
+  syncedPageAssets?: number
+  pendingReviewPageAssets?: number
+  verifiedPageAssets?: number
   excludedCount: number
   changedFileCount: number
 }
@@ -173,7 +186,7 @@ export interface PatchProjectRetrofitRecordRequest {
   reviewerNote?: string | null
   clearReviewerNote?: boolean
   archived?: boolean
-  expectedRevision?: number
+  expectedRevision: number
 }
 
 function projectRecordsRoot(projectCode: string) {

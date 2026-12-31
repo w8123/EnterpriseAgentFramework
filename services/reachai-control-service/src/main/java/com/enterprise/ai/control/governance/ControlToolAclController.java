@@ -5,6 +5,9 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -56,14 +59,17 @@ public class ControlToolAclController {
         LocalDateTime now = LocalDateTime.now();
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
-        mapper.insert(entity);
+        requireOne(mapper.insert(entity));
         return ResponseEntity.ok(entity);
     }
 
     @PutMapping("/{id}")
     public ResponseEntity<ControlToolAclEntity> update(@PathVariable Long id,
                                                        @RequestBody ToolAclUpdateRequest request) {
-        ControlToolAclEntity entity = mapper.selectById(id);
+        return updateRule(id, mapper.selectById(id), request);
+    }
+
+    ResponseEntity<ControlToolAclEntity> updateRule(Long id, ControlToolAclEntity entity, ToolAclUpdateRequest request) {
         if (entity == null) {
             return ResponseEntity.notFound().build();
         }
@@ -75,7 +81,7 @@ public class ControlToolAclController {
         entity.setUpdatedAt(LocalDateTime.now());
         // Explicit NULL means platform scope; missing fields preserve the stored restriction.
         // updateById's non-null strategy would silently retain an explicitly cleared project.
-        mapper.update(null, new LambdaUpdateWrapper<ControlToolAclEntity>()
+        requireOne(mapper.update(null, new LambdaUpdateWrapper<ControlToolAclEntity>()
                 .eq(ControlToolAclEntity::getId, id)
                 .set(ControlToolAclEntity::getRoleCode, entity.getRoleCode())
                 .set(ControlToolAclEntity::getProjectId, entity.getProjectId())
@@ -85,50 +91,62 @@ public class ControlToolAclController {
                 .set(ControlToolAclEntity::getPermission, entity.getPermission())
                 .set(ControlToolAclEntity::getNote, entity.getNote())
                 .set(ControlToolAclEntity::getEnabled, entity.getEnabled())
-                .set(ControlToolAclEntity::getUpdatedAt, entity.getUpdatedAt()));
+                .set(ControlToolAclEntity::getUpdatedAt, entity.getUpdatedAt())));
         return ResponseEntity.ok(entity);
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Map<String, Object>> delete(@PathVariable Long id) {
-        mapper.deleteById(id);
+        requireOne(mapper.deleteById(id));
         return ResponseEntity.ok(Map.of("ok", true));
     }
 
     @PostMapping("/{id}/toggle")
     public ResponseEntity<ControlToolAclEntity> toggle(@PathVariable Long id,
                                                        @RequestBody ToggleRequest request) {
-        ControlToolAclEntity entity = mapper.selectById(id);
+        return toggleRule(mapper.selectById(id), request);
+    }
+
+    ResponseEntity<ControlToolAclEntity> toggleRule(ControlToolAclEntity entity, ToggleRequest request) {
         if (entity == null) {
             return ResponseEntity.notFound().build();
         }
-        entity.setEnabled(request == null || request.enabled() == null || request.enabled());
+        if (request == null || request.enabled() == null) throw new IllegalArgumentException("enabled is required");
+        entity.setEnabled(request.enabled());
         entity.setUpdatedAt(LocalDateTime.now());
-        mapper.updateById(entity);
+        requireOne(mapper.updateById(entity));
         return ResponseEntity.ok(entity);
     }
 
     @PostMapping("/batch")
+    @Transactional
     public ResponseEntity<Map<String, Object>> grantBatch(@RequestBody GrantBatchRequest request) {
+        return writeBatch(request, rows -> { });
+    }
+
+    ResponseEntity<Map<String, Object>> writeBatch(GrantBatchRequest request,
+            java.util.function.Consumer<List<ControlToolAclEntity>> validateLocked) {
         String roleCode = requireText(request == null ? null : request.roleCode(), "roleCode");
         String permission = permission(request.permission());
-        Long projectId = request.projectId();
-        String projectCode = trimToNull(request.projectCode());
+        Long projectId = projectId(request.projectId());
+        String projectCode = projectCode(request.projectCode());
         List<ToolAclTargetRef> targets = request.targets() == null ? List.of() : request.targets();
-        LocalDateTime now = LocalDateTime.now();
-        int count = 0;
+        var locked = new java.util.LinkedHashMap<ToolAclTargetRef, ControlToolAclEntity>();
         for (ToolAclTargetRef target : targets) {
             String targetKind = kind(target == null ? null : target.kind());
             String targetName = requireText(target == null ? null : target.name(), "target.name");
-            ControlToolAclEntity entity = mapper.selectOne(new LambdaQueryWrapper<ControlToolAclEntity>()
-                    .eq(ControlToolAclEntity::getRoleCode, roleCode)
-                    .eq(ControlToolAclEntity::getTargetKind, targetKind)
-                    .eq(ControlToolAclEntity::getTargetName, targetName)
-                    .eq(projectId != null, ControlToolAclEntity::getProjectId, projectId)
-                    .isNull(projectId == null, ControlToolAclEntity::getProjectId)
-                    .eq(projectCode != null, ControlToolAclEntity::getProjectCode, projectCode)
-                    .isNull(projectCode == null, ControlToolAclEntity::getProjectCode)
-                    .last("limit 1"));
+            var key = new ToolAclTargetRef(targetKind, targetName);
+            if (locked.containsKey(key)) throw new IllegalArgumentException("duplicate target");
+            locked.put(key, mapper.selectOne(matching(roleCode, targetKind, targetName, projectId, projectCode)
+                    .last("FOR UPDATE")));
+        }
+        validateLocked.accept(locked.values().stream().filter(java.util.Objects::nonNull).toList());
+        LocalDateTime now = LocalDateTime.now();
+        int count = 0;
+        for (var entry : locked.entrySet()) {
+            String targetKind = entry.getKey().kind();
+            String targetName = entry.getKey().name();
+            ControlToolAclEntity entity = entry.getValue();
             if (entity == null) {
                 entity = new ControlToolAclEntity();
                 entity.setRoleCode(roleCode);
@@ -143,13 +161,34 @@ public class ControlToolAclController {
             entity.setEnabled(true);
             entity.setUpdatedAt(now);
             if (entity.getId() == null) {
-                mapper.insert(entity);
+                requireOne(mapper.insert(entity));
             } else {
-                mapper.updateById(entity);
+                requireOne(mapper.updateById(entity));
             }
             count++;
         }
         return ResponseEntity.ok(Map.of("ok", true, "count", count));
+    }
+
+    ControlToolAclEntity matchingRule(String roleCode, String targetKind, String targetName,
+                                      Long projectId, String projectCode) {
+        return mapper.selectOne(matching(roleCode, targetKind, targetName, projectId, projectCode));
+    }
+
+    private static void requireOne(int affected) {
+        if (affected != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "tool ACL changed");
+    }
+
+    private static LambdaQueryWrapper<ControlToolAclEntity> matching(String roleCode, String targetKind,
+            String targetName, Long projectId, String projectCode) {
+        return new LambdaQueryWrapper<ControlToolAclEntity>()
+                .eq(ControlToolAclEntity::getRoleCode, roleCode)
+                .eq(ControlToolAclEntity::getTargetKind, targetKind)
+                .eq(ControlToolAclEntity::getTargetName, targetName)
+                .eq(projectId != null, ControlToolAclEntity::getProjectId, projectId)
+                .isNull(projectId == null, ControlToolAclEntity::getProjectId)
+                .eq(projectCode != null, ControlToolAclEntity::getProjectCode, projectCode)
+                .isNull(projectCode == null, ControlToolAclEntity::getProjectCode);
     }
 
     @PostMapping("/explain")
@@ -164,8 +203,8 @@ public class ControlToolAclController {
                         target == null ? null : target.kind(), target == null ? null : target.name()))
                 .toList();
         return ResponseEntity.ok(decisionService.decideAll(roles,
-                request == null ? null : request.projectId(),
-                request == null ? null : trimToNull(request.projectCode()), decisionTargets));
+                request == null ? null : projectId(request.projectId()),
+                request == null ? null : projectCode(request.projectCode()), decisionTargets));
     }
 
     private void applyPayload(ControlToolAclEntity entity, ControlToolAclEntity request) {
@@ -173,13 +212,28 @@ public class ControlToolAclController {
             throw new IllegalArgumentException("tool acl request is required");
         }
         entity.setRoleCode(requireText(request.getRoleCode(), "roleCode"));
-        entity.setProjectId(request.getProjectId());
-        entity.setProjectCode(trimToNull(request.getProjectCode()));
+        entity.setProjectId(projectId(request.getProjectId()));
+        entity.setProjectCode(projectCode(request.getProjectCode()));
         entity.setTargetKind(kind(request.getTargetKind()));
         entity.setTargetName(requireText(request.getTargetName(), "targetName"));
         entity.setPermission(permission(request.getPermission()));
         entity.setNote(trimToNull(request.getNote()));
-        entity.setEnabled(request.getEnabled() == null || request.getEnabled());
+        if (request.getEnabled() != null) {
+            entity.setEnabled(request.getEnabled());
+        } else if (entity.getEnabled() == null) {
+            throw new IllegalArgumentException("enabled is required");
+        }
+    }
+
+    private Long projectId(Long value) {
+        if (value != null && value <= 0) {
+            throw new IllegalArgumentException("projectId must be positive");
+        }
+        return value;
+    }
+
+    private String projectCode(String value) {
+        return value == null ? null : requireText(value, "projectCode");
     }
 
     private int safePage(int requested) {
@@ -192,7 +246,7 @@ public class ControlToolAclController {
     }
 
     private String kind(String value) {
-        String normalized = StringUtils.hasText(value) ? upper(value) : "TOOL";
+        String normalized = upper(requireText(value, "targetKind"));
         if (!List.of("TOOL", "ALL").contains(normalized)) {
             throw new IllegalArgumentException("target kind is invalid");
         }
@@ -200,7 +254,7 @@ public class ControlToolAclController {
     }
 
     private String permission(String value) {
-        String normalized = StringUtils.hasText(value) ? upper(value) : "ALLOW";
+        String normalized = upper(requireText(value, "permission"));
         if (!List.of("ALLOW", "DENY").contains(normalized)) {
             throw new IllegalArgumentException("permission is invalid");
         }

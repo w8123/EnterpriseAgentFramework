@@ -8,6 +8,7 @@ vi.mock('@/auth/platformSession', async () => {
   return { platformSessionUser: session.user }
 })
 
+import { workspaceMenuGroup } from '@/components/common/sidebarWorkspaces'
 import { useSidebarWorkspace } from './useSidebarWorkspace'
 
 function labels(entries: ReturnType<typeof useSidebarWorkspace>['visibleMenu']['value']) {
@@ -25,12 +26,12 @@ describe('useSidebarWorkspace', () => {
     const workspace = useSidebarWorkspace()
     expect(workspace.currentWorkspace.value?.key).toBe('admin')
     expect(labels(workspace.visibleMenu.value)).toEqual(expect.arrayContaining([
-      '项目管理', 'Agent', 'AI 使用情况', '我的首页', '文档工作台', '待办与审核', '我的记忆',
+      '项目管理', 'Agent', 'AI 使用情况', '我的工作台', '我的对话', '文档工作台', '我的记忆',
     ]))
 
     workspace.followActiveMenu('/me/documents')
     expect(workspace.currentWorkspace.value?.key).toBe('admin')
-    workspace.followActiveMenu('/me/ai-approvals')
+    workspace.followActiveMenu('/me/work')
     expect(workspace.currentWorkspace.value?.key).toBe('admin')
 
     workspace.setWorkspace('developer')
@@ -73,7 +74,7 @@ describe('useSidebarWorkspace', () => {
     session.user.value = { userId: 5, username: 'custom', roles: ['CUSTOM'], permissions: ['knowledge:read'] }
     const workspace = useSidebarWorkspace()
     expect(workspace.currentWorkspace.value.key).toBe('all')
-    expect(labels(workspace.visibleMenu.value)).toEqual(['概览', 'AI 工具接入', '待办与审核', '知识库'])
+    expect(labels(workspace.visibleMenu.value)).toEqual(['概览', '平台 AI 接入', '知识库'])
   })
 
   it('shows the same AI connection in every workspace without changing the current workspace', () => {
@@ -81,7 +82,7 @@ describe('useSidebarWorkspace', () => {
     const workspace = useSidebarWorkspace()
     for (const key of ['developer', 'manager', 'admin', 'my'] as const) {
       workspace.setWorkspace(key)
-      expect(labels(workspace.visibleMenu.value).filter(label => label === 'AI 工具接入')).toHaveLength(1)
+      expect(labels(workspace.visibleMenu.value).filter(label => label === '平台 AI 接入')).toHaveLength(1)
       workspace.followActiveMenu('/me/ai-connections')
       expect(workspace.currentWorkspace.value.key).toBe(key)
     }
@@ -91,7 +92,7 @@ describe('useSidebarWorkspace', () => {
     session.user.value = { userId: 10, username: 'developer', roles: ['DEVELOPER'], permissions: [] }
     const workspace = useSidebarWorkspace()
     expect(workspace.currentWorkspace.value.key).toBe('developer')
-    expect(labels(workspace.visibleMenu.value)).not.toContain('AI 工具接入')
+    expect(labels(workspace.visibleMenu.value)).not.toContain('平台 AI 接入')
     expect(labels(workspace.visibleMenu.value)).not.toContain('待办与审核')
   })
 
@@ -100,10 +101,20 @@ describe('useSidebarWorkspace', () => {
     const workspace = useSidebarWorkspace()
     expect(workspace.currentWorkspace.value.key).toBe('my')
     expect(workspace.availableWorkspaces.value.map(w => w.key)).toEqual(['my'])
-    expect(labels(workspace.visibleMenu.value)).toEqual(['我的首页', '文档工作台', '我的记忆'])
+    expect(labels(workspace.visibleMenu.value)).toEqual(['我的工作台', '我的对话', '文档工作台', '我的记忆'])
 
     session.user.value = { userId: 8, username: 'manager01', roles: ['MANAGER'], permissions: ['agent:read'] }
     workspace.setWorkspace('my')
-    expect(labels(workspace.visibleMenu.value)).toEqual(['我的首页', '文档工作台', 'AI 工具接入', '待办与审核', '我的记忆'])
+    expect(labels(workspace.visibleMenu.value)).toEqual(['我的工作台', '我的对话', '文档工作台', '平台 AI 接入', '我的记忆'])
   })
+})
+
+it('uses the visible role-specific group for the same project page', () => {
+  session.user.value = { userId: 87, roles: ['PLATFORM_ADMIN', 'DEVELOPER', 'MANAGER'], permissions: ['*'] }
+  const workspace = useSidebarWorkspace()
+  workspace.setWorkspace('developer')
+  expect(workspaceMenuGroup(workspace.visibleMenu.value, '/registry/projects')).toBe('接入与能力')
+  workspace.setWorkspace('manager')
+  expect(workspaceMenuGroup(workspace.visibleMenu.value, '/usage')).toBe('使用与审批')
+  expect(workspaceMenuGroup(workspace.visibleMenu.value, '/absent')).toBeUndefined()
 })

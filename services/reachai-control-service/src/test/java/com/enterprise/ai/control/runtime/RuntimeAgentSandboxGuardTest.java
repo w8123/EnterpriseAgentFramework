@@ -43,6 +43,38 @@ class RuntimeAgentSandboxGuardTest {
     }
 
     @Test
+    void sandboxAttestationPreservesOnlyUnambiguousPlannerSelections() throws Exception {
+        var result = RuntimeAgentBindingGuard.attestSandbox(request, Map.of("sandbox", Map.of("enabled", false),
+                "configJson", "{\"interactivePlanner\":\"approved\"}"));
+        assertEquals("approved", new ObjectMapper().readTree((String) result.get("configJson"))
+                .path("interactivePlanner").textValue());
+        assertThrows(ResponseStatusException.class, () -> RuntimeAgentBindingGuard.attestSandbox(request,
+                Map.of("sandbox", Map.of("enabled", false),
+                        "configJson", "{\"interactivePlanner\":\"first\",\"interactivePlanner\":\"last\"}")));
+    }
+
+    @Test
+    void acceptsFullFrontendEditorSandboxPayloadIncludingVisionEnabled() throws Exception {
+        Map<String, Object> editorSandbox = new LinkedHashMap<>();
+        editorSandbox.put("enabled", true);
+        editorSandbox.put("environmentId", "");
+        editorSandbox.put("python", false);
+        editorSandbox.put("javascript", false);
+        editorSandbox.put("visionEnabled", true);
+        editorSandbox.put("readFiles", true);
+        editorSandbox.put("writeFiles", true);
+        editorSandbox.put("reuseFiles", false);
+
+        var result = RuntimeAgentBindingGuard.attestSandbox(request, Map.of("sandbox", editorSandbox));
+        var config = new ObjectMapper().readTree(result.get("configJson").toString());
+        assertTrue(config.path("sandbox").path("enabled").booleanValue());
+        assertTrue(config.path("sandbox").path("visionEnabled").booleanValue());
+        assertTrue(config.path("sandbox").path("readFiles").booleanValue());
+        assertEquals(400, assertThrows(ResponseStatusException.class, () -> RuntimeAgentBindingGuard.attestSandbox(
+                request, Map.of("sandbox", Map.of("enabled", true, "visionEnabled", "yes")))).getStatusCode().value());
+    }
+
+    @Test
     void invalidFlagsAndClientWorkerSelectionAreRejected() {
         for (var value : new Object[] {Map.of("enabled", "true"), Map.of("worker", "any")}) {
             assertEquals(400, assertThrows(ResponseStatusException.class, () -> RuntimeAgentBindingGuard.attestSandbox(

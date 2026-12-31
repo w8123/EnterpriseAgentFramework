@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
 import ElementPlus from 'element-plus'
-import type { AgentForm } from '@/types/agent'
+import type { WorkflowCanvasSource } from '@/types/agent'
 import type { CanvasEdge, CanvasNode, CanvasNodeData } from '@/types/studio'
 import { createDefaultNodeData } from '@/utils/studio/defaultNode'
 import { canvasNodeToGraphNode } from '@/utils/studio/toGraphNode'
@@ -70,7 +70,7 @@ describe('Workflow Phase 1 frontend upgrades', () => {
     await flushPromises()
     expect(ans.data.answerConfig?.continueAfterAnswer).toBe(true)
 
-    const baseForm = { modelInstanceId: 'm1', systemPrompt: '' } as AgentForm
+    const baseForm = { modelInstanceId: 'm1', systemPrompt: '' } satisfies WorkflowCanvasSource
     const graphNode = canvasNodeToGraphNode(ans, baseForm)
     expect((graphNode.config as Record<string, unknown>).continueAfterAnswer).toBe(true)
     const restored = graphConfigToNodeData('answer', '回复', graphNode.config as Record<string, unknown>, baseForm) as CanvasNodeData
@@ -99,7 +99,7 @@ describe('Workflow Phase 1 frontend upgrades', () => {
       { target: 'items', operator: 'append', value: 'nodeOutput.step1' },
     ])
 
-    const baseForm = { modelInstanceId: 'm1', systemPrompt: '' } as AgentForm
+    const baseForm = { modelInstanceId: 'm1', systemPrompt: '' } satisfies WorkflowCanvasSource
     const graphNode = canvasNodeToGraphNode(node, baseForm)
     expect((graphNode.config as Record<string, unknown>).operations).toEqual([
       { target: 'items', operator: 'append', value: 'nodeOutput.step1' },

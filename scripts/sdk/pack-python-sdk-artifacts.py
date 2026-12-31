@@ -26,7 +26,7 @@ def digest(data):
 
 
 def inputs():
-    return [SOURCE / "pyproject.toml", *sorted((SOURCE / "src").rglob("*.py"))]
+    return [SOURCE / "pyproject.toml", SOURCE / "LICENSE", *sorted((SOURCE / "src").rglob("*.py"))]
 
 
 def source_digest():
@@ -71,6 +71,7 @@ def from_checkout():
                for p in inputs() if p.suffix == ".py"}
     for name in ("METADATA", "WHEEL", "top_level.txt"):
         records[f"{DIST}/{name}"] = (METADATA / name).read_bytes()
+    records[f"{DIST}/licenses/LICENSE"] = (SOURCE / "LICENSE").read_bytes()
     return assemble(records)
 
 

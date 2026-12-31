@@ -17,11 +17,24 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-class KnowledgeInternalAuthFilterTest {
+class KnowledgeProjectIngressAuthFilterTest {
 
     private static final String SECRET = "knowledge-project-ingress-test-secret-32bytes";
     private static final String PATH =
             "/internal/knowledge/project-ingress/projects/orders/biz-index/orders_idx/batch";
+
+    @Test
+    void projectLimitIsIndependentOfTheConsoleLimit() throws Exception {
+        var nonces = mock(KnowledgeInternalNonceStore.class);
+        when(nonces.tryConsume(any(), any(), any())).thenReturn(true);
+        var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300, 4096, 1, nonces,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment());
+        var response = new MockHttpServletResponse();
+        var chain = new CapturingChain();
+        filter.doFilter(signed("{}".getBytes(StandardCharsets.UTF_8), "orders", "credential:3"), response, chain);
+        assertEquals(413, response.getStatus());
+        org.junit.jupiter.api.Assertions.assertNull(chain.body);
+    }
 
     @Test
     void acceptsSignedProjectIdentityAndReplaysExactBody() throws Exception {
@@ -29,7 +42,8 @@ class KnowledgeInternalAuthFilterTest {
         when(nonceStore.tryConsume(eq(InternalServiceAuthHeaders.CALLER_CONTROL),
                 any(), any(Duration.class))).thenReturn(true);
         KnowledgeInternalAuthFilter filter = new KnowledgeInternalAuthFilter(
-                SECRET, "", 300, 1_048_576, nonceStore);
+                SECRET, "", 300, 104_857_600, 10_485_760, nonceStore,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment());
         byte[] body = "{\"items\":[]}".getBytes(StandardCharsets.UTF_8);
         MockHttpServletRequest request = signed(body, "orders", "credential:3");
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -51,17 +65,36 @@ class KnowledgeInternalAuthFilterTest {
         MockHttpServletRequest request = signed(body, "other", "credential:3");
         MockHttpServletResponse response = new MockHttpServletResponse();
 
-        new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, nonceStore)
+        new KnowledgeInternalAuthFilter(SECRET, "", 300, 104_857_600, 10_485_760, nonceStore,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment())
                 .doFilter(request, response, new org.springframework.mock.web.MockFilterChain());
 
         assertEquals(401, response.getStatus());
     }
 
     @Test
+    void projectRouteIsLimitedToTheSixSignedIndexOperations() throws Exception {
+        var nonces = mock(KnowledgeInternalNonceStore.class);
+        when(nonces.tryConsume(any(), any(), any())).thenReturn(true);
+        var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300, 104_857_600, 10_485_760, nonces,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment());
+        for (String operation : java.util.List.of("declare", "upsert", "batch", "delete", "search", "status",
+                "retry", "rebuild", "stats", "search/other")) {
+            var request = signed("{}".getBytes(StandardCharsets.UTF_8), "orders", "credential:3",
+                    PATH.replace("/batch", "/" + operation));
+            var response = new MockHttpServletResponse();
+            filter.doFilter(request, response, new CapturingChain());
+            assertEquals(java.util.Set.of("retry", "rebuild", "stats", "search/other").contains(operation)
+                    ? 401 : 200, response.getStatus());
+        }
+    }
+
+    @Test
     void allowsExactKnowledgeSearchForVerifiedProject() throws Exception {
         KnowledgeInternalNonceStore nonces = mock(KnowledgeInternalNonceStore.class);
         when(nonces.tryConsume(any(), any(), any())).thenReturn(true);
-        var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, nonces);
+        var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300, 104_857_600, 10_485_760, nonces,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment());
         byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
         var request = signed(body, "orders", "credential:3",
                 "/internal/knowledge/project-ingress/projects/orders/knowledge/search");

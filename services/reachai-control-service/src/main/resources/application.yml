@@ -35,6 +35,9 @@ spring:
           reachai-runtime-proxy:
             connectTimeout: 5000
             readTimeout: 270000
+          reachai-runtime-deletion-receipts:
+            connectTimeout: 2000
+            readTimeout: 5000
           reachai-page-workbench-runtime:
             connectTimeout: 5000
             readTimeout: 270000
@@ -64,6 +67,9 @@ services:
     url: ${KNOWLEDGE_SERVICE_URL:http://localhost:18602}
 
 reachai:
+  platform-ai:
+    review-ui-base-url: ${REACHAI_PLATFORM_AI_REVIEW_UI_BASE_URL:}
+    review-trusted-origins: ${REACHAI_PLATFORM_AI_REVIEW_TRUSTED_ORIGINS:}
   control:
     managed-executor:
       projection-enabled: ${REACHAI_MANAGED_EXECUTION_PROJECTION_ENABLED:true}
@@ -87,7 +93,6 @@ reachai:
     # Public protocol routes remain fail-closed until the new schema, Trust
     # Profile, immutable Publication Revision, and protocol gate are ready.
     enabled: ${REACHAI_A2A_HUB_ENABLED:false}
-    protocol-version: "1.0"
     agent-card-cache-max-age: "5m"
     # No source-controlled fallback is provided. Message/Artifact persistence
     # fails closed until a 32-byte Base64 AES key is injected at runtime.
@@ -193,18 +198,22 @@ reachai:
       max-body-bytes: 10485760
   context:
     personal-memory:
-      outbox-enabled: ${REACHAI_PERSONAL_MEMORY_OUTBOX_ENABLED:true}
+      outbox-enabled: ${REACHAI_PERSONAL_MEMORY_OUTBOX_ENABLED:false}
+      outbox-projects: ${REACHAI_PERSONAL_MEMORY_OUTBOX_PROJECTS:}
+      # Even in SHADOW, require an explicit allowlist before transmitting questions.
+      knowledge-query-projects: ${REACHAI_PERSONAL_MEMORY_KNOWLEDGE_QUERY_PROJECTS:}
+      shadow-sample-percent: ${REACHAI_PERSONAL_MEMORY_SHADOW_SAMPLE_PERCENT:5}
+      knowledge-query-timeout-ms: ${REACHAI_PERSONAL_MEMORY_KNOWLEDGE_QUERY_TIMEOUT_MS:350}
       # Shared only with Knowledge for deterministic owner pseudonyms. It must differ
       # from REACHAI_INTERNAL_SERVICE_SECRET and be rotated with projection rebuild evidence.
       index-identity-secret: ${REACHAI_PERSONAL_MEMORY_INDEX_IDENTITY_SECRET:}
       default-tenant: "default"
-      recall-top-k: 8
+      recall-top-k: 12
       recall-max-chars: 6000
       max-active-items-per-owner: 1000
       # OFF -> no projection query; SHADOW -> compare without affecting answers;
-      # ACTIVE -> projection ids may influence canonical ranking. The legacy boolean
-      # remains a compatibility fallback: true=ACTIVE, false=OFF.
-      knowledge-query-mode: ${REACHAI_PERSONAL_MEMORY_KNOWLEDGE_QUERY_MODE:${REACHAI_PERSONAL_MEMORY_KNOWLEDGE_QUERY_ENABLED:false}}
+      # ACTIVE -> projection ids may influence canonical ranking.
+      knowledge-query-mode: ${REACHAI_PERSONAL_MEMORY_KNOWLEDGE_QUERY_MODE:OFF}
       outbox-delay-ms: 2000
       outbox-observability-delay-ms: 30000
       outbox-observability-initial-delay-ms: 10000

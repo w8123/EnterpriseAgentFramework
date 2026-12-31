@@ -188,7 +188,7 @@ public class PluginRegistry {
     }
 
     Path packageFile(String id, String version) {
-        PluginPackage.check(version != null && version.matches("[0-9]{1,8}(\\.[0-9]{1,8}){2}"), "插件版本不合法");
+        PluginPackage.check(version != null && PluginPackage.VERSION.matcher(version).matches(), "插件版本不合法");
         return dir(id).resolve("v-" + version + ".json");
     }
 

@@ -10,6 +10,7 @@ const read = (path) => readFileSync(resolve(root, path), 'utf8')
 const themeSource = read('src/composables/useTheme.ts')
 const elementPlusSource = read('src/styles/_element-plus.scss')
 const sdkBaseSource = read('src/views/registry/styles/SdkAccessWizard.scss')
+const sdkOverviewSource = read('src/views/registry/styles/_SdkTaskOverview.scss')
 const sdkSource = read('src/views/registry/styles/SdkAccessWizard.ai-coding.figma.scss')
 const projectListSource = read('src/views/registry/RegistryProjectList.vue')
 const liquidTableSource = read('src/components/common/LiquidGlassTable.vue')
@@ -234,25 +235,35 @@ function proveThemeRuntimeBehavior(source) {
   expectEqual(firstConsumer.theme?.value, 'light', 'theme ref must initialize to light')
   expectEqual(documentElement.getAttribute('data-theme'), 'light', 'initial DOM theme must be light')
   expect(!documentElement.classList.contains('dark'), 'initial html classList must not contain dark')
-  expectEqual(localStorage.getItem('theme'), 'light', 'initial persisted theme must be light')
+  expectEqual(firstConsumer.themeMode.value, 'light', 'default preference must be light')
+  expectEqual(localStorage.getItem('themeMode'), null, 'page load must not create a preference')
+  firstConsumer.setThemeMode('dark')
+  flushMutations('explicit dark preference')
+  expectEqual(documentElement.getAttribute('data-theme'), 'dark', 'explicit dark mode must update the DOM')
+  expectEqual(localStorage.getItem('themeMode'), 'dark', 'explicit dark mode must persist')
+  secondConsumer.setThemeMode('system')
+  flushMutations('system preference without a dark media match')
+  expectEqual(firstConsumer.theme.value, 'light', 'system preference must resolve to light without a dark media match')
+  expectEqual(localStorage.getItem('themeMode'), 'system', 'persist the preferred mode independently of the resolved color')
 
   documentElement.setAttribute('data-theme', 'dark')
   flushMutations('external dark theme mutation')
   expectEqual(firstConsumer.theme.value, 'dark', 'external dark DOM theme must update the shared ref')
   expect(documentElement.classList.contains('dark'), 'dark DOM theme must add html.dark')
-  expectEqual(localStorage.getItem('theme'), 'dark', 'dark DOM theme must persist theme=dark')
+  expectEqual(localStorage.getItem('themeMode'), 'system', 'external dark theme must preserve system preference')
 
   documentElement.setAttribute('data-theme', 'light')
   flushMutations('external light theme mutation')
   expectEqual(firstConsumer.theme.value, 'light', 'external light DOM theme must update the shared ref')
   expect(!documentElement.classList.contains('dark'), 'light DOM theme must remove html.dark')
-  expectEqual(localStorage.getItem('theme'), 'light', 'light DOM theme must persist theme=light')
+  expectEqual(localStorage.getItem('themeMode'), 'system', 'external light theme must preserve system preference')
 
   documentElement.setAttribute('data-theme', 'unknown-theme')
   flushMutations('unknown theme mutation')
   expectEqual(firstConsumer.theme.value, 'light', 'unknown DOM theme values must not pollute the shared ref')
   expect(!documentElement.classList.contains('dark'), 'unknown DOM values must not fabricate html.dark')
-  expectEqual(localStorage.getItem('theme'), 'light', 'unknown DOM values must not overwrite persisted theme')
+  expectEqual(localStorage.getItem('themeMode'), 'system', 'unknown DOM values must not overwrite the preference')
+  expectEqual(localStorage.getItem('theme'), null, 'resolved colors must not be written to the retired theme key')
   expectEqual(maximumObserverCallbackDepth, 1, 'observer callbacks must not recurse synchronously')
   expectEqual(pendingMutations.length, 0, 'all data-theme mutations must settle')
 }
@@ -597,7 +608,7 @@ function proveCompiledProjectListContract(source) {
 
 proveThemeRuntimeBehavior(themeSource)
 proveCompiledElementPlusDarkContract(elementPlusSource)
-proveCompiledSdkContract(`${sdkBaseSource}\n${sdkSource}`)
+proveCompiledSdkContract(`${sdkBaseSource}\n${sdkOverviewSource}\n${sdkSource}`)
 proveCompiledProjectListContract(projectListSource)
 
 if (/\.registry-project-page\.is-dark\b/.test(projectListSource)) {
@@ -632,6 +643,24 @@ if (refinedStart === -1 || refinedEnd === -1) {
     if (refined.includes(forbidden)) failures.push(message)
   }
 }
+
+for (const path of [
+  'src/views/me/PersonalWork.vue',
+  'src/components/personal-work/PersonalWorkHost.vue',
+  'src/components/personal-work/WorkSearch.vue',
+]) {
+  expect(/\[role=["']alert["']\]\s*\{[^}]*\bcolor\s*:\s*var\(--status-danger\b/.test(read(path)),
+    path + ' must give alerts a dedicated error color in both themes')
+}
+
+const embedWriteStyles = read('src/sdk/EmbedBusinessWrites.vue').split('<style').slice(1).join('\n')
+const primaryRule = embedWriteStyles.match(/button\.primary\s*\{([^}]*)\}/)?.[1] ?? ''
+expect(/\bbackground(?:-color)?\s*:\s*var\(--reachai-chat-primary\)/.test(primaryRule)
+  && /\bcolor\s*:\s*var\(--reachai-chat-primary-contrast\)/.test(primaryRule),
+  'Embedded write buttons must use the host primary color and its contrast token')
+const embedErrorRule = read('src/sdk/EmbedChatHost.vue').match(/\.eaf-chat-auth\.is-error\s*\{([^}]*)\}/)?.[1] ?? ''
+expect(/\bbackground(?:-color)?\s*:[^;]*var\(--reachai-chat-surface\b/.test(embedErrorRule),
+  'Embedded error banners must use the host surface in both themes')
 
 if (failures.length) {
   console.error(failures.join('\n'))

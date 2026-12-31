@@ -53,7 +53,7 @@ class TraceWorkflowCandidateApplicationServiceTest {
     @Test
     void createsOneGovernedTaskForRegisteredTraceProject() {
         when(capabilityClient.getProjectByCode("orders"))
-                .thenReturn(Map.of("id", 7L, "projectCode", "orders"));
+                .thenReturn(Map.of("projectId", 7L, "projectCode", "orders"));
         TaskView created = task("ait-created", "READY");
         when(taskService.create(any())).thenReturn(created);
 
@@ -94,6 +94,17 @@ class TraceWorkflowCandidateApplicationServiceTest {
     }
 
     @Test
+    void rejectsLegacyIdOrUnverifiedProjectCode() {
+        for (Map<String, Object> project : List.<Map<String, Object>>of(
+                Map.of("id", 7L, "projectCode", "orders"), Map.of("projectId", 7L),
+                Map.of("projectId", 7L, "projectCode", "other"))) {
+            when(capabilityClient.getProjectByCode("orders")).thenReturn(project);
+            assertThrows(IllegalArgumentException.class, () -> service.createOrReuse("trace-1", null));
+        }
+        verify(taskService, never()).create(any());
+    }
+
+    @Test
     void refusesIneligibleTraceBeforeAnyTaskWrite() {
         when(eligibilityService.evaluate("trace-1"))
                 .thenReturn(eligibility(false));
@@ -127,7 +138,7 @@ class TraceWorkflowCandidateApplicationServiceTest {
                 "RUNOPS_TRACE_TO_WORKFLOW",
                 TraceWorkflowCandidateTaskProvider.TASK_KIND,
                 "v1",
-                "CODEX",
+                "CODEX", "EXTERNAL_CLIENT", null, null, null, null,
                 "candidate",
                 "candidate",
                 "READ_WRITE",

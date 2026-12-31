@@ -1,17 +1,17 @@
 <template>
-  <AppDialog :model-value="modelValue" title="添加 API" :width="tab === 'batch' ? '1040px' : '860px'" class="http-api-add-dialog" destroy-on-close
-    @update:model-value="emit('update:modelValue', $event)">
+  <AppDialog :model-value="modelValue" title="添加 API" :width="tab === 'batch' || tab === 'platform' ? '1040px' : '860px'" class="http-api-add-dialog" destroy-on-close
+    :before-close="closeWhenIdle" :close-on-click-modal="false" @update:model-value="emit('update:modelValue', $event)">
     <template #header="{ titleId }">
       <div class="add-api-header">
         <div>
           <span :id="titleId" class="add-api-title">添加 API</span>
-          <span class="add-api-subtitle">添加到「{{ project.name }}」。添加后是「待接纳」，确认契约并接纳后才能被智能体调用。</span>
+          <span class="add-api-subtitle">当前项目「{{ project.name }}」。导入时请核对所属项目与契约，接纳后仍需配置调用权限。</span>
         </div>
         <el-button link type="primary" class="add-api-agent-link" @click="openAgentAccess">如何连接我的智能体工具</el-button>
       </div>
     </template>
 
-    <LiquidGlassTabs v-model="tab" class="add-api-tabs">
+    <LiquidGlassTabs v-model="tab" class="add-api-tabs" :before-leave="() => !busy">
       <el-tab-pane label="让智能体扫描" name="agent">
         <div class="add-api-pane">
           <p class="add-api-lead">最省事的方式：在你的智能体工具（Codex、Claude Code、WorkBuddy 等）里打开这个业务系统的代码，把下面这段话发给它。它会读代码，把接口通过 MCP 上传到这里。</p>
@@ -25,12 +25,12 @@
 
       <el-tab-pane label="批量导入文档" name="batch">
         <HttpApiBatchImport ref="batchRef" :project="project" :targets="importTargets" :can-write="canWrite"
-          :can-configure-auth="canConfigureAuth" @done="batchDone" @configure-auth="configureAuth" />
+          :can-configure-auth="canConfigureAuth" @imported="emit('imported', $event)" @done="batchDone" @configure-auth="configureAuth" />
       </el-tab-pane>
 
       <el-tab-pane label="Dify / n8n 工作流" name="platform">
         <HttpApiBatchImport ref="platformRef" mode="platform" :project="project" :targets="importTargets" :can-write="canWrite"
-          :can-configure-auth="canConfigureAuth" @done="batchDone" @configure-auth="configureAuth" />
+          :can-configure-auth="canConfigureAuth" @imported="emit('imported', $event)" @done="batchDone" @configure-auth="configureAuth" />
       </el-tab-pane>
 
       <el-tab-pane label="粘贴 curl" name="curl">
@@ -125,8 +125,8 @@
     <template #footer>
       <div class="add-api-footer">
         <span v-if="submitError" class="add-api-error" role="alert">{{ submitError }}</span>
-        <el-button :disabled="saving" @click="emit('update:modelValue', false)">取消</el-button>
-        <el-button v-if="tab === 'form' || (tab === 'curl' && curlParsed)" type="primary" :loading="saving" :disabled="!canWrite"
+        <el-button :disabled="busy" @click="emit('update:modelValue', false)">取消</el-button>
+        <el-button v-if="tab === 'form' || (tab === 'curl' && curlParsed)" type="primary" :loading="saving" :disabled="!canWrite || busy"
           @click="saveManual">保存 API</el-button>
       </div>
     </template>
@@ -145,26 +145,33 @@ import HttpApiBatchImport from './HttpApiBatchImport.vue'
 import { agentScanPrompt, buildManualPayload, defaultSideEffect, emptyManualDraft, MANUAL_METHODS, normalizeApiPath,
   parseCurl, syncPathParameters, type ManualHttpApiDraft } from '../manualHttpApi'
 
+type AddTab = 'agent' | 'batch' | 'platform' | 'curl' | 'form'
 const props = withDefaults(defineProps<{
   modelValue: boolean
+  initialTab?: AddTab
   project: Pick<ScanProject, 'id' | 'name' | 'projectCode' | 'projectKind' | 'contextPath' | 'baseUrl'>
   canWrite: boolean
   /** 批量导入时可以选择的其他「所属系统」（当前用户能写入的项目） */
   importTargets?: Array<{ id: number; name: string; contextPath?: string | null; projectCode?: string | null; canManageCredential?: boolean }>
   canConfigureAuth?: boolean
-}>(), { importTargets: () => [], canConfigureAuth: false })
+}>(), { initialTab: 'agent', importTargets: () => [], canConfigureAuth: false })
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   saved: [result: { apiId?: number; imported?: boolean; projectId?: number }]
+  imported: [result: { projectId: number; sampleApiId: number }]
   'configure-auth': [projectId: number]
 }>()
 
 const agentAccessVisible = ref(false)
-const tab = ref<'agent' | 'batch' | 'curl' | 'form'>('agent')
+const tab = ref<AddTab>(props.initialTab)
 const batchRef = ref<InstanceType<typeof HttpApiBatchImport> | null>(null)
 const platformRef = ref<InstanceType<typeof HttpApiBatchImport> | null>(null)
 const draft = reactive<ManualHttpApiDraft>(emptyManualDraft())
 const saving = ref(false)
+const busy = computed(() => saving.value || batchRef.value?.importing || platformRef.value?.importing)
+function closeWhenIdle(done: () => void) {
+  if (!busy.value) done()
+}
 const submitError = ref('')
 const curlText = ref('')
 const curlError = ref('')
@@ -178,7 +185,7 @@ watch(() => props.modelValue, open => {
   agentAccessVisible.value = false
   if (!open) return
   Object.assign(draft, emptyManualDraft())
-  tab.value = 'agent'; submitError.value = ''; curlText.value = ''; curlError.value = ''; curlNote.value = ''
+  tab.value = props.initialTab; submitError.value = ''; curlText.value = ''; curlError.value = ''; curlNote.value = ''
   curlParsed.value = false; originWarning.value = ''
   batchRef.value?.reset()
   platformRef.value?.reset()
@@ -237,7 +244,7 @@ function ownerMessage(error: unknown, fallback: string) {
 }
 
 async function saveManual() {
-  if (saving.value || !props.canWrite) return
+  if (busy.value || !props.canWrite) return
   submitError.value = ''
   let payload
   try { payload = buildManualPayload(draft, props.project.contextPath) }
@@ -262,9 +269,7 @@ async function saveManual() {
 .add-api-agent-link { flex-shrink: 0; }
 .add-api-pane { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; }
 .add-api-lead { margin: 0; color: var(--text-secondary); line-height: 1.6; }
-.add-api-lead code { font-size: 12px; }
-.add-api-actions, .add-api-file-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.add-api-file-input { display: none; }
+.add-api-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .add-api-hint { font-size: 12px; color: var(--text-secondary); }
 .add-api-ok { margin: 0; font-size: 13px; color: var(--el-color-success); }
 .add-api-warn { margin: 0; font-size: 13px; color: var(--el-color-warning); }

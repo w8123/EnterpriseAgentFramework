@@ -1,7 +1,9 @@
 package com.enterprise.ai.control.platform;
 
 import com.enterprise.ai.common.agent.AgentCapabilityScope;
+import com.enterprise.ai.common.internalauth.InternalServiceHmac;
 import com.enterprise.ai.control.runtime.AgentPageCatalogPort;
+import com.enterprise.ai.control.runtime.AgentProjectModulePort;
 import com.enterprise.ai.common.agent.AgentCapabilityLoading;
 import com.enterprise.ai.common.page.AssistantPageContract.Candidate;
 import com.enterprise.ai.common.page.AssistantPageContract.Caller;
@@ -18,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.*;
+import java.nio.charset.StandardCharsets;
 
 @Service
 @RequiredArgsConstructor
@@ -26,22 +29,27 @@ public class AssistantPageDirectory implements AgentPageCatalogPort {
     private final PageCatalogApplicationService catalog;
     private final PageActionEffectReviewStore reviews;
     private final ObjectMapper mapper;
+    private final AgentProjectModulePort projectModules;
 
     @Override
-    public List<Item> pageItems(Caller caller, Long projectId, List<String> employeeRoles) {
+    public List<Item> pageItems(Caller caller, Long projectId, List<String> employeeRoles,
+                                Map<String, Map<String, String>> pageGroups, String publicationKeySlug) {
         Map<String, Item> items = new LinkedHashMap<>();
-        for (var row : inventory(caller, projectId, employeeRoles)) {
+        Map<String, List<String>> anchors = new LinkedHashMap<>();
+        for (var row : inventory(caller, projectId, employeeRoles, publicationKeySlug)) {
             var page = row.page();
-            String module = AgentCapabilityScope.module(page.moduleKey());
-            Map<String, String> labels = AgentCapabilityScope.UNGROUPED.equals(module) ? Map.of() :
-                    Map.of(module, StringUtils.hasText(page.moduleName()) ? page.moduleName() : page.moduleKey());
             String nav = AgentCapabilityScope.page(page.pageKey());
+            var labels = pageGroups.getOrDefault(nav, Map.of());
+            String version = version(row.pin(), row.review().getEffect());
+            var pageVersions = anchors.computeIfAbsent(nav, key -> new ArrayList<>());
+            pageVersions.add(version);
             if (!items.containsKey(nav) || items.get(nav).bytes() == null && row.visible())
                 items.put(nav, new Item(nav, "PAGE", page.pageKey(), page.name(), page.description(), true, false,
-                        labels, row.visible() ? catalogBytes(row, true) : null));
+                        labels, row.visible() ? catalogBytes(row, true) : null, Collections.unmodifiableList(pageVersions)));
             String action = AgentCapabilityScope.action(page.pageKey(), row.action().actionKey());
             items.put(action, new Item(action, "ACTION", row.action().actionKey(), row.action().title(), page.name(),
-                    "PAGE_READ".equals(row.review().getEffect()), false, labels, row.visible() ? catalogBytes(row, false) : null));
+                    "PAGE_READ".equals(row.review().getEffect()), false, labels, row.visible() ? catalogBytes(row, false) : null,
+                    List.of(version)));
         }
         return List.copyOf(items.values());
     }
@@ -68,6 +76,10 @@ public class AssistantPageDirectory implements AgentPageCatalogPort {
 
     /** Null employeeRoles is a console inventory, never an executable grant. */
     public List<Row> inventory(Caller caller, Long projectId, List<String> employeeRoles) {
+        return inventory(caller, projectId, employeeRoles, null);
+    }
+
+    private List<Row> inventory(Caller caller, Long projectId, List<String> employeeRoles, String publicationKeySlug) {
         var current = reviews.discoveryReviews(caller.projectCode());
         if (current.isEmpty()) return List.of();
         var pages = catalog.listPages(caller.projectCode(), false);
@@ -83,7 +95,7 @@ public class AssistantPageDirectory implements AgentPageCatalogPort {
             if (page.actions() == null || projectId != null && !projectId.equals(page.projectId())) continue;
             for (var action : page.actions()) {
                 var row = current.get(action.id());
-                if (row == null || !eligible(caller, page, action, row.getEffect())
+                if (row == null || !eligible(caller, page, action, row.getEffect(), publicationKeySlug)
                         || "DRAFT_APPROVAL".equalsIgnoreCase(Objects.toString(policies.get(action.id()), "").trim())
                         || !Objects.equals(page.projectId(), row.getProjectId())
                         || !Objects.equals(page.id(), row.getPageId())
@@ -100,14 +112,32 @@ public class AssistantPageDirectory implements AgentPageCatalogPort {
         return result;
     }
 
-    static boolean inScope(Caller caller, PageView page, ActionView action, String effect, boolean navigation) {
-        return caller.scope() == null || caller.scope().permits(caller.projectCode(), navigation
-                ? AgentCapabilityScope.page(page.pageKey()) : AgentCapabilityScope.action(page.pageKey(), action.actionKey()),
-                navigation || "PAGE_READ".equals(effect), List.of(AgentCapabilityScope.module(page.moduleKey())));
+    private static String version(Pin pin, String effect) {
+        return InternalServiceHmac.bodySha256Hex((pin.approvalId() + ":" + pin.revision() + ":" + effect + ":" + pin.catalogHash())
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Only unpublished draft rules can need the live project-module directory. */
+    Map<String, Map<String, String>> groups(Caller caller, Long projectId) {
+        var scope = caller.scope();
+        if (scope == null || !scope.usesModules()
+                || scope.modules().keySet().stream().noneMatch(key -> key.startsWith(AgentCapabilityScope.PROJECT_MODULE)))
+            return Map.of();
+        return projectModules.groups(projectId, caller.projectCode());
+    }
+
+    static boolean inScope(Caller caller, PageView page, ActionView action, String effect, boolean navigation,
+                           Pin pin, Map<String, Map<String, String>> groups) {
+        if (caller.scope() == null) return true;
+        String nav = AgentCapabilityScope.page(page.pageKey());
+        var keys = groups.getOrDefault(nav, Map.of()).keySet();
+        return caller.scope().permits(caller.projectCode(), navigation ? nav
+                : AgentCapabilityScope.action(page.pageKey(), action.actionKey()),
+                navigation || "PAGE_READ".equals(effect), keys, caller.scope().pins() == null ? null : version(pin, effect));
     }
 
     static boolean allowed(Caller caller, PageView page, ActionView action, String effect) {
-        return eligible(caller, page, action, effect) && roleAllowed(caller, action);
+        return eligible(caller, page, action, effect, null) && roleAllowed(caller, action);
     }
 
     private static boolean roleAllowed(Caller caller, ActionView action) {
@@ -117,14 +147,15 @@ public class AssistantPageDirectory implements AgentPageCatalogPort {
         return roles == null || (caller.roles() != null && roles.stream().anyMatch(caller.roles()::contains));
     }
 
-    private static boolean eligible(Caller caller, PageView page, ActionView action, String effect) {
+    private static boolean eligible(Caller caller, PageView page, ActionView action, String effect, String publicationKeySlug) {
         if (page == null || action == null || !"ACTIVE".equals(page.lifecycleStatus()) || !"ACTIVE".equals(action.status())
                 || !caller.projectCode().equals(page.projectCode()) || !caller.projectCode().equals(action.projectCode())
                 || !Objects.equals(page.projectId(), action.projectId()) || !Objects.equals(page.pageKey(), action.pageKey())
                 || !Objects.equals(page.id(), action.pageId()) || PageActionRiskFloor.requiresConfirmation(action) == null
                 || "IRREVERSIBLE".equalsIgnoreCase(action.riskLevel().trim())
                 || (action.allowedAgentIds() != null && !action.allowedAgentIds().isEmpty()
-                    && !action.allowedAgentIds().contains(caller.agentId()))) return false;
+                    && !action.allowedAgentIds().contains(caller.agentId())
+                    && !(StringUtils.hasText(publicationKeySlug) && action.allowedAgentIds().contains(publicationKeySlug)))) return false;
         return "PAGE_READ".equals(effect) ? PageActionEffectReviewService.readable(action, page)
                 : "PAGE_LOCAL_DRAFT".equals(effect) && TrustedPageDraftInputContract.staticRoute(page.routePattern())
                     && TrustedPageDraftInputContract.validSchema(action.inputSchema());

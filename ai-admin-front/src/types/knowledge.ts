@@ -1,7 +1,6 @@
-export type KnowledgeScope = 'WORKSPACE' | 'PROJECT' | 'SHARED'
-
 /** 知识库实体 */
 export interface KnowledgeBase {
+  resourceActions?: string[]
   id: number
   name: string
   code: string
@@ -187,9 +186,9 @@ export interface RetrievalTestResponse {
 }
 
 export interface ChunkUpdateForm {
-  expectedVectorId?: string
-  expectedTitle?: string
-  expectedEnabled?: number
+  expectedVectorId: string
+  expectedTitle: string
+  expectedEnabled: number
   title?: string
   content?: string
   enabled?: number
@@ -217,21 +216,6 @@ export interface KnowledgeHitLog {
   userId?: string
   traceId?: string
   createTime: string
-}
-
-export interface PipelineStepStatus {
-  name: string
-  label: string
-  status: 'done' | 'running' | 'failed'
-  durationMs?: number
-}
-
-export interface PipelineFileStatus {
-  fileId: string
-  fileName: string
-  status: number
-  chunkCount: number
-  steps: PipelineStepStatus[]
 }
 
 export interface KnowledgeOpsDashboard {

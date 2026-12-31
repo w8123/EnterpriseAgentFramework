@@ -10,13 +10,11 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
-import httpx
-
+from ._project_client import _ProjectClient
 from .protocol import body_signature
 
-_PROJECT_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,95}$")
 _EXECUTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,96}$")
 
 
@@ -125,40 +123,8 @@ def verify_webhook_signature(secret: str, timestamp: str, raw_body: str | bytes,
     return hmac.compare_digest(expected, provided)
 
 
-class ReachWorkflowClient:
+class ReachWorkflowClient(_ProjectClient):
     """Async HMAC-signed client for driving published ReachAI Workflows from Python services."""
-
-    def __init__(
-        self,
-        registry_url: str,
-        project_code: str,
-        app_key: str,
-        app_secret: str,
-        http: httpx.AsyncClient | None = None,
-    ) -> None:
-        parts = urlsplit(registry_url)
-        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
-            raise ValueError("registry_url must be a valid HTTP(S) URL without embedded credentials")
-        if not _PROJECT_CODE_RE.fullmatch(project_code):
-            raise ValueError("project_code must be lowercase alphanumeric with _ or -")
-        if not app_key or not app_secret:
-            raise ValueError("app_key and app_secret are required")
-        self.registry_url = registry_url.rstrip("/")
-        self.project_code = project_code
-        self._app_key = app_key
-        self._app_secret = app_secret
-        self.http = http or httpx.AsyncClient(timeout=120.0, follow_redirects=False, trust_env=False)
-        self._owns_http = http is None
-
-    async def close(self) -> None:
-        if self._owns_http:
-            await self.http.aclose()
-
-    async def __aenter__(self) -> ReachWorkflowClient:
-        return self
-
-    async def __aexit__(self, *_: Any) -> None:
-        await self.close()
 
     def _base_path(self) -> str:
         return f"/api/project-workflows/{quote(self.project_code, safe='')}"
@@ -323,10 +289,10 @@ class ReachWorkflowClient:
         if not _EXECUTION_ID_RE.fullmatch(execution_id):
             raise ValueError("invalid execution_id")
         data = await self._request_json("GET", f"/executions/{execution_id}/checkpoints")
-        if isinstance(data, list):
-            return [item for item in data if isinstance(item, dict)]
-        items = data.get("items", []) if isinstance(data, dict) else []
-        return [item for item in items if isinstance(item, dict)]
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise RuntimeError("Expected workflow items")
+        return items
 
     async def get_checkpoint(self, execution_id: str, checkpoint_id: str) -> dict[str, Any]:
         if not _EXECUTION_ID_RE.fullmatch(execution_id) or not _EXECUTION_ID_RE.fullmatch(checkpoint_id):
@@ -440,10 +406,10 @@ class ReachWorkflowClient:
         if not _EXECUTION_ID_RE.fullmatch(execution_id):
             raise ValueError("invalid execution_id")
         data = await self._request_json("GET", f"/executions/{execution_id}/feedback")
-        if isinstance(data, list):
-            return [item for item in data if isinstance(item, dict)]
-        items = data.get("items", []) if isinstance(data, dict) else []
-        return [item for item in items if isinstance(item, dict)]
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise RuntimeError("Expected workflow items")
+        return items
 
     async def append_client_spans(self, execution_id: str, spans: list[dict[str, Any]]) -> dict[str, Any]:
         if not _EXECUTION_ID_RE.fullmatch(execution_id):
@@ -551,32 +517,99 @@ def _normalize_condition_groups(raw_items: list[dict[str, Any]] | None) -> list[
         return []
     groups: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_items):
-        if not isinstance(item, dict):
-            continue
-        if isinstance(item.get("conditions"), list):
-            gid = str(item.get("id") or f"branch_{idx + 1}").strip()
-            groups.append({
-                "id": gid,
-                "label": str(item.get("label") or gid).strip(),
-                "logic": str(item.get("logic") or "AND").strip().upper(),
-                "conditions": list(item["conditions"]),
-            })
-        else:
-            route = str(item.get("route") or item.get("id") or ("true" if idx == 0 else f"branch_{idx + 1}")).strip()
-            cond: dict[str, Any] = {
-                "left": item.get("left") or item.get("variable") or item.get("field") or "",
-                "operator": item.get("operator") or "equals",
-            }
-            right = item.get("right", item.get("value", _UNSET))
-            if right is not _UNSET and right is not None:
-                cond["right"] = right
-            groups.append({
-                "id": route,
-                "label": route,
-                "logic": "AND",
-                "conditions": [cond],
-            })
+        if not isinstance(item, dict) or not isinstance(item.get("conditions"), list):
+            raise ValueError("Expected condition_groups")
+        gid = str(item.get("id") or f"branch_{idx + 1}").strip()
+        groups.append({
+            "id": gid,
+            "label": str(item.get("label") or gid).strip(),
+            "logic": str(item.get("logic") or "AND").strip().upper(),
+            "conditions": list(item["conditions"]),
+        })
     return groups
+
+
+_VARIABLE_RESERVED = frozenset({
+    "input", "message", "params", "sys", "env", "conversation", "nodeOutput", "lastOutput",
+    "previousOutput", "route", "lastRoute", "var",
+})
+_VARIABLE_OPERATORS = frozenset({
+    "set", "clear", "append", "extend", "increment", "decrement", "multiply", "divide",
+})
+
+
+def _variable_target(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("VARIABLE_ASSIGN target must be a string")
+    target = raw.strip().removeprefix("$.")
+    root = "conversation." if target.startswith("conversation.") else "var."
+    path = target.removeprefix(root)
+    for part in path.split("."):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part) or part.startswith("__") or part in _VARIABLE_RESERVED:
+            raise ValueError(f"Invalid VARIABLE_ASSIGN target: {target}")
+    return root + path
+
+
+_RETIRED_NODE_FIELDS = {
+    "TEMPLATE": ("content",),
+    "VARIABLE_AGGREGATOR": ("mode",),
+    "IF_ELSE": ("groups", "cases", "conditions"),
+    "PARAMETER_EXTRACT": ("parameters", "mode", "input"),
+    "INTENT_CLASSIFIER": ("categories", "input"),
+    "DOCUMENT_EXTRACT": ("source",),
+    "KNOWLEDGE_RETRIEVAL": ("knowledgeBaseCode", "minScore"),
+    "KNOWLEDGE_WRITE": ("title", "content", "writeMode", "mode", "tags"),
+    "HUMAN_APPROVAL": ("assigneeMode", "approvers", "approverUserIds", "approverRoleCodes", "timeoutAction"),
+}
+
+
+def _invalid_node_field(node_type: str, cfg: dict[str, Any]) -> str | None:
+    for key in _RETIRED_NODE_FIELDS.get(node_type, ()):
+        if key in cfg:
+            return key
+    if node_type == "PARAMETER_EXTRACT" and cfg.get("extractMode") not in ("expression", "llm"):
+        return "extractMode"
+    if node_type == "DOCUMENT_EXTRACT" and (
+            not isinstance(cfg.get("sourceExpression"), str) or not cfg["sourceExpression"].strip()):
+        return "sourceExpression"
+    if node_type == "CODE" and "language" in cfg and (
+            not isinstance(cfg["language"], str) or cfg["language"].strip().lower() not in ("javascript", "python", "expression")):
+        return "language"
+    if node_type == "KNOWLEDGE_RETRIEVAL":
+        codes = cfg.get("knowledgeBaseCodes")
+        if not isinstance(codes, list) or not codes or any(not isinstance(c, str) or not c.strip() for c in codes):
+            return "knowledgeBaseCodes"
+        value = cfg.get("similarityThreshold")
+        if value is not None and (type(value) not in (int, float) or not 0 <= value <= 1):
+            return "similarityThreshold"
+    return None
+
+
+def _validate_node_fields(node_type: str, cfg: dict[str, Any]) -> None:
+    if field := _invalid_node_field(node_type, cfg):
+        hint = " Use knowledge_base_codes and similarity_threshold." if node_type == "KNOWLEDGE_RETRIEVAL" else ""
+        raise ValueError(f"{node_type} invalid config.{field}.{hint}")
+
+
+def _validate_variable_assign(config: Any) -> None:
+    """Validate both SDK-authored nodes and raw JSON before executing any step."""
+    if not isinstance(config, dict):
+        raise ValueError("VARIABLE_ASSIGN requires a config object")
+    assignments = config.get("assignments", {})
+    operations = config.get("operations", [])
+    if not isinstance(assignments, dict) or not isinstance(operations, list):
+        raise ValueError("VARIABLE_ASSIGN requires an assignments object or operations array")
+    if bool(assignments) == bool(operations):
+        raise ValueError("VARIABLE_ASSIGN requires exactly one non-empty assignments or operations")
+    if len({_variable_target(key) for key in assignments}) != len(assignments):
+        raise ValueError("Repeated VARIABLE_ASSIGN target requires operations")
+    for step in operations:
+        if not isinstance(step, dict):
+            raise ValueError("Invalid VARIABLE_ASSIGN operation")
+        _variable_target(step.get("target"))
+        operator = step.get("operator", "set")
+        if not isinstance(operator, str) or operator.strip().lower() not in _VARIABLE_OPERATORS:
+            raise ValueError(f"Invalid VARIABLE_ASSIGN operator: {operator}")
 
 
 class ReachGraph:
@@ -586,6 +619,7 @@ class ReachGraph:
         self.workflow_code = code
         self.name = name or code
         self.description = description or ""
+        self._source_revision = 1
         self._entry_node_id: str | None = None
         self._exit_node_ids: list[str] = []
         self._input_fields: list[dict[str, Any]] = []
@@ -599,6 +633,12 @@ class ReachGraph:
     @classmethod
     def workflow(cls, code: str, name: str | None = None, description: str | None = None) -> ReachGraph:
         return cls(code, name, description)
+
+    def revision(self, source_revision: int) -> ReachGraph:
+        if type(source_revision) is not int or not 0 < source_revision <= 2**63 - 1:
+            raise ValueError("source_revision must be a positive integer")
+        self._source_revision = source_revision
+        return self
 
     def entry(self, node_id: str) -> ReachGraph:
         self._entry_node_id = node_id
@@ -662,6 +702,7 @@ class ReachGraph:
         name: str | None = None,
         ref: dict[str, Any] | None = None,
     ) -> ReachGraph:
+        _validate_node_fields(node_type, config)
         if self._entry_node_id is None:
             self._entry_node_id = node_id
         node: dict[str, Any] = {"id": node_id, "type": node_type, "name": name or node_id, "config": config}
@@ -708,6 +749,7 @@ class ReachGraph:
         if not key or not key.strip():
             raise ValueError("config key is required")
         node = self._require_current_node()
+        _validate_node_fields(node["type"], {**node["config"], key.strip(): value})
         node["config"][key.strip()] = value
         return self
 
@@ -829,9 +871,9 @@ class ReachGraph:
         model_params: dict[str, Any] | None = None,
         name: str | None = None,
     ) -> ReachGraph:
-        cfg: dict[str, Any] = {"userPrompt": user_prompt}
-        if system_prompt:
-            cfg["systemPrompt"] = system_prompt
+        ordered = [{"role": "system", "content": system_prompt}] if system_prompt else []
+        ordered.append({"role": "user", "content": user_prompt})
+        cfg: dict[str, Any] = {"messages": ordered}
         if model_instance_id:
             cfg["modelInstanceId"] = model_instance_id
         if vision_inputs:
@@ -855,9 +897,7 @@ class ReachGraph:
             cfg["streamReasoning"] = bool(stream_reasoning)
         if memory_enabled is not None:
             cfg["memoryEnabled"] = bool(memory_enabled)
-            if memory_enabled and memory_window_size is not None:
-                cfg["memoryWindowSize"] = max(1, min(20, int(memory_window_size)))
-        elif memory_window_size is not None:
+        if memory_enabled is not False and memory_window_size is not None:
             cfg["memoryWindowSize"] = max(1, min(20, int(memory_window_size)))
         if prompt_template_mode:
             cfg["promptTemplateMode"] = "simple" if prompt_template_mode.strip().lower() == "simple" else "messages"
@@ -880,11 +920,10 @@ class ReachGraph:
     def retrieve(
         self,
         node_id: str,
-        knowledge_base_codes: list[str] | str | None = None,
+        knowledge_base_codes: list[str] | str,
         query: str = "{{ input }}",
         top_k: int | None = None,
         *,
-        knowledge_base_id: str | None = None,
         similarity_threshold: float | None = None,
         search_mode: str | None = None,
         rerank_enabled: bool | None = None,
@@ -898,13 +937,10 @@ class ReachGraph:
         output_alias: str | None = None,
         name: str | None = None,
     ) -> ReachGraph:
-        codes: list[str] = []
-        if isinstance(knowledge_base_codes, str) and knowledge_base_codes.strip():
-            codes.append(knowledge_base_codes.strip())
-        elif isinstance(knowledge_base_codes, list):
-            codes.extend(str(c).strip() for c in knowledge_base_codes if str(c).strip())
-        if not codes and knowledge_base_id and knowledge_base_id.strip():
-            codes.append(knowledge_base_id.strip())
+        requested = [knowledge_base_codes] if isinstance(knowledge_base_codes, str) else knowledge_base_codes
+        if not isinstance(requested, list) or not requested or any(not isinstance(c, str) or not c.strip() for c in requested):
+            raise ValueError("Expected knowledge_base_codes")
+        codes = [c.strip() for c in requested]
         cfg: dict[str, Any] = {"knowledgeBaseCodes": codes, "query": query}
         if top_k is not None:
             cfg["topK"] = top_k
@@ -914,13 +950,13 @@ class ReachGraph:
             cfg["searchMode"] = search_mode
         if rerank_enabled is not None:
             cfg["rerankEnabled"] = rerank_enabled
-        if evidence_policy:
-            cfg["evidencePolicy"] = evidence_policy.upper()
+        policy = "REQUIRED" if evidence_policy is None else evidence_policy.upper()
+        if policy not in ("REQUIRED", "OPTIONAL"):
+            raise ValueError("evidence_policy must be REQUIRED or OPTIONAL")
+        cfg["evidencePolicy"] = policy
         if metadata_filters:
             cfg["metadataFilters"] = list(metadata_filters)
-            if metadata_filter_logic:
-                cfg["metadataFilterLogic"] = metadata_filter_logic.upper()
-        elif metadata_filter_logic:
+        if metadata_filter_logic:
             cfg["metadataFilterLogic"] = metadata_filter_logic.upper()
         if context_window_chunks is not None:
             if context_window_chunks < 0 or context_window_chunks > 3:
@@ -944,9 +980,7 @@ class ReachGraph:
         knowledge_base_code: str,
         title: str = "工作流写入",
         content: str = "lastOutput",
-        mode: str = "draft",
         *,
-        tags: list[str] | None = None,
         output_alias: str | None = None,
         name: str | None = None,
     ) -> ReachGraph:
@@ -954,10 +988,7 @@ class ReachGraph:
             "knowledgeBaseCode": knowledge_base_code,
             "titleExpression": title,
             "contentExpression": content,
-            "mode": mode,
         }
-        if tags:
-            cfg["tags"] = list(tags)
         if output_alias:
             cfg["outputAlias"] = output_alias
         return self._add_node(node_id, "KNOWLEDGE_WRITE", cfg, name=name)
@@ -969,21 +1000,14 @@ class ReachGraph:
         input_mapping: dict[str, Any] | None = None,
         name: str | None = None,
         *,
-        arguments: dict[str, Any] | None = None,
-        args: dict[str, Any] | None = None,
         credential_ref: str | None = None,
         output_alias: str | None = None,
     ) -> ReachGraph:
-        resolved_map = input_mapping if input_mapping is not None else (arguments if arguments is not None else (args or {}))
-        cfg: dict[str, Any] = {"inputMapping": dict(resolved_map)}
+        cfg: dict[str, Any] = {"inputMapping": dict(input_mapping or {})}
         cap = capability_name.strip()
-        ref: dict[str, Any] = {"kind": "TOOL"}
+        ref: dict[str, Any] = {"kind": "TOOL", "name": cap}
         if "." in cap or ":" in cap:
             ref["qualifiedName"] = cap
-            ref["name"] = cap.rsplit(".", 1)[-1]
-            cfg["qualifiedName"] = cap
-        else:
-            ref["name"] = cap
         if credential_ref:
             cfg["credentialRef"] = credential_ref
         if output_alias:
@@ -1034,7 +1058,6 @@ class ReachGraph:
         tool_name: str,
         input_mapping: dict[str, Any] | None = None,
         *,
-        arguments: dict[str, Any] | None = None,
         server_ref: str | None = None,
         headers: dict[str, str] | None = None,
         timeout_ms: int | None = None,
@@ -1043,11 +1066,10 @@ class ReachGraph:
         output_alias: str | None = None,
         name: str | None = None,
     ) -> ReachGraph:
-        resolved_map = input_mapping if input_mapping is not None else (arguments or {})
         cfg: dict[str, Any] = {
             "serverUrl": server_url,
             "toolName": tool_name,
-            "inputMapping": dict(resolved_map),
+            "inputMapping": dict(input_mapping or {}),
         }
         if server_ref:
             cfg["serverRef"] = server_ref
@@ -1074,6 +1096,8 @@ class ReachGraph:
         max_chars: int | None = None,
         output_alias: str | None = None,
     ) -> ReachGraph:
+        if not source_expression or not source_expression.strip():
+            raise ValueError("Expected source_expression")
         cfg: dict[str, Any] = {"sourceExpression": source_expression, "format": format}
         if fields:
             cfg["fields"] = list(fields)
@@ -1151,12 +1175,10 @@ class ReachGraph:
         default_route: str = "else",
         name: str | None = None,
         *,
-        conditions: list[dict[str, Any]] | None = None,
         output_alias: str | None = None,
     ) -> ReachGraph:
-        raw = condition_groups if condition_groups is not None else conditions
         cfg: dict[str, Any] = {
-            "conditionGroups": _normalize_condition_groups(raw),
+            "conditionGroups": _normalize_condition_groups(condition_groups),
             "defaultRoute": default_route,
         }
         if output_alias:
@@ -1172,7 +1194,12 @@ class ReachGraph:
         *,
         output_alias: str | None = None,
     ) -> ReachGraph:
+        """Use assignments for snapshot writes, or operations for ordered writes including set."""
         cfg: dict[str, Any] = {}
+        _validate_variable_assign({
+            "assignments": {} if assignments is None else assignments,
+            "operations": [] if operations is None else operations,
+        })
         if assignments:
             cfg["assignments"] = dict(assignments)
         if operations:
@@ -1219,28 +1246,21 @@ class ReachGraph:
         node_id: str,
         code: str = "",
         language: str = "javascript",
-        input_variables: list[str] | None = None,
-        name: str | None = None,
         *,
+        name: str | None = None,
         inputs: dict[str, str] | None = None,
         outputs: dict[str, Any] | None = None,
         timeout_ms: int | None = None,
         output_alias: str | None = None,
     ) -> ReachGraph:
-        norm_lang = language.strip().lower() if language else "javascript"
-        if norm_lang in ("python3", "py"):
-            norm_lang = "python"
-        elif norm_lang == "js":
-            norm_lang = "javascript"
+        norm_lang = language.strip().lower()
+        if norm_lang not in ("javascript", "python", "expression"):
+            raise ValueError("Invalid CODE language")
         cfg: dict[str, Any] = {"language": norm_lang}
-        if code:
-            cfg["code"] = code
-        elif norm_lang != "expression":
+        if code or norm_lang != "expression":
             cfg["code"] = code
         if inputs is not None:
             cfg["inputs"] = dict(inputs)
-        elif input_variables:
-            cfg["inputs"] = {var_name: var_name for var_name in input_variables if var_name}
         if outputs is not None:
             cfg["outputs"] = dict(outputs)
         if timeout_ms is not None:
@@ -1308,6 +1328,8 @@ class ReachGraph:
             if collection is not None:
                 cfg["collection"] = collection
             cfg["parallelism"] = parallelism
+            if error_mode.upper() not in ("TERMINATE", "SKIP", "KEEP"):
+                raise ValueError("Invalid loop error_mode")
             cfg["errorMode"] = error_mode.upper()
         else:
             cfg["breakLogic"] = break_logic.upper()
@@ -1441,9 +1463,8 @@ class ReachGraph:
         node_id: str,
         title: str,
         prompt: str,
-        assignees: list[str] | None = None,
-        name: str | None = None,
         *,
+        name: str | None = None,
         approver_mode: str | None = None,
         approver_users: list[str | dict[str, Any]] | None = None,
         approver_roles: list[str] | None = None,
@@ -1456,7 +1477,7 @@ class ReachGraph:
         notify_webhook_secret: str | None = None,
         output_alias: str | None = None,
     ) -> ReachGraph:
-        users = list(approver_users) if approver_users else (list(assignees) if assignees else [])
+        users = list(approver_users) if approver_users else []
         roles = list(approver_roles) if approver_roles else []
         resolved_mode = (
             approver_mode.strip().upper()
@@ -1474,7 +1495,9 @@ class ReachGraph:
             cfg["allowRunnerApprove"] = allow_runner_approve
         if timeout_seconds is not None:
             cfg["timeoutSeconds"] = timeout_seconds
-        if on_timeout:
+        if on_timeout is not None:
+            if on_timeout not in ("fail", "route_timeout"):
+                raise ValueError("on_timeout must be fail or route_timeout")
             cfg["onTimeout"] = on_timeout
         if default_route and default_route.strip():
             cfg["defaultRoute"] = default_route.strip()
@@ -1491,7 +1514,7 @@ class ReachGraph:
     def interaction(
         self,
         node_id: str,
-        interaction_type: str = "PRESENT_OUTPUT",
+        interaction_type: str = "COLLECT_INPUT",
         *,
         title: str | None = None,
         message: str | None = None,
@@ -1509,7 +1532,7 @@ class ReachGraph:
         output_alias: str | None = None,
         name: str | None = None,
     ) -> ReachGraph:
-        cfg: dict[str, Any] = {"interactionType": interaction_type.upper()}
+        cfg: dict[str, Any] = {"interactionType": interaction_type.strip().replace("-", "_").upper() or "COLLECT_INPUT"}
         if title:
             cfg["title"] = title
         if message:
@@ -1578,6 +1601,7 @@ class ReachGraph:
         title: str | None = None,
         confirm: bool | None = None,
         args: dict[str, Any] | None = None,
+        input_mapping: dict[str, Any] | None = None,
         output_alias: str | None = None,
         name: str | None = None,
     ) -> ReachGraph:
@@ -1592,8 +1616,10 @@ class ReachGraph:
             cfg["title"] = title
         if confirm is not None:
             cfg["confirm"] = confirm
-        if args:
+        if args is not None:
             cfg["args"] = dict(args)
+        if input_mapping is not None:
+            cfg["inputMapping"] = dict(input_mapping)
         if output_alias:
             cfg["outputAlias"] = output_alias
         return self._add_node(node_id, "PAGE_ACTION", cfg, name=name)
@@ -1642,9 +1668,6 @@ class ReachGraph:
     def cyclic_edge(self, src: str, dst: str, condition: str = "always", max_traversals: int = 5) -> ReachGraph:
         return self.edge(src, dst, condition, allow_loop=True, max_traversals=max_traversals)
 
-    def loop_edge(self, src: str, dst: str, condition: str = "always", max_traversals: int = 5) -> ReachGraph:
-        return self.cyclic_edge(src, dst, condition, max_traversals=max_traversals)
-
     def on_route(self, src: str, route: str, dst: str) -> ReachGraph:
         return self.edge(src, dst, f"route:{route}")
 
@@ -1665,6 +1688,10 @@ class ReachGraph:
         return [self._nodes[-1]["id"]]
 
     def to_dict(self) -> dict[str, Any]:
+        for node in self._nodes:
+            _validate_node_fields(node["type"], node["config"])
+            if node["type"] == "VARIABLE_ASSIGN":
+                _validate_variable_assign(node["config"])
         exits = self._infer_exit_node_ids()
         spec: dict[str, Any] = {
             "schemaVersion": 2,
@@ -1708,9 +1735,7 @@ class ReachGraph:
     def to_definition_dict(
         self,
         *,
-        visibility: str = "PROJECT",
         model_instance_id: str | None = None,
-        system_prompt: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Builds the ReachAgentGraph registration payload for /api/registry/projects/{projectCode}/agent-graphs/sync."""
@@ -1719,13 +1744,11 @@ class ReachGraph:
             "name": self.name or self.workflow_code,
             "description": self.description or None,
             "executionEngine": "GRAPH_SPEC",
-            "visibility": (visibility or "PROJECT").strip().upper(),
+            "sourceRevision": self._source_revision,
             "graphSpec": self.to_dict(),
         }
         if model_instance_id:
             payload["modelInstanceId"] = model_instance_id
-        if system_prompt:
-            payload["systemPrompt"] = system_prompt
         if metadata:
             payload["metadata"] = dict(metadata)
         return payload

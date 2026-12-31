@@ -47,7 +47,6 @@ const REQUIRED_LAYOUT_TOKEN_SEQUENCES = new Map([
     '--layout-content-inline',
     [
       ['base :root', '16px'],
-      ['@media (max-width: 900px) :root', '16px'],
       ['@media (max-width: 760px) :root', '12px'],
     ],
   ],
@@ -55,7 +54,6 @@ const REQUIRED_LAYOUT_TOKEN_SEQUENCES = new Map([
     '--layout-page-start',
     [
       ['base :root', 'var(--layout-heading-spacing)'],
-      ['@media (max-width: 900px) :root', 'var(--layout-heading-spacing)'],
       ['@media (max-width: 760px) :root', 'var(--layout-heading-spacing)'],
     ],
   ],
@@ -63,7 +61,6 @@ const REQUIRED_LAYOUT_TOKEN_SEQUENCES = new Map([
     '--layout-page-end',
     [
       ['base :root', '16px'],
-      ['@media (max-width: 900px) :root', '16px'],
       ['@media (max-width: 760px) :root', '12px'],
     ],
   ],
@@ -71,7 +68,6 @@ const REQUIRED_LAYOUT_TOKEN_SEQUENCES = new Map([
     '--layout-page-gap',
     [
       ['base :root', 'var(--layout-heading-spacing)'],
-      ['@media (max-width: 900px) :root', 'var(--layout-heading-spacing)'],
       ['@media (max-width: 760px) :root', 'var(--layout-heading-spacing)'],
     ],
   ],
@@ -79,7 +75,6 @@ const REQUIRED_LAYOUT_TOKEN_SEQUENCES = new Map([
     '--layout-page-header-padding-block',
     [
       ['base :root', '12px'],
-      ['@media (max-width: 900px) :root', '12px'],
       ['@media (max-width: 760px) :root', '12px'],
     ],
   ],
@@ -87,7 +82,6 @@ const REQUIRED_LAYOUT_TOKEN_SEQUENCES = new Map([
     '--layout-page-header-padding-inline',
     [
       ['base :root', '16px'],
-      ['@media (max-width: 900px) :root', '16px'],
       ['@media (max-width: 760px) :root', '12px'],
     ],
   ],
@@ -125,20 +119,18 @@ const FORBIDDEN_LEGACY_SPACING_TOKENS = [
 
 const STANDARD_PAGE_FILES = new Set([
   'src/views/dashboard/Dashboard.vue',
-  'src/views/NoRoleLanding.vue',
+  'src/views/me/MyWorkbench.vue',
   'src/views/getting-started/GettingStarted.vue',
   'src/views/agent/AgentList.vue',
   'src/views/agent/AgentEdit.vue',
-  'src/views/skill-market/SkillMarket.vue',
   'src/views/skill/SkillCenter.vue',
   'src/views/skill/SkillDetail.vue',
   'src/views/prompt/PromptRegistry.vue',
   'src/views/automation/AutomationCenter.vue',
-  'src/views/api-market/ApiMarket.vue',
+  'src/views/api/market/ApiMarket.vue',
   'src/views/plugins/PluginCenter.vue',
   'src/views/plugins/PluginPage.vue',
   'src/views/plugins/PluginStudio.vue',
-  'src/views/capability/BusinessCapabilityWorkbench.vue',
   'src/views/runops/RunOpsList.vue',
   'src/views/runops/RunOpsDetail.vue',
   'src/views/KnowledgeList.vue',
@@ -158,13 +150,14 @@ const STANDARD_PAGE_FILES = new Set([
   'src/views/settings/ProjectMembers.vue',
   'src/views/settings/AuthProviderSettings.vue',
   'src/views/settings/ToolAclList.vue',
-  'src/views/settings/RuntimeUserMapping.vue',
   'src/views/runops/RunConversations.vue',
   'src/views/runops/EvalOverview.vue',
   'src/views/runops/AgentEval.vue',
   'src/views/me/MyMemories.vue',
   'src/views/me/AiToolAccess.vue',
-  'src/views/me/AiApprovals.vue',
+  'src/views/me/PersonalWork.vue',
+  'src/views/me/MyConversations.vue',
+  'src/views/me/MyApps.vue',
   'src/views/compliance/DataErasure.vue',
   'src/views/usage/AiUsageOverview.vue',
   'src/views/evolution/FlowEvolutionCenter.vue',
@@ -174,11 +167,10 @@ const PROJECT_WORKBENCH_PAGE_FILES = new Set([
   'src/views/workflow/WorkflowList.vue',
   'src/views/registry/RegistryProjectList.vue',
   'src/views/registry/RegistryProjectDetail.vue',
-  'src/views/registry/PageAssistantWizard.vue',
+  'src/views/registry/ProjectBusinessResources.vue',
+  'src/views/registry/ProjectResourceOnboarding.vue',
   'src/views/registry/SdkAccessWizard.vue',
   'src/views/registry/CapabilityRetrofitWorkbench.vue',
-  'src/views/settings/EmbedOpsMonitor.vue',
-  'src/views/settings/EmbedSessionAudit.vue',
 ])
 
 const LIST_FILL_PAGE_FILES = new Set([
@@ -187,8 +179,6 @@ const LIST_FILL_PAGE_FILES = new Set([
   'src/views/KnowledgeList.vue',
   'src/views/BizIndexList.vue',
   'src/views/model/ModelInstances.vue',
-  'src/views/capability/BusinessCapabilityWorkbench.vue',
-  'src/views/skill-market/SkillMarket.vue',
   'src/views/skill/SkillCenter.vue',
   'src/views/prompt/PromptRegistry.vue',
   'src/views/automation/AutomationCenter.vue',
@@ -210,10 +200,6 @@ const PROJECT_WORKBENCH_STYLE_FILES = new Map([
     'src/views/registry/RegistryProjectDetail.vue',
   ],
   [
-    'src/views/registry/styles/PageWorkbench.scss',
-    'src/views/registry/PageAssistantWizard.vue',
-  ],
-  [
     'src/views/registry/styles/SdkAccessWizard.scss',
     'src/views/registry/SdkAccessWizard.vue',
   ],
@@ -223,9 +209,9 @@ const PROJECT_WORKBENCH_STYLE_FILES = new Map([
   ],
 ])
 
-// Project source views are nested in the canonical BusinessCapabilityWorkbench;
-// their composition is enforced by check-business-capability-workbench-ui.mjs.
-const PROJECT_WORKBENCH_DIRECT_COMPONENT_FILES = new Map([])
+const PROJECT_WORKBENCH_DIRECT_COMPONENT_FILES = new Map([
+  ['src/components/common/PageHeader.vue', 'src/views/registry/ProjectBusinessResources.vue'],
+])
 
 const EXEMPT_PAGE_FILES = new Set([
   'src/views/agent/AgentDebug.vue',
@@ -289,17 +275,6 @@ function createValidFixture() {
 .workbench-page--list > .workbench-list-surface {
   flex: 1 0 auto;
   min-height: 0;
-}
-
-@media (max-width: 900px) {
-  :root {
-    --layout-content-inline: 16px;
-    --layout-page-start: var(--layout-heading-spacing);
-    --layout-page-end: 16px;
-    --layout-page-gap: var(--layout-heading-spacing);
-    --layout-page-header-padding-block: 12px;
-    --layout-page-header-padding-inline: 16px;
-  }
 }
 
 @media (max-width: 760px) {
@@ -525,34 +500,7 @@ function parseRouteMetadata(source, failures) {
 }
 
 function cssRulesFromSource(source) {
-  const rules = []
-  const stack = []
-
-  for (let index = 0; index < source.length; index += 1) {
-    if (source[index] === '{') {
-      let selectorStart = index - 1
-      while (selectorStart >= 0 && !'{};'.includes(source[selectorStart])) selectorStart -= 1
-      stack.push({ open: index, selector: source.slice(selectorStart + 1, index).trim() })
-      continue
-    }
-    if (source[index] !== '}' || stack.length === 0) continue
-
-    const block = stack.pop()
-    const content = source.slice(block.open + 1, index)
-    let depth = 0
-    let declarations = ''
-    for (const character of content) {
-      if (character === '{') {
-        depth += 1
-      } else if (character === '}') {
-        depth -= 1
-      } else if (depth === 0) {
-        declarations += character
-      }
-    }
-    if (block.selector) rules.push({ selector: block.selector, declarations })
-  }
-  return rules
+  return cssRulesWithAncestors(source).map(({ selector, declarations }) => ({ selector, declarations }))
 }
 
 function cssRulesWithAncestors(source) {
@@ -655,37 +603,9 @@ function elementDirectChildren(element) {
   return children
 }
 
-function directChildClasses(element) {
+function directChildClassesFor(element) {
   const classes = new Set()
   for (const child of elementDirectChildren(element)) {
-    for (const className of staticClassNames(child)) classes.add(className)
-  }
-  return classes
-}
-
-function workbenchDirectChildren(descriptor) {
-  const workbenchPage = findElementByTag(descriptor.template?.ast, 'WorkbenchPage')
-    ?? findElementByTag(descriptor.template?.ast, 'LiquidGlassPage')
-  const children = []
-
-  function collectEffectiveChildren(parent) {
-    for (const child of parent?.children ?? []) {
-      if (child.type !== 1) continue
-      if (child.tag === 'template') {
-        collectEffectiveChildren(child)
-        continue
-      }
-      children.push(child)
-    }
-  }
-
-  collectEffectiveChildren(workbenchPage)
-  return children
-}
-
-function workbenchDirectChildClasses(descriptor) {
-  const classes = new Set()
-  for (const child of workbenchDirectChildren(descriptor)) {
     for (const className of staticClassNames(child)) classes.add(className)
   }
   return classes
@@ -1428,8 +1348,10 @@ function validateContract(fixture) {
       failures.push(`${relativePath} standard page must use WorkbenchPage`)
     }
     const pageRootClass = rootClass(templateSource)
-    const directChildren = workbenchDirectChildren(descriptor)
-    const directChildClasses = workbenchDirectChildClasses(descriptor)
+    const workbench = findElementByTag(descriptor.template?.ast, 'WorkbenchPage')
+      ?? findElementByTag(descriptor.template?.ast, 'LiquidGlassPage')
+    const directChildren = elementDirectChildren(workbench)
+    const directChildClasses = directChildClassesFor(workbench)
     for (const child of directChildren) {
       if (child.tag === 'el-row' && hasNonZeroElementProp(child, 'gutter')) {
         failures.push(`${relativePath} WorkbenchPage direct child el-row gutter is forbidden`)
@@ -1472,7 +1394,7 @@ function validateContract(fixture) {
     }
 
     const directChildren = elementDirectChildren(projectRoot)
-    const directChildClassNames = directChildClasses(projectRoot)
+    const directChildClassNames = directChildClassesFor(projectRoot)
     for (const child of directChildren) {
       if (child.tag === 'el-row' && hasNonZeroElementProp(child, 'gutter')) {
         failures.push(`${relativePath} project page direct child el-row gutter is forbidden`)
@@ -1558,6 +1480,30 @@ function validateContract(fixture) {
 }
 
 const MUTATION_PROOFS = [
+  {
+    name: 'redundant tablet token override',
+    expected: '--layout-content-inline declaration sequence',
+    mutate: (fixture) =>
+      mutateFile(fixture, 'src/styles/tokens/_layout.scss', (source) =>
+        `${source}\n@media (max-width: 900px) { :root { --layout-content-inline: 16px; } }`,
+      ),
+  },
+  {
+    name: 'changed mobile page breakpoint',
+    expected: '--layout-content-inline declaration sequence',
+    mutate: (fixture) =>
+      mutateFile(fixture, 'src/styles/tokens/_layout.scss', (source) =>
+        source.replace('max-width: 760px', 'max-width: 750px'),
+      ),
+  },
+  {
+    name: 'mobile page inline padding must narrow',
+    expected: '--layout-content-inline declaration sequence',
+    mutate: (fixture) =>
+      mutateFile(fixture, 'src/styles/tokens/_layout.scss', (source) =>
+        source.replace('--layout-content-inline: 12px', '--layout-content-inline: 16px'),
+      ),
+  },
   {
     name: 'trailing duplicate layout token override',
     expected: '--layout-page-gap declaration sequence',
@@ -2097,19 +2043,6 @@ function createRepositoryFixture() {
   const scriptDirectory = path.dirname(fileURLToPath(import.meta.url))
   const rootDirectory = path.resolve(scriptDirectory, '..')
   const files = new Map()
-  for (const relativePath of [
-    'src/styles/tokens/_layout.scss',
-    'src/styles/index.scss',
-    'src/components/common/WorkbenchPage.vue',
-    'src/views/layout/MainLayout.vue',
-    'src/router/index.ts',
-    ...PROJECT_WORKBENCH_STYLE_FILES.keys(),
-  ]) {
-    const absolutePath = path.join(rootDirectory, ...relativePath.split('/'))
-    if (fs.existsSync(absolutePath)) {
-      files.set(relativePath, fs.readFileSync(absolutePath, 'utf8'))
-    }
-  }
   collectSourceFiles(path.join(rootDirectory, 'src'), rootDirectory, files)
   return {
     files,
@@ -2119,8 +2052,8 @@ function createRepositoryFixture() {
     projectWorkbenchDirectComponentFiles: PROJECT_WORKBENCH_DIRECT_COMPONENT_FILES,
     exemptPageFiles: EXEMPT_PAGE_FILES,
     listFillPageFiles: LIST_FILL_PAGE_FILES,
-    expectedSetSizes: { standard: 44, projectWorkbench: 8, exempt: 4 },
-    expectedListFillSize: 16,
+    expectedSetSizes: { standard: 43, projectWorkbench: 7, exempt: 4 },
+    expectedListFillSize: 14,
   }
 }
 

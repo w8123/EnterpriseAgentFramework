@@ -58,7 +58,7 @@ class ManagedArtifactReadServiceTest {
                 "art_patch", "PATCH", "VERIFIED", "CLEAN", bytes);
         when(artifactMapper.selectOne(any())).thenReturn(artifact);
         when(artifactStore.available()).thenReturn(true);
-        when(artifactStore.open("managed/mex_1/art_patch"))
+        when(artifactStore.open(artifact.getObjectKey()))
                 .thenReturn(new ByteArrayInputStream(bytes));
 
         var content = service.read("mex_1", "art_patch", "tenant-a");
@@ -75,7 +75,7 @@ class ManagedArtifactReadServiceTest {
                 "art_patch", "PATCH", "VERIFIED", "CLEAN", verifiedBytes);
         when(artifactMapper.selectOne(any())).thenReturn(artifact);
         when(artifactStore.available()).thenReturn(true);
-        when(artifactStore.open("managed/mex_1/art_patch"))
+        when(artifactStore.open(artifact.getObjectKey()))
                 .thenReturn(new ByteArrayInputStream(
                         "diff --git a/tampered b/tampered\n".getBytes(StandardCharsets.UTF_8)));
 
@@ -135,7 +135,9 @@ class ManagedArtifactReadServiceTest {
         entity.setArtifactId(artifactId);
         entity.setExecutionId("mex_1");
         entity.setArtifactType(type);
-        entity.setObjectKey("managed/mex_1/" + artifactId);
+        entity.setObjectKey("managed-executions/mex_1/artifacts/" + artifactId + "/uploads/"
+                + "1aaecec7-d9ed-43bf-bb58-fc2af007221b/"
+                + ("PATCH".equals(type) ? "workspace.patch" : "test-report.json"));
         entity.setSha256(sha256(bytes));
         entity.setSizeBytes((long) bytes.length);
         entity.setMediaType("PATCH".equals(type) ? "text/x-diff" : "application/json");

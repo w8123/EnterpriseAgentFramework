@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-
 import { densityClass, type WorkbenchDensity } from './glassWorkbench'
 
 const props = withDefaults(
@@ -8,21 +6,15 @@ const props = withDefaults(
     title?: string
     description?: string
     density?: WorkbenchDensity
-    level?: 'panel' | 'control'
   }>(),
   {
     density: 'comfortable',
-    level: 'panel',
   },
-)
-
-const surfaceClass = computed(() =>
-  props.level === 'control' ? 'glass-surface-control' : 'glass-surface-panel',
 )
 </script>
 
 <template>
-  <section :class="['workbench-panel', surfaceClass, densityClass(props.density)]">
+  <section :class="['workbench-panel', 'glass-surface-panel', densityClass(props.density)]">
     <header
       v-if="$slots.header || props.title || props.description || $slots.actions"
       class="workbench-panel__header"

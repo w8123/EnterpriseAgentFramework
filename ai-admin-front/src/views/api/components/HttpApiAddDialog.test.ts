@@ -66,6 +66,8 @@ describe('HttpApiAddDialog', () => {
     const { wrapper, router } = await setup()
     const prompt = body().querySelector('textarea[aria-label="发给智能体的提示词"]') as HTMLTextAreaElement
     expect(prompt.value).toContain('reachai_http_apis_upload')
+    expect(prompt.value).toContain('reachai_catalog')
+    expect(prompt.value).toContain('executor')
     expect(prompt.value).toContain('项目编号 7')
     buttonByText('如何连接我的智能体工具')!.click()
     await flushPromises()
@@ -74,7 +76,7 @@ describe('HttpApiAddDialog', () => {
     expect(body().querySelector('.http-api-add-dialog')).not.toBeNull()
     expect(body().querySelector('textarea[aria-label="发给智能体的提示词"]')).not.toBeNull()
     expect(body().querySelector('.platform-ai-access-dialog')).not.toBeNull()
-    expect(body().textContent).toContain('接入一次，所有功能共用。按你当前的平台账号权限实时授权。')
+    expect(body().textContent).toContain('接入凭据的权限以签发时的范围为上限。账号权限收回后立即生效，新增权限需手动同步。')
   })
 
   it('parses a pasted curl and saves only the structure', async () => {
@@ -122,20 +124,22 @@ describe('HttpApiAddDialog', () => {
     await flushPromises()
     buttonByText('解析文档')!.click()
     await flushPromises()
-    expect(mocks.preview).toHaveBeenCalledWith(7, { content: '{"openapi":"3.0.1"}', fileName: undefined, stripPrefix: '/admin-api' })
+    expect(mocks.preview).toHaveBeenCalledWith(7, { content: '{"openapi":"3.0.1"}', stripPrefix: '/admin-api' })
     expect(body().textContent).toContain('共 4 个接口，3 个可导入，1 个已存在')
     expect(body().textContent).toContain('不能导入：文件上传接口暂不支持')
     expect(buttonByText('导入选中的 2 个接口')).toBeTruthy()
+    expect(body().textContent).not.toContain('历史来源分组')
     const vm = wrapper.findComponent({ name: 'HttpApiBatchImport' }).vm as unknown as { $: { setupState: { settings: Record<string, unknown> } } }
-    Object.assign(vm.$.setupState.settings, { authMode: 'BEARER', groupMode: 'CUSTOM', groupName: 'ERP' })
+    Object.assign(vm.$.setupState.settings, { authMode: 'BEARER' })
     await flushPromises()
     buttonByText('导入选中的 2 个接口')!.click()
     await flushPromises()
     const [projectId, apis] = mocks.batch.mock.calls[0]
     expect(projectId).toBe(7)
     expect(apis).toHaveLength(2)
-    expect(apis[0]).toMatchObject({ path: '/erp/stock/page', origin: 'openapi', authentication: { mode: 'BEARER' }, businessGroups: ['ERP'], summary: '库存分页' })
+    expect(apis[0]).toMatchObject({ path: '/erp/stock/page', origin: 'openapi', authentication: { mode: 'BEARER' }, businessGroups: ['库存'], summary: '库存分页' })
     expect(body().textContent).toContain('已导入 2 个接口到「芋道 ERP」')
+    expect(wrapper.emitted('imported')).toEqual([[{ projectId: 7, sampleApiId: 11 }]])
     expect(body().textContent).toContain('新增 1 个，更新 1 个')
     buttonByText('完成')!.click()
     await flushPromises()

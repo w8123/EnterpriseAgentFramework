@@ -8,10 +8,7 @@ import AppSidebar from './AppSidebar.vue'
 import { markPlatformSessionAnonymous, markPlatformSessionAuthenticated } from '@/auth/platformSession'
 import { useTheme } from '@/composables/useTheme'
 
-vi.mock('@/api/scanProject', () => ({ getScanProjects: vi.fn().mockResolvedValue({ data: [] }) }))
 vi.mock('@/api/platformAuth', () => ({ logoutPlatform: vi.fn().mockResolvedValue(undefined) }))
-vi.mock('@/api/workflowApprovals', () => ({ countWorkflowApprovals: async () => ({ data: { count: 0 } }) }))
-vi.mock('@/api/platformAiApprovals', () => ({ countPlatformAiApprovals: async () => ({ data: { count: 1 } }) }))
 
 const wrappers: VueWrapper[] = []
 function session(permissions = ['*']) {
@@ -51,7 +48,7 @@ async function key(element: HTMLElement, value: string, options: KeyboardEventIn
 const focus = () => document.activeElement as HTMLElement
 
 async function moveThroughPersonalEntries(leaf: (index: string) => HTMLElement) {
-  for (const path of ['/me/ai-connections', '/me/ai-approvals']) {
+  for (const path of ['/me/ai-connections']) {
     await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf(path))
   }
@@ -78,8 +75,6 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/registry/projects'))
     await key(focus(), 'ArrowDown')
-    expect(focus()).toBe(leaf('/business-capabilities'))
-    await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/workflows'))
     await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/agent'))
@@ -90,7 +85,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     expect(push).not.toHaveBeenCalled()
   })
 
-  it.each(['/me/ai-connections', '/me/ai-approvals', '/business-capabilities', '/workflows'])('activates %s once via the existing click route', async target => {
+  it.each(['/me/ai-connections', '/registry/projects', '/workflows'])('activates %s once via the existing click route', async target => {
     const { leaf, entry, push, router } = await setup()
     entry()!.focus()
     for (let step = 0; step < 8 && focus() !== leaf(target); step++) await key(focus(), 'ArrowDown')
@@ -113,8 +108,6 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     parent.focus()
     await key(parent, 'ArrowRight')
     expect(parent.getAttribute('aria-expanded')).toBe('true')
-    expect(focus()).toBe(leaf('/api-market'))
-    await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/plugins'))
     await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/mcp-hub'))
@@ -142,7 +135,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     const parent = group('/integration-group')
     parent.focus()
     await key(parent, 'ArrowRight')
-    const child = leaf('/api-market')
+    const child = leaf('/plugins')
     expect(focus()).toBe(child)
     expect(wrapper.element.contains(child)).toBe(false)
     expect(child.closest('.el-popper')?.getAttribute('aria-hidden')).not.toBe('true')
@@ -244,14 +237,14 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
 
   it('migrates focus on permission removal without retaining removed targets or stealing external focus', async () => {
     const { wrapper, leaf, push } = await setup()
-    leaf('/business-capabilities').focus()
+    leaf('/registry/projects').focus()
     session(['workflow:read'])
     await settle()
-    expect(wrapper.text()).not.toContain('业务能力')
+    expect(wrapper.text()).not.toContain('项目管理')
     expect(wrapper.element.contains(focus())).toBe(true)
     expect(focus().getAttribute('tabindex')).toBe('0')
     expect(focus().textContent).toContain('概览')
-    // Project and business-capability entries need platform:read.
+    // The project entry needs platform:read.
     await moveThroughPersonalEntries(leaf)
     await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/workflows'))
@@ -271,7 +264,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     let parent = group('/integration-group')
     parent.focus()
     await key(parent, 'ArrowRight')
-    expect(focus()).toBe(leaf('/api-market'))
+    expect(focus()).toBe(leaf('/plugins'))
     parent.querySelector<HTMLElement>('.el-sub-menu__title')!.click()
     await settle()
     expect(focus()).toBe(parent)
@@ -296,7 +289,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     entry()!.focus()
     await moveThroughPersonalEntries(leaf)
     await key(focus(), 'ArrowDown')
-    expect(focus()).toBe(leaf('/business-capabilities'))
+    expect(focus()).toBe(leaf('/workflows'))
     disabled.focus()
     await key(disabled, 'Enter')
     expect(push).not.toHaveBeenCalled()

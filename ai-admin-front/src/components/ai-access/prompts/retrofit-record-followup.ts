@@ -1,27 +1,28 @@
 import type { AiPromptScenario } from '../aiPromptScenarios'
-import { PLATFORM_PREAMBLE } from '../promptHelpers'
 
 const scenario: AiPromptScenario = {
   key: 'retrofit-record-followup',
-  title: '基于当前改造记录继续完善',
-  category: 'retrofit',
-  audience: ['developer'],
-  connection: 'platform',
-  summary: '把当前改造记录编号交给你的 AI 工具，继续实施评估方案、修正读写契约或补充能力声明并更新原记录。',
+  title: '用一句话继续完善这条改造记录',
   requiresProjectCode: true,
-  order: 20,
   variables: [
-    { name: 'projectCode', label: '项目编码', required: true },
-    { name: 'recordCode', label: '改造记录编号', required: true },
-    { name: 'title', label: '记录标题' },
+    { name: 'projectCode', label: '项目编码', defaultValue: 'orders' },
+    { name: 'recordCode', label: '改造记录编号', defaultValue: 'RR-001' },
+    { name: 'title', label: '记录标题', defaultValue: '能力改造方案' },
   ],
-  template: `${PLATFORM_PREAMBLE}
-
-请先调用 reachai_guide（topic="capability-retrofit"，projectCode="{{projectCode}}"）和 reachai_retrofit_records（projectCode="{{projectCode}}"，recordCode="{{recordCode}}"）读取这条已有的 AI 改造记录及平台实时对账状态，再按我的补充要求完成改造并调用 reachai_retrofit_record（传入 recordCode="{{recordCode}}"）更新该记录。
-
-任务：继续完善 AI 改造记录「{{title}}」
-上下文：projectCode="{{projectCode}}"，recordCode="{{recordCode}}"
-补充说明：<直接按当前记录实施 / 在此填写要补充或修正的内容>`,
+  examples: [
+    {
+      title: '按评估方案落代码并更新记录',
+      description: '帮我按项目 {{projectCode}} 的改造记录 {{recordCode}}（{{title}}）实施代码改造，完成后更新这条记录。',
+    },
+    {
+      title: '对齐平台对账差异与读写契约',
+      description: '帮我核对项目 {{projectCode}} 改造记录 {{recordCode}} 的平台对账状态，修正读写契约并同步。',
+    },
+    {
+      title: '在原记录基础上补充能力声明',
+      description: '帮我在项目 {{projectCode}} 改造记录 {{recordCode}} 的基础上补充相关查询能力并更新记录。',
+    },
+  ],
 }
 
 export default scenario

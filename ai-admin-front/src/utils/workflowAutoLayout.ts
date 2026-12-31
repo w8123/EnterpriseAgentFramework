@@ -76,7 +76,7 @@ function semanticSourceHandleOrder(node: CanvasNode): string[] {
       }
       if (!order.length) push('else')
     }
-  } else if (data.kind === 'knowledge' && data.knowledgeConfig?.evidencePolicy === 'REQUIRED') {
+  } else if (data.kind === 'knowledge' && data.knowledgeConfig?.evidencePolicy !== 'OPTIONAL') {
     push('evidence')
     push('no_evidence')
   } else if (data.kind === 'approval') {

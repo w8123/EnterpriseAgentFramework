@@ -88,6 +88,35 @@ final class ModelMcpPlatformWriteAdapter implements McpPlatformModelWritePort {
         }
     }
 
+    @Override
+    public ResponseEntity<?> updateModelPrice(String modelId, Map<String, Object> body) {
+        return sendModelJson(HttpMethod.PUT, "/model/instances/" + modelId + "/price", body);
+    }
+
+    @Override
+    public ResponseEntity<?> testConnectionModel(String modelId, Map<String, Object> body) {
+        return sendModelJson(HttpMethod.POST, "/model/instances/" + modelId + "/test-connection-model", body);
+    }
+
+    @Override
+    public ResponseEntity<?> createConnectionModel(String modelId, Map<String, Object> body) {
+        return sendModelJson(HttpMethod.POST, "/model/instances/" + modelId + "/connection-models", body);
+    }
+
+    @Override
+    public ResponseEntity<?> createModelFromTemplate(String templateId, Map<String, Object> body) {
+        return sendModelJson(HttpMethod.POST, "/model/instances/from-template/" + templateId, body);
+    }
+
+    private ResponseEntity<?> sendModelJson(HttpMethod method, String path, Map<String, Object> body) {
+        try {
+            byte[] payload = body == null ? null : json.writeValueAsBytes(body);
+            return unwrap(proxy.modelSend(method, path, payload));
+        } catch (Exception lost) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
+    }
+
     private ResponseEntity<?> unwrap(ResponseEntity<byte[]> response) {
         if (response == null || response.getStatusCode().is5xxServerError()) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         if (response.getStatusCode().is4xxClientError()) return ResponseEntity.status(response.getStatusCode()).build();

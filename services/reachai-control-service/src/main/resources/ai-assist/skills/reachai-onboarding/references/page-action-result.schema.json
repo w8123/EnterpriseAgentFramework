@@ -28,13 +28,12 @@
         "PRECONDITION_FAILED",
         "USER_CANCELLED",
         "FAILED",
-        "CANCELLED",
         "ACTION_NOT_FOUND",
         "FORBIDDEN",
         "TIMEOUT"
-      ],
-      "default": "SUCCESS"
+      ]
     },
+    "userConfirmed": { "type": "boolean" },
     "data": true,
     "message": {
       "type": "string",

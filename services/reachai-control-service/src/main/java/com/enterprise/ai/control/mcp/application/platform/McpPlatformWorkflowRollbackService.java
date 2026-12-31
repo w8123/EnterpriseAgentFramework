@@ -83,7 +83,7 @@ public class McpPlatformWorkflowRollbackService {
     private Map<String, Object> snapshot(ConnectionIdentity actor, String workflowId, long versionId, String baseRevision) {
         if (baseRevision == null || baseRevision.isBlank() || versionId < 1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         Map<String, Object> copy = body(reads.getWorkflowWorkingCopy(actor.session(), workflowId));
-        if (!workflowId.equals(copy.get("id")) && !workflowId.equals(copy.get("workflowId"))) throw changed();
+        if (!workflowId.equals(copy.get("id")) || !workflowId.equals(copy.get("workflowId"))) throw changed();
         if (!baseRevision.equals(copy.get("revision"))) throw changed();
         Object versions = reads.listWorkflowVersions(actor.session(), workflowId).getBody();
         if (!(versions instanceof List<?> list)) throw changed();
@@ -96,7 +96,7 @@ public class McpPlatformWorkflowRollbackService {
             if (version.get("id") instanceof Number id && id.longValue() == versionId) target = version;
         }
         if (target == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        if ("ACTIVE".equals(target.get("status"))) throw changed();
+        if (!"RETIRED".equals(target.get("status"))) throw changed();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("contractVersion", 1); result.put("workflowId", workflowId);
         result.put("workflowName", copy.get("name")); result.put("projectId", copy.get("projectId")); result.put("projectCode", copy.get("projectCode"));

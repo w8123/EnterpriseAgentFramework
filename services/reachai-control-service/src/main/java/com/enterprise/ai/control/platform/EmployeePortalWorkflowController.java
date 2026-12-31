@@ -89,7 +89,7 @@ public class EmployeePortalWorkflowController {
         this.accessService = accessService;
         this.signer = signer;
         this.runtime = runtime;
-        this.rateLimiter = rateLimiter == null ? WorkflowExternalApiRateLimiter.unlimited() : rateLimiter;
+        this.rateLimiter = java.util.Objects.requireNonNull(rateLimiter);
         this.audit = audit;
         this.json = json;
     }
@@ -436,7 +436,10 @@ public class EmployeePortalWorkflowController {
                                             String path,
                                             EnabledWorkflowAccess access,
                                             byte[] exactBody) {
-        String tenantId = StringUtils.hasText(access.projectCode()) ? access.projectCode().trim() : "__global__";
+        if (!StringUtils.hasText(access.projectCode())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "工作流未绑定授权项目");
+        }
+        String tenantId = access.projectCode().trim();
         return signer.sign(method, path,
                 InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY,
                 tenantId,

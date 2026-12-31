@@ -5,7 +5,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -41,8 +40,7 @@ public enum AgentGraphNodeType {
     SKILL("SKILL", "skill", "action", NodeFamily.FLOW, false);
 
     private static final Map<String, AgentGraphNodeType> LOOKUP = Arrays.stream(values())
-            .flatMap(type -> type.lookupKeys().stream().map(key -> Map.entry(key, type)))
-            .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue, (left, right) -> left));
+            .collect(Collectors.toUnmodifiableMap(AgentGraphNodeType::type, type -> type));
 
     private final String type;
     private final String canvasKind;
@@ -102,15 +100,8 @@ public enum AgentGraphNodeType {
         return retryable;
     }
 
-    private Set<String> lookupKeys() {
-        Set<String> keys = new java.util.LinkedHashSet<>();
-        keys.add(key(type));
-        keys.add(key(canvasKind));
-        return keys;
-    }
-
     private static String key(String rawType) {
-        return rawType == null ? "" : rawType.trim().replace('-', '_').toUpperCase(Locale.ROOT);
+        return rawType == null ? "" : rawType.trim().toUpperCase(Locale.ROOT);
     }
 
     public enum NodeFamily {

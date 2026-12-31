@@ -41,14 +41,15 @@ class WorkflowExternalApiControllerTest {
         streamProxy = mock(RuntimeAgentStreamProxy.class);
         audit = mock(PlatformAuthAuditService.class);
         controller = new WorkflowExternalApiController(
-                accessService, signer, runtime, streamProxy, audit, new ObjectMapper());
+                accessService, signer, runtime, streamProxy, audit, new ObjectMapper(),
+                new WorkflowExternalApiRateLimiter(60, java.time.Clock.systemUTC()));
     }
 
     @Test
     void acceptsBearerSecretAndSignsRuntimeWithWorkflowApiKeyDomain() throws Exception {
         String secret = "rwk_" + "a".repeat(64);
         when(accessService.authenticate("wf_1", secret)).thenReturn(
-                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", 1));
+                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", "wfk_test", null));
         when(signer.sign(eq("POST"), eq("/internal/runtime/external-workflows/wf_1/run"),
                 eq(InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY),
                 eq("erp-demo"), eq("wf-api:wf_1"), any())).thenReturn(Map.of("X-Test", "1"));
@@ -69,7 +70,7 @@ class WorkflowExternalApiControllerTest {
     void acceptsCustomHeaderSecretAndEmptyBodyForGlobalWorkflow() throws Exception {
         String secret = "rwk_" + "b".repeat(64);
         when(accessService.authenticate("wf_global", secret)).thenReturn(
-                new WorkflowExternalApiAccessService.VerifiedAccess("wf_global", null, null, 2));
+                new WorkflowExternalApiAccessService.VerifiedAccess("wf_global", null, null, "wfk_test", null));
         when(signer.sign(eq("POST"), eq("/internal/runtime/external-workflows/wf_global/start"),
                 eq(InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY),
                 eq("__global__"), eq("wf-api:wf_global"), any())).thenReturn(Map.of("X-Test", "1"));
@@ -100,7 +101,7 @@ class WorkflowExternalApiControllerTest {
 
         String secret = "rwk_" + "c".repeat(64);
         when(accessService.authenticate("wf_1", secret)).thenReturn(
-                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", 1));
+                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", "wfk_test", null));
         MockHttpServletRequest badFieldReq = new MockHttpServletRequest("POST", "/api/v1/workflows/wf_1/run");
         badFieldReq.addHeader(WorkflowExternalApiController.SECRET_HEADER, secret);
         badFieldReq.setContent("{\"workflowId\":\"wf_other\"}".getBytes(StandardCharsets.UTF_8));
@@ -113,7 +114,7 @@ class WorkflowExternalApiControllerTest {
     void servesParametersAndTraceAndEnforcesPerWorkflowRateLimit() throws Exception {
         String secret = "rwk_" + "d".repeat(64);
         when(accessService.authenticate("wf_1", secret)).thenReturn(
-                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", 1));
+                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", "wfk_test", null));
         when(signer.sign(eq("GET"), eq("/internal/runtime/external-workflows/wf_1/parameters"),
                 eq(InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY),
                 eq("erp-demo"), eq("wf-api:wf_1"), any())).thenReturn(Map.of("X-Test", "1"));
@@ -167,7 +168,7 @@ class WorkflowExternalApiControllerTest {
     void uploadsMultipartFileToKnowledgeArtifactStoreAndReturnsFileRef() throws Exception {
         String secret = "rwk_" + "e".repeat(64);
         when(accessService.authenticate("wf_1", secret)).thenReturn(
-                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", 1));
+                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", "wfk_test", null));
         var fileClient = mock(com.enterprise.ai.control.client.knowledge.KnowledgeWorkflowFileClient.class);
         when(fileClient.upload(any())).thenReturn(com.enterprise.ai.common.dto.ApiResult.ok(Map.of(
                 "fileId", "wff_0123456789abcdef0123456789abcdef",
@@ -193,9 +194,9 @@ class WorkflowExternalApiControllerTest {
         String key1Secret = "rwk_" + "1".repeat(64);
         String key2Secret = "rwk_" + "2".repeat(64);
         when(accessService.authenticate("wf_1", key1Secret)).thenReturn(
-                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", 1, "wfk_key1", 1));
+                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", "wfk_key1", 1));
         when(accessService.authenticate("wf_1", key2Secret)).thenReturn(
-                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", 1, "wfk_key2", 2));
+                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", "wfk_key2", 2));
         when(signer.sign(eq("POST"), eq("/internal/runtime/external-workflows/wf_1/run"),
                 eq(InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY),
                 eq("erp-demo"), eq("wf-api:wf_1"), any())).thenReturn(Map.of("X-Run", "1"));
@@ -228,7 +229,7 @@ class WorkflowExternalApiControllerTest {
     void blocksIntranetLoopbackAndMetadataCallbackUrlsAtControlBoundary() throws Exception {
         String secret = "rwk_" + "f".repeat(64);
         when(accessService.authenticate("wf_1", secret)).thenReturn(
-                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", 1));
+                new WorkflowExternalApiAccessService.VerifiedAccess("wf_1", 10L, "erp-demo", "wfk_test", null));
         controller.setHostResolver(host -> switch (host) {
             case "intranet.erp.example" -> new java.net.InetAddress[]{
                     java.net.InetAddress.getByAddress(new byte[]{10, 0, 1, 25})

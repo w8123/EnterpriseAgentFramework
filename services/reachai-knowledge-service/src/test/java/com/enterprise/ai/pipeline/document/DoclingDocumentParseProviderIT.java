@@ -22,7 +22,6 @@ class DoclingDocumentParseProviderIT {
         DoclingProperties properties = new DoclingProperties();
         properties.setBaseUrl(System.getProperty("reachai.live.docling.url"));
         properties.setApiKey(System.getProperty("reachai.live.docling.apiKey"));
-        properties.setExpectedVersion("1.30.0");
         properties.setRequestTimeoutMs(180_000);
         properties.setDocumentTimeoutSeconds(180);
         properties.setMaxConcurrentRequests(1);
@@ -49,9 +48,7 @@ class DoclingDocumentParseProviderIT {
     private static Path findSample() throws IOException {
         Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         for (int depth = 0; depth < 4 && current != null; depth++, current = current.getParent()) {
-            Path candidate = current.resolve("docs")
-                    .resolve("\u7cfb\u7edf\u622a\u56fe")
-                    .resolve("\u9996\u9875.png");
+            Path candidate = current.resolve("docs/images/readme-v2/26-erp-embedded-chat.png");
             if (Files.isRegularFile(candidate)) {
                 return candidate;
             }

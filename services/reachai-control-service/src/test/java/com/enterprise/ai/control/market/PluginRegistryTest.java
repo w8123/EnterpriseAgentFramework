@@ -28,7 +28,8 @@ class PluginRegistryTest {
             """;
 
     PluginRegistry registry() {
-        return new PluginRegistry(root.toString(), audit, new AgentSkillPackageInspector(2000000, 2000000, 2000000, 100));
+        return new PluginRegistry(root.toString(), audit, new AgentSkillPackageInspector(
+                2000000, 2000000, 2000000, 100, 64L << 20, 256L << 20, 64L << 20, 8192));
     }
 
     @Test void restrictsDiskNamesToValidatedPluginIdsAndVersions() {
@@ -36,7 +37,7 @@ class PluginRegistryTest {
         for (String id : List.of("sales", "local.sales/extra", "local.sales\\extra", "local..sales", "local.sales.")) {
             assertThrows(ResponseStatusException.class, () -> registry.dir(id));
         }
-        for (String version : List.of("1.0", "1.0.0/extra", "1.0.0\\extra", "1.0.0.json", "123456789.0.0")) {
+        for (String version : List.of("1.0", "01.0.0", "1.00.0", "1.0.01", "1.0.0/extra", "1.0.0\\extra", "1.0.0.json", "123456789.0.0")) {
             assertThrows(ResponseStatusException.class, () -> registry.packageFile("local.sales", version));
         }
         assertEquals(root.resolve("p-local.sales/v-1.0.0.json"), registry.packageFile("local.sales", "1.0.0"));
@@ -107,11 +108,38 @@ class PluginRegistryTest {
         assertThrows(ResponseStatusException.class, () -> controller.preview(request, file));
         login(request, "platform:admin", "GLOBAL");
         var info = controller.preview(request, file);
-        controller.install(request, file, info.manifest().sha256(), "new");
+        var installed = controller.install(request, file, info.manifest().sha256(), "new");
         assertEquals(1, controller.list(request).items().size());
         login(request, "platform:read", "GLOBAL");
         assertTrue(controller.list(request).items().isEmpty());
         assertThrows(ResponseStatusException.class, () -> controller.preview(request, file));
+        login(request, "model:read", "PROJECT");
+        assertThrows(ResponseStatusException.class, () -> controller.list(request));
+        login(request, "platform:admin", "GLOBAL");
+        var enabled = controller.update(request, "local.sales", new PluginController.Action(installed.revision(), "ENABLE")).getBody();
+        assertNotNull(enabled);
+        login(request, "agent:read", "PROJECT");
+        var scopedCatalog = controller.list(request);
+        assertFalse(scopedCatalog.canManage());
+        assertEquals(1, scopedCatalog.items().size());
+        for (var permission : List.of("agent:read", "workflow:read", "platform:read")) {
+            login(request, permission, "PROJECT");
+            assertEquals(1, controller.list(request).items().size());
+            assertThrows(ResponseStatusException.class, () -> controller.market(request));
+            assertThrows(ResponseStatusException.class,
+                    () -> controller.contribution(request, "local.sales", "help", enabled.revision()));
+            var denied = assertThrows(ResponseStatusException.class,
+                    () -> controller.runPage(request, "local.sales", "desk", null));
+            assertEquals(403, denied.getStatusCode().value());
+        }
+        login(request, "platform:read", "GLOBAL");
+        assertNotNull(controller.contribution(request, "local.sales", "help", enabled.revision()));
+        var obsolete = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
+                .put("revision", enabled.revision()).put("reviewed", true);
+        obsolete.putObject("inputs");
+        var invalid = assertThrows(ResponseStatusException.class,
+                () -> controller.runPage(request, "local.sales", "desk", obsolete));
+        assertTrue(invalid.getReason().contains("reviewed"));
         assertEquals(List.of("platform:admin"), PlatformConsolePermissionPolicy.ruleFor("/api/plugins/install")
                 .orElseThrow().requiredAnyOf("POST"));
     }

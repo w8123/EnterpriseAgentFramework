@@ -1,6 +1,6 @@
-export type RunType = 'AGENT' | 'WORKFLOW' | 'MCP' | 'CONSOLE_HTTP_API' | 'CONSOLE_CAPABILITY'
+export type RunType = 'AGENT' | 'WORKFLOW' | 'MCP' | 'BUSINESS_WRITE' | 'CONSOLE_HTTP_API' | 'CONSOLE_CAPABILITY'
 
-export type RunEntryType = 'DEBUG' | 'EMBED' | 'GATEWAY' | 'EVAL' | 'REPLAY' | 'API' | 'AUTOMATION' | 'MCP' | 'CONSOLE' | 'STUDIO_READ_ONLY_TRIAL'
+export type RunEntryType = 'DEBUG' | 'EMBED' | 'GATEWAY' | 'EVAL' | 'REPLAY' | 'PERSONAL_APP' | 'HOSTED_APP' | 'API' | 'AUTOMATION' | 'MCP' | 'CONSOLE' | 'STUDIO_READ_ONLY_TRIAL'
 
 export type RunStatus =
   | 'RUNNING'
@@ -22,6 +22,68 @@ export interface RunOpsQueryParams {
   keyword?: string
   days?: number
   limit?: number
+}
+
+export interface RunOpsOverviewParams {
+  projectCode?: string
+  days?: number
+}
+
+export interface RunOpsOverviewTrendBucket {
+  key: string
+  label: string
+  runs: number
+  tokens: number
+  users: number
+  completed: number
+  terminal: number
+}
+
+export interface RunOpsOverviewAgent {
+  key: string
+  agentId?: string
+  agentKeySlug?: string
+  agentName?: string
+  projectCode?: string
+  runs: number
+  completed: number
+  terminal: number
+}
+
+export interface RunOpsOverviewProject {
+  projectCode: string
+  runs: number
+  users: number
+  tokens: number
+  recordedTokenRuns: number
+  completed: number
+  terminal: number
+  runSeries: number[]
+}
+
+export interface RunOpsOverview {
+  days: number
+  windowStart?: string
+  asOf?: string
+  totalRuns: number
+  agentRuns: number
+  workflowRuns: number
+  otherRuns: number
+  completedRuns: number
+  failedRuns: number
+  timedOutRuns: number
+  cancelledRuns: number
+  runningRuns: number
+  windowSuspendedRuns: number
+  activeSuspendedRuns: number
+  guardDeniedCount: number
+  distinctUsers: number
+  identifiedRuns: number
+  recordedTokens: number
+  recordedTokenRuns: number
+  trendBuckets: RunOpsOverviewTrendBucket[]
+  topAgents: RunOpsOverviewAgent[]
+  projects: RunOpsOverviewProject[]
 }
 
 /** 一次 Agent、Workflow 或外部 MCP tools/call 根运行。其他 Tool 调用仍作为运行内事件。 */
@@ -143,8 +205,6 @@ export interface RunSnapshot {
   workflowVersionId?: number
   runtimeType?: string
   snapshot?: Record<string, unknown>
-  runtimeConfig?: Record<string, unknown>
-  graphSpec?: unknown
   snapshotJson?: string
 }
 
@@ -245,6 +305,7 @@ export interface VersionComparison {
 }
 
 export interface RunDiagnostics {
+  totals?: { runs: number; failed: number; waitingApproval: number; averageLatencyMs: number | null } | null
   failureClusters: FailureCluster[]
   versionComparisons: VersionComparison[]
 }

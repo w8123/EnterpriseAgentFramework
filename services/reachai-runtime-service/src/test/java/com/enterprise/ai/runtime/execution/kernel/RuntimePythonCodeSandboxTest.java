@@ -10,7 +10,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -30,7 +31,7 @@ class RuntimePythonCodeSandboxTest {
     @Test
     void executesReachAiAndDifyStylePythonFunctionsAndCapturesLogs() throws Exception {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
-                objectMapper, null, null, null, null, null, null, null);
+                objectMapper, null, null, null, null, null, null);
 
         String graphJson = objectMapper.writeValueAsString(Map.of(
                 "entryNodeId", "py_1",
@@ -38,7 +39,7 @@ class RuntimePythonCodeSandboxTest {
                 "nodes", List.of(Map.of(
                         "id", "py_1",
                         "type", "CODE",
-                        "config", Map.of("codeConfig", Map.of(
+                        "config", Map.of(
                                 "language", "python",
                                 "inputs", Map.of("nums", "params.nums", "factor", "params.factor"),
                                 "outputs", Map.of("total", "number", "scaled", "number"),
@@ -50,7 +51,7 @@ class RuntimePythonCodeSandboxTest {
                                             total = sum(nums)
                                             print('computed total:', total)
                                             return {'total': total, 'scaled': int(math.floor(total * factor))}
-                                        """))))));
+                                        """)))));
 
         RuntimeGraphSpecExecutionResult result = executor.execute(graphJson, Map.of(
                 "params", Map.of("nums", List.of(10, 20, 30), "factor", 2)));
@@ -140,6 +141,21 @@ class RuntimePythonCodeSandboxTest {
     }
 
     @Test
+    void invalidModeOrMissingHttpUrlNeverStartsASubprocess() {
+        var previous = RuntimePythonCodeSandbox.currentConfig();
+        try {
+            for (String mode : new String[] {"http", "unrecognized", "", null}) {
+                RuntimePythonCodeSandbox.configure(new RuntimePythonCodeSandbox.Config(mode, "", " ", 1, ""));
+                var failure = assertThrows(RuntimeCodeSandbox.CodeFailure.class,
+                        () -> RuntimePythonCodeSandbox.runEnvelope("pass", "{}", 100));
+                assertEquals("RUNTIME_GRAPH_CODE_PYTHON_CONFIG_INVALID", failure.code());
+            }
+        } finally {
+            RuntimePythonCodeSandbox.configure(previous);
+        }
+    }
+
+    @Test
     void reusesSharedHttpClientForHttpSidecarAndEnforcesSubprocessConcurrencySemaphore() throws Exception {
         assertNotNull(RuntimePythonCodeSandbox.sharedHttpClient());
         assertSame(RuntimePythonCodeSandbox.sharedHttpClient(), RuntimePythonCodeSandbox.sharedHttpClient());
@@ -158,7 +174,7 @@ class RuntimePythonCodeSandboxTest {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             String url = "http://127.0.0.1:" + sidecar.getAddress().getPort() + "/exec";
-            RuntimePythonCodeSandbox.configure(new RuntimePythonCodeSandbox.Config("http", "", url, 2));
+            RuntimePythonCodeSandbox.configure(new RuntimePythonCodeSandbox.Config("http", "", url, 2, "test-sidecar-signing-key"));
             String out1 = RuntimePythonCodeSandbox.runEnvelope("def main(inputs): return {'a': 1}", "{}", 2000);
             String out2 = RuntimePythonCodeSandbox.runEnvelope("def main(inputs): return {'a': 2}", "{}", 2000);
             assertTrue(out1.contains("sidecar-ok"));
@@ -166,9 +182,11 @@ class RuntimePythonCodeSandboxTest {
 
             // Switch to subprocess mode with maxConcurrency = 1; while holder occupies the 1 permit,
             // a concurrent caller waiting 200ms must fail fast with RUNTIME_GRAPH_CODE_BUSY.
-            RuntimePythonCodeSandbox.configure(new RuntimePythonCodeSandbox.Config("subprocess", "", "", 1));
+            RuntimePythonCodeSandbox.configure(new RuntimePythonCodeSandbox.Config("subprocess", "", "", 1, ""));
             assertEquals(1, RuntimePythonCodeSandbox.currentConfig().maxConcurrency());
-            CountDownLatch started = new CountDownLatch(1);
+            var semaphoreRef = (AtomicReference<?>) org.springframework.test.util.ReflectionTestUtils
+                    .getField(RuntimePythonCodeSandbox.class, "SUBPROCESS_SEMAPHORE");
+            var permits = (Semaphore) semaphoreRef.get();
             String slowLoop = """
                     def main(inputs):
                         total = 0
@@ -177,15 +195,17 @@ class RuntimePythonCodeSandboxTest {
                         return {'total': total}
                     """;
             Future<?> holder = pool.submit(() -> {
-                started.countDown();
                 try {
                     RuntimePythonCodeSandbox.runEnvelope(slowLoop, "{}", 2500);
                 } catch (RuntimeCodeSandbox.CodeFailure ignored) {
                     // Timeout or completion is fine; it holds the single permit long enough.
                 }
             });
-            assertTrue(started.await(2, TimeUnit.SECONDS));
-            Thread.sleep(100L);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (!holder.isDone() && permits.availablePermits() > 0 && System.nanoTime() < deadline) {
+                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+            }
+            assertEquals(0, permits.availablePermits(), "holder must own the subprocess permit");
 
             RuntimeCodeSandbox.CodeFailure busy = assertThrows(RuntimeCodeSandbox.CodeFailure.class, () ->
                     RuntimePythonCodeSandbox.runEnvelope("def main(inputs):\n    return {'ok': True}", "{}", 150));

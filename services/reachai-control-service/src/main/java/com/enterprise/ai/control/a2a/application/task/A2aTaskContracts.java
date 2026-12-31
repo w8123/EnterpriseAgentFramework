@@ -1,12 +1,24 @@
 package com.enterprise.ai.control.a2a.application.task;
 
+import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.OutboxRecord;
+import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.TaskRecord;
 import com.enterprise.ai.control.a2a.domain.A2aTaskState;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 public final class A2aTaskContracts {
+
+    static OutboxRecord outbox(TaskRecord task, String eventType, LocalDateTime now, Long messageRefId) {
+        String eventId = "outbox_" + UUID.randomUUID().toString().replace("-", "");
+        // Only server-generated identifiers belong in the outbox, never the caller's message ID or text.
+        String safeRef = "{\"executionId\":\"" + task.executionId() + "\",\"taskId\":\"" + task.taskId() + "\""
+                + (messageRefId == null ? "" : ",\"messageRefId\":" + messageRefId) + "}";
+        return new OutboxRecord(null, eventId, "A2A_TASK", task.taskId(), eventType,
+                safeRef, "PENDING", 0, now, null, null, null, null, now, null, null);
+    }
 
     public record SendCommand(
             String tenant,
@@ -53,7 +65,7 @@ public final class A2aTaskContracts {
             A2aTaskState state,
             int pageSize,
             int offset,
-            int historyLength,
+            Integer historyLength,
             LocalDateTime statusTimestampAfter,
             boolean includeArtifacts) {
     }
@@ -63,10 +75,6 @@ public final class A2aTaskContracts {
             String contextId,
             A2aTaskState state,
             LocalDateTime statusTimestamp,
-            String statusMessageSummary,
-            String runtimeRunId,
-            String traceId,
-            String cancelPhase,
             List<String> historyCanonicalJson,
             List<String> artifactCanonicalJson) {
         public TaskResource {

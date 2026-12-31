@@ -10,6 +10,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.*;
 import java.util.function.Function;
 
+import static com.enterprise.ai.control.mcp.application.port.McpPlatformOnboardingCheckpointPort.MAX_OPERATIONS_PER_MODULE;
+
 /** Source operations are the denominator. A reported DONE, page action or publication draft is never proof. */
 final class ProjectOperationCoverage {
     private ProjectOperationCoverage() {}
@@ -18,8 +20,8 @@ final class ProjectOperationCoverage {
         Map<String, JsonNode> inventory = new LinkedHashMap<>();
         if (previous != null) previous.forEach(row -> inventory.put(row.path("key").asText(), row));
         if (input != null) {
-            if (!(input instanceof List<?> items) || items.size() > 200)
-                throw new IllegalArgumentException("每个模块最多盘点 200 项业务操作");
+            if (!(input instanceof List<?> items) || items.size() > MAX_OPERATIONS_PER_MODULE)
+                throw new IllegalArgumentException("每个模块最多盘点 " + MAX_OPERATIONS_PER_MODULE + " 项业务操作");
             Set<String> seen = new HashSet<>();
             for (Object item : items) {
                 if (!(item instanceof Map<?, ?> values)) throw new IllegalArgumentException("operations[] 必须是对象");
@@ -55,10 +57,32 @@ final class ProjectOperationCoverage {
                 inventory.put(key, op);
             }
         }
-        if (inventory.size() > 200) throw new IllegalArgumentException("模块业务操作总数超过 200");
+        if (inventory.size() > MAX_OPERATIONS_PER_MODULE)
+            throw new IllegalArgumentException("模块业务操作总数超过 " + MAX_OPERATIONS_PER_MODULE);
         ArrayNode array = mapper.createArrayNode();
         inventory.values().forEach(array::add);
         return array;
+    }
+
+    private static final class PageIndex {
+        final Map<String,String> pages = new LinkedHashMap<>();
+        final Map<String,String> actions = new LinkedHashMap<>();
+
+        PageIndex(JsonNode module) {
+            for (JsonNode page : module.path("pages")) {
+                String key = page.path("pageKey").asText();
+                pages.put(key, page.path("title").asText());
+                for (JsonNode action : page.path("actions"))
+                    actions.put(key + "#" + action.path("actionKey").asText(), action.path("title").asText());
+            }
+        }
+
+        String issue(JsonNode op) {
+            String key = op.path("pageKey").asText();
+            if (!key.isEmpty() && !pages.containsKey(key)) return "页面不在本模块";
+            if (op.has("actionKey") && !actions.containsKey(key + "#" + op.path("actionKey").asText())) return "页面动作未登记";
+            return null;
+        }
     }
 
     static Map<String,Object> inspect(ObjectMapper mapper, JsonNode modules, List<Map<String,Object>> states,
@@ -72,16 +96,11 @@ final class ProjectOperationCoverage {
             if (!module.path("selected").asBoolean()) continue;
             selected++;
             Map<String,String> declared = new LinkedHashMap<>();
-            Map<String,String> pages = new LinkedHashMap<>();
-            Map<String,String> actions = new LinkedHashMap<>();
+            var index = new PageIndex(module);
+            var pages = index.pages;
+            var actions = index.actions;
             for (JsonNode cap : module.path("capabilities"))
                 declared.put(cap.path("name").asText(), cap.path("sideEffect").asText());
-            for (JsonNode page : module.path("pages")) {
-                String pageKey = page.path("pageKey").asText();
-                pages.put(pageKey, page.path("title").asText());
-                for (JsonNode action : page.path("actions"))
-                    actions.put(pageKey + "#" + action.path("actionKey").asText(), action.path("title").asText());
-            }
             Set<String> mapped = new HashSet<>(), seenPages = new HashSet<>(), seenActions = new HashSet<>();
             if (module.path("operations").isEmpty()) {
                 rows.add(row(module, "待盘点", "MISSING_INVENTORY", "尚未提交原业务操作清单"));
@@ -93,8 +112,8 @@ final class ProjectOperationCoverage {
                 String status = "GAP", reason;
                 seenPages.add(page);
                 seenActions.add(action);
-                if (!page.isEmpty() && !pages.containsKey(page)) reason = "页面不在本模块";
-                else if (op.has("actionKey") && !actions.containsKey(action)) reason = "页面动作未登记";
+                String pageIssue = index.issue(op);
+                if (pageIssue != null) reason = pageIssue;
                 else if (op.has("excludeReason")) {
                     status = "EXCLUDED";
                     reason = op.path("excludeReason").asText();
@@ -113,7 +132,8 @@ final class ProjectOperationCoverage {
                         }).orElse(null);
                         if (tool == null || !tool.hasTrustedRiskContract() || !ref.equals(tool.sourceRef()) || tool.capabilityContractHash() == null)
                             reason = "来源契约不可用";
-                        else if (!risk(declared.get(name)).equals(tool.minimumRiskLevel())
+                        else if (!Set.of("READ", "WRITE").contains(declared.getOrDefault(name, ""))
+                                || !declared.get(name).equals(tool.minimumRiskLevel())
                                 || "IRREVERSIBLE".equals(tool.minimumRiskLevel())) reason = "风险不一致或需要单独审核";
                         else {
                             List<String> missing = missingParameters(mapper, tool, op);
@@ -171,14 +191,6 @@ final class ProjectOperationCoverage {
         } catch (Exception invalidSchema) {
             return List.of("无法解析输入契约");
         }
-    }
-
-    private static String risk(String value) {
-        return switch (value) {
-            case "NONE", "READ_ONLY" -> "READ";
-            case "IDEMPOTENT_WRITE" -> "WRITE";
-            default -> value;
-        };
     }
 
     private static Map<String,Object> row(JsonNode module, String title, String status, String reason) {

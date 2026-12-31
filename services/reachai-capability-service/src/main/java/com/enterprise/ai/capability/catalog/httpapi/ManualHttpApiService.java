@@ -46,7 +46,15 @@ public class ManualHttpApiService {
     /** Creates the API, or updates the manual source of the same method + route. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Result save(long projectId, Request request) {
-        ScanProjectEntity project = project(projectId);
+        Prepared prepared = prepare(project(projectId), request);
+        var observation = assets.observe(prepared.observation());
+        inventories.recordSubset(prepared.observation().scope(), HttpApiSourceKind.MANUAL,
+                List.of(observation.binding().getId()), List.of(), null);
+        return new Result(observation.asset().getId(), observation.binding().getId(), observation.assetCreated(),
+                observation.asset().getStatus());
+    }
+
+    Prepared prepare(ScanProjectEntity project, Request request) {
         HttpApiServiceScope scope = scope(project);
         HttpApiOperationContract contract = contract(project, request);
         String method = contract.httpMethod();
@@ -60,33 +68,37 @@ public class ManualHttpApiService {
         var canonical = assets.validate(observe);
         observe = new HttpApiAssetService.ObserveRequest(scope, HttpApiSourceKind.MANUAL, sourceKey,
                 observe.sourceLocation(), canonical.contractHash().substring(0, 16), contract, request.businessGroups());
-        HttpApiAssetService.Observation observation = assets.observe(observe);
-        inventories.recordSubset(scope, HttpApiSourceKind.MANUAL, List.of(observation.binding().getId()), List.of(), null);
-        return new Result(observation.asset().getId(), observation.binding().getId(), observation.assetCreated(),
-                observation.asset().getStatus());
+        return new Prepared(observe, canonical.identityHash());
     }
 
-    /** Same checks as {@link #save} without touching the database; null when the request would save. */
-    public String validationError(ScanProjectEntity project, Request request) {
-        try {
-            contract(project, request);
-            return null;
-        } catch (IllegalArgumentException invalid) {
-            return invalid.getMessage();
-        }
-    }
+    record Prepared(HttpApiAssetService.ObserveRequest observation, String identityHash) { }
 
-    HttpApiOperationContract contract(ScanProjectEntity project, Request request) {
+    private HttpApiOperationContract contract(ScanProjectEntity project, Request request) {
         if (request == null) throw new IllegalArgumentException("请填写 API 信息");
         String method = method(request.httpMethod());
         String path = path(request.path());
-        origin(request);
+        String origin = origin(request);
+        OpenApiMedia media = request.openApiMedia();
+        if (media != null && !"openapi".equals(origin)) {
+            throw new IllegalArgumentException("只有 OpenAPI 文档导入可提供请求和响应的媒体类型");
+        }
         return new HttpApiOperationContract(method, project.getContextPath(), path,
-                new HttpApiOperationContract.MappingConditions(List.of(), List.of(), List.of()),
+                new HttpApiOperationContract.MappingConditions(
+                        media == null ? List.of() : mediaTypes(media.consumes()),
+                        media == null ? List.of() : mediaTypes(media.produces()), List.of()),
                 parameters(path, request.parameters()), requestBody(method, request.requestBody()),
                 List.of(new HttpApiOperationContract.Response("200", responseSchema(request.responseType()),
                         List.of("application/json"))),
-                authentication(request.authentication()), sideEffect(method, request.sideEffect()));
+                authentication(request.authentication()), sideEffect(method, path, request));
+    }
+
+    private static List<String> mediaTypes(List<String> types) {
+        if (types == null) return List.of();
+        if (types.size() > 64 || types.stream().anyMatch(value -> value == null || value.isBlank()
+                || value.length() > 256 || value.codePoints().anyMatch(Character::isISOControl))) {
+            throw new IllegalArgumentException("OpenAPI 媒体类型无效或数量过多");
+        }
+        return types;
     }
 
     private String origin(Request request) {
@@ -138,7 +150,7 @@ public class ManualHttpApiService {
         return project;
     }
 
-    private HttpApiServiceScope scope(ScanProjectEntity project) {
+    HttpApiServiceScope scope(ScanProjectEntity project) {
         if (!StringUtils.hasText(project.getProjectCode())) throw new IllegalArgumentException("项目缺少项目编码，请先在项目管理里补齐");
         return new HttpApiServiceScope(project.getId(), project.getProjectCode(),
                 StringUtils.hasText(project.getEnvironment()) ? project.getEnvironment().trim() : "default");
@@ -242,15 +254,15 @@ public class ManualHttpApiService {
         };
     }
 
-    private String sideEffect(String method, String raw) {
+    private String sideEffect(String method, String path, Request request) {
+        String raw = request.sideEffect();
         if (StringUtils.hasText(raw)) {
             String value = raw.trim().toUpperCase(Locale.ROOT);
-            if (!Set.of("READ_ONLY", "IDEMPOTENT_WRITE", "WRITE", "IRREVERSIBLE").contains(value)) {
+            if (!Set.of("READ_ONLY", "IDEMPOTENT_WRITE", "WRITE", "IRREVERSIBLE", HttpApiImportRisk.REVIEW).contains(value)) {
                 throw new IllegalArgumentException("操作性质无效");
             }
-            return value;
         }
-        return "GET".equals(method) ? "READ_ONLY" : "WRITE";
+        return HttpApiImportRisk.classify(method, path, raw, request.summary(), request.description());
     }
 
     private String trimmed(String value, int max) {
@@ -262,14 +274,16 @@ public class ManualHttpApiService {
     public record Request(String httpMethod, String path, String sideEffect, String origin,
                           List<Parameter> parameters, RequestBody requestBody, String responseType,
                           Authentication authentication, List<String> businessGroups,
-                          String summary, String description) {
+                          String summary, String description, OpenApiMedia openApiMedia) {
         public Request(String httpMethod, String path, String sideEffect, String origin,
                        List<Parameter> parameters, RequestBody requestBody, String responseType,
-                       Authentication authentication, List<String> businessGroups) {
+                       Authentication authentication, List<String> businessGroups, String summary, String description) {
             this(httpMethod, path, sideEffect, origin, parameters, requestBody, responseType, authentication,
-                    businessGroups, null, null);
+                    businessGroups, summary, description, null);
         }
     }
+
+    public record OpenApiMedia(List<String> consumes, List<String> produces) { }
 
     public record Parameter(String name, String location, String type, boolean required, String description) { }
 

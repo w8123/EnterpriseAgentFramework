@@ -25,8 +25,6 @@ import java.util.regex.Pattern;
 /** Enforces the signed platform scope against the actual owner before catalog data is read. */
 @Component
 public class CapabilityCatalogReadAuthorizationInterceptor implements HandlerInterceptor {
-    private static final Pattern PROJECT_RESOURCE = Pattern.compile(
-            "/internal/capability/business-capabilities/projects/([^/]+)(?:/.*)?");
     private final ScanProjectMapper projects;
     private final ToolDefinitionMapper tools;
     private final BusinessMethodAssetMapper methods;
@@ -49,11 +47,10 @@ public class CapabilityCatalogReadAuthorizationInterceptor implements HandlerInt
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
         if (!"GET".equals(request.getMethod())) return true;
         String path = CapabilityInternalAuthFilter.normalizePath(request);
-        var resource = PROJECT_RESOURCE.matcher(path);
         boolean detail = TOOL_DETAIL.matcher(path).matches() || METHOD_DETAIL.matcher(path).matches() || API_DETAIL.matcher(path).matches();
         boolean list = "/internal/capability/business-methods".equals(path)
                 || "/internal/capability/http-apis".equals(path) || "/api/tools".equals(path);
-        if (!resource.matches() && !list && !detail) return true;
+        if (!list && !detail) return true;
         Object identity = request.getAttribute(CapabilityVerifiedInternalServiceAuth.REQUEST_ATTR);
         if (!(identity instanceof CapabilityVerifiedInternalServiceAuth verified)
                 || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(verified.caller())
@@ -84,7 +81,7 @@ public class CapabilityCatalogReadAuthorizationInterceptor implements HandlerInt
                 if (requested != null && requested <= 0 || requested == null && owner.projectCode() != null) {
                     return reject(response, 409, "CATALOG_OWNER_PROJECT_INVALID");
                 }
-            } else requested = resource.matches() ? positiveId(resource.group(1)) : queryProjectId(request);
+            } else requested = queryProjectId(request);
         } catch (IllegalArgumentException invalid) {
             return reject(response, 400, "CATALOG_READ_SCOPE_INVALID");
         }
@@ -133,7 +130,7 @@ public class CapabilityCatalogReadAuthorizationInterceptor implements HandlerInt
         if (method.matches()) {
             BusinessMethodAssetEntity row = methods.selectOne(Wrappers.<BusinessMethodAssetEntity>lambdaQuery()
                     .select(BusinessMethodAssetEntity::getId, BusinessMethodAssetEntity::getProjectId, BusinessMethodAssetEntity::getProjectCode)
-                    .isNotNull(BusinessMethodAssetEntity::getAcceptedRevisionId).ne(BusinessMethodAssetEntity::getStatus, "UNACCEPTED")
+                    .isNotNull(BusinessMethodAssetEntity::getAcceptedRevisionId).notIn(BusinessMethodAssetEntity::getStatus, "UNACCEPTED", "REMOVED")
                     .and(query -> query.eq(BusinessMethodAssetEntity::getQualifiedName, method.group(1))
                             .or().eq(BusinessMethodAssetEntity::getInvocationName, method.group(1))));
             return row == null ? null : new CatalogOwner(row.getProjectId(), row.getProjectCode());

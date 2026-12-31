@@ -144,11 +144,17 @@ public class RuntimeWorkflowCredentialService {
         if (request == null) {
             throw new IllegalArgumentException("Credential request is required");
         }
+        String canonicalType = WorkflowCredentialTypes.normalizeType(request.type());
+        if (preserveEmptySecret && request.secret() == null) {
+            if (!canonicalType.equals(WorkflowCredentialTypes.normalizeType(entity.getType()))) {
+                throw new IllegalArgumentException("Changing credential type requires a new secret");
+            }
+            WorkflowCredentialTypes.validateAndNormalizeSecret(canonicalType, readSecret(entity));
+        }
         if (StringUtils.hasText(request.credentialRef())) {
             entity.setCredentialRef(request.credentialRef().trim());
         }
         entity.setName(required(request.name(), "name"));
-        String canonicalType = WorkflowCredentialTypes.normalizeType(request.type());
         entity.setType(canonicalType);
         entity.setProjectId(request.projectId());
         entity.setProjectCode(trimToNull(request.projectCode()));
@@ -169,11 +175,14 @@ public class RuntimeWorkflowCredentialService {
     }
 
     private RuntimeWorkflowCredentialView toView(RuntimeWorkflowCredentialEntity entity) {
+        // A damaged row must remain manageable without displaying unverifiable secret fields.
         String type = entity.getType();
+        Map<String, Object> preview;
         try {
-            type = WorkflowCredentialTypes.normalizeType(entity.getType());
-        } catch (Exception ignored) {
-            // keep stored value for disabled/legacy rows in list views
+            type = WorkflowCredentialTypes.normalizeType(type);
+            preview = mask(WorkflowCredentialTypes.validateAndNormalizeSecret(type, readSecret(entity)));
+        } catch (IllegalArgumentException | IllegalStateException invalid) {
+            preview = Map.of();
         }
         return new RuntimeWorkflowCredentialView(
                 entity.getId(),
@@ -184,7 +193,7 @@ public class RuntimeWorkflowCredentialService {
                 entity.getProjectCode(),
                 entity.getScope(),
                 entity.getStatus(),
-                mask(readSecret(entity)),
+                preview,
                 entity.getCreatedAt(),
                 entity.getUpdatedAt());
     }
@@ -193,8 +202,8 @@ public class RuntimeWorkflowCredentialService {
         try {
             String json = cipher.decrypt(entity.getSecretJson());
             return objectMapper.readValue(json, MAP_TYPE);
-        } catch (Exception ex) {
-            return Map.of();
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            throw new IllegalStateException("Invalid encrypted workflow credential content", invalid);
         }
     }
 

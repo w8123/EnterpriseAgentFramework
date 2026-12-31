@@ -1,3 +1,4 @@
+import { canDiscoverMarket } from '@/auth/independentResources'
 import { computed, ref } from 'vue'
 import { platformSessionUser } from '@/auth/platformSession'
 import { filterSidebarMenu } from '@/components/common/sidebarMenu'
@@ -5,7 +6,6 @@ import {
   availableSidebarWorkspaces,
   defaultSidebarWorkspace,
   findSidebarWorkspace,
-  AI_APPROVALS_PATH,
   PLATFORM_AI_CONNECTIONS_PATH,
   resolveWorkspaceForMenu,
   type SidebarWorkspace,
@@ -54,10 +54,10 @@ const currentWorkspace = computed<SidebarWorkspace>(() => {
   return available.find(workspace => workspace.key === key) ?? defaultSidebarWorkspace(roles.value, permissions.value)
 })
 
-/** 当前工作台的菜单。AI 工具接入让自己的 AI 工具代表本人使用平台，没有任何平台权限时它和待办与审核都不显示。 */
-const PLATFORM_AI_PATHS = new Set([PLATFORM_AI_CONNECTIONS_PATH, AI_APPROVALS_PATH])
+/** 当前工作台的菜单。「平台 AI 接入」只对有平台权限的用户显示。侧栏底部的「消息与待办」独立于工作台菜单。 */
 const visibleMenu = computed(() => filterSidebarMenu(currentWorkspace.value.menu, permissions.value)
-  .filter(entry => entry.kind !== 'item' || !PLATFORM_AI_PATHS.has(entry.index) || permissions.value.length > 0))
+  .filter(entry => entry.kind !== 'item' || entry.index !== '/api-market' || canDiscoverMarket(platformSessionUser.value))
+  .filter(entry => entry.kind !== 'item' || entry.index !== PLATFORM_AI_CONNECTIONS_PATH || permissions.value.length > 0))
 
 function setWorkspace(key: SidebarWorkspaceKey) {
   const workspace = findSidebarWorkspace(key)

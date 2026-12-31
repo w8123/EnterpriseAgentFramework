@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import Any, Callable, get_type_hints
 
 from pydantic import TypeAdapter
-from .business_index import BusinessIndexRequest, BusinessIndexResolution
 
 _NAME = re.compile(r"^[A-Za-z0-9_.-]{1,192}$")
 
@@ -81,11 +80,8 @@ class Capability:
     parameters: dict[str, tuple[str, Any, bool]]
     required_roles: tuple[str, ...]
     business_identity_required: bool
-    business_index_resolver: bool = False
 
     def bind(self, values: Any) -> dict[str, Any]:
-        if self.business_index_resolver and isinstance(values, dict) and "request" not in values:
-            values = {"request": values}
         if not isinstance(values, dict) or set(values) - set(self.parameters):
             raise ValueError("capability input must contain declared fields only")
         kwargs = {}
@@ -105,13 +101,16 @@ class CapabilityCatalog:
         self._configured = False
         self.base_url, self.context_path = base_url, context_path
 
+    @property
+    def configured(self) -> bool:
+        return self._configured
+
     def mark_empty_inventory_complete(self) -> None:
         self._configured = True
 
     def register(self, function: Callable[..., Any], *, name: str, title: str = "", description: str = "",
                  side_effect: str = "WRITE", business_identity_required: bool = False,
-                 required_roles: tuple[str, ...] = (), parameter_names: dict[str, str] | None = None,
-                 business_index_resolver: bool = False) -> Callable[..., Any]:
+                 required_roles: tuple[str, ...] = (), parameter_names: dict[str, str] | None = None) -> Callable[..., Any]:
         if not _NAME.fullmatch(name) or name.lower() in self._items:
             raise ValueError("invalid or duplicate capability name")
         side_effect = side_effect.upper()
@@ -121,12 +120,6 @@ class CapabilityCatalog:
             raise ValueError("required roles need a business identity")
         signature = inspect.signature(function)
         hints = get_type_hints(function)
-        contains_index = BusinessIndexRequest in hints.values() or BusinessIndexResolution in hints.values()
-        if contains_index or business_index_resolver:
-            if (not business_index_resolver or not business_identity_required or len(signature.parameters) != 1
-                    or list(signature.parameters) != ["request"] or hints.get("request") is not BusinessIndexRequest
-                    or hints.get("return") is not BusinessIndexResolution):
-                raise ValueError("business index resolver requires identity, typed request and typed resolution")
         renames = parameter_names or {}
         if set(renames) - set(signature.parameters): raise ValueError("unknown parameter alias")
         params: dict[str, tuple[str, Any, bool]] = {}
@@ -145,19 +138,18 @@ class CapabilityCatalog:
                                "location": "BODY", "children": _children(schema), "metadata": _meta(schema)})
         result_type = hints.get("return", inspect.Signature.empty)
         if result_type is inspect.Signature.empty: raise ValueError("return annotation required")
-        result_schema = None if result_type in (None, type(None), BusinessIndexResolution) else _schema(result_type)
+        result_schema = None if result_type in (None, type(None)) else _schema(result_type)
         metadata = {"assetType": "BUSINESS_METHOD", "declared": True, "source": "ReachCapability",
                     "requiredRoles": list(required_roles), "businessIdentityRequired": business_identity_required,
                     "className": function.__module__, "methodName": function.__qualname__,
                     "invokeProtocol": "REACHAI_CAPABILITY_HTTP", "timeoutMs": 0, "retryLimit": -1}
         if result_schema is not None: metadata["resultSchema"] = result_schema
-        if business_index_resolver: metadata["tags"] = ["business-index-resolver"]
         registration = {"name": name, "title": title, "description": description, "httpMethod": "POST",
                         "baseUrl": self.base_url, "contextPath": self.context_path,
                         "endpointPath": f"/reachai/capabilities/{name}/invoke", "requestBodyType": "object",
                         "responseType": "void" if result_type in (None, type(None)) else str(result_type), "sideEffect": side_effect,
                         "enabled": True, "parameters": registered, "metadata": metadata}
-        self._items[name.lower()] = Capability(name, function, registration, params, tuple(required_roles), business_identity_required, business_index_resolver)
+        self._items[name.lower()] = Capability(name, function, registration, params, tuple(required_roles), business_identity_required)
         self._configured = True
         return function
 

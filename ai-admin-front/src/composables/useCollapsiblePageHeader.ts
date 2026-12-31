@@ -6,7 +6,6 @@ export interface CollapsiblePageHeaderOptions {
   collapseScrollTop?: number
   expandScrollTop?: number
   wheelDelta?: number
-  onScroll?: () => void
   onLayoutChange?: (collapsed: boolean) => void
 }
 
@@ -14,7 +13,7 @@ const DEFAULT_COLLAPSE_SCROLL_TOP = 80
 const DEFAULT_EXPAND_SCROLL_TOP = 24
 const DEFAULT_WHEEL_DELTA = 8
 /** Keep in sync with --motion-duration-normal: layout consumers update as the CSS motion ends. */
-const LAYOUT_TRANSITION_DURATION = 240
+const LAYOUT_TRANSITION_DURATION = 220
 /** Slightly longer than the visual motion to absorb trackpad direction bounce. */
 const INTERACTION_SETTLE_DELAY = 280
 /** Require sustained upward intent before re-expanding (avoids flicker). */
@@ -55,7 +54,6 @@ export function useCollapsiblePageHeader(options: CollapsiblePageHeaderOptions) 
     window.clearTimeout(settleTimer)
     const notify = () => {
       options.onLayoutChange?.(collapsed.value)
-      options.onScroll?.()
     }
     if (delay === 0) {
       notify()

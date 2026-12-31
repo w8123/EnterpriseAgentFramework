@@ -95,17 +95,6 @@ public interface DocumentImportJobRepository extends BaseMapper<DocumentImportJo
 
     @Update("""
             UPDATE knowledge_document_import_job
-               SET lease_until = TIMESTAMPADD(SECOND, #{leaseSeconds}, NOW())
-             WHERE job_id = #{jobId}
-               AND status = 'INDEXING'
-               AND lease_owner = #{leaseOwner}
-            """)
-    int renewIndexingLease(@Param("jobId") String jobId,
-                           @Param("leaseOwner") String leaseOwner,
-                           @Param("leaseSeconds") int leaseSeconds);
-
-    @Update("""
-            UPDATE knowledge_document_import_job
                SET status = 'COMPLETED', stage = 'COMPLETED', completed_at = #{completedAt},
                    lease_owner = NULL, lease_until = NULL,
                    error_code = NULL, error_message = NULL

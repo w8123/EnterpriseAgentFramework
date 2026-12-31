@@ -26,7 +26,6 @@ public final class RuntimeStateReducerSupport {
 
     public static final Set<String> SUPPORTED_REDUCERS = Set.of(
             "last_value",
-            "overwrite",
             "append",
             "concat_list",
             "add_messages",
@@ -179,7 +178,7 @@ public final class RuntimeStateReducerSupport {
             if (reducer == null && namespace.indexOf('.') < 0) {
                 reducer = reducers.get(name);
             }
-            if (reducer != null && !"last_value".equals(reducer) && !"overwrite".equals(reducer)) {
+            if (reducer != null && !"last_value".equals(reducer)) {
                 target.put(name, applyReducer(reducer, target.get(name), before, branchVal));
                 return;
             }
@@ -203,7 +202,7 @@ public final class RuntimeStateReducerSupport {
             case "sum" -> reduceSum(currentTarget, baselineVal, branchVal);
             case "min" -> reduceMinMax(currentTarget, branchVal, true);
             case "max" -> reduceMinMax(currentTarget, branchVal, false);
-            case "merge_dict", "deep_merge" -> reduceDeepMerge(currentTarget, baselineVal, branchVal);
+            case "merge_dict", "deep_merge" -> reduceMap(currentTarget, baselineVal, branchVal, "deep_merge".equals(strategy));
             default -> branchVal;
         };
     }
@@ -290,7 +289,7 @@ public final class RuntimeStateReducerSupport {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> reduceDeepMerge(Object currentTarget, Object baselineVal, Object branchVal) {
+    private static Map<String, Object> reduceMap(Object currentTarget, Object baselineVal, Object branchVal, boolean deep) {
         Map<String, Object> result = new LinkedHashMap<>();
         if (currentTarget instanceof Map<?, ?> curMap) {
             curMap.forEach((k, v) -> {
@@ -309,8 +308,8 @@ public final class RuntimeStateReducerSupport {
                 if (baseMap.containsKey(key) && Objects.equals(baseMap.get(key), v)) {
                     return;
                 }
-                if (v instanceof Map<?, ?> && result.get(key) instanceof Map<?, ?>) {
-                    result.put(key, reduceDeepMerge(result.get(key), baseMap.get(key), v));
+                if (deep && v instanceof Map<?, ?> && result.get(key) instanceof Map<?, ?>) {
+                    result.put(key, reduceMap(result.get(key), baseMap.get(key), v, true));
                 } else {
                     result.put(key, v);
                 }

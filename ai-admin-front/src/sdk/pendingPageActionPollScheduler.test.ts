@@ -44,6 +44,9 @@ describe('createPendingPageActionPollScheduler', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     // active ~5s @1s, then continues at the safe 10s idle cadence.
     expect(poll.mock.calls.length).toBeGreaterThanOrEqual(10)
+    const afterOneMinute = poll.mock.calls.length
+    await vi.advanceTimersByTimeAsync(PENDING_POLL_DEFAULTS.idleIntervalMs)
+    expect(poll).toHaveBeenCalledTimes(afterOneMinute + 1)
     scheduler.destroy()
   })
 
@@ -200,9 +203,6 @@ describe('createPendingPageActionPollScheduler', () => {
   it('uses safe default timings that cannot become a 500ms storm', () => {
     expect(PENDING_POLL_DEFAULTS.activeIntervalMs).toBeGreaterThanOrEqual(1_000)
     expect(PENDING_POLL_DEFAULTS.idleIntervalMs).toBeGreaterThanOrEqual(10_000)
-    expect(PENDING_POLL_DEFAULTS.recoveryWindowMs).toBeGreaterThanOrEqual(
-      PENDING_POLL_DEFAULTS.activeWindowMs,
-    )
     expect(PENDING_POLL_DEFAULTS.backoffMs[0]).toBeGreaterThanOrEqual(5_000)
   })
 })

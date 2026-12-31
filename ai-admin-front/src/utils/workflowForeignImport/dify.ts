@@ -340,9 +340,11 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         const contextPath = context.enabled ? refPath(context.variable_selector) : ''
         const prompts = Array.isArray(d.prompt_template) ? asList(d.prompt_template).map(asRecord) : [asRecord(d.prompt_template)]
         const pick = (item: Record<string, unknown>) => text(item.edition_type === 'jinja2' ? item.jinja2_text || item.text : item.text, contextPath)
-        const system = prompts.filter((item) => str(item.role) === 'system').map(pick).join('\n\n')
-        const user = prompts.filter((item) => str(item.role) !== 'system').map(pick).join('\n\n')
-          || (contextPath ? `{{ input.message }}\n\n参考资料：{{ ${contextPath} }}` : '{{ input.message }}')
+        const messages = prompts.map(item => ({ role: str(item.role) || 'user', content: pick(item) }))
+          .filter(item => item.content)
+        if (!messages.some(item => item.role === 'user')) {
+          messages.push({ role: 'user', content: contextPath ? '{{ input.message }}\n\n参考资料：{{ ' + contextPath + ' }}' : '{{ input.message }}' })
+        }
         const model = asRecord(d.model)
         const params = asRecord(model.completion_params)
         const outputSchema = parseDifyStructuredSchema(d.structured_output)
@@ -350,7 +352,7 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         const vision = asRecord(d.vision)
         const visionEnabled = vision.enabled === true
         const visionSelector = refPath(asRecord(vision.configs).variable_selector) || 'input.files'
-        add(node, id, 'llm', llmData(system, user, {
+        add(node, id, 'llm', llmData(messages, {
           json: structuredEnabled,
           structuredOutput: structuredEnabled,
           strictJsonSchema: outputSchema.length > 0 ? true : undefined,
@@ -378,13 +380,13 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
           knowledgeConfig: {
             knowledgeBaseCodes: [],
             query: refPath(d.query_variable_selector) || 'input.message',
-            evidencePolicy: 'OPTIONAL',
+            evidencePolicy: 'REQUIRED',
             ...(topK ? { topK: Math.min(20, topK) } : {}),
           },
           needsConfiguration: true,
           placeholderReason: `请选择知识库（原来连了 Dify 的 ${datasets} 个知识库）`,
         } as Partial<CanvasNodeData>)
-        draft.note(node.title, from, `知识检索，需要重新选择知识库（原 ${datasets} 个）`, 'todo')
+        draft.note(node.title, from, `知识检索，请连接有证据和无证据分支，并重新选择知识库（原 ${datasets} 个）`, 'todo')
         return
       }
       case 'if-else': {
@@ -460,7 +462,7 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         const isPy = language === 'python3' || language === 'python'
         const isJs = language === 'javascript' || language === 'js'
         const targetLang = isPy ? 'python' : 'javascript'
-        const code = (isJs || isPy) ? str(d.code) : pythonStub(str(d.code), Object.keys(outputs))
+        const code = (isJs || isPy) ? str(d.code) : unsupportedCodeStub(str(d.code), Object.keys(outputs))
         add(node, id, 'code', {
           codeConfig: { language: targetLang, code, inputs, outputs },
           ...(isJs || isPy ? {} : { needsConfiguration: true, placeholderReason: `原来是 ${language || '未知'} 代码，请改写为 JavaScript 或 Python` }),
@@ -480,7 +482,7 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         for (const item of asList(d.variables).map(asRecord)) names.set(str(item.variable), refPath(item.value_selector))
         const source = str(d.template)
         const { converted, hasNativeBlocksOrFilters, hasUnsupportedJinja } = convertDifyJinjaTemplate(source, names)
-        add(node, id, 'template', { template: converted, writeToAnswer: false } as Partial<CanvasNodeData>)
+        add(node, id, 'template', { template: converted } as Partial<CanvasNodeData>)
         const noteText = hasUnsupportedJinja
           ? '模板（含部分未原生支持的 Jinja2 语法，请检查）'
           : hasNativeBlocksOrFilters
@@ -566,47 +568,39 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         return
       }
       case 'assigner': {
-        const assignments: Record<string, unknown> = {}
-        const variableOperations: VariableAssignOperation[] = []
-        for (const item of asList(d.items).map(asRecord)) {
-          const target = asList(item.variable_selector).map(str).filter(Boolean)
-          const name = target[0] === 'conversation' && target.length > 1
-            ? `conversation.${target.slice(1).join('.')}`
-            : target[target.length - 1]
-          if (!name) continue
-          const operator = mapDifyAssignOperator(str(item.operation))
-          const rawValue = item.input_type === 'constant'
-            ? parseDifyAssignConstant(item.value, operator)
-            : refPath(item.value)
-          const op: VariableAssignOperation = operator === 'clear'
-            ? { target: name, operator }
-            : { target: name, operator, value: rawValue }
-          variableOperations.push(op)
-          if (operator === 'set') {
-            assignments[name] = rawValue
+        if (d.items !== undefined && !Array.isArray(d.items)) {
+          throw new Error(`Dify VARIABLE_ASSIGN「${node.title}」的 items 必须是数组`)
+        }
+        const items = asList(d.items).map(asRecord)
+        if (d.assigned_variable_selector != null
+          && (!Array.isArray(d.assigned_variable_selector) || d.assigned_variable_selector.length)) {
+          if (items.length) throw new Error(`Dify VARIABLE_ASSIGN「${node.title}」不能同时使用 items 和单个赋值目标`)
+          items.push({ variable_selector: d.assigned_variable_selector, operation: d.write_mode,
+            input_type: 'variable', value: d.input_variable_selector })
+        }
+        if (!items.length) throw new Error(`Dify VARIABLE_ASSIGN「${node.title}」缺少赋值操作`)
+        // Later writes can read earlier ones even when all operators are set.
+        const variableOperations = items.map((item, index): VariableAssignOperation => {
+          const field = `Dify VARIABLE_ASSIGN「${node.title}」第 ${index + 1} 项`
+          const path = assignSelector(item.variable_selector, field)
+          const target = path[0] === 'conversation' ? path.join('.') : path[path.length - 1]
+          const operator = mapDifyAssignOperator(item.operation, field)
+          if (operator === 'clear') return { target, operator }
+          if (item.input_type === 'constant' && item.value !== undefined) {
+            return { target, operator, value: parseDifyAssignConstant(item.value, operator, field) }
           }
-        }
-        if (!variableOperations.length && d.assigned_variable_selector) {
-          const target = asList(d.assigned_variable_selector).map(str).filter(Boolean)
-          const name = (target[0] === 'conversation' && target.length > 1
-            ? `conversation.${target.slice(1).join('.')}`
-            : target[target.length - 1]) || 'value'
-          const operator = mapDifyAssignOperator(str(d.write_mode))
-          const val = refPath(d.input_variable_selector)
-          variableOperations.push(operator === 'clear' ? { target: name, operator } : { target: name, operator, value: val })
-          if (operator === 'set') assignments[name] = val
-        }
-        const hasAdvancedOps = variableOperations.some((op) => op.operator !== 'set')
-        add(node, id, 'variable', {
-          assignments: hasAdvancedOps ? {} : assignments,
-          ...(hasAdvancedOps ? { variableOperations } : {}),
-        } as Partial<CanvasNodeData>)
-        const opsHint = hasAdvancedOps ? `已保留 ${variableOperations.length} 个原生操作符，` : ''
+          if (item.input_type !== undefined && item.input_type !== 'variable') {
+            throw new Error(`${field} 的输入类型或值无效`)
+          }
+          return { target, operator, value: refPath(assignSelector(item.value, field)) }
+        })
+        // Override the editor's default snapshot assignment when building the draft.
+        add(node, id, 'variable', { assignments: undefined, variableOperations })
         const hasConvTarget = variableOperations.some((op) => op.target.startsWith('conversation.'))
         draft.note(
           node.title,
           from,
-          `变量赋值（${opsHint}${hasConvTarget ? '已映射为跨轮次 conversation.对话变量' : '写入流程变量'}）`,
+          `变量赋值（按顺序保留 ${variableOperations.length} 项操作，${hasConvTarget ? '已映射为跨轮次 conversation.对话变量' : '写入流程变量'}）`,
           'ok',
         )
         return
@@ -711,7 +705,10 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         const instruction = text(asRecord(params.instruction).value)
         const query = text(asRecord(params.query).value) || '{{ input.message }}'
         add(node, id, 'llm', {
-          ...llmData(instruction, query),
+          ...llmData([
+            ...(instruction ? [{ role: 'system', content: instruction }] : []),
+            { role: 'user', content: query },
+          ]),
           needsConfiguration: true,
           placeholderReason: 'Dify Agent 节点改成了普通 LLM；它原来会调用的工具请改用工具节点或业务能力',
         } as Partial<CanvasNodeData>)
@@ -770,7 +767,6 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
     else if (source.type === 'question-classifier') condition = `route:${routeId(handle, 'class_1')}`
     draft.connect(from, to, condition)
   }
-  draft.serializeFanOut()
 
   const name = str(app.name) || 'Dify 工作流'
   return draft.build({
@@ -869,6 +865,7 @@ function coerceDifyConversationDefault(raw: unknown, type: WorkflowConversationV
 
 function fieldType(type: string): FieldType {
   switch (type) {
+    case 'integer': return 'integer'
     case 'number': return 'number'
     case 'checkbox':
     case 'bool':
@@ -911,10 +908,10 @@ ${body}
 }`
 }
 
-function pythonStub(code: string, outputs: string[]) {
+function unsupportedCodeStub(code: string, outputs: string[]) {
   const commented = code.split('\n').map((line) => `  // ${line}`).join('\n')
   return `function main(inputs) {
-  // TODO：下面是原来的 Python 代码，请改写成 JavaScript
+  // TODO：原语言不受支持，请将以下代码改写为 JavaScript 或 Python
 ${commented}
   return {
 ${outputs.map((name) => `    ${name}: null,`).join('\n')}
@@ -936,7 +933,7 @@ function parseDifyStructuredSchema(raw: unknown): StudioFieldSchema[] {
   for (const [name, propRaw] of Object.entries(properties)) {
     const prop = asRecord(propRaw)
     const propType = str(prop.type).toLowerCase()
-    const mappedType: FieldType = propType === 'integer' ? 'number' : fieldType(propType)
+    const mappedType = fieldType(propType)
     fields.push({
       name,
       type: mappedType,
@@ -947,8 +944,15 @@ function parseDifyStructuredSchema(raw: unknown): StudioFieldSchema[] {
   return fields
 }
 
-function mapDifyAssignOperator(raw: string): VariableAssignOperator {
-  const normalized = raw.trim().toLowerCase()
+function assignSelector(value: unknown, field: string): string[] {
+  const selector = asList(value).map(part => str(part).trim())
+  if (!selector.length || selector.some(part => !part)) throw new Error(`${field} 的变量选择器无效`)
+  return selector
+}
+
+function mapDifyAssignOperator(raw: unknown, field: string): VariableAssignOperator {
+  if (raw === undefined) return 'set'
+  const normalized = str(raw).trim().toLowerCase()
   switch (normalized) {
     case 'append': return 'append'
     case 'extend': return 'extend'
@@ -965,22 +969,19 @@ function mapDifyAssignOperator(raw: string): VariableAssignOperator {
     case 'divide': return 'divide'
     case 'over-write':
     case 'overwrite':
-    case 'set':
-    default: return 'set'
+    case '=':
+    case 'set': return 'set'
+    default: throw new Error(`${field} 的赋值操作不受支持`)
   }
 }
 
-function parseDifyAssignConstant(value: unknown, operator: VariableAssignOperator): unknown {
-  if (operator === 'clear') return undefined
+function parseDifyAssignConstant(value: unknown, operator: VariableAssignOperator, field: string): unknown {
   if (['increment', 'decrement', 'multiply', 'divide'].includes(operator)) {
-    if (typeof value === 'number' && Number.isFinite(value)) return value
-    const numeric = Number(value)
-    if (value !== '' && value !== null && value !== undefined && Number.isFinite(numeric)) return numeric
+    const numeric = typeof value === 'string' && value.trim() ? Number(value) : value
+    if (typeof numeric !== 'number' || !Number.isFinite(numeric)) throw new Error(`${field} 的算术常量必须是有限数字`)
+    return numeric
   }
-  if ((operator === 'append' || operator === 'extend') && (Array.isArray(value) || (value !== null && typeof value === 'object'))) {
-    return value
-  }
-  return str(value)
+  return value
 }
 
 function convertDifyJinjaTemplate(

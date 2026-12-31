@@ -1,5 +1,4 @@
-import { type AssetParameter } from './assetParameter'
-export type ToolParameter = AssetParameter
+import type { AssetParameter } from './assetParameter'
 /** 已注册 Tool 信息 */
 export interface ToolInfo {
   /** 来源资产投影：业务方法、API 或尚未分类的存量定义。 */
@@ -8,7 +7,7 @@ export interface ToolInfo {
   /** 面向用户展示的简短名称；name 仍是稳定机器标识 */
   title: string
   description: string
-  parameters: ToolParameter[]
+  parameters: AssetParameter[]
   source: 'code' | 'scanner' | 'sdk' | 'manual'
   sourceLocation?: string | null
   /** 由来源治理维护的稳定来源标识，不能由目录编辑改变。 */
@@ -32,11 +31,6 @@ export interface ToolInfo {
   sideEffect?: string | null
   sourceAvailability?: string
   enabled: boolean
-  /** 项目 API 目录镜像行 ID（若有） */
-  catalogScanToolId?: number | null
-  /** 与 scan_project_tool 解析的关联状态；无项目镜像时为 null */
-  catalogLinkStatus?: string | null
-  catalogLinkMessage?: string | null
 }
 
 /** Tool 列表查询（与 GET /api/tools 查询参数一致） */

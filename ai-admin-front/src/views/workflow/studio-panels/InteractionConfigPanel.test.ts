@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import { reactive } from 'vue'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import InteractionConfigPanel from './InteractionConfigPanel.vue'
 import { businessMethodFixture } from '@/test/fixtures/businessMethod'
 import type { BusinessMethodInfo } from '@/types/businessMethod'
@@ -15,6 +16,35 @@ function data(): CanvasNodeData {
 }
 
 describe('interaction business-method source identity', () => {
+  it('stores a table preference without changing the source, and clears it for input nodes', async () => {
+    const node = data()
+    const config = node.interactionConfig!
+    config.component = 'TABLE'
+    config.renderSchema = { columns: ['team', 'hours'] }
+    const wrapper = mount(InteractionConfigPanel, { props: { data: node,
+      nodeTypeOptions: [{ type: 'INTERACTION', enabledVariants: ['PRESENT_OUTPUT', 'COLLECT_INPUT'] } as never],
+    }, global: { plugins: [ElementPlus] } })
+    const state = (wrapper.vm as unknown as { $: { setupState: {
+      viewType: string
+      setViewField: (key: string, value: string | number) => void
+      selectInteractionType: (type: string) => void
+    } } }).$.setupState
+    state.viewType = 'line'
+    await wrapper.vm.$nextTick()
+    expect(config.renderSchema).toEqual({ columns: ['team', 'hours'], resultView: { type: 'line', labelIndex: 0, valueIndex: 1 } })
+    state.setViewField('labelIndex', 1)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).toContain('请选择两个不同的有效展示列')
+    state.viewType = 'component'
+    state.setViewField('key', 'team.hours')
+    await wrapper.vm.$nextTick()
+    expect(config.renderSchema.resultView).toEqual({ type: 'component', key: 'team.hours' })
+    expect(config.dataExpression).toBe('lastOutput')
+    state.selectInteractionType('COLLECT_INPUT')
+    expect(config.renderSchema).toEqual({ columns: ['team', 'hours'] })
+    wrapper.unmount()
+  })
+
   it('generates a call request with the accepted method identity', async () => {
     const owner = businessMethodFixture({ parameters: [{ name: 'orderId', type: 'string', required: true, description: '订单号' }] })
     const wrapper = mount(InteractionConfigPanel, { props: { data: data(), projectId: 7, projectCode: 'orders', toolOptions: [owner] },
@@ -163,4 +193,40 @@ describe('interaction business-method source identity', () => {
 
     wrapper.unmount()
   })
+})
+
+it('binds by accepted ID and cannot generate with an old method after switching', async () => {
+  const value = reactive(data())
+  const owner = businessMethodFixture()
+  const next = businessMethodFixture({ assetId: 703, qualifiedName: 'orders:list', name: 'list', methodCode: 'orders.list' })
+  const wrapper = mount(InteractionConfigPanel, { props: { data: value, projectId: 7, toolOptions: [owner, next] },
+    global: { plugins: [ElementPlus] } })
+  const state = (wrapper.vm as unknown as { $: { setupState: {
+    handleBindingRefChange: (id?: number) => Promise<void>
+  } } }).$.setupState
+  try {
+    await state.handleBindingRefChange(703)
+    expect(value.interactionConfig!.binding).toMatchObject({ assetId: 703, ref: 'orders:list' })
+    expect(value.interactionConfig!.fields[0]).not.toHaveProperty('key')
+    expect(wrapper.emitted('createCallNode')).toHaveLength(1)
+    expect(wrapper.emitted('createCallNode')![0][0]).toMatchObject({ assetId: 703, qualifiedName: 'orders:list' })
+    expect(wrapper.emitted('createCallNode')![0][0]).not.toHaveProperty('autoCreateDisplayNode')
+    value.interactionConfig!.fields[0].name = 'custom'
+    value.interactionConfig!.fields[0].slotFilling!.strategies = ['RULE']
+    let accept!: () => void
+    vi.spyOn(ElMessageBox, 'confirm').mockImplementationOnce(() => new Promise(resolve => {
+      accept = () => resolve('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    }))
+    const old = state.handleBindingRefChange(701)
+    await state.handleBindingRefChange(undefined)
+    accept()
+    await old
+    expect(value.interactionConfig!.binding?.assetId).toBeUndefined()
+    expect(value.interactionConfig!.dataSources?.binding).toBeUndefined()
+    expect(value.interactionConfig!.fields[0]).toMatchObject({ name: 'custom', slotFilling: { strategies: ['RULE'] } })
+    expect(wrapper.emitted('createCallNode')).toHaveLength(1)
+  } finally {
+    vi.restoreAllMocks()
+    wrapper.unmount()
+  }
 })

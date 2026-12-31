@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 195 110" fill="none" aria-hidden="true">
+<defs>
+<linearGradient id="iso1s" x2="1" y2="0.2">
+<stop offset="0" stop-color="#b991ff"/>
+<stop offset="0.3333333333333333" stop-color="#8266ff"/>
+<stop offset="0.6666666666666666" stop-color="#5033d3"/>
+<stop offset="1" stop-color="#8266ff"/>
+</linearGradient>
+<linearGradient id="iso1t" x2="1" y2="0.8">
+<stop offset="0" stop-color="#fff"/>
+<stop offset="0.3333333333333333" stop-color="#e4bcff"/>
+<stop offset="0.6666666666666666" stop-color="#b991ff"/>
+<stop offset="1" stop-color="#8266ff"/>
+</linearGradient>
+<linearGradient id="iso1d" x2="0.5" y2="1">
+<stop offset="0" stop-color="#e4bcff"/>
+<stop offset="0.5" stop-color="#8266ff"/>
+<stop offset="1" stop-color="#5033d3"/>
+</linearGradient>
+<filter id="iso1blur" x="-50%" y="-150%" width="200%" height="400%">
+<feGaussianBlur stdDeviation="5"/>
+</filter>
+<pattern id="iso1grid" width="36" height="18" patternUnits="userSpaceOnUse">
+<path d="m0 0 36 18M0 18 36 0" stroke="#b991ff" stroke-width=".58" opacity=".5"/>
+</pattern>
+</defs>
+<path d="M0 42h195v68H0z" fill="url(#iso1grid)"/>
+<g stroke="#8266ff" stroke-width="1.1" opacity=".6">
+<path d="m19 78 43-21 21 10m44 15 31-16 25 12M54 32l25 12m74-8 22-11" stroke-dasharray="3 3"/>
+<circle cx="18" cy="78" r="2.8" fill="white"/>
+<circle cx="175" cy="25" r="2.7" fill="white"/>
+<circle cx="54" cy="32" r="2" fill="#b991ff"/>
+</g>
+<ellipse cx="110" cy="87" rx="40" ry="10" fill="#8266ff" opacity=".35" filter="url(#iso1blur)"/>
+<g transform="translate(110 66) scale(1)" opacity="0.95" stroke-linejoin="round">
+<path d="M-42 0v8q0 2 4 4l32 15q6 3 12 0l32-15q4-2 4-4V0" fill="url(#iso1s)" opacity=".94"/>
+<path d="M-38-4l32-15q6-3 12 0l32 15q8 4 0 8L6 19q-6 3-12 0L-38 4q-8-4 0-8Z" fill="url(#iso1d)" stroke="white" stroke-width="1.1"/>
+<path d="m-33 6 27 13q6 3 12 0l28-13" stroke="white" opacity=".6" fill="none"/>
+</g>
+<g transform="translate(110 51) scale(1)" opacity="0.78" stroke-linejoin="round">
+<path d="M-42 0v8q0 2 4 4l32 15q6 3 12 0l32-15q4-2 4-4V0" fill="url(#iso1s)" opacity=".94"/>
+<path d="M-38-4l32-15q6-3 12 0l32 15q8 4 0 8L6 19q-6 3-12 0L-38 4q-8-4 0-8Z" fill="url(#iso1t)" stroke="white" stroke-width="1.1"/>
+<path d="m-33 6 27 13q6 3 12 0l28-13" stroke="white" opacity=".6" fill="none"/>
+</g>
+<g transform="translate(110 35) scale(1)" opacity="1" stroke-linejoin="round">
+<path d="M-42 0v9q0 2 4 4l32 15q6 3 12 0l32-15q4-2 4-4V0" fill="url(#iso1s)" opacity=".94"/>
+<path d="M-38-4l32-15q6-3 12 0l32 15q8 4 0 8L6 19q-6 3-12 0L-38 4q-8-4 0-8Z" fill="url(#iso1t)" stroke="white" stroke-width="1.1"/>
+<path d="m-33 6 27 13q6 3 12 0l28-13" stroke="white" opacity=".6" fill="none"/>
+</g>
+<g fill="#fff" opacity=".9" transform="matrix(.95 .45 -.95 .45 110 35)">
+<rect x="-15" y="-15" width="14" height="14" rx="2.6"/>
+<rect x="-15" y="1" width="14" height="14" rx="2.6"/>
+<rect x="1" y="-15" width="14" height="14" rx="2.6"/>
+<rect x="1" y="1" width="14" height="14" rx="2.6"/>
+</g>
+<g transform="translate(57 55) scale(0.4)">
+<path d="M-16 0V17L0 26 16 17V0Z" fill="url(#iso1s)"/>
+<path d="M-16 0 0 9 16 0 0-9Z" fill="url(#iso1t)" stroke="white" stroke-linejoin="round"/>
+<path d="M0 9v16" stroke="white" opacity=".5"/>
+</g>
+<g transform="translate(166 68) scale(0.46)">
+<path d="M-16 0V17L0 26 16 17V0Z" fill="url(#iso1s)"/>
+<path d="M-16 0 0 9 16 0 0-9Z" fill="url(#iso1t)" stroke="white" stroke-linejoin="round"/>
+<path d="M0 9v16" stroke="white" opacity=".5"/>
+</g>
+</svg>

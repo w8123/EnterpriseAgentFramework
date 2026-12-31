@@ -106,7 +106,7 @@ final class SupervisorPageQueryPolicy {
                 continue;
             }
             String type = textObj(property.get("type"));
-            if ("integer".equalsIgnoreCase(type) || "long".equalsIgnoreCase(type)) {
+            if ("integer".equalsIgnoreCase(type)) {
                 Integer value = resolveEnumInteger(name, message, textObj(property.get("description")));
                 if (value != null) {
                     args.put(name, value);
@@ -175,10 +175,10 @@ final class SupervisorPageQueryPolicy {
         String lowerName = propertyName.toLowerCase(Locale.ROOT);
         String aliases = Pattern.quote(propertyName);
         if (lowerName.equals("status") || lowerName.equals("state") || lowerName.contains("status")) {
-            return aliases + "|status|state|状态|订单状态";
+            return aliases + "|status|state|状态";
         }
         if (lowerName.equals("sourcetype") || lowerName.equals("source")) {
-            return aliases + "|sourceType|来源|订单来源";
+            return aliases + "|sourceType|来源";
         }
         if (lowerName.equals("ordertype")) {
             return aliases + "|orderType|订单类型";
@@ -265,11 +265,11 @@ final class SupervisorPageQueryPolicy {
             return true;
         }
         if ((lowerName.equals("status") || lowerName.equals("state") || lowerName.contains("status"))
-                && containsAnyIgnoreCase(message, "status", "state", "状态", "订单状态")) {
+                && containsAnyIgnoreCase(message, "status", "state", "状态")) {
             return true;
         }
         if ((lowerName.equals("sourcetype") || lowerName.equals("source"))
-                && containsAnyIgnoreCase(message, "sourceType", "source", "来源", "订单来源")) {
+                && containsAnyIgnoreCase(message, "sourceType", "source", "来源")) {
             return true;
         }
         if (lowerName.equals("ordertype")
@@ -277,7 +277,7 @@ final class SupervisorPageQueryPolicy {
             return true;
         }
         if (lowerName.contains("receiver")
-                && containsAny(message, "收货人", "手机号", "手机号码", "电话")) {
+                && containsAny(message, "收货人", "手机号", "电话")) {
             return true;
         }
         if (lowerName.contains("time") || lowerName.contains("date")) {

@@ -46,24 +46,6 @@ public class InternalServiceAuthProperties {
         this.production = isProduction(environment);
     }
 
-    public InternalServiceAuthProperties(String serviceSecret,
-                                         String acceptedServiceSecrets,
-                                         long skewSeconds,
-                                         long nonceTtlSeconds,
-                                         int nonceMaxEntries,
-                                         int maxBodyBytes) {
-        this(serviceSecret, acceptedServiceSecrets, skewSeconds, nonceTtlSeconds,
-                nonceMaxEntries, maxBodyBytes, null);
-    }
-
-    public InternalServiceAuthProperties(String serviceSecret,
-                                         long skewSeconds,
-                                         long nonceTtlSeconds,
-                                         int nonceMaxEntries,
-                                         int maxBodyBytes) {
-        this(serviceSecret, "", skewSeconds, nonceTtlSeconds, nonceMaxEntries, maxBodyBytes, null);
-    }
-
     @PostConstruct
     void validate() {
         validateConfig(skewSeconds, nonceTtlSeconds, nonceMaxEntries, maxBodyBytes);

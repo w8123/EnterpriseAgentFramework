@@ -15,6 +15,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.failure;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.nodeMetadata;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.step;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.success;
+
 /**
  * Deterministic GraphSpec node semantics.
  *
@@ -41,9 +46,8 @@ final class RuntimeDeterministicNodeHandlers {
 
     RuntimeGraphSpecExecutionResult executeCondition(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
-        Map<String, Object> config = conditionConfig(node);
-        Object rawGroups = firstPresent(config.get("conditionGroups"),
-                firstPresent(config.get("groups"), config.get("cases")));
+        Map<String, Object> config = node.configOrEmpty();
+        Object rawGroups = config.get("conditionGroups");
         String route = null;
         if (rawGroups instanceof List<?> groups) {
             for (Object rawGroup : groups) {
@@ -88,7 +92,7 @@ final class RuntimeDeterministicNodeHandlers {
 
     RuntimeGraphSpecExecutionResult executeAnswer(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
-        Map<String, Object> config = mergedConfig(node, "answerConfig");
+        Map<String, Object> config = node.configOrEmpty();
         String template = firstText(
                 text(config.get("template")),
                 text(config.get("answer")),
@@ -121,7 +125,12 @@ final class RuntimeDeterministicNodeHandlers {
                                                           RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
         Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        List<Map<String, Object>> operations = variableOperations(config.get("operations"));
+        String invalid = GraphSpec.Node.unsupportedVariableAssignField(config);
+        if (invalid != null) {
+            return failure("RUNTIME_GRAPH_ASSIGNMENT_INVALID",
+                    "Invalid VARIABLE_ASSIGN config." + invalid, node.getId(), "VARIABLE_ASSIGN");
+        }
+        List<?> operations = config.get("operations") instanceof List<?> list ? list : List.of();
         Map<String, Object> assignments = mapValue(config.get("assignments"));
         if (operations.isEmpty() && (assignments == null || assignments.isEmpty())) {
             return failure("RUNTIME_GRAPH_ASSIGNMENTS_REQUIRED",
@@ -142,11 +151,9 @@ final class RuntimeDeterministicNodeHandlers {
         }
         try {
             if (!operations.isEmpty()) {
-                for (Map<String, Object> op : operations) {
+                for (Object step : operations) {
+                    Map<?, ?> op = (Map<?, ?>) step;
                     String rawTarget = text(op.get("target"));
-                    if (!StringUtils.hasText(rawTarget)) {
-                        throw new IllegalArgumentException("operation target is required");
-                    }
                     String normalized = WorkflowVariableNamespaces.normalizeBusinessWriteTarget(rawTarget);
                     String operator = firstText(text(op.get("operator")), "set").toLowerCase(Locale.ROOT);
                     Object currentVal = valueResolver.resolveContextValue(normalized, workingContext);
@@ -161,6 +168,9 @@ final class RuntimeDeterministicNodeHandlers {
             } else {
                 for (Map.Entry<String, Object> entry : assignments.entrySet()) {
                     String normalized = WorkflowVariableNamespaces.normalizeBusinessWriteTarget(entry.getKey());
+                    if (resolved.containsKey(normalized)) {
+                        throw new IllegalArgumentException("Repeated target " + normalized + " requires operations");
+                    }
                     Object value = valueResolver.renderInputValue(entry.getValue(), context);
                     resolved.put(normalized, value);
                     normalizedTargets.put(entry.getKey(), normalized);
@@ -183,23 +193,9 @@ final class RuntimeDeterministicNodeHandlers {
         return success(node, "VARIABLE_ASSIGN", serialize(structured), metadata);
     }
 
-    private List<Map<String, Object>> variableOperations(Object raw) {
-        if (!(raw instanceof List<?> items)) {
-            return List.of();
-        }
-        List<Map<String, Object>> ops = new ArrayList<>();
-        for (Object item : items) {
-            Map<String, Object> map = mapValue(item);
-            if (map != null && !map.isEmpty()) {
-                ops.add(map);
-            }
-        }
-        return ops;
-    }
-
     private Object applyVariableOperator(String operator, Object current, Object operand) {
         return switch (operator) {
-            case "set", "overwrite" -> operand;
+            case "set" -> operand;
             case "clear" -> {
                 if (current instanceof List<?>) yield new ArrayList<>();
                 if (current instanceof Map<?, ?>) yield new LinkedHashMap<>();
@@ -230,8 +226,8 @@ final class RuntimeDeterministicNodeHandlers {
                 }
                 yield list;
             }
-            case "increment", "add" -> applyArithmetic(current, operand == null ? 1 : operand, "add");
-            case "decrement", "subtract" -> applyArithmetic(current, operand == null ? 1 : operand, "subtract");
+            case "increment" -> applyArithmetic(current, operand == null ? 1 : operand, "add");
+            case "decrement" -> applyArithmetic(current, operand == null ? 1 : operand, "subtract");
             case "multiply" -> applyArithmetic(current, operand, "multiply");
             case "divide" -> applyArithmetic(current, operand, "divide");
             default -> throw new IllegalArgumentException("unsupported variable operator: " + operator);
@@ -246,14 +242,17 @@ final class RuntimeDeterministicNodeHandlers {
             case "subtract" -> left - right;
             case "multiply" -> left * right;
             case "divide" -> {
-                if (Double.compare(right, 0D) == 0) {
+                if (right == 0D) {
                     throw new IllegalArgumentException("division by zero");
                 }
                 yield left / right;
             }
             default -> throw new IllegalArgumentException("unsupported arithmetic operator: " + op);
         };
-        if (Double.isFinite(result) && result == Math.rint(result)
+        if (!Double.isFinite(result)) {
+            throw new IllegalArgumentException("VARIABLE_ASSIGN arithmetic result must be finite");
+        }
+        if (result == Math.rint(result)
                 && result >= Long.MIN_VALUE && result <= Long.MAX_VALUE
                 && isIntegral(current) && isIntegral(operand) && !"divide".equals(op)) {
             return (long) result;
@@ -288,7 +287,7 @@ final class RuntimeDeterministicNodeHandlers {
 
     RuntimeGraphSpecExecutionResult executeTemplate(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
         Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        String template = firstText(text(config.get("template")), text(config.get("content")));
+        String template = text(config.get("template"));
         if (!StringUtils.hasText(template)) {
             return failure("RUNTIME_GRAPH_TEMPLATE_REQUIRED", "TEMPLATE requires template",
                     node.getId(), "TEMPLATE");
@@ -304,8 +303,8 @@ final class RuntimeDeterministicNodeHandlers {
     RuntimeGraphSpecExecutionResult executeVariableAggregator(GraphSpec.Node node,
                                                               RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
-        Map<String, Object> config = aggregateConfig(node);
-        String mode = firstText(text(config.get("aggregateMode")), text(config.get("mode")), "object")
+        Map<String, Object> config = node.configOrEmpty();
+        String mode = firstText(text(config.get("aggregateMode")), "object")
                 .toLowerCase(Locale.ROOT);
         Object rawItems = config.get("items");
         if (!(rawItems instanceof List<?> items) || items.isEmpty()) {
@@ -319,7 +318,7 @@ final class RuntimeDeterministicNodeHandlers {
                 continue;
             }
             String name = firstText(text(item.get("name")), "value");
-            String source = firstText(text(item.get("source")), text(item.get("expression")), "lastOutput");
+            String source = firstText(text(item.get("source")), "lastOutput");
             Object value = valueResolver.renderInputValue(source, context);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("name", name);
@@ -480,28 +479,8 @@ final class RuntimeDeterministicNodeHandlers {
         return null;
     }
 
-    private Map<String, Object> aggregateConfig(GraphSpec.Node node) {
-        return mergedConfig(node, "aggregateConfig");
-    }
 
-    private Map<String, Object> conditionConfig(GraphSpec.Node node) {
-        return mergedConfig(node, "conditionConfig");
-    }
 
-    private Map<String, Object> mergedConfig(GraphSpec.Node node, String nestedKey) {
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> nested = mapValue(config.get(nestedKey));
-        if (nested == null || nested.isEmpty()) {
-            return config;
-        }
-        Map<String, Object> merged = new LinkedHashMap<>(nested);
-        config.forEach((key, value) -> {
-            if (!nestedKey.equals(key) && value != null) {
-                merged.put(key, value);
-            }
-        });
-        return merged;
-    }
 
     /** Shared AND/OR evaluation used by IF_ELSE groups and LOOP WHILE break conditions. */
     boolean evaluateConditionGroup(List<?> conditions, String logic, Map<String, Object> context) {
@@ -517,7 +496,7 @@ final class RuntimeDeterministicNodeHandlers {
         if (!(value instanceof Map<?, ?> condition)) {
             return false;
         }
-        Object rawLeft = condition.get("left") != null ? condition.get("left") : condition.get("variable");
+        Object rawLeft = condition.get("left");
         Object rawRight = condition.get("right") != null ? condition.get("right") : condition.get("value");
         Object left = resolveConditionOperand(rawLeft, context, true);
         Object right = resolveConditionOperand(rawRight, context, false);
@@ -550,10 +529,6 @@ final class RuntimeDeterministicNodeHandlers {
         };
     }
 
-    static final java.util.Set<String> CONDITION_OPERATORS = java.util.Set.of(
-            "exists", "not_empty", "empty", "equals", "eq", "not_equals", "neq", "contains", "not_contains",
-            "gt", "gte", "lt", "lte", "starts_with", "ends_with", "in", "not_in", "regex",
-            "is_number", "is_text", "is_list", "is_object", "is_boolean");
     private static final int REGEX_MAX_PATTERN = 200;
     private static final int REGEX_MAX_INPUT = 10_000;
 
@@ -678,45 +653,6 @@ final class RuntimeDeterministicNodeHandlers {
         return null;
     }
 
-    private RuntimeGraphSpecExecutionResult success(GraphSpec.Node node,
-                                                    String nodeType,
-                                                    String answer,
-                                                    Map<String, Object> metadata) {
-        return new RuntimeGraphSpecExecutionResult(
-                true,
-                "RUNTIME_GRAPH_EXECUTED",
-                answer,
-                node.getId(),
-                nodeType,
-                List.of(step("execute-node", node.getId())),
-                metadata);
-    }
-
-    private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        if (StringUtils.hasText(nodeId)) {
-            metadata.put("nodeId", nodeId);
-        }
-        if (StringUtils.hasText(nodeType)) {
-            metadata.put("nodeType", nodeType);
-        }
-        return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, nodeType, List.of(), metadata);
-    }
-
-    private Map<String, Object> nodeMetadata(GraphSpec.Node node, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("nodeId", node.getId());
-        metadata.put("nodeType", nodeType);
-        return metadata;
-    }
-
-    private Map<String, Object> step(String name, String detail) {
-        Map<String, Object> step = new LinkedHashMap<>();
-        step.put("name", name);
-        step.put("detail", detail);
-        return step;
-    }
-
     private String serialize(Object value) {
         try {
             return objectMapper.writeValueAsString(value);
@@ -728,10 +664,6 @@ final class RuntimeDeterministicNodeHandlers {
     @SuppressWarnings("unchecked")
     private Map<String, Object> mapValue(Object value) {
         return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
-    }
-
-    private Object firstPresent(Object first, Object fallback) {
-        return first != null ? first : fallback;
     }
 
     private String text(Object value) {

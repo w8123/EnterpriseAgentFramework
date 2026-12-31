@@ -186,6 +186,7 @@ public interface ManagedExecutionMapper extends BaseMapper<ManagedExecutionEntit
               AND worker_token_digest = #{tokenDigest}
               AND worker_token_expires_at > #{now}
               AND lease_owner = #{workerId}
+              AND lease_expires_at > #{now}
               AND status IN ('PROVISIONING', 'RUNNING', 'WAITING_APPROVAL',
                              'WAITING_USER', 'FINALIZING', 'CANCELLING', 'FAILED', 'CANCELLED')
             """)
@@ -225,6 +226,9 @@ public interface ManagedExecutionMapper extends BaseMapper<ManagedExecutionEntit
               AND status = 'WAITING_APPROVAL'
               AND pending_approval_request_id = #{approvalRequestId}
               AND pending_interaction_id = #{interactionId}
+              AND cancel_requested_at IS NULL
+              AND worker_token_expires_at > #{now}
+              AND lease_expires_at > #{now}
               AND approval_decision IS NULL
             """)
     int resolveApproval(@Param("executionId") String executionId,
@@ -267,6 +271,8 @@ public interface ManagedExecutionMapper extends BaseMapper<ManagedExecutionEntit
               AND worker_token_expires_at > #{now}
               AND lease_owner = #{workerId}
               AND last_event_sequence = #{expectedSequence}
+              AND lease_expires_at > #{now}
+              AND status = #{expectedStatus}
               AND status NOT IN ('SUCCEEDED', 'TIMED_OUT')
             """)
     int advanceEvent(@Param("executionId") String executionId,
@@ -274,6 +280,7 @@ public interface ManagedExecutionMapper extends BaseMapper<ManagedExecutionEntit
                      @Param("workerId") String workerId,
                      @Param("expectedSequence") int expectedSequence,
                      @Param("nextSequence") int nextSequence,
+                     @Param("expectedStatus") String expectedStatus,
                      @Param("nextStatus") String nextStatus,
                      @Param("now") LocalDateTime now,
                      @Param("leaseExpiresAt") LocalDateTime leaseExpiresAt);
@@ -369,22 +376,6 @@ public interface ManagedExecutionMapper extends BaseMapper<ManagedExecutionEntit
             """)
     int markArtifactsVerified(@Param("executionId") String executionId,
                               @Param("now") LocalDateTime now);
-
-    @Update("""
-            UPDATE runtime_managed_execution
-            SET status = 'FAILED',
-                error_code = 'MANAGED_ARTIFACT_REJECTED',
-                error_message = 'Managed execution artifact verification failed',
-                worker_token_digest = NULL,
-                worker_token_expires_at = NULL,
-                completed_at = #{now},
-                version = version + 1,
-                updated_at = #{now}
-            WHERE execution_id = #{executionId}
-              AND status = 'FINALIZING'
-            """)
-    int markArtifactRejected(@Param("executionId") String executionId,
-                             @Param("now") LocalDateTime now);
 
     @Select("""
             SELECT id

@@ -161,9 +161,11 @@ public class ReachAiInvocationClaims {
                 .issuedAtEpochSeconds(longValue(map.get("iat")))
                 .expiresAtEpochSeconds(longValue(map.get("exp")));
         Object roles = map.get("roles");
+        if (roles != null && !(roles instanceof List<?>)) throw new IllegalArgumentException("Invalid invocation roles");
         if (roles instanceof List<?>) {
             List<String> normalized = new ArrayList<String>();
             for (Object role : (List<?>) roles) {
+                if (!(role instanceof String)) throw new IllegalArgumentException("Invalid invocation role");
                 String text = text(role);
                 if (text != null) {
                     normalized.add(text);
@@ -172,6 +174,7 @@ public class ReachAiInvocationClaims {
             builder.roles(normalized);
         }
         Object attributes = map.get("attributes");
+        if (attributes != null && !(attributes instanceof Map<?, ?>)) throw new IllegalArgumentException("Invalid invocation attributes");
         if (attributes instanceof Map<?, ?>) {
             builder.attributes((Map<String, Object>) attributes);
         }
@@ -188,16 +191,16 @@ public class ReachAiInvocationClaims {
         if (value == null) {
             return null;
         }
-        String text = String.valueOf(value).trim();
+        if (!(value instanceof String)) throw new IllegalArgumentException("Invalid invocation text claim");
+        String text = ((String) value).trim();
         return text.isEmpty() ? null : text;
     }
 
     private static long longValue(Object value) {
-        if (value instanceof Number) {
-            return ((Number) value).longValue();
+        if (!(value instanceof Integer || value instanceof Long)) {
+            throw new IllegalArgumentException("Expected integer invocation timestamp");
         }
-        String text = text(value);
-        return text == null ? 0L : Long.parseLong(text);
+        return ((Number) value).longValue();
     }
 
     public static class Builder {

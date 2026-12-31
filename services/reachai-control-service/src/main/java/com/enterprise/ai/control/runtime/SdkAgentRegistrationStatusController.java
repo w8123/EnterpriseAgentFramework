@@ -46,7 +46,7 @@ public class SdkAgentRegistrationStatusController {
 
     private String modelStatus(long id, String code, String alias) {
         try {
-            models.resolveGrantedProjectModel(code, grants.requireModel(id, code, alias));
+            models.resolveGrantedProjectModel(code, grants.requireDefinitionModel(id, code, alias));
             return "AVAILABLE";
         } catch (ResponseStatusException denied) {
             if (denied.getStatusCode().value() == 403) return "NOT_GRANTED";

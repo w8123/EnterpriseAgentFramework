@@ -64,6 +64,39 @@ class A2aRemoteBindingSnapshotAssemblerTest {
         assertEquals("delegateFulfillment", snapshot.get("toolName"));
         assertEquals(List.of("fulfill-order"), snapshot.get("allowedSkillIds"));
         assertEquals(10_000L, snapshot.get("timeoutMs"));
+        assertEquals("WRITE", snapshot.get("riskLevel"));
+    }
+
+    @Test
+    void bindingRequiresAnExplicitKnownRiskAndExactIdentifiers() {
+        var assembler = assembler(LIFECYCLE_OPERATIONS, LIFECYCLE_OPERATIONS);
+        for (Object risk : new Object[]{null, "", "  ", true, 1, "UNKNOWN", "READ_ONLY", "NONE"}) {
+            var input = selection();
+            if (risk == null) input.remove("riskLevel");
+            else input.put("riskLevel", risk);
+            var error = assertThrows(ResponseStatusException.class, () -> assembler.assemble(
+                    mock(HttpServletRequest.class), Map.of("remoteAgents", List.of(input)), "runtime-agent-1"));
+            assertEquals(400, error.getStatusCode().value());
+            assertTrue(error.getReason().contains("riskLevel"));
+        }
+        for (String risk : List.of("READ", "WRITE", "IRREVERSIBLE")) {
+            var input = selection();
+            input.put("riskLevel", risk);
+            var result = assembler.assemble(mock(HttpServletRequest.class),
+                    Map.of("remoteAgents", List.of(input)), "runtime-agent-1");
+            assertEquals(risk, ((Map<?, ?>) ((List<?>) result.get("remoteAgents")).get(0)).get("riskLevel"));
+        }
+        for (String field : List.of("principalId", "remoteAgentId", "remoteAgentRevisionId", "timeoutMs")) {
+            var input = selection();
+            long original = (long) input.get(field);
+            for (Number value : List.of(original + 0.5, java.math.BigInteger.ONE.shiftLeft(64)
+                    .add(java.math.BigInteger.valueOf(original)))) {
+                input.put(field, value);
+                var error = assertThrows(ResponseStatusException.class, () -> assembler.assemble(
+                        mock(HttpServletRequest.class), Map.of("remoteAgents", List.of(input)), "runtime-agent-1"));
+                assertTrue(error.getReason().contains(field));
+            }
+        }
     }
 
     @Test
@@ -109,7 +142,7 @@ class A2aRemoteBindingSnapshotAssemblerTest {
         LocalDateTime now = LocalDateTime.of(2026, 8, 24, 0, 0);
         return new A2aPrincipal(
                 11L, "local.runtime-agent-1", A2aPrincipalType.LOCAL_AGENT,
-                "Runtime Agent 1", "tenant-a", "runtime-agent-1", 101L, null,
+                "Runtime Agent 1", "tenant-a", "local-agent:runtime-agent-1", 101L, null,
                 Set.of("a2a:delegate"), Map.of("runtimeAgentId", "runtime-agent-1"),
                 A2aPrincipalStatus.ACTIVE, null, 0, "tester", "tester", now, now);
     }
@@ -127,7 +160,7 @@ class A2aRemoteBindingSnapshotAssemblerTest {
     private A2aRemoteAgentRevision revision() {
         LocalDateTime now = LocalDateTime.of(2026, 8, 24, 0, 0);
         A2aRemoteCardSnapshot card = new A2aRemoteCardSnapshot(
-                "Remote Fulfillment", "Fulfills approved orders", "Example", null,
+                "Remote Fulfillment", "Fulfills approved orders", "Example", "https://remote.example",
                 null, null, "1.0.0",
                 List.of(new A2aRemoteInterface(
                         "http-json", "https://remote.example/a2a", "HTTP+JSON", "1.0", null)),
@@ -136,7 +169,7 @@ class A2aRemoteBindingSnapshotAssemblerTest {
                 List.of(new A2aRemoteProtocolSkill(
                         "fulfill-order", "Fulfill order", "Fulfills one approved order",
                         List.of("order"), List.of(), List.of("text/plain"), List.of("text/plain"))),
-                "{}", "[]", "{}", "1".repeat(64), "UNSIGNED", null);
+                "{}", "[]", "{}", "1".repeat(64), "NOT_PRESENT", null);
         return new A2aRemoteAgentRevision(
                 31L, 21L, 1, card, null, null, null, null,
                 A2aRemoteRevisionReviewStatus.APPROVED, now, "tester", now, now);
@@ -163,7 +196,11 @@ class A2aRemoteBindingSnapshotAssemblerTest {
     }
 
     private Map<String, Object> draft() {
-        return Map.of("remoteAgents", List.of(Map.of(
+        return Map.of("remoteAgents", List.of(selection()));
+    }
+
+    private Map<String, Object> selection() {
+        return new java.util.LinkedHashMap<>(Map.of(
                 "principalId", 11L,
                 "remoteAgentId", 21L,
                 "remoteAgentRevisionId", 31L,
@@ -172,6 +209,6 @@ class A2aRemoteBindingSnapshotAssemblerTest {
                 "riskLevel", "WRITE",
                 "permissionKey", "orders:fulfill",
                 "timeoutMs", 10_000L,
-                "enabled", true)));
+                "enabled", true));
     }
 }

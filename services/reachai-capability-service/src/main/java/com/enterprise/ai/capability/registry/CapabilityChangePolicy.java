@@ -10,7 +10,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +29,8 @@ import java.util.Set;
 @Component
 public class CapabilityChangePolicy {
     public static final String VERSION = "capability-change-v1";
+    // A source submits a full snapshot. Splitting it into batches could mark omitted methods as removed.
+    private static final int MAX_CAPABILITIES = 5_000;
     private static final Set<String> CONTRACT_FIELDS = Set.of("httpMethod", "baseUrl", "contextPath",
             "endpointPath", "requestBodyType", "responseType", "sideEffect", "enabled", "parameters", "metadata");
     private final ObjectMapper mapper;
@@ -39,8 +40,8 @@ public class CapabilityChangePolicy {
     }
 
     public List<CapabilityRegistration> normalize(ScanProjectEntity project, List<CapabilityRegistration> input) {
-        if (input == null || input.size() > 2000) {
-            throw new IllegalArgumentException("能力同步必须提供完整清单，且不能超过 2000 项");
+        if (input == null || input.size() > MAX_CAPABILITIES) {
+            throw new IllegalArgumentException("能力同步必须提供完整清单，且不能超过 " + MAX_CAPABILITIES + " 项");
         }
         Set<String> names = new HashSet<>();
         Set<String> storageNames = new HashSet<>();
@@ -80,7 +81,7 @@ public class CapabilityChangePolicy {
             metadata.put("assetType", CapabilityAssetType.fromMetadata(metadata).name());
             result.add(new CapabilityRegistration(name, first(item.title(), name),
                     first(item.description(), item.title(), name), first(item.httpMethod(), "POST").toUpperCase(Locale.ROOT),
-                    address, first(item.contextPath(), project.getContextPath()), text(item.endpointPath()),
+                    address, text(item.contextPath() == null ? project.getContextPath() : item.contextPath()), text(item.endpointPath()),
                     text(item.requestBodyType()), text(item.responseType()), sideEffect(item.sideEffect()),
                     !Boolean.FALSE.equals(item.enabled()), parameters(item.parameters(), 0), metadata));
         }
@@ -161,15 +162,12 @@ public class CapabilityChangePolicy {
         tree.put("sideEffect", sideEffect(tool.getSideEffect()));
         tree.put("enabled", Boolean.TRUE.equals(tool.getEnabled()));
         tree.set("parameters", parameterTree(tool.getParametersJson()));
-        JsonNode metadata = json(tool.getCapabilityMetadataJson(), mapper.createObjectNode());
-        if (metadata instanceof ObjectNode object) object.remove("sideEffect");
-        tree.set("metadata", metadata);
+        tree.set("metadata", json(tool.getCapabilityMetadataJson(), mapper.createObjectNode()));
         return hash(tree);
     }
 
     private JsonNode parameterTree(String value) {
         JsonNode tree = json(value, mapper.createArrayNode());
-        if (tree.isObject()) return tree; // Non-SDK catalog entries can declare JSON Schema directly.
         if (!tree.isArray()) throw new IllegalArgumentException("能力参数定义无效");
         List<ToolDefinitionParameter> parameters = new ArrayList<>();
         tree.forEach(node -> parameters.add(mapper.convertValue(node, ToolDefinitionParameter.class)));
@@ -214,17 +212,6 @@ public class CapabilityChangePolicy {
             return result;
         }
         return value;
-    }
-
-    public Object mergeSdkMetadata(CapabilityRegistration registration) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        if (registration.metadata() != null) {
-            metadata.putAll(registration.metadata());
-        }
-        if (StringUtils.hasText(registration.sideEffect())) {
-            metadata.put("sideEffect", registration.sideEffect().trim());
-        }
-        return metadata.isEmpty() ? null : metadata;
     }
 
     public CapabilityAssetType assetType(CapabilityRegistration registration) {

@@ -2,6 +2,8 @@ package com.enterprise.ai.runtime.execution;
 
 import com.enterprise.ai.runtime.supervisor.SupervisorRuntimeAdapter;
 import com.enterprise.ai.runtime.supervisor.RuntimeAgentExecutionService;
+import com.enterprise.ai.runtime.supervisor.RuntimeMemoryAccess;
+import com.enterprise.ai.runtime.client.control.RuntimePersonalMemoryClient;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContext;
 import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContextResolver;
@@ -12,6 +14,8 @@ import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext;
 import com.enterprise.ai.runtime.runops.RuntimeRunLifecycleService;
 import org.junit.jupiter.api.Test;
+import com.enterprise.ai.runtime.interaction.a2ui.AgentUiTurn;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.mockito.ArgumentCaptor;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,6 +34,88 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RuntimeAgentExecutionServiceTest {
+
+    @Test
+    void firstConsoleTurnBindsItsPublicSessionBeforeDelegatingToTheSelectedEngine() {
+        var supervisor = mock(SupervisorRuntimeAdapter.class);
+        var service = interactiveService(supervisor, mock(AgentInputSessionService.class));
+        var response = service.execute(Map.of("agentId", "spaces", "message", "查场地",
+                        AgentUiTurn.KEY, AgentUiTurn.Capability.BASIC_V1), false, null, null,
+                WorkflowExecutionIdentity.fromAgent("tenant", null, null, "employee"));
+        var captured = ArgumentCaptor.forClass(SupervisorRuntimeAdapter.SupervisorRequest.class);
+        verify(supervisor).execute(captured.capture());
+        var turn = captured.getValue();
+        assertTrue(turn.ui() != null);
+        assertFalse(turn.input().containsKey(AgentUiTurn.KEY));
+        assertTrue(String.valueOf(response.get("sessionId")).matches("[0-9a-f]{16}"));
+        assertEquals(response.get("sessionId"), turn.input().get("sessionId"));
+        assertEquals("TEST_ENGINE", ((Map<?, ?>) response.get("metadata")).get("runtimeType"));
+    }
+
+    @Test
+    void projectRolloutUsesResolvedProjectAndRequiresANegotiatedTurn() {
+        var supervisor = mock(SupervisorRuntimeAdapter.class);
+        var service = interactiveService(supervisor, mock(AgentInputSessionService.class));
+        var actor = WorkflowExecutionIdentity.fromAgent("tenant", null, null, "employee");
+        var input = Map.<String, Object>of("agentId", "spaces", "message", "查场地", "projectCode", "pilot",
+                AgentUiTurn.KEY, AgentUiTurn.Capability.BASIC_V1);
+        ReflectionTestUtils.setField(service, "uiProjects", "pilot");
+        service.execute(input, false, null, null, actor);
+        ReflectionTestUtils.setField(service, "uiProjects", "pilot, FACILITIES ");
+        service.execute(input, false, null, null, actor);
+        service.execute(Map.of("agentId", "spaces", "message", "查场地", AgentUiTurn.KEY, "BASIC_V1"),
+                false, null, null, actor);
+        var requests = ArgumentCaptor.forClass(SupervisorRuntimeAdapter.SupervisorRequest.class);
+        verify(supervisor, org.mockito.Mockito.times(3)).execute(requests.capture());
+        assertNull(requests.getAllValues().get(0).ui());
+        assertTrue(requests.getAllValues().get(1).ui() != null);
+        assertNull(requests.getAllValues().get(2).ui());
+    }
+
+    @Test
+    void resumeRebuildsCurrentPolicyContextAndDropsCallerSuppliedActions() {
+        var supervisor = mock(SupervisorRuntimeAdapter.class);
+        var inputs = mock(AgentInputSessionService.class);
+        var service = interactiveService(supervisor, inputs);
+        String id = AgentInputSessionService.newId();
+        when(inputs.resume(any(), eq(id), any(), any())).thenAnswer(inv -> {
+            java.util.function.Function<AgentInputSessionService.Reply, Map<String, Object>> callback = inv.getArgument(3);
+            var saved = Map.<String, Object>of("engine", "TEST_ENGINE", "name", "listRooms", "kind", "CAPABILITY",
+                    "revision", "3", "question", "查空闲场地", "workflowCalls", 0,
+                    "binding", Map.of("types", Map.of("seats", "integer"),
+                            "inputSchema", Map.of("properties", Map.of("seats", Map.of("type", "integer")))));
+            return callback.apply(new AgentInputSessionService.Reply(false, Map.of("seats", "4"), saved, "original"));
+        });
+        var actor = WorkflowExecutionIdentity.fromEmbedSession("tenant", 7L, "facilities", "staff", List.of("reader"));
+        var body = Map.<String, Object>of("agentId", "spaces", "sessionId", "chat", "interactionId", id,
+                AgentUiTurn.KEY, AgentUiTurn.Capability.BASIC_V1, "roles", List.of("fake"), "message", "override",
+                "arguments", Map.of("name", "change"), "uiSubmit", Map.of("other", "ignored"));
+        service.execute(body, false, null, null, actor);
+        var captured = ArgumentCaptor.forClass(SupervisorRuntimeAdapter.SupervisorRequest.class);
+        verify(supervisor).execute(captured.capture());
+        var turn = captured.getValue();
+        assertEquals("tenant", turn.input().get("tenantId"));
+        assertEquals("staff", turn.input().get("userId"));
+        assertEquals("facilities", turn.input().get("projectCode"));
+        assertEquals(List.of("reader"), turn.input().get("roles"));
+        assertEquals("查空闲场地", turn.input().get("message"));
+        assertEquals("original", turn.input().get("traceId"));
+        assertEquals(Map.of("seats", 4L), turn.ui().query().parameters());
+        assertFalse(turn.input().containsKey("arguments"));
+        assertFalse(turn.input().containsKey("uiSubmit"));
+    }
+
+    private RuntimeAgentExecutionService interactiveService(SupervisorRuntimeAdapter adapter, AgentInputSessionService inputs) {
+        var resolver = mock(RuntimeAgentExecutionContextResolver.class);
+        var service = new RuntimeAgentExecutionService(resolver, adapter, null, null, null, mock(RuntimeRunLifecycleService.class));
+        ReflectionTestUtils.invokeMethod(service, "setAgentInputs", inputs);
+        var resolved = context(agent("agent-1", "spaces", "facilities"), activeConfig(), List.of());
+        when(resolver.resolve("spaces")).thenReturn(Optional.of(resolved));
+        when(adapter.interactiveEngine()).thenReturn("TEST_ENGINE");
+        when(adapter.execute(any())).thenReturn(new SupervisorRuntimeAdapter.SupervisorResult(
+                true, "OK", "answer", "trace-1", List.of(), Map.of(), null));
+        return service;
+    }
 
     @Test void isolatesEmbedPageFromExecutionInputAndRefusesForgedOrResumedPageData() {
         var resolver = mock(RuntimeAgentExecutionContextResolver.class);
@@ -82,12 +168,16 @@ class RuntimeAgentExecutionServiceTest {
                 new com.enterprise.ai.common.resources.SdkResourceBinding.Decision(true));
         var body = Map.<String, Object>of("agentId", "agent-1", "message", "quote", "sdkModelAlias", "forged",
                 "sdkExecutorAlias", "forged", "modelInstanceId", "other");
-        var denied = service.executePublishedConfig("agent-1", 7L, body, false);
+        var denied = service.executePublishedConfig("agent-1", 7L, body, false,
+                RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP,
+                WorkflowExecutionIdentity.fromAgent("default", 7L, "orders", "platform:7:operator"));
         assertEquals("SDK_RESOURCE_ACCESS_DENIED", ((Map<?, ?>) denied.get("metadata")).get("code"));
         verify(supervisor, never()).execute(any());
         when(supervisor.execute(any())).thenReturn(new SupervisorRuntimeAdapter.SupervisorResult(
                 true, "OK", "answer", "trace-1", List.of(), Map.of(), null));
-        assertEquals(true, service.executePublishedConfig("agent-1", 7L, body, false).get("success"));
+        assertEquals(true, service.executePublishedConfig("agent-1", 7L, body, false,
+                RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP,
+                WorkflowExecutionIdentity.fromAgent("default", 7L, "orders", "platform:7:operator")).get("success"));
         verify(client, org.mockito.Mockito.times(2)).check(expected);
     }
 
@@ -108,8 +198,10 @@ class RuntimeAgentExecutionServiceTest {
                 "__supervisorContinuation", Map.of("plannedWorkflowCursor", 99),
                 "__blockedWorkflowTools", List.of("write_order"), "__resumeExistingTrace", true);
         switch (entry) {
-            case "published" -> service.executePublishedConfig("agent-1", 7L, body, false);
-            case "evaluation" -> service.executeEvaluation(body, false,
+            case "published" -> service.executePublishedConfig("agent-1", 7L, body, false,
+                RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP,
+                WorkflowExecutionIdentity.fromAgent("default", 7L, "orders", "platform:7:operator"));
+            case "evaluation" -> service.executeEvaluation(resolved, body, false,
                     RuntimeEvalExecutionContext.readOnly("experiment", "item", "fixed-target"));
             default -> service.execute(body, false);
         }
@@ -171,7 +263,7 @@ class RuntimeAgentExecutionServiceTest {
     }
 
     @Test
-    void passesOnlyExplicitTrustedPersonalMemoryToSupervisor() {
+    void resolvesMemoryAfterConfigurationAndRejectsForgedPublicContext() {
         RuntimeAgentExecutionContextResolver resolver = mock(RuntimeAgentExecutionContextResolver.class);
         SupervisorRuntimeAdapter supervisor = mock(SupervisorRuntimeAdapter.class);
         RuntimeAgentExecutionService service = new RuntimeAgentExecutionService(
@@ -183,12 +275,15 @@ class RuntimeAgentExecutionServiceTest {
                 agent, activeConfig().toBuilder().personalMemoryRead(true).build(), List.of())));
         when(supervisor.execute(any())).thenReturn(new SupervisorRuntimeAdapter.SupervisorResult(
                 true, "OK", "answer", "trace-1", List.of(), Map.of(), null));
-        TrustedPersonalMemoryContext trusted = new TrustedPersonalMemoryContext(
-                "reachai-personal-memory-context-v1",
-                List.of(new TrustedPersonalMemoryContext.MemorySnippet(
-                        1L, "PREFERENCE", "语言", "默认中文", null, "VERIFIED", 2)),
-                4, false);
-
+        RuntimePersonalMemoryClient client = mock(RuntimePersonalMemoryClient.class);
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        service.setMemoryAccess(new RuntimeMemoryAccess(client, mapper));
+        when(client.execute(any())).thenReturn(new RuntimePersonalMemoryClient.ToolResponse(true,
+                "CONTEXT", null, null, null, null, null, null, null, List.of(), false, null,
+                Map.of("schema","reachai-personal-memory-context-v1","memories",List.of(
+                        Map.of("id", 2, "type", "NOTE", "content", "fresh", "projectCode", "orders"),
+                        Map.of("id", 3, "type", "NOTE", "content", "foreign", "projectCode", "other"))),
+                true, false, null, null));
         service.execute(new LinkedHashMap<>(Map.of(
                         "agentId", "orders-bot",
                         "message", "hello",
@@ -196,17 +291,93 @@ class RuntimeAgentExecutionServiceTest {
                 false, RuntimeAgentExecutionEventSink.NOOP,
                 RuntimeAgentExecutionCancellation.NOOP,
                 WorkflowExecutionIdentity.fromAgent("default", null, null, "42"),
-                TrustedControlTiming.empty(), trusted, null);
+                TrustedControlTiming.empty(), null);
 
         ArgumentCaptor<SupervisorRuntimeAdapter.SupervisorRequest> request =
                 ArgumentCaptor.forClass(SupervisorRuntimeAdapter.SupervisorRequest.class);
         verify(supervisor).execute(request.capture());
-        assertEquals("默认中文", request.getValue().personalMemory().memories().get(0).content());
+        verify(client).execute(org.mockito.ArgumentMatchers.argThat(call -> "CONTEXT".equals(call.operation())
+                && "orders".equals(call.projectCode()) && "hello".equals(call.userMessage())));
+        assertEquals(1, request.getValue().personalMemory().memories().size());
+        assertEquals("fresh", request.getValue().personalMemory().memories().get(0).content());
         assertFalse(request.getValue().input().containsKey("personalMemory"));
     }
 
     @Test
-    void agentThatDoesNotReadPersonalMemoryNeverSeesTrustedMemories() {
+    void confirmedWritingOptOutAnswersFromControlWithoutInferenceOrDuplicateStreaming() {
+        var resolver = mock(RuntimeAgentExecutionContextResolver.class);
+        var supervisor = mock(SupervisorRuntimeAdapter.class);
+        var service = new RuntimeAgentExecutionService(resolver, supervisor, mock(RuntimeSupervisorApprovalPort.class),
+                mock(RuntimeInteractionResumeService.class), mock(RuntimeSessionClearPort.class),
+                mock(RuntimeRunLifecycleService.class));
+        when(resolver.resolve("assistant")).thenReturn(Optional.of(context(
+                agent("agent-1", "assistant", "alpha"), activeConfig().toBuilder()
+                        .personalMemoryRead(true).personalMemoryWrite("EXPLICIT").build(), List.of())));
+        var client = mock(RuntimePersonalMemoryClient.class);
+        service.setMemoryAccess(new RuntimeMemoryAccess(client, new com.fasterxml.jackson.databind.ObjectMapper()));
+        String message = "已关闭个人记忆写入。";
+        when(client.execute(any())).thenReturn(new RuntimePersonalMemoryClient.ToolResponse(true,
+                "WRITING_DISABLED", null, null, null, null, null, null, message, List.of(), false, null,
+                Map.of(), false, false, null, null));
+        var events = new java.util.ArrayList<String>();
+        var result = service.execute(Map.of("agentId", "assistant", "message", "以后别再保存", "sessionId", "s-1",
+                        "traceId", "untrusted", "intentHint", "EMBED_CHAT"), true,
+                (event, data) -> events.add(event), RuntimeAgentExecutionCancellation.NOOP,
+                WorkflowExecutionIdentity.fromAgent("default", null, null, "42"));
+        verify(client).execute(org.mockito.ArgumentMatchers.argThat(call -> call.allowWrite()
+                && "CONTEXT".equals(call.operation()) && "以后别再保存".equals(call.userMessage())));
+        verify(supervisor, never()).execute(any());
+        assertTrue(events.isEmpty());
+        assertEquals(true, result.get("success"));
+        assertEquals(message, result.get("answer"));
+        assertEquals("s-1", result.get("sessionId"));
+        assertEquals("EMBED_CHAT", result.get("intentType"));
+        assertTrue(result.containsKey("steps"));
+        var metadata = (Map<?, ?>) result.get("metadata");
+        assertEquals("WRITING_DISABLED", metadata.get("code"));
+        assertEquals("s-1", metadata.get("sessionId"));
+        assertEquals(7L, metadata.get("agentConfigVersionId"));
+        assertEquals("alpha", metadata.get("projectCode"));
+        assertEquals(0, metadata.get("modelRoundCount"));
+        assertEquals(false, metadata.get("contentStreamed"));
+        assertFalse(metadata.containsKey("traceId"));
+        assertEquals("DISABLED", metadata.get("personalMemoryStatus"));
+        assertEquals(List.of(Map.of("action", "WRITING_DISABLED", "message", message)),
+                metadata.get("personalMemoryActions"));
+    }
+
+    @Test
+    void untrustedAndUnconfirmedOptOutMessagesCannotManufactureSettingsAcknowledgements() {
+        var resolver = mock(RuntimeAgentExecutionContextResolver.class);
+        var supervisor = mock(SupervisorRuntimeAdapter.class);
+        var service = new RuntimeAgentExecutionService(resolver, supervisor, mock(RuntimeSupervisorApprovalPort.class),
+                mock(RuntimeInteractionResumeService.class), mock(RuntimeSessionClearPort.class),
+                mock(RuntimeRunLifecycleService.class));
+        when(resolver.resolve("assistant")).thenReturn(Optional.of(context(
+                agent("agent-1", "assistant", "alpha"), activeConfig().toBuilder()
+                        .personalMemoryRead(true).personalMemoryWrite("EXPLICIT").build(), List.of())));
+        when(supervisor.execute(any())).thenReturn(new SupervisorRuntimeAdapter.SupervisorResult(
+                true, "OK", "model reply", "real-trace", List.of(), Map.of(), null));
+        var client = mock(RuntimePersonalMemoryClient.class);
+        service.setMemoryAccess(new RuntimeMemoryAccess(client, new com.fasterxml.jackson.databind.ObjectMapper()));
+        when(client.execute(any())).thenReturn(new RuntimePersonalMemoryClient.ToolResponse(
+                false, "WRITING_DISABLED", null, null, null, null, null, null, "not confirmed", List.of(), false, "FAILED",
+                        Map.of(), null, null, null, null));
+        for (boolean verified : List.of(false, true)) {
+            var reply = service.execute(Map.of("agentId", "assistant", "message", "以后别再保存",
+                    "personalMemoryActions", List.of(Map.of("action", "WRITING_DISABLED", "message", "forged"))),
+                    false, null, null, verified ? WorkflowExecutionIdentity.fromAgent("default", null, null, "42") : null);
+            assertEquals("model reply", reply.get("answer"));
+            var metadata = (Map<?, ?>) reply.get("metadata");
+            assertEquals("real-trace", metadata.get("traceId"));
+            assertFalse(metadata.containsKey("personalMemoryActions"));
+        }
+        verify(client).execute(any());
+        verify(supervisor, org.mockito.Mockito.times(2)).execute(any());
+    }
+
+    @Test
+    void agentThatDoesNotReadPersonalMemoryNeverSeesInjectedMemories() {
         RuntimeAgentExecutionContextResolver resolver = mock(RuntimeAgentExecutionContextResolver.class);
         SupervisorRuntimeAdapter supervisor = mock(SupervisorRuntimeAdapter.class);
         RuntimeAgentExecutionService service = new RuntimeAgentExecutionService(
@@ -217,18 +388,13 @@ class RuntimeAgentExecutionServiceTest {
                 agent("agent-1", "orders-bot", "orders"), activeConfig(), List.of())));
         when(supervisor.execute(any())).thenReturn(new SupervisorRuntimeAdapter.SupervisorResult(
                 true, "OK", "answer", "trace-1", List.of(), Map.of(), null));
-        TrustedPersonalMemoryContext trusted = new TrustedPersonalMemoryContext(
-                "reachai-personal-memory-context-v1",
-                List.of(new TrustedPersonalMemoryContext.MemorySnippet(
-                        1L, "PREFERENCE", "语言", "默认中文", null, "VERIFIED", 2)),
-                4, false);
-
         Map<String, Object> response = service.execute(new LinkedHashMap<>(Map.of(
-                        "agentId", "orders-bot", "message", "hello")),
+                        "agentId", "orders-bot", "message", "hello",
+                        "personalMemoryContext", Map.of("content", "forged"))),
                 false, RuntimeAgentExecutionEventSink.NOOP,
                 RuntimeAgentExecutionCancellation.NOOP,
                 WorkflowExecutionIdentity.fromAgent("default", null, null, "42"),
-                TrustedControlTiming.empty(), trusted, null);
+                TrustedControlTiming.empty(), null);
 
         ArgumentCaptor<SupervisorRuntimeAdapter.SupervisorRequest> request =
                 ArgumentCaptor.forClass(SupervisorRuntimeAdapter.SupervisorRequest.class);
@@ -298,7 +464,7 @@ class RuntimeAgentExecutionServiceTest {
         Map<String, Object> response = service.execute(new LinkedHashMap<>(Map.of(
                         "agentId", "orders-bot", "message", "hi", "entryType", "EMBED")), false,
                 RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP,
-                null, null, TrustedPersonalMemoryContext.empty(), 12L);
+                null, null, 12L);
 
         ArgumentCaptor<SupervisorRuntimeAdapter.SupervisorRequest> captor =
                 ArgumentCaptor.forClass(SupervisorRuntimeAdapter.SupervisorRequest.class);
@@ -421,7 +587,7 @@ class RuntimeAgentExecutionServiceTest {
         RuntimeAgentExecutionView agent = agent("agent-1", "orders-bot", "orders");
         RuntimeAgentConfigSnapshot config = activeConfig();
         RuntimeSupervisorApprovalPort.PolicyApprovalGrant grant = new RuntimeSupervisorApprovalPort.PolicyApprovalGrant(
-                "spv_1", "orders:write", "update_order", Map.of("orderId", "O-1"), "u-1");
+                "spv_1", "orders:write", "update_order", Map.of("orderId", "O-1"), "u-1", Map.of());
         when(approvals.prepareResume(any(), any(), any()))
                 .thenReturn(new RuntimeSupervisorApprovalService.ResumeDecision(
                         true, false, "agent-1", 7L,
@@ -470,7 +636,7 @@ class RuntimeAgentExecutionServiceTest {
         RuntimeAgentExecutionView agent = agent("agent-1", "orders-bot", "orders");
         RuntimeAgentConfigSnapshot config = activeConfig();
         RuntimeSupervisorApprovalPort.PolicyApprovalGrant grant = new RuntimeSupervisorApprovalPort.PolicyApprovalGrant(
-                "spv_1", "orders:write", "update_order", Map.of("orderId", "O-1"), "u-1");
+                "spv_1", "orders:write", "update_order", Map.of("orderId", "O-1"), "u-1", Map.of());
         when(approvals.prepareResume(any(), any(), any()))
                 .thenReturn(new RuntimeSupervisorApprovalService.ResumeDecision(
                         true, false, "agent-1", 7L,
@@ -681,12 +847,17 @@ class RuntimeAgentExecutionServiceTest {
                 "traceId", "trace-cont",
                 "runId", "run-cont",
                 "interactionId", "wfi_cont",
-                "continuation", Map.of(
-                        "agentId", "agent-1",
-                        "agentConfigVersionId", 7L,
-                        "traceId", "trace-cont",
-                        "waitingToolName", "query_orders",
-                        "originalInput", Map.of("message", "查订单", "sessionId", "s1"))));
+                "continuation", Map.ofEntries(
+                        Map.entry("agentId", "agent-1"), Map.entry("agentConfigVersionId", 7L),
+                        Map.entry("traceId", "trace-cont"), Map.entry("waitingToolName", "query_orders"),
+                        Map.entry("continuationSchemaVersion", 4), Map.entry("planNo", 1),
+                        Map.entry("plannedWorkflowToolNames", List.of("query_orders")),
+                        Map.entry("plannedWorkflowCursor", 0), Map.entry("completedWorkflowToolNames", List.of()),
+                        Map.entry("completedPlanPositions", List.of()), Map.entry("blockedWorkflowToolNames", List.of()),
+                        Map.entry("recordedPlan", Map.of("steps", List.of("query_orders"), "planNo", 1,
+                                "kind", "PLAN", "workflowToolNames", List.of("query_orders"))),
+                        Map.entry("executionCallCounts", Map.of("workflow", 1, "a2a", 0, "managed", 0, "handoff", 0)),
+                        Map.entry("originalInput", Map.of("message", "查订单", "sessionId", "s1")))));
         when(resolver.resolvePinned("agent-1", 7L)).thenReturn(Optional.of(context(agent, config, List.of())));
         when(supervisor.continueAfterWorkflowInteraction(any(), any(), any())).thenReturn(
                 new SupervisorRuntimeAdapter.SupervisorResult(
@@ -745,7 +916,9 @@ class RuntimeAgentExecutionServiceTest {
                 "agent-1",
                 91L,
                 Map.of("message", "重放这次运行", "traceId", "trace-replay"),
-                true);
+                true,
+                RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP,
+                WorkflowExecutionIdentity.fromAgent("default", 7L, "orders", "platform:7:operator"));
 
         assertEquals(true, response.get("success"));
         assertEquals("历史配置执行完成", response.get("answer"));
@@ -826,8 +999,8 @@ class RuntimeAgentExecutionServiceTest {
                 request, false,
                 RuntimeAgentExecutionEventSink.NOOP,
                 RuntimeAgentExecutionCancellation.NOOP,
-                WorkflowExecutionIdentity.fromEmbedSession(null, null, "user-1"),
-                timing, TrustedPersonalMemoryContext.empty(), null);
+                WorkflowExecutionIdentity.fromEmbedSession("default", null, null, "user-1"),
+                timing, null);
         Map<?, ?> metadata = (Map<?, ?>) response.get("metadata");
         assertEquals(12L, ((Number) metadata.get("control.sessionLookupMs")).longValue());
         assertEquals(3L, ((Number) metadata.get("control.userMessageAuditMs")).longValue());
@@ -857,4 +1030,52 @@ class RuntimeAgentExecutionServiceTest {
                 id, 7L, projectCode, keySlug, "Orders Bot", null, "PROJECT",
                 null, true, 7L, null, null, "STUDIO");
     }
+
+    @Test
+    void workflowCardsRespectTheSameVersionAndProjectOnBothTransportsWithoutChangingTheSavedPendingForm() {
+        var supervisor = mock(SupervisorRuntimeAdapter.class);
+        var service = interactiveService(supervisor, mock(AgentInputSessionService.class));
+        var actor = WorkflowExecutionIdentity.fromAgent("tenant", null, null, "employee");
+        var card = Map.of("extension", Map.of("interactionType","COLLECT_INPUT","a2ui", Map.of("messages",List.of())),
+                "fields", List.of(Map.of("key","date")), "interactionId","pending");
+        when(supervisor.execute(any())).thenAnswer(invocation -> {
+            SupervisorRuntimeAdapter.SupervisorRequest turn = invocation.getArgument(0);
+            turn.eventSink().emit("ui.requested",card);
+            turn.eventSink().emit("turn.waiting",Map.of("uiRequest",card));
+            return new SupervisorRuntimeAdapter.SupervisorResult(false,"WAITING_USER","fill","trace",
+                    List.of(),Map.of(),card);
+        });
+        var input = new LinkedHashMap<String,Object>(Map.of("agentId","spaces","message","排班",
+                AgentUiTurn.KEY,AgentUiTurn.Capability.BASIC_V1,"projectCode","forged"));
+        for (String mode : List.of("forged","facilities","old")) {
+            var frames = new LinkedHashMap<String,Object>();
+            boolean legacy = "old".equals(mode);
+            ReflectionTestUtils.setField(service,"uiProjects",legacy ? "facilities" : mode);
+            if (legacy) input.remove(AgentUiTurn.KEY);
+            var result = service.execute(input,false,frames::put,null,actor);
+            var form = (Map<?,?>) result.get("uiRequest");
+            assertEquals("facilities".equals(mode), ((Map<?,?>)form.get("extension")).containsKey("a2ui"));
+            assertEquals(card.get("fields"),form.get("fields"));
+            assertEquals("pending",form.get("interactionId"));
+            assertEquals(form,frames.get("ui.requested"));
+            assertEquals(form,((Map<?,?>)frames.get("turn.waiting")).get("uiRequest"));
+        }
+        assertTrue(((Map<?,?>)card.get("extension")).containsKey("a2ui"));
+    }
+
+
+    @Test
+    void workflowResumeConsumesSignedDisplayHintsAndNeverTreatsThemAsFormValues() {
+        var body = new LinkedHashMap<String,Object>();
+        body.put("date","2026-12-24");
+        body.put(AgentUiTurn.KEY,AgentUiTurn.Capability.BASIC_V1);
+        body.put(AgentUiTurn.CATALOG_KEY,List.of("demo.calendar"));
+        var owner = WorkflowExecutionIdentity.fromEmbedSession("tenant",null,"facilities","employee");
+        var display = com.enterprise.ai.runtime.interaction.a2ui.WorkflowPresentation.takeForResume(body,"facilities",owner);
+        assertTrue(display.negotiated());
+        assertEquals(Map.of("date","2026-12-24"),body);
+        body.put(AgentUiTurn.KEY,AgentUiTurn.Capability.BASIC_V1);
+        assertFalse(com.enterprise.ai.runtime.interaction.a2ui.WorkflowPresentation.takeForResume(body,"other",owner).negotiated());
+    }
+
 }

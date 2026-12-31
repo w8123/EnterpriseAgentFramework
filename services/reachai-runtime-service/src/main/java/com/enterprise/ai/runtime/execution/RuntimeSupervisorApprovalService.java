@@ -58,6 +58,8 @@ public class RuntimeSupervisorApprovalService implements RuntimeSupervisorApprov
         var row = new RuntimeInteractionSessionEntity();
         row.setId(request.interactionId());
         row.setSourceType(SOURCE_TYPE);
+        row.setCheckpointSchemaVersion(1);
+        row.setExecutionEngineVersion("SUPERVISOR_APPROVAL");
         row.setAgentId(request.agentId());
         row.setTraceId(request.traceId());
         row.setNodeId(request.nodeId());
@@ -192,7 +194,6 @@ public class RuntimeSupervisorApprovalService implements RuntimeSupervisorApprov
         if (!StringUtils.hasText(row.getUserId()) || !row.getUserId().equals(actorUserId)) {
             throw new IllegalArgumentException("Supervisor approval user mismatch");
         }
-        actorUserId = firstText(actorUserId, row.getUserId(), "anonymous");
 
         String idempotencyKey = firstText(
                 text(submission == null ? null : submission.get("idempotencyKey")),
@@ -204,8 +205,9 @@ public class RuntimeSupervisorApprovalService implements RuntimeSupervisorApprov
         if (!WAITING_USER.equalsIgnoreCase(row.getStatus())) {
             return resumeExisting(row, confirmed, idempotencyKey, submittedPayload);
         }
-        if (row.getExpiresAt() != null && row.getExpiresAt().isBefore(LocalDateTime.now())) {
-            expire(row);
+        LocalDateTime checkedAt = LocalDateTime.now();
+        if (row.getExpiresAt() != null && !row.getExpiresAt().isAfter(checkedAt)) {
+            expire(row, checkedAt);
             throw new ApprovalExpiredException(interactionId.trim());
         }
         if (confirmed && (!SupervisorApprovalPresentation.complete(checkpoint.get("args"), readMap(row.getUiRequestJson()))
@@ -388,7 +390,7 @@ public class RuntimeSupervisorApprovalService implements RuntimeSupervisorApprov
         String permissionKey = text(state.get("permissionKey"));
         PolicyApprovalGrant grant = new PolicyApprovalGrant(
                 row.getId(), permissionKey, text(state.get("toolName")), mapValue(state.get("args")),
-                firstText(submittedUserId, row.getUserId(), "anonymous"), mapValue(state.get("pageApprovalPin")));
+                submittedUserId, mapValue(state.get("pageApprovalPin")));
         return new ResumeDecision(true, false, agentId(row, state), configVersion(state), originalInput, grant,
                 "审批已通过，继续执行原请求", idempotencyKey, submittedPayload, null);
     }
@@ -406,36 +408,15 @@ public class RuntimeSupervisorApprovalService implements RuntimeSupervisorApprov
     }
 
     private boolean requireDecision(String action, Object confirmValue) {
-        Boolean actionDecision = null;
-        if (StringUtils.hasText(action)) {
-            if ("confirm".equalsIgnoreCase(action) || "approve".equalsIgnoreCase(action)
-                    || "submit".equalsIgnoreCase(action)) {
-                actionDecision = true;
-            } else if ("reject".equalsIgnoreCase(action) || "cancel".equalsIgnoreCase(action)) {
-                actionDecision = false;
-            } else {
-                throw new IllegalArgumentException("Unsupported Supervisor approval action: " + action);
-            }
-        }
-        Boolean valueDecision = null;
-        if (confirmValue instanceof Boolean value) {
-            valueDecision = value;
-        } else if (confirmValue != null && StringUtils.hasText(String.valueOf(confirmValue))) {
-            String normalized = String.valueOf(confirmValue).trim();
-            if ("true".equalsIgnoreCase(normalized) || "false".equalsIgnoreCase(normalized)) {
-                valueDecision = Boolean.parseBoolean(normalized);
-            } else {
-                throw new IllegalArgumentException("Supervisor approval confirm value must be boolean");
-            }
-        }
-        if (actionDecision != null && valueDecision != null && !actionDecision.equals(valueDecision)) {
+        boolean confirmed = switch (action == null ? "" : action) {
+            case "confirm" -> true;
+            case "reject", "cancel" -> false;
+            default -> throw new IllegalArgumentException("Supervisor approval requires an explicit confirm or reject action");
+        };
+        if (confirmValue != null && !Boolean.valueOf(confirmed).equals(confirmValue)) {
             throw new IllegalArgumentException("Supervisor approval action conflicts with confirm value");
         }
-        Boolean decision = actionDecision != null ? actionDecision : valueDecision;
-        if (decision == null) {
-            throw new IllegalArgumentException("Supervisor approval requires an explicit confirm or reject action");
-        }
-        return decision;
+        return confirmed;
     }
 
     private void assertSameAttempt(RuntimeInteractionSessionEntity row,
@@ -483,13 +464,16 @@ public class RuntimeSupervisorApprovalService implements RuntimeSupervisorApprov
                 "metadata", metadata));
     }
 
-    private void expire(RuntimeInteractionSessionEntity row) {
-        LocalDateTime now = LocalDateTime.now();
+    private void expire(RuntimeInteractionSessionEntity row, LocalDateTime now) {
+        String result = writeJson(Map.of("code", "RUNTIME_INTERACTION_EXPIRED",
+                "status", EXPIRED, "expiredAt", now.toString()));
         int revision = row.getRevision() == null ? 0 : row.getRevision();
         UpdateWrapper<RuntimeInteractionSessionEntity> update = scoped(row);
         update.eq("id", row.getId())
                 .eq("status", WAITING_USER)
                 .eq("revision", revision)
+                .le("expires_at", now)
+                .set("result_json", result)
                 .set("status", EXPIRED)
                 .set("revision", revision + 1)
                 .set("update_time", now);
@@ -497,7 +481,10 @@ public class RuntimeSupervisorApprovalService implements RuntimeSupervisorApprov
             row.setStatus(EXPIRED);
             row.setRevision(revision + 1);
             row.setUpdateTime(now);
-            writeEvent(row.getId(), EXPIRED, Map.of("reason", "ttl"), "runtime");
+            row.setResultJson(result);
+            writeEvent(row.getId(), EXPIRED, Map.of("reason", "ttl",
+                    "traceId", row.getTraceId() == null ? "" : row.getTraceId()), "runtime");
+            tracePort.expireWaitingInteraction(row.getTraceId(), row.getId(), now);
         } else {
             throw new IllegalStateException("Supervisor approval expiry lost its state claim: " + row.getId());
         }
@@ -566,10 +553,6 @@ public class RuntimeSupervisorApprovalService implements RuntimeSupervisorApprov
         } catch (Exception ex) {
             throw new IllegalArgumentException("Supervisor approval JSON serialization failed", ex);
         }
-    }
-
-    private String text(Map<String, Object> source, String key) {
-        return source == null ? null : text(source.get(key));
     }
 
     private String text(Object value) {

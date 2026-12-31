@@ -34,8 +34,9 @@ public class RuntimeEvalOpsController {
     @GetMapping("/api/runtime/evals/v2/datasets")
     public List<RuntimeEvalDatasetSummaryView> listDatasets(
             @RequestParam(required = false) String tenantId,
-            @RequestParam(required = false) String targetId) {
-        return datasetService.list(tenantId, targetId);
+            @RequestParam(required = false) String targetId,
+            @RequestParam(required = false) String targetType) {
+        return datasetService.list(tenantId, targetId, targetType);
     }
 
     @PostMapping("/api/runtime/evals/v2/datasets")
@@ -91,8 +92,9 @@ public class RuntimeEvalOpsController {
     @GetMapping("/api/runtime/evals/v2/experiments")
     public List<RuntimeEvalExperimentSummaryView> listExperiments(
             @RequestParam(required = false) String tenantId,
-            @RequestParam(required = false) String targetId) {
-        return experimentService.list(tenantId, targetId);
+            @RequestParam(required = false) String targetId,
+            @RequestParam(required = false) String targetType) {
+        return experimentService.list(tenantId, targetId, targetType);
     }
 
     @PostMapping("/api/runtime/evals/v2/experiments")

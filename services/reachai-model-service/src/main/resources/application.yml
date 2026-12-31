@@ -31,7 +31,7 @@ model:
     # 阿里云模型上下架页当前已超过 2 MB；原始响应仍限制在 4 MB，送入分析器的文本另有限额。
     max-content-bytes: ${MODEL_CATALOG_SYNC_MAX_CONTENT_BYTES:4194304}
     max-analyzer-chars: ${MODEL_CATALOG_SYNC_MAX_ANALYZER_CHARS:120000}
-    # 必须显式绑定一个 ACTIVE LLM 实例；不配置时只保存官方快照并把该来源标记为待处理，绝不暗选业务模型。
+    # 必须显式绑定一个 ACTIVE LLM 实例；未配置时官方页面分析失败并按重试策略处理，不暗选业务模型。
     analyzer-model-instance-id: ${MODEL_CATALOG_ANALYZER_MODEL_INSTANCE_ID:}
     auto-publish-safe-facts: ${MODEL_CATALOG_AUTO_PUBLISH_SAFE_FACTS:true}
     auto-publish-min-confidence: ${MODEL_CATALOG_AUTO_PUBLISH_MIN_CONFIDENCE:0.92}

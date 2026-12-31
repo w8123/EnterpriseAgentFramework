@@ -99,8 +99,8 @@
             </template>
 
             <template v-else-if="item.type === 'INTENT_CLASSIFIER'">
-              <el-form-item label="分类指令 (instruction)">
-                <el-input v-model="drafts[item.nodeId].instruction" type="textarea" :rows="3" />
+              <el-form-item label="分类指令 (llmPrompt)">
+                <el-input v-model="drafts[item.nodeId].llmPrompt" type="textarea" :rows="3" />
               </el-form-item>
             </template>
 
@@ -145,6 +145,8 @@
 </template>
 
 <script setup lang="ts">
+import { editableLlmMessage, llmMessagesValue } from '@/utils/studio/defaults'
+import { objectRecordValue } from '@/utils/studio/values'
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppDrawer from '@/components/common/AppDrawer.vue'
@@ -177,7 +179,7 @@ const FIELDS_BY_TYPE: Record<TunableNode['type'], string[]> = {
   KNOWLEDGE_RETRIEVAL: ['query', 'topK', 'similarityThreshold'],
   TEMPLATE: ['template'],
   ANSWER: ['template'],
-  INTENT_CLASSIFIER: ['instruction'],
+  INTENT_CLASSIFIER: ['llmPrompt'],
   HUMAN_APPROVAL: ['title', 'prompt'],
 }
 
@@ -211,15 +213,19 @@ function parseJsonObject(raw?: string | null): Record<string, unknown> {
   }
 }
 
-function readNodeConfig(node: Record<string, any>, type: TunableNode['type']): Record<string, unknown> {
-  const top = (node.config && typeof node.config === 'object') ? node.config : {}
-  const nestedKey = type === 'LLM' ? 'llmConfig'
-    : type === 'KNOWLEDGE_RETRIEVAL' ? 'knowledgeConfig'
-      : type === 'ANSWER' ? 'answerConfig'
-        : type === 'INTENT_CLASSIFIER' ? 'classifierConfig'
-          : ''
-  const nested = nestedKey && top[nestedKey] && typeof top[nestedKey] === 'object' ? top[nestedKey] : {}
-  return { ...nested, ...top }
+function readNodeConfig(node: Record<string, unknown>): Record<string, unknown> {
+  const config = objectRecordValue(node.config)
+  if (node.type !== 'LLM') return config
+  const messages = llmMessagesValue(config.messages ?? [])
+  const params = objectRecordValue(config.modelParams)
+  return {
+    systemPrompt: editableLlmMessage(messages, 'system')?.content,
+    userPrompt: editableLlmMessage(messages, 'user')?.content,
+    temperature: params.temperature,
+    topP: params.topP,
+    maxTokens: params.maxTokens,
+    outputFormat: config.outputFormat,
+  }
 }
 
 function normalizeNodeType(raw: unknown): TunableNode['type'] | null {
@@ -238,10 +244,6 @@ function initState() {
     : props.graphSpecJson
   const baseSpec = parseJsonObject(baseGraphRaw)
   const currentSpec = parseJsonObject(props.graphSpecJson)
-  const savedOverrides = (extra.sdkParamOverrides && typeof extra.sdkParamOverrides === 'object')
-    ? (extra.sdkParamOverrides as Record<string, Record<string, unknown>>)
-    : {}
-
   const baseNodesById = new Map<string, Record<string, any>>()
   if (Array.isArray(baseSpec.nodes)) {
     for (const node of baseSpec.nodes) {
@@ -258,12 +260,11 @@ function initState() {
     const node = rawNode as Record<string, any>
     const nodeId = typeof node.id === 'string' ? node.id.trim() : ''
     const type = normalizeNodeType(node.type)
-    if (!nodeId || !type) continue
+    if (!nodeId || !type || (type === 'LLM' && node.config?.modelOperation)) continue
 
     const baseNode = baseNodesById.get(nodeId) || node
-    const baseCfg = readNodeConfig(baseNode, type)
-    const currentCfg = readNodeConfig(node, type)
-    const nodeOverride = savedOverrides[nodeId] || {}
+    const baseCfg = readNodeConfig(baseNode)
+    const currentCfg = readNodeConfig(node)
 
     list.push({
       nodeId,
@@ -275,11 +276,7 @@ function initState() {
 
     const draft: Record<string, any> = {}
     for (const field of FIELDS_BY_TYPE[type]) {
-      const value = field in nodeOverride
-        ? nodeOverride[field]
-        : (field === 'similarityThreshold' && 'scoreThreshold' in nodeOverride)
-          ? nodeOverride.scoreThreshold
-          : currentCfg[field]
+      const value = currentCfg[field]
       if (['temperature', 'topP', 'maxTokens', 'topK', 'similarityThreshold'].includes(field)) {
         const num = typeof value === 'number' ? value : (value !== undefined && value !== null && value !== '' ? Number(value) : undefined)
         draft[field] = Number.isFinite(num) ? num : undefined

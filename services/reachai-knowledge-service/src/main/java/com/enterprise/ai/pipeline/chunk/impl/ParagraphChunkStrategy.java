@@ -14,6 +14,7 @@ import java.util.List;
  */
 @Component
 public class ParagraphChunkStrategy implements ChunkStrategy {
+    private static final FixedLengthChunkStrategy FIXED = new FixedLengthChunkStrategy();
 
     @Override
     public List<String> split(String text, int chunkSize, int overlap) {
@@ -36,12 +37,7 @@ public class ParagraphChunkStrategy implements ChunkStrategy {
                     chunks.add(buffer.toString().trim());
                     buffer.setLength(0);
                 }
-                int step = Math.max(chunkSize - overlap, 1);
-                for (int i = 0; i < trimmed.length(); i += step) {
-                    int end = Math.min(i + chunkSize, trimmed.length());
-                    chunks.add(trimmed.substring(i, end).trim());
-                    if (end >= trimmed.length()) break;
-                }
+                chunks.addAll(FIXED.split(trimmed, chunkSize, overlap));
                 continue;
             }
 

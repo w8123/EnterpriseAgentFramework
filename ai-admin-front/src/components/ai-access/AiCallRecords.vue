@@ -1,6 +1,6 @@
 <template>
   <div class="ai-calls">
-    <div class="ai-calls__kpis">
+    <div v-if="!error && !loading" class="ai-calls__kpis">
       <div class="ai-calls__kpi"><span>操作总数</span><strong>{{ records.length }}</strong></div>
       <div class="ai-calls__kpi"><span>正常</span><strong class="is-ok">{{ okCount }}</strong></div>
       <div class="ai-calls__kpi"><span>异常</span><strong class="is-danger">{{ records.length - okCount }}</strong></div>

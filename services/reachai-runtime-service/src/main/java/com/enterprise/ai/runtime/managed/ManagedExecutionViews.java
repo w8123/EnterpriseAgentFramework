@@ -71,6 +71,7 @@ public final class ManagedExecutionViews {
             String acceptanceProfile,
             int maxWallTimeMs,
             int approvalTimeoutMs,
+            int approvalWaitBudgetMs,
             LocalDateTime leaseExpiresAt) {
     }
 
@@ -99,7 +100,8 @@ public final class ManagedExecutionViews {
             String status,
             int lastEventSequence,
             boolean cancelRequested,
-            LocalDateTime leaseExpiresAt) {
+            LocalDateTime leaseExpiresAt,
+            Long approvalRemainingMs) {
     }
 
     public record WorkerCommand(long sequence, String type, Map<String, Object> data) {

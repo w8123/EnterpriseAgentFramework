@@ -29,6 +29,39 @@ test('loads a bounded strict job contract with an objective file', async () => {
     assert.equal(loaded.objective, 'Inspect and verify the fixture.');
     assert.equal(loaded.acceptanceCommands[0]?.argv[0], process.execPath);
     assert.equal(loaded.maxWallTimeMs, 30 * 60_000);
+    assert.equal(loaded.approvalTimeoutMs, 30 * 60_000);
+    assert.equal(loaded.approvalWaitBudgetMs, 2 * 60 * 60_000);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('preserves explicit approval limits, bounds cumulative pauses and defaults headless providers to zero', async () => {
+  const fixture = await createFixture();
+  try {
+    const configPath = path.join(fixture.root, 'job.json');
+    const load = async (overrides: Record<string, unknown>) => {
+      await writeFile(configPath, JSON.stringify({
+        schema: MANAGED_EXECUTOR_JOB_SCHEMA,
+        executionId: 'mex_config_limits',
+        workspaceRoot: fixture.workspace,
+        objectiveFile: fixture.objective,
+        outputDirectory: fixture.output,
+        sandboxProfile: 'ANALYZE_READONLY',
+        approvalTimeoutMs: 30_000,
+        ...overrides,
+      }), 'utf8');
+      return loadManagedExecutorJob(configPath);
+    };
+    for (const approvalWaitBudgetMs of [0, 325, 7_200_000]) {
+      const loaded = await load({ approvalWaitBudgetMs });
+      assert.equal(loaded.approvalTimeoutMs, 30_000);
+      assert.equal(loaded.approvalWaitBudgetMs, approvalWaitBudgetMs);
+    }
+    for (const approvalWaitBudgetMs of [-1, 7_200_001, 1.3, '1000', null]) {
+      await assert.rejects(load({ approvalWaitBudgetMs }), /approvalWaitBudgetMs/);
+    }
+    assert.equal((await load({ executorProvider: 'OPENCODE' })).approvalWaitBudgetMs, 0);
   } finally {
     await rm(fixture.root, { recursive: true, force: true });
   }

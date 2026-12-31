@@ -76,10 +76,12 @@ class RuntimeWorkflowCredentialServiceTest {
                 cipher,
                 new ObjectMapper());
 
+        assertThrows(IllegalArgumentException.class, () -> service.update(2L, new RuntimeWorkflowCredentialRequest(
+                "cred_orders", "Orders API v2", "API_KEY_HEADER", 7L, "orders", "project", "active", null)));
         RuntimeWorkflowCredentialView response = service.update(2L, new RuntimeWorkflowCredentialRequest(
                 "cred_orders",
                 "Orders API v2",
-                "api_key_header",
+                "bearer",
                 7L,
                 "orders",
                 "project",
@@ -87,7 +89,7 @@ class RuntimeWorkflowCredentialServiceTest {
                 null));
 
         assertEquals("Orders API v2", response.name());
-        assertEquals("API_KEY_HEADER", existing.getType());
+        assertEquals("BEARER", existing.getType());
         assertEquals("se****23", response.secretPreview().get("token"));
         verify(mapper).updateById(existing);
     }
@@ -217,5 +219,23 @@ class RuntimeWorkflowCredentialServiceTest {
         } catch (IllegalArgumentException ex) {
             assertTrue(ex.getMessage().contains("apiKey"));
         }
+    }
+
+    @Test
+    void plaintextAndRetiredCredentialFieldsCannotSupplyRuntimeSecrets() {
+        var cipher = new RuntimeWorkflowCredentialCipher("unit-test-secret");
+        assertThrows(IllegalStateException.class, () -> cipher.decrypt("{\"token\":\"fixture\"}"));
+        assertThrows(IllegalStateException.class, () -> cipher.decrypt("aesgcm:broken"));
+        for (String type : java.util.List.of("TOKEN", "API_KEY", "HEADER", "QUERY", "HEADERS", "CUSTOM")) {
+            assertThrows(IllegalArgumentException.class, () -> WorkflowCredentialTypes.normalizeType(type));
+        }
+        assertThrows(IllegalArgumentException.class, () -> WorkflowCredentialTypes.validateAndNormalizeSecret(
+                "BEARER", Map.of("accessToken", "old")));
+        assertThrows(IllegalArgumentException.class, () -> WorkflowCredentialTypes.validateAndNormalizeSecret(
+                "BASIC", Map.of("username", "u", "secret", "old")));
+        assertThrows(IllegalArgumentException.class, () -> WorkflowCredentialTypes.validateAndNormalizeSecret(
+                "API_KEY_HEADER", Map.of("name", "X-Key", "value", "old")));
+        assertThrows(IllegalArgumentException.class, () -> WorkflowCredentialTypes.validateAndNormalizeSecret(
+                "API_KEY_QUERY", Map.of("paramName", "key", "token", "old")));
     }
 }

@@ -17,6 +17,7 @@ Core mental model:
 - Inspect the returned canvas after creation or patching. Check that the layout corresponds to the saved graph and that nodes do not overlap. Keep positioning details out of GraphSpec.
 - `START` and `END` are Studio-only virtual canvas nodes. They never appear in GraphSpec nodes or edges.
 - Every workflow must set `graphSpec.entryNodeId` to a real node id and list every terminal node in `graphSpec.exitNodeIds`.
+- For `VARIABLE_ASSIGN`, choose one representation. Use `assignments` for distinct targets that read the same input snapshot. For ordered updates, use only `operations`, including any `set` steps. The other operators are `append`, `extend`, `clear`, `increment`, `decrement`, `multiply`, and `divide`. Resolve conflicting or malformed values before saving.
 - Workflow AI Coding updates the **Working Copy** until an explicit publish request is made.
 - Workflow AI Coding may publish a validated Working Copy through `POST /api/workflows/{workflowId}/ai-coding/publish`; publish still runs release validation and creates an ACTIVE `runtime_workflow_version`.
 - Always read `GET .../context` before patching or publishing. Use the latest `workflow.updatedAt` as `baseRevision` when saving and publishing.
@@ -100,7 +101,7 @@ Optional:
 - `resourceBindings`; required for `PAGE_ASSISTANT`
 - `reason` (audit note)
 
-Returns full `WorkflowAiCodingContextResponse`.
+The response includes `workflow`, `graphSpec`, `canvas`, `validation`, `nodeTypes`, `runtimeHints`, `pageAssistantContext`, `availableModels`, `availableTools`, and `warnings`. Use the returned `workflow.updatedAt` for the next edit.
 
 Example:
 
@@ -138,7 +139,7 @@ Returns workflow metadata, `graphSpec`, `canvas`, release validation, node type 
 
 Use `workflow.updatedAt` as patch and publish `baseRevision`.
 
-When building LLM nodes, pick `modelInstanceId` from `availableModels[].id` only. When building TOOL nodes, pick tools from `availableTools[]` (`toolId` / `keySlug` / `displayName`). Never invent internal ids. If either array is empty and `warnings` contains `MODEL_CATALOG_UNAVAILABLE`, `CAPABILITY_CATALOG_UNAVAILABLE`, `NO_ACTIVE_LLM`, or `NO_PROJECT_TOOLS`, fix the dependency/warning first; empty+warning means “unavailable or missing”, not “safe to guess”.
+Select `modelInstanceId` from `availableModels[].id`. For a TOOL, copy the selected `availableTools[].qualifiedName` to `node.ref.qualifiedName` and use `config.inputMapping` for arguments. Use `node.ref.name` only for a declared project method without a qualified name. Keep tool ids and display labels out of execution references. If an empty catalog carries `MODEL_CATALOG_UNAVAILABLE`, `CAPABILITY_CATALOG_UNAVAILABLE`, `NO_ACTIVE_LLM` or `NO_PROJECT_TOOLS`, resolve that warning before proceeding.
 
 Generic Workflow create defaults to `workflowKind=GENERAL`. A business-page Workflow must send `"workflowKind":"PAGE_ASSISTANT"` and its `resourceBindings` explicitly. Attach GENERAL or PAGE_ASSISTANT with:
 
@@ -264,8 +265,8 @@ Returns:
 - published version snapshot (if any)
 - version history
 - release validation for current draft
-- `draftDirty` flag
-- warnings, including publish readiness and the AI Coding publish endpoint
+- `hasUnpublishedChanges` flag
+- `warnings`, which can be empty. Check `releaseValidation.valid` and use the project manifest for the publish endpoint.
 
 When `releaseValidation.valid=true`, re-read context and call `POST /api/workflows/{workflowId}/ai-coding/publish` with a semantic version such as `v1.0.0` plus the latest `workflow.updatedAt` as `baseRevision`. A `409` means the working copy changed and no version was created; re-read context, validate again, and retry. If that version already exists, read `/versions` and choose the next version. Use only this canonical publish endpoint.
 

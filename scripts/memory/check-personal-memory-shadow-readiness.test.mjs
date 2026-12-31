@@ -89,3 +89,14 @@ test('fails when canonical projection delivery is stale or dead', async () => {
   assert.ok(result.issues.includes('OUTBOX_DEAD_LETTERS'))
   assert.ok(result.issues.includes('OUTBOX_BACKLOG_AGE'))
 })
+
+test('COUNT without TOTAL and non-gauge samples cannot certify zero errors', async () => {
+  const result = await evaluateShadowReadiness({
+    fetchImpl: async () => response({ measurements: [{ statistic: 'COUNT', value: 100 }] }),
+  })
+  assert.equal(result.ready, false)
+  assert.equal(result.values.invalidIdRatio, null)
+  assert.equal(result.values.outboxDeadCount, null)
+  assert.ok(result.issues.includes('INVALID_ID_RATIO'))
+  assert.ok(result.issues.includes('OUTBOX_DEAD_LETTERS'))
+})

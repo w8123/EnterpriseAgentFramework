@@ -64,6 +64,20 @@ beforeEach(() => {
 })
 
 describe('SdkAgentReadinessDetail', () => {
+  it('opens the owning project change review from a pending workflow dependency', async () => {
+    const result = readiness()
+    result.data.workflows[0].methods[0].status = 'PENDING_REVIEW'
+    api.detail.mockResolvedValueOnce(result)
+    view = mount(SdkAgentReadinessDetail, {
+      props: { agentId: 'a1', projectId: 1, projectCode: 'mall', showAgentLink: false },
+      global: { plugins: [ElementPlus], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+    const review = view.findAllComponents(RouterLinkStub).find(link => link.text() === '核对契约变化')
+    expect(review?.props('to')).toEqual({ name: 'ProjectBusinessResources', params: { projectCode: 'mall' },
+      query: { tab: 'capabilities', projectId: '1', tool: 'changes', changes: 'open', changeMethod: 'mall:order.refund.quote' } })
+  })
+
   it('renders embedded dependency readiness for AgentEdit without self-link and triggers model grant', async () => {
     view = mount(SdkAgentReadinessDetail, {
       props: {

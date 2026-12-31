@@ -101,44 +101,6 @@ public final class AgentSkillContracts {
             String defaultVersion,
             Boolean hasScripts,
             JsonNode packageManifest) {
-
-        public SkillSummary(
-                Long id,
-                String publisher,
-                String name,
-                String displayName,
-                String description,
-                String visibility,
-                Long ownerUserId,
-                String projectCode,
-                String status,
-                Long latestVersionId,
-                Long defaultVersionId,
-                long versionCount,
-                LocalDateTime updatedAt,
-                String latestVersion,
-                String latestVersionStatus,
-                String defaultVersion) {
-            this(id, publisher, name, displayName, description, visibility, ownerUserId, projectCode, status,
-                    latestVersionId, defaultVersionId, versionCount, updatedAt,
-                    latestVersion, latestVersionStatus, defaultVersion, null, null);
-        }
-
-        public SkillSummary(
-                Long id,
-                String publisher,
-                String name,
-                String displayName,
-                String description,
-                String visibility,
-                String status,
-                Long latestVersionId,
-                Long defaultVersionId,
-                long versionCount,
-                LocalDateTime updatedAt) {
-            this(id, publisher, name, displayName, description, visibility, null, null, status,
-                    latestVersionId, defaultVersionId, versionCount, updatedAt, null, null, null, null, null);
-        }
     }
 
     public record SkillDetail(
@@ -151,13 +113,15 @@ public final class AgentSkillContracts {
         }
     }
 
-    public record SkillActions(boolean canReview, boolean canPublish, boolean canBind, boolean canEdit, boolean canAuthor) {
-        public SkillActions(boolean canReview, boolean canPublish, boolean canBind) {
-            this(canReview, canPublish, canBind, false, false);
+    public record SkillActions(boolean canReview, boolean canPublish, boolean canBind, boolean canEdit,
+                               boolean canAuthor, boolean canDownload, boolean canReadFiles, boolean canManage,
+                               boolean canImport) {
+        public SkillActions(boolean canReview, boolean canPublish, boolean canBind, boolean canEdit, boolean canAuthor) {
+            this(canReview, canPublish, canBind, canEdit, canAuthor, false, false, false, false);
         }
 
-        public SkillActions(boolean canReview, boolean canPublish, boolean canBind, boolean canEdit) {
-            this(canReview, canPublish, canBind, canEdit, false);
+        public SkillActions(boolean canReview, boolean canPublish, boolean canBind) {
+            this(canReview, canPublish, canBind, false, false);
         }
     }
 
@@ -209,17 +173,6 @@ public final class AgentSkillContracts {
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
             String displayNameSnapshot) {
-        public VersionView(Long id, Long skillId, String version, String status, String sourceType, String sourceRef,
-                           String sourceSha256, String contentTreeSha256, Long artifactSize, String declaredLicense,
-                           String declaredCompatibility, boolean hasScripts, JsonNode frontmatter, JsonNode packageManifest,
-                           JsonNode validationReport, JsonNode riskReport, JsonNode compatibilityReport, String reviewedBy,
-                           LocalDateTime reviewedAt, String publishedBy, LocalDateTime publishedAt,
-                           LocalDateTime createdAt, LocalDateTime updatedAt) {
-            this(id, skillId, version, status, sourceType, sourceRef, sourceSha256, contentTreeSha256, artifactSize,
-                    declaredLicense, declaredCompatibility, hasScripts, frontmatter, packageManifest, validationReport,
-                    riskReport, compatibilityReport, reviewedBy, reviewedAt, publishedBy, publishedAt, createdAt,
-                    updatedAt, null);
-        }
     }
 
     public record ReviewView(

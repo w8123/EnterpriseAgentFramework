@@ -63,9 +63,6 @@ public class PageAccessCenterOverviewApplicationService {
 
     public PageAccessCenterOverviewView overview(String projectCode) {
         String code = requireText(projectCode, "projectCode");
-        if (onboardingCheckpointService != null) {
-            onboardingCheckpointService.ensureCatalogSynced(code);
-        }
         Optional<OnboardingProjectSnapshot> onboardingSnapshot = onboardingCheckpointService == null
                 ? Optional.empty()
                 : onboardingCheckpointService.readProjectSnapshot(code);
@@ -297,14 +294,10 @@ public class PageAccessCenterOverviewApplicationService {
         int activeActionCount = page.actions() == null ? 0 : (int) page.actions().stream()
                 .filter(a -> a != null && "ACTIVE".equalsIgnoreCase(a.status()))
                 .count();
-        boolean openedByOnboarding = onboardingPage != null
-                ? onboardingPage.opened()
-                : ("AI_ONBOARDING".equalsIgnoreCase(page.sourceType())
-                        && activeActionCount > 0
-                        && page.lastVerifiedAt() != null);
+        boolean openedByOnboarding = onboardingPage != null && onboardingPage.opened();
         if (openedByOnboarding) {
             return view(page, "COMPLETE", "COMPLETE", 4, 4,
-                    "已接入", "已通过项目接入工作台接入",
+                    "已接入", "已随业务资源批次接入",
                     activeActionCount > 0
                             ? String.format("已登记 %d 个页面操作。助手调用还需审核操作效果、开启页面操作并满足角色权限。", activeActionCount)
                             : "所属模块已接入，尚未登记页面操作。",
@@ -315,19 +308,19 @@ public class PageAccessCenterOverviewApplicationService {
 
         if (onboardingPage != null && onboardingPage.readyToOpen()) {
             return view(page, "PUBLISH_CONFIRMATION", "ACTION_REQUIRED", 3, 2,
-                    "待确认开放", "下一步：在项目接入工作台确认开放",
-                    "所属业务模块已完成代码接入与页面操作登记，前往「项目接入工作台」核对提交规则并确认开放后即可生效。",
-                    action("OPEN_ONBOARDING_WORKBENCH", "去工作台确认开放",
-                            "前往项目接入工作台确认开放所属业务模块。", true),
+                    "待确认开放", "在业务资源管理中确认开放",
+                    "所属业务模块已完成代码接入与页面操作登记，前往「业务资源管理」核对提交规则并确认开放后即可生效。",
+                    action("OPEN_ONBOARDING_WORKBENCH", "去业务资源确认开放",
+                            "前往业务资源管理确认开放所属业务模块。", true),
                     null, unread, kept, null);
         }
 
         if (onboardingPage != null && onboardingPage.inProgress()) {
             return view(page, "AI_IMPLEMENTATION", "ACTIVE", 2, 1,
-                    "模块接入中", "所属模块正在项目接入工作台接入",
-                    "所属业务模块已加入项目接入工作台当前接入批次，完成改造并确认开放后本页将自动转为已接入。",
+                    "模块接入中", "正在按业务模块接入资源",
+                    "所属业务模块已加入当前业务资源接入批次，完成改造并确认开放后本页将自动转为已接入。",
                     action("OPEN_ONBOARDING_WORKBENCH", "查看接入进度",
-                            "前往项目接入工作台查看所属模块的实时接入进度。", true),
+                            "前往业务资源管理查看所属模块的实时接入进度。", true),
                     null, unread, kept, null);
         }
 
@@ -338,11 +331,11 @@ public class PageAccessCenterOverviewApplicationService {
             return view(page, "GOAL_SELECTION", "WAITING", 1, 0,
                     "该页面未接入", "已扫描建档，该页面未接入",
                     unread > 0
-                            ? String.format("该页面仅完成静态扫描建档，已有 %d 条 AI 建议可供选择，也可前往项目接入工作台勾选所属模块继续接入。", unread)
-                            : "该页面仅完成静态扫描建档，尚未接入页面操作与后端能力；可在「项目接入工作台」勾选所属模块继续接入，或点击页面发起单页接入。",
+                            ? String.format("该页面仅完成静态扫描建档，已有 %d 条 AI 建议可供选择，也可前往业务资源管理勾选所属模块继续接入。", unread)
+                            : "该页面仅完成静态扫描建档，尚未接入页面操作与后端能力；可在「业务资源管理」勾选所属模块继续接入，或点击页面发起单页接入。",
                     managedByOnboarding
-                            ? action("OPEN_ONBOARDING_WORKBENCH", "去工作台接入模块",
-                                    "前往项目接入工作台勾选所属模块继续接入。", true)
+                            ? action("OPEN_ONBOARDING_WORKBENCH", "去业务资源接入模块",
+                                    "前往业务资源管理勾选所属模块继续接入。", true)
                             : action("SELECT_GOAL", "开始接入",
                                     "选择 AI 建议或直接描述页面接入目标。", true),
                     null, unread, kept, null);

@@ -19,7 +19,7 @@ class KnowledgeSettingsGatewayTest {
     private final KnowledgeBizIndexGateway owner = mock(KnowledgeBizIndexGateway.class);
     private final McpPlatformModelCatalogPort models = mock(McpPlatformModelCatalogPort.class);
     private final PlatformAuthAuditService audit = mock(PlatformAuthAuditService.class);
-    private final KnowledgeSettingsGateway settings = new KnowledgeSettingsGateway(owner, models, audit, json, org.mockito.Mockito.mock(KnowledgeReferenceGuard.class));
+    private final KnowledgeSettingsGateway settings = new KnowledgeSettingsGateway(mock(ResourceAccessService.class), mock(KnowledgeModelAccess.class), owner, models, audit, json, org.mockito.Mockito.mock(KnowledgeReferenceGuard.class));
     private final String revision = "a".repeat(64);
 
     @Test void readsAndWritesNeedTheActualOwnerProjectAndAnUnchangedRevision() throws Exception {
@@ -37,6 +37,8 @@ class KnowledgeSettingsGatewayTest {
         respond("context", context("orders", revision, Map.of("rerankModelInstanceId", "existing-rerank"), null));
         assertEquals(400, assertThrows(ResponseStatusException.class,
                 () -> settings.preview(actor, "kb", revision, Map.of("embeddingModelInstanceId", "new-embedding"))).getStatusCode().value());
+        assertEquals(400, assertThrows(ResponseStatusException.class,
+                () -> settings.preview(actor, "kb", revision, Map.of("embeddingModelInstanceId", "existing"))).getStatusCode().value());
 
         doReturn(ResponseEntity.status(403).build()).when(models).get(actor, "foreign");
         assertEquals(403, assertThrows(ResponseStatusException.class,

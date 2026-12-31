@@ -1,8 +1,6 @@
 package com.enterprise.ai.control.aicoding.onboarding;
 
-import com.enterprise.ai.common.agent.ProjectCapabilityLabels;
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -12,40 +10,37 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AgentCapabilityModulesTest {
-    private final ProjectOnboardingCheckpointMapper checkpoints = mock(ProjectOnboardingCheckpointMapper.class);
     private final CapabilityProjectOnboardingClient client = mock(CapabilityProjectOnboardingClient.class);
-    private final AgentCapabilityModules modules = new AgentCapabilityModules(checkpoints, client, new ObjectMapper());
-
-    @Test void joinOnlyCurrentProjectOpenedOrSelectedModulesAndFormalClassifications() {
-        var checkpoint = new ProjectOnboardingCheckpointEntity();
-        checkpoint.setProjectId(7L);
-        checkpoint.setProjectCode("shop");
-        checkpoint.setCheckpointJson("""
-            {"modules":[
-              {"moduleKey":"orders","moduleName":"订单","selected":true,"capabilities":[{"name":"list","title":"查询订单"}]},
-              {"moduleKey":"ignored","capabilities":[{"name":"list"}]},
-              {"moduleKey":"after","status":"OPENED","capabilities":[{"name":"shop:list"}]}
-            ]}
-            """);
-        when(checkpoints.selectOne(any())).thenReturn(checkpoint);
-        var group = List.of(new ProjectCapabilityLabels.Group(8L, "客服"));
-        when(client.capabilityLabels(7L)).thenReturn(new ProjectCapabilityLabels(7L, List.of(
-                new ProjectCapabilityLabels.Entry("shop:list", "列表", group),
-                new ProjectCapabilityLabels.Entry("http-api:shop:dev:delivery", "物流", group),
-                new ProjectCapabilityLabels.Entry("other:list", "外部", group))));
+    @Test void editorAndExecutionUseOnlyFormalOwners() {
+        var modules = new AgentCapabilityModules(client, (id, project) -> java.util.Map.of(
+                "CAPABILITY:shop:list", java.util.Map.of("project-module:7", "销售"),
+                "PAGE:orders", java.util.Map.of("project-module:7", "销售")));
+        String httpRef = "http-api:shop:dev:" + "a".repeat(64);
+        when(client.listProjectTools(7L)).thenReturn(List.of(
+                java.util.Map.of("projectCode", "shop", "qualifiedName", "shop:list", "title", "列表"),
+                java.util.Map.of("projectCode", "shop", "qualifiedName", httpRef, "title", "物流"),
+                java.util.Map.of("projectCode", "other", "qualifiedName", "other:list", "title", "外部")));
         var result = modules.index(7L, "shop", true, Set.of());
         assertTrue(result.complete());
-        assertEquals("查询订单", result.titles().get("shop:list"));
-        assertEquals(Set.of("module:orders", "module:after", "group:8"), result.groupsFor("shop:list").keySet());
-        assertEquals("客服", result.groupsFor("http-api:shop:dev:delivery").get("group:8"));
-        assertTrue(result.groupsFor("other:list").isEmpty());
+        assertEquals("列表", result.titles().get("shop:list"));
+        assertEquals(Set.of("project-module:7"), result.groupsFor("shop:list").keySet());
+        assertEquals("物流", result.titles().get(httpRef));
+        assertFalse(result.titles().containsKey("other:list"));
+        assertTrue(result.groupsFor(httpRef).isEmpty());
+        assertEquals("销售", result.pageGroups().get("PAGE:orders").get("project-module:7"));
+        var active = modules.index(7L, "shop", false, Set.of("project-module:7"));
+        assertEquals(result.groupsFor("shop:list"), active.groupsFor("shop:list"));
+        for (var invalid : List.of("group:8", "module:orders"))
+            assertThrows(IllegalArgumentException.class, () -> modules.index(7L, "shop", false, Set.of(invalid)));
+        verify(client).listProjectTools(7L);
     }
 
-    @Test void unavailableClassificationNeverWidensExecutionOrSilentlyDropsSavedRules() {
-        when(client.capabilityLabels(7L)).thenThrow(new IllegalStateException("offline"));
-        assertFalse(modules.index(7L, "shop", true, Set.of()).complete());
-        assertThrows(IllegalStateException.class, () -> modules.index(7L, "shop", false, Set.of("group:1")));
-        assertTrue(modules.index(7L, "shop", false, Set.of("module:orders")).complete());
-        verify(client, times(2)).capabilityLabels(7L);
+    @Test void optionalTitlesNeverSupplyMissingModuleMembership() {
+        var unavailable = new AgentCapabilityModules(client, (id, project) -> { throw new IllegalStateException(); });
+        assertFalse(unavailable.index(7L, "shop", true, Set.of()).complete());
+        assertThrows(IllegalStateException.class, () -> unavailable.index(7L, "shop", false, Set.of("project-module:7")));
+        when(client.listProjectTools(7L)).thenThrow(new IllegalStateException("offline"));
+        var available = new AgentCapabilityModules(client, (id, project) -> java.util.Map.of());
+        assertTrue(available.index(7L, "shop", true, Set.of()).complete());
     }
 }

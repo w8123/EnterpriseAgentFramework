@@ -1,8 +1,13 @@
 package com.enterprise.ai.runtime.agent;
 
+import com.enterprise.ai.common.agent.AgentBusinessSystem;
+import com.enterprise.ai.common.agent.AgentCapabilityScope;
+import com.enterprise.ai.common.agent.HumanInteractionDefaults;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigViews.AgentConfigDraftRequest;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigViews.SkillBindingRequest;
+import com.enterprise.ai.runtime.execution.market.MarketBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -26,13 +31,8 @@ public class RuntimeSdkAgentRegistrationService {
     public record Definition(String code, Long revision, String name, String description, String instructions,
                              String model, String modelAlias, String managedExecutor, List<String> workflows,
                              List<SkillBindingRequest> skills, List<String> handoffAgents,
-                             Map<String, Object> middleware) {
-        public Definition(String code, Long revision, String name, String description, String instructions,
-                          String model, String modelAlias, String managedExecutor, List<String> workflows,
-                          List<SkillBindingRequest> skills) {
-            this(code, revision, name, description, instructions, model, modelAlias, managedExecutor,
-                    workflows, skills, List.of(), null);
-        }
+                             Map<String, Object> middleware, Map<String, Object> businessDiscovery,
+                             List<Map<String, Object>> marketTools) {
     }
     public record Receipt(String code, String agentId, long revision, String status) {}
 
@@ -44,7 +44,7 @@ public class RuntimeSdkAgentRegistrationService {
         }
         var ordered = new TreeMap<String, Definition>();
         for (Definition raw : batch.agents()) {
-            var definition = normalize(raw);
+            var definition = normalize(raw, projectCode);
             if (ordered.putIfAbsent(definition.code(), definition) != null) {
                 throw new IllegalArgumentException("Duplicate Agent code: " + definition.code());
             }
@@ -97,9 +97,12 @@ public class RuntimeSdkAgentRegistrationService {
         if (definition.managedExecutor() != null) {
             releaseConfig.put("sdkExecutorAlias", definition.managedExecutor());
             releaseConfig.put("managedExecutor", Map.of("enabled", true, "autoRouteEnabled", false,
+                    "executorProvider", "CODEX",
                     "allowedTools", List.of("managed_executor.start", "managed_executor.status", "managed_executor.read_result"),
                     "sandboxProfile", "ANALYZE_READONLY", "acceptanceProfile", "PROJECT_DEFAULT",
-                    "maxWallTimeSeconds", 900, "approvalTimeoutSeconds", 300, "maxDelegationsPerRun", 1));
+                    "maxWallTimeSeconds", 900, "approvalTimeoutSeconds",
+                    Math.toIntExact(HumanInteractionDefaults.RESPONSE_WINDOW.toSeconds()),
+                    "maxDelegationsPerRun", 1));
         }
         if (definition.handoffAgents() != null && !definition.handoffAgents().isEmpty()) {
             releaseConfig.put("handoffAgents", definition.handoffAgents());
@@ -107,14 +110,16 @@ public class RuntimeSdkAgentRegistrationService {
         if (definition.middleware() != null && !definition.middleware().isEmpty()) {
             releaseConfig.put("middleware", definition.middleware());
         }
+        releaseConfig.putAll(dependencies(definition));
         String config = serialize(releaseConfig);
         configs.writeDraft(agent.getId(), new AgentConfigDraftRequest(definition.instructions(),
-                definition.model(), null, null, null, null, null, null, null, "STANDARD", "ALLOW_LIST",
+                definition.model(), null, null, null, null, null, null, null, "STANDARD",
+                definition.businessDiscovery().isEmpty() ? "ALLOW_LIST" : "PROJECT_CAPABILITIES",
                 config, List.of(), definition.skills(), List.of(), null));
         return new Receipt(definition.code(), agent.getId(), definition.revision(), currentRevision == null ? "CREATED" : "UPDATED");
     }
 
-    private Definition normalize(Definition item) {
+    private Definition normalize(Definition item, String projectCode) {
         if (item == null || item.code() == null || !CODE.matcher(item.code()).matches()
                 || item.revision() == null || item.revision() < 1) throw new IllegalArgumentException("Invalid Agent code or revision");
         var codes = item.workflows() == null ? List.<String>of() : item.workflows();
@@ -144,22 +149,61 @@ public class RuntimeSdkAgentRegistrationService {
         }
         Map<String, Object> mw = item.middleware() == null || item.middleware().isEmpty()
                 ? null : new LinkedHashMap<>(item.middleware());
+        var market = item.marketTools() == null ? List.<Map<String, Object>>of() : item.marketTools();
+        if (!market.isEmpty()) MarketBinding.tools(json, serialize(Map.of("marketTools", market)));
         return new Definition(item.code(), item.revision(), required(item.name(), 128, "name"), description,
                 required(item.instructions(), 32768, "instructions"), required(item.model(), 64, "model"),
                 required(item.modelAlias(), 128, "model alias"), item.managedExecutor(), List.copyOf(unique),
                 item.skills() == null ? List.of() : List.copyOf(item.skills()),
-                List.copyOf(uniqueHandoffs), mw);
+                List.copyOf(uniqueHandoffs), mw, businessSources(item.businessDiscovery(), projectCode), market);
+    }
+
+    private Map<String, Object> businessSources(Map<String, Object> input, String projectCode) {
+        if (input == null || input.isEmpty()) return Map.of();
+        if (!Set.of("sourceVersion", "ownerEnabled", "scope", "systems", "writeRequests").containsAll(input.keySet()))
+            throw new IllegalArgumentException("Unsupported SDK Agent business source");
+        var settings = new LinkedHashMap<>(input);
+        if (!settings.containsKey("ownerEnabled")) settings.put("ownerEnabled", false);
+        var node = json.valueToTree(settings);
+        AgentBusinessSystem.requireSourceVersion(node);
+        boolean owner = AgentBusinessSystem.ownerEnabled(node);
+        var systems = AgentBusinessSystem.read(node);
+        var writes = AgentBusinessSystem.writeRequests(node);
+        if (systems.stream().anyMatch(system -> system.scope().pins() != null))
+            throw new IllegalArgumentException("SDK Agent project pins are resolved at publication");
+        if (owner) {
+            var scope = AgentCapabilityScope.selection(node, projectCode);
+            if (scope.pins() != null) throw new IllegalArgumentException("SDK Agent cannot supply owner pins");
+            if (!node.has("scope")) settings.put("scope", Map.of("projectCode", projectCode, "mode", "ALL", "follow", "READ"));
+        } else if (node.has("scope")) {
+            throw new IllegalArgumentException("SDK Agent owner scope requires ownerEnabled");
+        }
+        if (systems.isEmpty()) settings.remove("systems");
+        if (writes.isEmpty()) settings.remove("writeRequests");
+        return !owner && systems.isEmpty() && writes.isEmpty() ? Map.of() : settings;
+    }
+
+    private static Map<String, Object> dependencies(Definition definition) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (!definition.businessDiscovery().isEmpty()) result.put("businessDiscovery", definition.businessDiscovery());
+        if (!definition.marketTools().isEmpty()) result.put("marketTools", definition.marketTools());
+        return result;
     }
 
     private String digest(Definition definition) {
         // Catalog descriptions and approval timestamps can change without changing the code definition.
         var skills = definition.skills().stream().map(s -> List.of(s.publisher(), s.name(), s.version(), s.sourceSha256(),
                 s.contentTreeSha256(), s.visibility(), Objects.toString(s.projectCode(), ""))).toList();
-        String canonical = serialize(List.of(definition.code(), definition.name(), definition.description(),
+        var fields = List.of(definition.code(), definition.name(), definition.description(),
                 definition.instructions(), definition.model(), definition.modelAlias(), Objects.toString(definition.managedExecutor(), ""),
-                definition.workflows(), skills,
-                definition.handoffAgents() == null ? List.of() : definition.handoffAgents(),
-                definition.middleware() == null ? Map.of() : definition.middleware()));
+                definition.workflows(), skills, definition.handoffAgents(),
+                definition.middleware() == null ? Map.of() : definition.middleware(), dependencies(definition));
+        String canonical;
+        try {
+            canonical = json.writer(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsString(fields);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            throw new IllegalArgumentException("Invalid SDK Agent dependencies", invalid);
+        }
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8)));

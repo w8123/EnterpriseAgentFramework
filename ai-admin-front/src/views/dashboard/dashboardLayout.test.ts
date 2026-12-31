@@ -1,38 +1,8 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockAllReady, mocks } from './dashboardTestFixtures'
 import Dashboard from './Dashboard.vue'
-
-const mocks = vi.hoisted(() => ({
-  getScanProjects: vi.fn(),
-  listAgents: vi.fn(),
-  getAgentStatistics: vi.fn(),
-  listWorkflows: vi.fn(),
-  getRecentRunOps: vi.fn(),
-  controlGet: vi.fn(),
-  push: vi.fn(),
-}))
-
-vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mocks.push }),
-}))
-
-vi.mock('@/api/scanProject', () => ({
-  getScanProjects: () => mocks.getScanProjects(),
-}))
-
-vi.mock('@/api/workflow', () => ({
-  listAgents: () => mocks.listAgents(),
-  getAgentStatistics: () => mocks.getAgentStatistics(),
-  listWorkflows: () => mocks.listWorkflows(),
-}))
-
-vi.mock('@/api/runops', () => ({
-  getRecentRunOps: (...args: unknown[]) => mocks.getRecentRunOps(...args),
-}))
-
-vi.mock('@/api/request', () => ({
-  controlRequest: { get: (...args: unknown[]) => mocks.controlGet(...args) },
-}))
+import { createEmptyRunOpsOverview } from './dashboardModel'
 
 vi.mock('@/auth/platformSession', async () => {
   const { ref } = await import('vue')
@@ -41,81 +11,7 @@ vi.mock('@/auth/platformSession', async () => {
 
 const wrappers: VueWrapper[] = []
 
-function mockAllReady() {
-  const now = new Date().toISOString()
-  mocks.getScanProjects.mockResolvedValue({
-    data: [
-      {
-        id: 1,
-        name: '订单系统',
-        projectCode: 'ORDER',
-        baseUrl: '',
-        contextPath: '',
-        toolCount: 12,
-        status: 'scanned',
-      },
-    ],
-  })
-  mocks.listAgents.mockResolvedValue({
-    data: [
-      {
-        id: 'agent-1',
-        keySlug: 'order-agent',
-        name: '订单助手',
-        projectCode: 'ORDER',
-        enabled: true,
-        activeConfigVersionId: 8,
-      },
-    ],
-  })
-  mocks.listWorkflows.mockResolvedValue({
-    data: [{ id: 'w1', keySlug: 'order-sync', name: '订单同步', status: 'ACTIVE' }],
-  })
-  mocks.getAgentStatistics.mockResolvedValue({
-    data: { totalAgents: 2, enabledAgents: 1, workflowToolAgents: 1, activeWorkflowTools: 1 },
-  })
-  mocks.getRecentRunOps.mockResolvedValue({
-    data: [
-      {
-        traceId: 'trace-1',
-        runType: 'AGENT',
-        entryType: 'API',
-        status: 'COMPLETED',
-        projectCode: 'ORDER',
-        userId: 'user-1',
-        agentId: 'agent-1',
-        agentName: '订单助手',
-        startedAt: now,
-        latencyMs: 1200,
-        tokenCost: 128,
-      },
-      {
-        traceId: 'trace-2',
-        runType: 'AGENT',
-        entryType: 'API',
-        status: 'FAILED',
-        projectCode: 'ORDER',
-        userId: 'user-2',
-        agentId: 'agent-1',
-        agentName: '订单助手',
-        startedAt: now,
-        tokenCost: 0,
-      },
-    ],
-  })
-  mocks.controlGet.mockResolvedValue({
-    data: {
-      services: {
-        runtime: { status: 'UP' },
-        capability: { status: 'UP' },
-        model: { status: 'UP' },
-        knowledge: { status: 'UP' },
-      },
-    },
-  })
-}
-
-const LAYOUT_STORAGE_KEY = 'reachai.dashboard.consoleLayout.local.v1.user.1'
+const LAYOUT_STORAGE_KEY = 'reachai.dashboard.consoleLayout.local.v2.user.1'
 
 function readStoredLayout() {
   const raw = localStorage.getItem(LAYOUT_STORAGE_KEY)
@@ -146,7 +42,11 @@ describe('Dashboard 可配置布局编辑', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
-    mockAllReady()
+    mockAllReady({
+      trendBuckets: [{ key: '2026-12-23T12:00', label: '12:00', runs: 2, tokens: 128, users: 2, completed: 1, terminal: 2 }],
+      topAgents: [{ key: 'agent-1', agentId: 'agent-1', agentName: '订单助手', projectCode: 'ORDER', runs: 2, completed: 1, terminal: 2 }],
+      projects: [{ projectCode: 'ORDER', runs: 2, users: 2, tokens: 128, recordedTokenRuns: 1, completed: 1, terminal: 2, runSeries: [2] }],
+    }, 'UP')
     // happy-dom 默认视口 1024px；宽屏用例统一抬高，避免受窄屏回退影响。
     vi.stubGlobal('innerWidth', 1440)
   })
@@ -163,7 +63,8 @@ describe('Dashboard 可配置布局编辑', () => {
     expect(widgetFrames(wrapper)).toHaveLength(9)
     expect(wrapper.find('[data-testid="edit-layout"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="toggle-fullscreen"]').exists()).toBe(true)
-    expect(wrapper.text()).not.toContain('当前浏览器布局 · revision 0')
+    expect(wrapper.find('.dash-toolbar').exists()).toBe(false)
+    expect(wrapper.text()).toContain('近 24 小时运行态势')
   })
 
   it('进入编辑后标题栏可拖动并提供三侧缩放；取消完全恢复已保存布局', async () => {
@@ -178,7 +79,6 @@ describe('Dashboard 可配置布局编辑', () => {
     expect(wrapper.find('.dash-frame__handle').exists()).toBe(false)
     expect(wrapper.find('button[title="复制"]').exists()).toBe(false)
 
-    // 删除一个 widget 后取消，应恢复到 13 个
     const firstFrame = widgetFrames(wrapper)[0]
     await firstFrame.find('button[title="删除"]').trigger('click')
     await flushPromises()
@@ -350,20 +250,23 @@ describe('Dashboard 可配置布局编辑', () => {
   })
 
   it('TOP Agent 的 topN 设置实际改变渲染条数', async () => {
-    // 提供 3 个不同 Agent 的运行样本
-    const now = new Date().toISOString()
-    mocks.getRecentRunOps.mockResolvedValue({
-      data: [1, 2, 3].map((index) => ({
-        traceId: `trace-${index}`,
-        runType: 'AGENT',
-        entryType: 'API',
-        status: 'COMPLETED',
-        projectCode: 'ORDER',
-        agentId: `agent-${index}`,
-        agentName: `订单助手${index}`,
-        startedAt: now,
-        tokenCost: 10,
-      })),
+    // 提供 3 个不同 Agent 的运行聚合排行
+    mocks.getRunOpsOverview.mockResolvedValue({
+      data: {
+        ...createEmptyRunOpsOverview(1),
+        totalRuns: 3,
+        agentRuns: 3,
+        completedRuns: 3,
+        topAgents: [1, 2, 3].map((index) => ({
+          key: `agent-${index}`,
+          agentId: `agent-${index}`,
+          agentName: `订单助手${index}`,
+          projectCode: 'ORDER',
+          runs: 4 - index,
+          completed: 4 - index,
+          terminal: 4 - index,
+        })),
+      },
     })
     const wrapper = await mountDashboard()
     const rankingFrame = widgetFrames(wrapper).find((frame) => frame.text().includes('TOP Agent'))!
@@ -390,7 +293,7 @@ describe('Dashboard 可配置布局编辑', () => {
         projectCode: `SYS${index}`,
         baseUrl: '',
         contextPath: '',
-        toolCount: 1,
+        apiCount: 1,
         status: 'scanned',
       })),
     })
@@ -598,7 +501,7 @@ describe('Dashboard 可配置布局编辑', () => {
     localStorage.setItem(
       LAYOUT_STORAGE_KEY,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         revision: 3,
         mode: 'CONSOLE',
         columns: 12,
@@ -618,19 +521,22 @@ describe('Dashboard 可配置布局编辑', () => {
   })
 
   it('提供 9 个 Agent 样本时 topN=8 实际渲染 8 条', async () => {
-    const now = new Date().toISOString()
-    mocks.getRecentRunOps.mockResolvedValue({
-      data: Array.from({ length: 9 }, (_, index) => ({
-        traceId: `trace-${index}`,
-        runType: 'AGENT',
-        entryType: 'API',
-        status: 'COMPLETED',
-        projectCode: 'ORDER',
-        agentId: `agent-${index}`,
-        agentName: `订单助手${index}`,
-        startedAt: now,
-        tokenCost: 10,
-      })),
+    mocks.getRunOpsOverview.mockResolvedValue({
+      data: {
+        ...createEmptyRunOpsOverview(1),
+        totalRuns: 9,
+        agentRuns: 9,
+        completedRuns: 9,
+        topAgents: Array.from({ length: 9 }, (_, index) => ({
+          key: `agent-${index}`,
+          agentId: `agent-${index}`,
+          agentName: `订单助手${index}`,
+          projectCode: 'ORDER',
+          runs: 10 - index,
+          completed: 10 - index,
+          terminal: 10 - index,
+        })),
+      },
     })
     const wrapper = await mountDashboard()
     const rankingFrame = widgetFrames(wrapper).find((frame) => frame.text().includes('TOP Agent'))!

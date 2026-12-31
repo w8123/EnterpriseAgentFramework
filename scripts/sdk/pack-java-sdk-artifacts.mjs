@@ -63,14 +63,12 @@ for (const artifact of artifacts) {
     resolve(scriptDir, 'canonicalize-java-sdk.py'), artifact.artifactId, version,
   ], { input: jar, maxBuffer: Math.max(jar.length * 2, 1024 * 1024), windowsHide: true })
   const pomBytes = await readFile(outputPom)
-  if (checkOnly || version === '1.0.0') {
+  if (checkOnly) {
     // JARs are generated at build time. A clean checkout contains only their digests.
     for (const [file, bytes] of [[outputJar, sourceBytes], [outputPom, pomBytes]]) {
       const digest = (await readFile(`${file}.sha256`, 'utf8')).trim()
       if (sha256(bytes) !== digest) throw new Error(`Java SDK digest is stale: ${file}`)
     }
-  }
-  if (checkOnly) {
     const localJar = await readFile(outputJar).catch(error => {
       if (error.code !== 'ENOENT') throw error
     })

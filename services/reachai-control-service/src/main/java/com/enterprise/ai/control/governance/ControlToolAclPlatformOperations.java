@@ -1,9 +1,10 @@
 package com.enterprise.ai.control.governance;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformConsolePermissionPolicy;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
@@ -36,8 +37,7 @@ public class ControlToolAclPlatformOperations {
     }
 
     public ResponseEntity<?> explain(PlatformAuthenticatedSession actor, List<String> roles, List<Map<String, String>> targets, Long projectId, String projectCode) {
-        // The console sends explain as POST, but it only reads; read permission is what the page needs to show it.
-        admit(actor, "GET", "/api/tool-acl");
+        admit(actor, "POST", "/api/tool-acl/explain");
         var refs = targets.stream().map(target -> new ControlToolAclController.ToolAclTargetRef(target.get("kind"), target.get("name"))).toList();
         return invoke(() -> acl.explain(new ControlToolAclController.ExplainRequest(roles, refs, projectId, projectCode)));
     }
@@ -55,27 +55,33 @@ public class ControlToolAclPlatformOperations {
         admit(actor, "GET", "/api/tool-acl");
         var rows = new java.util.ArrayList<Map<String, Object>>();
         for (var target : targets) {
-            ControlToolAclEntity entity = mapper.selectOne(new LambdaQueryWrapper<ControlToolAclEntity>()
-                    .eq(ControlToolAclEntity::getRoleCode, roleCode)
-                    .eq(ControlToolAclEntity::getTargetKind, target.get("kind"))
-                    .eq(ControlToolAclEntity::getTargetName, target.get("name"))
-                    .eq(projectId != null, ControlToolAclEntity::getProjectId, projectId)
-                    .isNull(projectId == null, ControlToolAclEntity::getProjectId)
-                    .eq(projectCode != null, ControlToolAclEntity::getProjectCode, projectCode)
-                    .isNull(projectCode == null, ControlToolAclEntity::getProjectCode)
-                    .last("limit 1"));
+            ControlToolAclEntity entity = acl.matchingRule(roleCode, target.get("kind"), target.get("name"),
+                    projectId, projectCode);
             if (entity != null) rows.add(row(entity));
         }
         return rows;
     }
 
-    public ResponseEntity<?> grantBatch(PlatformAuthenticatedSession actor, Map<String, Object> command) {
+    @Transactional
+    public ResponseEntity<?> grantBatch(PlatformAuthenticatedSession actor, Map<String, Object> command,
+                                        List<Map<String, Object>> overwritten) {
         admit(actor, "POST", "/api/tool-acl/batch");
         @SuppressWarnings("unchecked") var targets = ((List<Map<String, String>>) command.get("targets")).stream()
                 .map(target -> new ControlToolAclController.ToolAclTargetRef(target.get("kind"), target.get("name"))).toList();
-        return invoke(() -> acl.grantBatch(new ControlToolAclController.GrantBatchRequest((String) command.get("roleCode"),
+        var request = new ControlToolAclController.GrantBatchRequest((String) command.get("roleCode"),
                 (String) command.get("permission"), targets, (String) command.get("note"),
-                command.get("projectId") == null ? null : ((Number) command.get("projectId")).longValue(), (String) command.get("projectCode"))));
+                command.get("projectId") == null ? null : ((Number) command.get("projectId")).longValue(),
+                (String) command.get("projectCode"));
+        try {
+            return acl.writeBatch(request, locked -> {
+                if (overwritten == null || overwritten.size() != locked.size()) throw changed();
+                for (int i = 0; i < locked.size(); i++) {
+                    requireSnapshot(row(locked.get(i)), overwritten.get(i));
+                }
+            });
+        } catch (org.springframework.dao.DuplicateKeyException concurrentInsert) {
+            throw changed();
+        }
     }
 
     private static Map<String, Object> row(ControlToolAclEntity entity) {
@@ -87,21 +93,48 @@ public class ControlToolAclPlatformOperations {
         return row;
     }
 
-    public ResponseEntity<?> change(PlatformAuthenticatedSession actor, Operation operation, Long id, Map<String, Object> rule) {
+    @Transactional
+    public ResponseEntity<?> change(PlatformAuthenticatedSession actor, Operation operation, Long id,
+                                    Map<String, Object> before, Map<String, Object> rule) {
+        if (operation == Operation.CREATE) {
+            admit(actor, "POST", "/api/tool-acl");
+            if (before != null || id != null) throw changed();
+            return invoke(() -> acl.create(entity(new ControlToolAclEntity(), rule)));
+        }
+        if (id == null || id <= 0) throw changed();
+        String method = operation == Operation.DELETE ? "DELETE" : operation == Operation.TOGGLE ? "POST" : "PUT";
+        admit(actor, method, "/api/tool-acl/" + id + (operation == Operation.TOGGLE ? "/toggle" : ""));
+        var locked = mapper.selectOne(new LambdaQueryWrapper<ControlToolAclEntity>()
+                .eq(ControlToolAclEntity::getId, id).last("FOR UPDATE"));
+        if (locked == null) throw changed();
+        var stored = row(locked);
+        stored.remove("id"); // The individual approval binds the id separately as aclId.
+        requireSnapshot(stored, before);
         return switch (operation) {
-            case CREATE -> { admit(actor, "POST", "/api/tool-acl"); yield invoke(() -> acl.create(entity(new ControlToolAclEntity(), rule))); }
             case UPDATE -> {
-                admit(actor, "PUT", "/api/tool-acl/" + id);
                 var request = new ControlToolAclController.ToolAclUpdateRequest();
                 entity(request, rule);
-                yield invoke(() -> acl.update(id, request));
+                yield invoke(() -> acl.updateRule(id, locked, request));
             }
-            case TOGGLE -> {
-                admit(actor, "POST", "/api/tool-acl/" + id + "/toggle");
-                yield invoke(() -> acl.toggle(id, new ControlToolAclController.ToggleRequest((Boolean) rule.get("enabled"))));
-            }
-            case DELETE -> { admit(actor, "DELETE", "/api/tool-acl/" + id); yield invoke(() -> acl.delete(id)); }
+            case TOGGLE -> invoke(() -> acl.toggleRule(locked,
+                    new ControlToolAclController.ToggleRequest((Boolean) rule.get("enabled"))));
+            case DELETE -> acl.delete(id);
+            default -> throw changed();
         };
+    }
+
+    private static void requireSnapshot(Map<String, Object> stored, Map<String, Object> approved) {
+        if (approved == null || !stored.keySet().equals(approved.keySet())) throw changed();
+        for (var entry : stored.entrySet()) {
+            Object expected = approved.get(entry.getKey());
+            // JSON decodes small integral ids as Integer, while MyBatis maps both id columns as Long.
+            if (entry.getValue() instanceof Long && expected instanceof Integer number) expected = number.longValue();
+            if (!java.util.Objects.equals(entry.getValue(), expected)) throw changed();
+        }
+    }
+
+    private static ResponseStatusException changed() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "tool ACL changed since approval");
     }
 
     private static ControlToolAclEntity entity(ControlToolAclEntity entity, Map<String, Object> rule) {

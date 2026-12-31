@@ -36,12 +36,12 @@ class PersonalMemoryControllerTest {
                 PersonalMemoryService.RememberCommand.class);
         Method update = type.getDeclaredMethod("update", HttpServletRequest.class,
                 Long.class, PersonalMemoryService.UpdateCommand.class);
-        Method forget = type.getDeclaredMethod("forget", HttpServletRequest.class, Long.class);
+        Method forget = type.getDeclaredMethod("forget", HttpServletRequest.class, Long.class, String.class);
         Method createGroup = type.getDeclaredMethod("createGroup", HttpServletRequest.class,
                 PersonalMemoryGroupService.CreateGroupCommand.class);
         Method updateGroup = type.getDeclaredMethod("updateGroup", HttpServletRequest.class,
                 Long.class, PersonalMemoryGroupService.UpdateGroupCommand.class);
-        Method deleteGroup = type.getDeclaredMethod("deleteGroup", HttpServletRequest.class, Long.class);
+        Method deleteGroup = type.getDeclaredMethod("deleteGroup", HttpServletRequest.class, Long.class, String.class);
         Method addProject = type.getDeclaredMethod("addProject", HttpServletRequest.class,
                 PersonalMemoryGroupService.AddProjectCommand.class);
 
@@ -69,10 +69,10 @@ class PersonalMemoryControllerTest {
         var principal = new PersonalMemoryIdentityResolver.PersonalMemoryPrincipal(
                 "default", "user-1", 1L, "user", "platform-session");
         var command = new PersonalMemoryService.RememberCommand("FACT", null, null, "content", null,
-                null, null, "CONVERSATION", "s1", "t1", "a1", "yudao-erp", 21L);
+                null, null, "CONVERSATION", "s1", "t1", "a1", "yudao-erp", 21L, null);
         var view = new PersonalMemoryService.MemoryView(1L, "NOTE", null, "content", null,
-                "PROJECT", "project:yudao-erp", "yudao-erp", "芋道 ERP", 21L, "备注",
-                "MANUAL", null, null, LocalDateTime.now(), LocalDateTime.now());
+                "PROJECT", "project:yudao-erp", "yudao-erp", "芋道 ERP", 21L, "笔记",
+                "MANUAL", null, null, LocalDateTime.now(), LocalDateTime.now(), "rev-1");
         when(resolver.resolve(request, null)).thenReturn(principal);
         when(service.remember(eq(principal), any())).thenAnswer(invocation -> {
             PersonalMemoryService.RememberCommand manual = invocation.getArgument(1);
@@ -87,5 +87,8 @@ class PersonalMemoryControllerTest {
 
         assertEquals(HttpStatus.CREATED, response.getStatusCode());
         assertEquals(1L, response.getBody().memory().id());
+        assertEquals("rev-1", response.getBody().memory().revision());
+        assertEquals(false, new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                .valueToTree(response.getBody()).has("updated"));
     }
 }

@@ -34,43 +34,39 @@ final class AgentAuthoringService {
 
     ResponseEntity<Object> createAgent(Map<String, Object> body) {
         var actor = runtimeManagementAccess.require(PlatformPermissions.AGENT_WRITE);
-        runtimeManagementAccess.requireBodyProject(actor, PlatformPermissions.AGENT_WRITE, body);
-        return runtimeProxyClient.createAgent(body);
+        runtimeManagementAccess.requireCreate(actor, PlatformPermissions.AGENT_WRITE, body);
+        return runtimeManagementAccess.decorate(actor, "AGENT", runtimeProxyClient.createAgent(body), true);
     }
 
     ResponseEntity<Object> updateAgent(String id,
                                               Map<String, Object> body) {
-        if (runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = runtimeManagementAccess.require(PlatformPermissions.AGENT_WRITE);
-            ResponseEntity<Object> current = runtimeProxyClient.getAgent(id);
-            runtimeManagementAccess.requireResponseProject(session, PlatformPermissions.AGENT_WRITE, current);
-            if (!current.getStatusCode().is2xxSuccessful()) return current;
-            if (body != null && (body.containsKey("projectId") || body.containsKey("projectCode"))) {
-                runtimeManagementAccess.requireBodyProject(session, PlatformPermissions.AGENT_WRITE, body);
-            }
+        PlatformAuthenticatedSession session = runtimeManagementAccess.require(PlatformPermissions.AGENT_WRITE);
+        ResponseEntity<Object> current = runtimeProxyClient.getAgent(id);
+        runtimeManagementAccess.requireResponseProject(session, PlatformPermissions.AGENT_WRITE, current);
+        if (!current.getStatusCode().is2xxSuccessful()) return current;
+        if (body != null && (body.containsKey("projectId") || body.containsKey("projectCode"))) {
+            runtimeManagementAccess.checkAssignment(session, PlatformPermissions.AGENT_WRITE, current.getBody(), body);
         }
         agentBindingGuard.requireProjectMigrationAllowed(id, body);
         return runtimeProxyClient.updateAgent(id, body);
     }
 
     ResponseEntity<Object> deleteAgent(String id) {
-        if (runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = runtimeManagementAccess.require(PlatformPermissions.AGENT_DELETE);
-            ResponseEntity<Object> current = runtimeProxyClient.getAgent(id);
-            runtimeManagementAccess.requireResponseProject(session, PlatformPermissions.AGENT_DELETE, current);
-            if (!current.getStatusCode().is2xxSuccessful()) return current;
-        }
-        return runtimeProxyClient.deleteAgent(id);
+        PlatformAuthenticatedSession session = runtimeManagementAccess.require(PlatformPermissions.AGENT_DELETE);
+        ResponseEntity<Object> current = runtimeProxyClient.getAgent(id);
+        runtimeManagementAccess.requireResponseProject(session, PlatformPermissions.AGENT_DELETE, current);
+        if (!current.getStatusCode().is2xxSuccessful()) return current;
+        var result = runtimeProxyClient.deleteAgent(id);
+        runtimeManagementAccess.retire("AGENT", id, result);
+        return result;
     }
 
     ResponseEntity<Object> listAgentConfigVersions(String agentId) {
-        if (runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = runtimeManagementAccess.require(PlatformPermissions.AGENT_READ);
-            ResponseEntity<Object> current = runtimeProxyClient.getAgent(agentId);
-            if (current == null) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
-            runtimeManagementAccess.requireResponseProject(session, PlatformPermissions.AGENT_READ, current);
-            if (!current.getStatusCode().is2xxSuccessful()) return current;
-        }
+        PlatformAuthenticatedSession session = runtimeManagementAccess.require(PlatformPermissions.AGENT_READ);
+        ResponseEntity<Object> current = runtimeProxyClient.getAgent(agentId);
+        if (current == null) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        runtimeManagementAccess.requireResponseProject(session, PlatformPermissions.AGENT_READ, current);
+        if (!current.getStatusCode().is2xxSuccessful()) return current;
         return runtimeProxyClient.listAgentConfigVersions(agentId);
     }
 
@@ -112,28 +108,31 @@ final class AgentAuthoringService {
                                                                   Long versionId,
                                                                   String revision) {
         AgentDraftOwner owner = authorizeAgentDraft(agentId, PlatformPermissions.AGENT_PUBLISH);
-        runtimeManagementAccess.requireProject(
-                owner.session(), PlatformPermissions.AGENT_READ, owner.projectId(), owner.projectCode());
+        runtimeManagementAccess.requireAction(owner.session(), PlatformPermissions.AGENT_READ, agentId, owner.projectId(), owner.projectCode());
         return verifyAgentDraftResponse(agentId, owner, agentDraftGateway.publicationContext(
                 agentId, owner.projectId(), owner.projectCode(), revision, versionId, owner.session()));
     }
 
-    ResponseEntity<Object> platformAgentPublishApproved(HttpServletRequest request,
-                                                               String agentId,
-                                                               Long versionId,
-                                                               String revision,
-                                                               Long projectId,
-                                                               String projectCode,
-                                                               Map<String, Long> workflowVersions) {
+    ResponseEntity<Object> platformAgentPublishApproved(HttpServletRequest request, String agentId, Long versionId,
+                                                        String revision, Long projectId, String projectCode,
+                                                        Map<String, Long> workflowVersions, String businessDigest) {
         AgentDraftOwner owner = authorizeAgentDraft(agentId, PlatformPermissions.AGENT_PUBLISH);
-        runtimeManagementAccess.requireProject(
-                owner.session(), PlatformPermissions.AGENT_READ, owner.projectId(), owner.projectCode());
+        runtimeManagementAccess.requireAction(owner.session(), PlatformPermissions.AGENT_READ, agentId, owner.projectId(), owner.projectCode());
         if (!Objects.equals(projectId, owner.projectId()) || !Objects.equals(projectCode, owner.projectCode())) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("code", "AGENT_DRAFT_CHANGED"));
         }
+        return publishChecked(request, owner, agentId, versionId, revision, workflowVersions, businessDigest);
+    }
+
+    private ResponseEntity<Object> publishChecked(HttpServletRequest request, AgentDraftOwner owner, String agentId,
+                                                  Long versionId, String revision, Map<String, Long> versions,
+                                                  String businessDigest) {
         agentBindingGuard.revalidateForPublish(request, agentId, versionId);
-        return verifyAgentDraftResponse(agentId, owner, agentDraftGateway.publishApproved(
-                agentId, projectId, projectCode, revision, versionId, workflowVersions, owner.session()));
+        var response = businessDigest == null ? agentDraftGateway.publishApproved(
+                agentId, owner.projectId(), owner.projectCode(), revision, versionId, versions, owner.session())
+                : agentDraftGateway.publishReviewed(agentId, owner.projectId(), owner.projectCode(), revision, versionId,
+                        versions, owner.session(), businessDigest);
+        return verifyAgentDraftResponse(agentId, owner, response);
     }
 
     ResponseEntity<Object> saveAgentDraftIfUnchanged(HttpServletRequest request,
@@ -176,6 +175,9 @@ final class AgentAuthoringService {
         identity.put("projectId", target.projectId());
         identity.put("projectCode", target.projectCode());
         if (!owner.equals(target)) {
+            if ((owner.projectId() == null && owner.projectCode() == null)
+                    || (target.projectId() == null && target.projectCode() == null))
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "不能通过编辑所属系统改变独立资源授权");
             runtimeManagementAccess.requireProject(owner.session(), PlatformPermissions.AGENT_WRITE,
                     target.projectId(), target.projectCode());
             agentBindingGuard.requireProjectMigrationAllowed(agentId, identity);
@@ -229,10 +231,12 @@ final class AgentAuthoringService {
             versions.put(workflow, version.longValue());
         });
         AgentDraftOwner owner = authorizeAgentDraft(agentId, PlatformPermissions.AGENT_PUBLISH);
-        runtimeManagementAccess.requireProject(owner.session(), PlatformPermissions.AGENT_READ, owner.projectId(), owner.projectCode());
-        agentBindingGuard.revalidateForPublish(request, agentId, configVersionId);
-        ResponseEntity<Object> response = verifyAgentDraftResponse(agentId, owner, agentDraftGateway.publishApproved(
-                agentId, owner.projectId(), owner.projectCode(), revision, configVersionId, versions, owner.session()));
+        runtimeManagementAccess.requireAction(owner.session(), PlatformPermissions.AGENT_READ, agentId, owner.projectId(), owner.projectCode());
+        Object digest = body.get("businessDigest");
+        if (digest != null && (!(digest instanceof String value) || !value.matches("[a-f0-9]{64}")))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请先核对业务范围");
+        ResponseEntity<Object> response = publishChecked(request, owner, agentId, configVersionId, revision, versions,
+                (String) digest);
         return ResponseEntity.status(response.getStatusCode()).cacheControl(CacheControl.noStore()).body(response.getBody());
     }
 
@@ -246,9 +250,6 @@ final class AgentAuthoringService {
 
     private AgentDraftOwner authorizeAgentDraft(String agentId,
                                                        String permission) {
-        if (runtimeManagementAccess == null || agentDraftGateway == null) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Agent draft service is unavailable");
-        }
         PlatformAuthenticatedSession session = runtimeManagementAccess.require(permission);
         ResponseEntity<Object> current = runtimeProxyClient.getAgent(agentId);
         if (current == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);

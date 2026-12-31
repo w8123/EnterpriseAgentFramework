@@ -7,7 +7,6 @@ The SVG files in this directory were copied from
 - `cursor.svg` from `icons/cursor.svg`
 - `trae.svg` from `icons/trae-color.svg`
 - `claude-code.svg` from `icons/claudecode-color.svg`
-- `opencode.svg` from `icons/opencode.svg`
 
 Additional icons copied from `@lobehub/icons-static-svg` version `1.101.0`
 on 2026-10-30, under the same MIT license:
@@ -20,7 +19,7 @@ on 2026-10-30, under the same MIT license:
 
 Source: <https://github.com/lobehub/lobe-icons>
 
-The Cursor and OpenCode SVG fills were pinned to `#111111` so locally loaded
+The Cursor SVG fill was pinned to `#111111` so locally loaded
 `<img>` elements remain deterministic across browsers. Product names and
 trademarks belong to their respective owners.
 

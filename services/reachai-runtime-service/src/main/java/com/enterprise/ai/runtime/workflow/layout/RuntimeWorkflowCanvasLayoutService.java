@@ -79,8 +79,6 @@ public class RuntimeWorkflowCanvasLayoutService {
             node.put("position", Map.of("x", point.x(), "y", point.y()));
         }
 
-        canvas.put("version", 2);
-        canvas.put("layoutVersion", 2);
         canvas.put("layout", Map.of(
                 "engine", ENGINE,
                 "direction", "LR",
@@ -497,15 +495,11 @@ public class RuntimeWorkflowCanvasLayoutService {
         }
         String kind = firstText(text(data.get("kind")), text(node.get("type")));
         boolean wide = List.of("classifier", "condition", "approval", "loop").contains(kind);
-        int routeCount = listSize(data.containsKey("classes")
-                ? data.get("classes") : mutableMap(data.get("classifierConfig")).get("classes"));
-        if (routeCount == 0) {
-            Map<String, Object> condition = mutableMap(data.get("conditionConfig"));
-            Object groups = data.containsKey("conditionGroups") ? data.get("conditionGroups")
-                    : data.containsKey("groups") ? data.get("groups")
-                    : condition.get("conditionGroups") != null ? condition.get("conditionGroups") : condition.get("groups");
-            routeCount = listSize(groups);
-        }
+        int routeCount = switch (kind) {
+            case "classifier" -> listSize(data.get("classes"));
+            case "condition" -> listSize(data.get("conditionGroups"));
+            default -> 0;
+        };
         int height = DEFAULT_NODE_HEIGHT + Math.max(0, routeCount - 2) * 28;
         return new NodeSize(
                 positiveInt(node.get("width"), wide ? WIDE_NODE_WIDTH : DEFAULT_NODE_WIDTH),
@@ -532,7 +526,6 @@ public class RuntimeWorkflowCanvasLayoutService {
     @SuppressWarnings("unchecked")
     private Map<String, Object> mutableCanvas(Map<String, Object> raw) {
         Map<String, Object> canvas = raw == null ? new LinkedHashMap<>() : mutableMap(raw);
-        canvas.putIfAbsent("version", 2);
         Object rawNodes = canvas.get("nodes");
         Object rawEdges = canvas.get("edges");
         canvas.put("nodes", rawNodes instanceof List<?> list ? mutableList(list) : new ArrayList<>());

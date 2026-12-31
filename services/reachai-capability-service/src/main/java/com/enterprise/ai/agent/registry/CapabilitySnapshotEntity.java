@@ -22,6 +22,9 @@ public class CapabilitySnapshotEntity {
 
     private String source;
 
+    /** Null is the single-service partition. */
+    private String serviceCode;
+
     private String intakeMode;
 
     private String contentHash;
@@ -30,10 +33,10 @@ public class CapabilitySnapshotEntity {
 
     private LocalDateTime lastSeenAt;
 
-    /** PENDING / APPLIED / PARTIAL / IGNORED。 */
+    /** PENDING / PARTIAL / APPLIED / IGNORED / RESOLVED / DIAGNOSTIC。 */
     private String status;
 
-    /** SDK 上报原始能力清单 JSON。 */
+    /** 规范化并剔除样例的 SDK 清单。 */
     private String payloadJson;
 
     private Integer received;

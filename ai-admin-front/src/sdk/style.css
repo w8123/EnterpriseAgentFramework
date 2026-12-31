@@ -1,6 +1,7 @@
 /**
- * Embed SDK 外壳样式（动态入口 / Header / 定位 / 缩放）。
- * 消息、Composer、氛围背景由共享 Conversation 组件 + conversation-tokens 提供。
+ * Embed SDK 外壳样式（方向 B · 政企品牌旗舰 + 三层可控样式重写契约）。
+ * 1. 宿主可在挂载点（如 #reachai-chat）通过 --reachai-chat-* 变量覆盖尺寸、偏移、圆角、顶栏和阴影。
+ * 2. 核心部件暴露稳定的 [data-reachai-part="..."] 钩子，保持单层低特指度，业务方无需 !important。
  */
 @import '../conversation/styles/conversation-tokens.css';
 
@@ -8,8 +9,24 @@
 .reachai-chat-root {
   --reachai-chat-primary: #6366f1;
   --reachai-chat-primary-rgb: 99 102 241;
+  --reachai-chat-primary-contrast: #ffffff;
+  --reachai-chat-primary-soft: color-mix(in srgb, var(--reachai-chat-primary) 9%, #ffffff);
+  --reachai-chat-primary-border: color-mix(in srgb, var(--reachai-chat-primary) 22%, #e2e8f0);
+  --reachai-chat-primary-deep: color-mix(in oklab, var(--reachai-chat-primary) 86%, #0f172a);
+  --reachai-chat-primary-light: color-mix(in oklab, var(--reachai-chat-primary) 92%, #ffffff);
+  --reachai-chat-panel-bg: #f8fafc;
+  --reachai-chat-surface: #ffffff;
+  --reachai-chat-surface-muted: #f1f5f9;
+  --reachai-chat-text: #0f172a;
+  --reachai-chat-text-secondary: #475569;
+  --reachai-chat-text-muted: #94a3b8;
+  --reachai-chat-border: rgb(15 23 42 / 0.08);
+  --reachai-chat-border-strong: rgb(15 23 42 / 0.14);
+  /* 保留打包静态资源引用，兼容 prism 悬浮球及自定义氛围扩展 */
+  --reachai-chat-atmosphere-image: url('./conversation-atmosphere.webp');
+  --reachai-chat-prism-avatar: url('./agent-prism.webp');
   box-sizing: border-box !important;
-  color: var(--reachai-chat-text, #1e293b);
+  color: var(--reachai-chat-text, #0f172a);
   font-family: var(--reachai-chat-font-family);
 }
 
@@ -28,18 +45,12 @@
   scrollbar-width: thin;
   scrollbar-color: var(--reachai-chat-scrollbar-thumb) var(--reachai-chat-scrollbar-track);
 }
-:is(.eaf-chat, .reachai-chat-root) ::-webkit-scrollbar { width: 6px; height: 6px; }
+:is(.eaf-chat, .reachai-chat-root) ::-webkit-scrollbar { width: 5px; height: 5px; }
 :is(.eaf-chat, .reachai-chat-root) ::-webkit-scrollbar-track { background: var(--reachai-chat-scrollbar-track); }
-:is(.eaf-chat, .reachai-chat-root) ::-webkit-scrollbar-thumb { border-radius: 6px; background: var(--reachai-chat-scrollbar-thumb); }
+:is(.eaf-chat, .reachai-chat-root) ::-webkit-scrollbar-thumb { border-radius: 999px; background: var(--reachai-chat-scrollbar-thumb); }
 :is(.eaf-chat, .reachai-chat-root) ::-webkit-scrollbar-thumb:hover { background: var(--reachai-chat-scrollbar-thumb-hover); }
 @media (forced-colors: active) {
   :is(.eaf-chat, .reachai-chat-root), :is(.eaf-chat, .reachai-chat-root) * { scrollbar-color: auto; }
-}
-
-.eaf-chat.eaf-chat {
-  /* 高于共享 token 的单类默认值，且仍允许业务方以内联变量覆盖。 */
-  --reachai-chat-atmosphere-image: url('./conversation-atmosphere.webp');
-  --reachai-chat-prism-avatar: url('./agent-prism.webp');
 }
 
 .eaf-chat *,
@@ -55,7 +66,7 @@
 .eaf-chat--bottom-right,
 .eaf-chat--bottom-left {
   position: fixed;
-  z-index: 2147483000;
+  z-index: var(--reachai-chat-z-index, 2147483000);
   inset: 0;
   width: auto;
   height: auto;
@@ -70,19 +81,15 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--reachai-chat-glass-border-soft, rgb(115 133 172 / 0.18));
-  border-radius: 16px;
-  background:
-    /* 宿主可能是深色或高对比背景：阅读层保持足够不透明，玻璃感留在边缘与光泽 */
-    linear-gradient(180deg, rgb(255 255 255 / 0.74), rgb(248 250 255 / 0.62)),
-    var(--reachai-chat-glass-composer, rgb(255 255 255 / 0.72));
-  box-shadow:
-    var(--reachai-chat-glass-highlight, inset 0 1px 0 rgb(255 255 255 / 0.74)),
-    0 28px 64px rgb(15 23 42 / 0.14),
-    0 10px 28px rgb(15 23 42 / 0.08),
-    0 0 0 1px rgb(var(--reachai-chat-primary-rgb, 99 102 241) / 0.06);
-  -webkit-backdrop-filter: var(--reachai-chat-glass-blur, blur(24px) saturate(0.78));
-  backdrop-filter: var(--reachai-chat-glass-blur, blur(24px) saturate(0.78));
+  border: 1px solid var(--reachai-chat-panel-border, rgb(15 23 42 / 0.08));
+  border-radius: var(--reachai-chat-panel-radius, 16px);
+  background: var(--reachai-chat-panel-bg, #f8fafc);
+  box-shadow: var(
+    --reachai-chat-panel-shadow,
+    0 24px 48px -12px rgb(15 23 42 / 0.20),
+    0 4px 16px -2px rgb(15 23 42 / 0.08),
+    0 0 0 1px rgb(15 23 42 / 0.05)
+  );
 }
 
 .eaf-chat__panel {
@@ -109,37 +116,43 @@
 .eaf-chat--bottom-right .eaf-chat__panel,
 .eaf-chat--bottom-left .eaf-chat__panel {
   position: absolute;
-  bottom: 16px;
+  /* Keep the requested gap when possible, then protect the header on short viewports. */
+  --panel-bottom: clamp(0px, var(--reachai-chat-panel-offset-y, 20px), max(8px, 100% - 280px));
+  bottom: var(--panel-bottom);
   width: min(
-    var(--reachai-chat-user-width, var(--reachai-chat-width, 380px)),
-    calc(100vw - 24px)
+    var(--reachai-chat-user-width, var(--reachai-chat-width, 384px)),
+    calc(100vw - 32px)
   );
-  height: min(
-    var(--reachai-chat-user-height, var(--reachai-chat-height, 560px)),
-    calc(100vh - 24px)
-  );
-  max-width: calc(100vw - 24px);
-  max-height: calc(100vh - 24px);
+  height: var(--reachai-chat-user-height, var(--reachai-chat-height, 560px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100% - var(--panel-bottom) - 20px);
+}
+
+.eaf-chat--user-positioned .eaf-chat__panel {
+  max-height: calc(100% - 24px);
 }
 
 .eaf-chat--bottom-right .eaf-chat__panel {
-  right: 16px;
+  right: var(--reachai-chat-offset-x, 20px);
 }
 
 .eaf-chat--bottom-left .eaf-chat__panel {
-  left: 16px;
+  left: var(--reachai-chat-offset-x, 20px);
 }
 
 .eaf-chat--bottom-right[data-launcher-dock='left'] .eaf-chat__panel {
   right: auto;
-  left: 16px;
+  left: var(--reachai-chat-offset-x, 20px);
 }
 
 .eaf-chat--bottom-left[data-launcher-dock='right'] .eaf-chat__panel {
-  right: 16px;
+  right: var(--reachai-chat-offset-x, 20px);
   left: auto;
 }
 
+/* ==========================================================================
+   Direction B Clean Brand Header (Pure Same-Hue Luminance, Zero Polka Dots)
+   ========================================================================== */
 .eaf-chat__header {
   position: relative;
   z-index: 2;
@@ -147,22 +160,25 @@
   align-items: center;
   justify-content: space-between;
   flex: 0 0 auto;
-  gap: 8px;
-  min-height: 48px;
-  padding: 10px 12px;
-  border-bottom: 1px solid rgb(255 255 255 / 0.28);
-  color: var(--reachai-chat-primary-contrast, #fff);
-  background:
+  gap: 10px;
+  min-height: 54px;
+  padding: 8px 10px 8px 14px;
+  overflow: hidden;
+  color: var(--reachai-chat-header-text, var(--reachai-chat-primary-contrast, #ffffff));
+  background: var(
+    --reachai-chat-header-bg,
     linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--reachai-chat-primary-soft, #818cf8) 88%, transparent),
-      color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 92%, transparent)
-    );
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.34),
-    0 10px 24px rgb(var(--reachai-chat-primary-rgb, 99 102 241) / 0.18);
-  -webkit-backdrop-filter: blur(18px) saturate(0.88);
-  backdrop-filter: blur(18px) saturate(0.88);
+      180deg,
+      var(--reachai-chat-primary-light) 0%,
+      var(--reachai-chat-primary) 100%
+    )
+  );
+  border-bottom: 1px solid rgb(15 23 42 / 0.06);
+}
+
+.eaf-chat[data-header-tone='light'] .eaf-chat__header {
+  color: var(--reachai-chat-header-text, #0f172a);
+  border-bottom: 1px solid var(--reachai-chat-border, rgb(15 23 42 / 0.08));
 }
 
 .eaf-chat--panel-draggable .eaf-chat__header {
@@ -180,124 +196,110 @@
   will-change: top, left;
 }
 
-.eaf-chat--bottom-right .eaf-chat__header {
-  padding-left: 28px;
+.eaf-chat__brand-group {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
-.eaf-chat--bottom-left .eaf-chat__header {
-  padding-right: 44px;
+.eaf-chat__brand-logo {
+  display: grid;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  border: 0;
+  background: var(--reachai-chat-header-btn-bg, rgb(255 255 255 / 0.16));
+  color: inherit;
+  overflow: hidden;
 }
 
-.eaf-chat--bottom-right[data-launcher-dock='left'] .eaf-chat__header {
-  padding-right: 44px;
-  padding-left: 12px;
+.eaf-chat[data-header-tone='light'] .eaf-chat__brand-logo {
+  background: var(--reachai-chat-primary-soft);
+  color: var(--reachai-chat-primary);
 }
 
-.eaf-chat--bottom-left[data-launcher-dock='right'] .eaf-chat__header {
-  padding-right: 12px;
-  padding-left: 28px;
+.eaf-chat__brand-logo-img {
+  display: block;
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
+.eaf-chat__brand-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .eaf-chat__brand {
   min-width: 0;
   overflow: hidden;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 650;
+  line-height: 1.3;
   letter-spacing: 0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-shadow: 0 1px 0 rgb(15 23 42 / 0.12);
+}
+
+.eaf-chat__brand-subtitle {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--reachai-chat-header-subtext, rgb(255 255 255 / 0.78));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eaf-chat[data-header-tone='light'] .eaf-chat__brand-subtitle {
+  color: var(--reachai-chat-text-secondary, #475569);
 }
 
 .eaf-chat__header-actions {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
   flex: 0 0 auto;
-}
-
-/* A 108px window holds exactly three 36px icon slots; duplicated halves make a seamless rightward loop. */
-.eaf-chat__ai-tools {
-  display: block;
-  flex: 0 0 108px;
-  width: 108px;
-  height: 34px;
-  overflow: hidden;
-  padding: 0;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.eaf-chat__ai-tools:disabled { display: none; }
-
-.eaf-chat__ai-tools-track {
-  display: flex;
-  width: max-content;
-  animation: eaf-ai-tools-scroll 18s linear infinite;
-}
-
-.eaf-chat__ai-tool-icon {
-  display: grid;
-  flex: 0 0 36px;
-  width: 36px;
-  height: 34px;
-  place-items: center;
-}
-
-.eaf-chat__ai-tool-icon img {
-  display: block;
-  width: 28px;
-  height: 28px;
-  max-width: none;
-  padding: 4px;
-  border-radius: 8px;
-  background: var(--reachai-chat-primary-contrast, #fff);
-  object-fit: contain;
-}
-
-.eaf-chat__ai-tools:hover,
-.eaf-chat__ai-tools:focus-visible { background: rgb(255 255 255 / 0.18); }
-.eaf-chat__ai-tools:hover .eaf-chat__ai-tools-track,
-.eaf-chat__ai-tools:focus-visible .eaf-chat__ai-tools-track,
-.eaf-chat--closed .eaf-chat__ai-tools-track { animation-play-state: paused; }
-.eaf-chat__ai-tools:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.eaf-chat__ai-tools:active { background: rgb(255 255 255 / 0.3); }
-
-@keyframes eaf-ai-tools-scroll {
-  0%, 14% { transform: translateX(-50%); }
-  16.6667%, 30.6667% { transform: translateX(calc(-50% + 36px)); }
-  33.3333%, 47.3333% { transform: translateX(calc(-50% + 72px)); }
-  50%, 64% { transform: translateX(calc(-50% + 108px)); }
-  66.6667%, 80.6667% { transform: translateX(calc(-50% + 144px)); }
-  83.3333%, 97.3333% { transform: translateX(calc(-50% + 180px)); }
-  100% { transform: translateX(0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .eaf-chat__ai-tools-track { animation: none; }
 }
 
 .eaf-chat__connection-status {
   max-width: 96px;
   overflow: hidden;
-  padding: 3px 7px;
-  border: 1px solid rgb(255 255 255 / 0.34);
+  padding: 3px 8px;
+  border: 1px solid rgb(255 255 255 / 0.30);
   border-radius: 999px;
-  color: rgb(255 255 255 / 0.92);
+  color: inherit;
   background: rgb(255 255 255 / 0.14);
   font-size: 11px;
-  line-height: 1.2;
+  line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.eaf-chat__connection-status.is-error {
-  border-color: rgb(255 255 255 / 0.58);
-  background: rgb(127 29 29 / 0.34);
+.eaf-chat[data-header-tone='light'] .eaf-chat__connection-status {
+  border-color: var(--reachai-chat-border);
+  background: var(--reachai-chat-surface-muted);
+  color: var(--reachai-chat-text-secondary);
 }
 
+.eaf-chat__connection-status.is-error {
+  border-color: rgb(255 255 255 / 0.55);
+  background: rgb(153 27 27 / 0.48);
+  color: #ffffff;
+}
+
+/* Lightweight borderless ghost header triggers (More ··· & Minimize —) */
+.eaf-chat__more,
 .eaf-chat__toggle {
   position: relative;
   display: grid;
@@ -306,42 +308,59 @@
   flex: 0 0 28px;
   padding: 0;
   place-items: center;
-  border: 1px solid rgb(255 255 255 / 0.48);
-  border-radius: 8px;
-  background: rgb(255 255 255 / 0.18);
-  color: #fff;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.86;
   cursor: pointer;
   font: inherit;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28);
-  transition: background 160ms ease, border-color 160ms ease, transform 160ms ease;
+  transition: background 130ms ease, opacity 130ms ease, transform 120ms ease;
 }
 
-.eaf-chat__toggle span,
-.eaf-chat__toggle span::before {
+.eaf-chat[data-header-tone='light'] .eaf-chat__more,
+.eaf-chat[data-header-tone='light'] .eaf-chat__toggle {
+  color: var(--reachai-chat-text-secondary);
+}
+
+.eaf-chat__more[hidden],
+.eaf-chat__more:disabled {
+  display: none;
+}
+
+.eaf-chat__toggle span {
   display: block;
-  width: 11px;
-  height: 1.5px;
+  width: 12px;
+  height: 1.8px;
   border-radius: 999px;
   background: currentColor;
-  content: '';
 }
 
-.eaf-chat__toggle span::before {
-  transform: translateY(3px);
-  opacity: 0.58;
-}
-
+.eaf-chat__more:hover,
+.eaf-chat__more.is-open,
 .eaf-chat__toggle:hover {
-  border-color: rgb(255 255 255 / 0.68);
-  background: rgb(255 255 255 / 0.3);
-  transform: translateY(-1px);
+  opacity: 1;
+  background: var(--reachai-chat-header-icon-hover, rgb(255 255 255 / 0.16));
 }
 
+.eaf-chat[data-header-tone='light'] .eaf-chat__more:hover,
+.eaf-chat[data-header-tone='light'] .eaf-chat__more.is-open,
+.eaf-chat[data-header-tone='light'] .eaf-chat__toggle:hover {
+  background: var(--reachai-chat-surface-muted, #f1f5f9);
+  color: var(--reachai-chat-text);
+}
+
+.eaf-chat__more:active,
+.eaf-chat__toggle:active {
+  transform: translateY(1px);
+}
+
+.eaf-chat__more:focus-visible,
 .eaf-chat__toggle:focus-visible,
 .eaf-chat__resize-handle:focus-visible,
 .eaf-chat__launcher:focus-visible {
   outline: none;
-  box-shadow: var(--reachai-chat-glass-focus-ring, 0 0 0 3px rgb(var(--reachai-chat-primary-rgb) / 0.35));
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgb(var(--reachai-chat-primary-rgb) / 0.55);
 }
 
 .eaf-chat__body {
@@ -352,6 +371,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  background: var(--reachai-chat-panel-bg, #f8fafc);
 }
 
 .eaf-chat .eaf-chat__conversation,
@@ -369,56 +389,67 @@
 }
 
 .eaf-chat .reachai-conversation {
-  /* SDK 资源由 CSS 自身相对路径解析，兼容 ESM/CJS/UMD 与业务构建器。 */
   --reachai-chat-atmosphere-image: url('./conversation-atmosphere.webp');
   --reachai-chat-prism-avatar: url('./agent-prism.webp');
 }
 
-/* 浮动面板从远离视口边缘的一角缩放，拖动方向与面板实际边界一致。 */
+/* 无感角部拖拽缩放热区：鼠标悬停不显示白色 ┌ 残影，仅键盘 focus-visible 时提示 */
 .eaf-chat__resize-handle {
   position: absolute;
-  z-index: 5;
+  z-index: 6;
   display: grid;
-  width: 22px;
-  height: 22px;
+  width: 16px;
+  height: 16px;
   padding: 0;
   place-items: center;
   border: 0;
-  color: rgb(255 255 255 / 0.88);
-  background: rgb(255 255 255 / 0.12);
+  color: var(--reachai-chat-header-text, #ffffff);
+  background: transparent;
   cursor: nwse-resize;
   touch-action: none;
+  opacity: 0;
+  transition: opacity 140ms ease;
 }
 
-.eaf-chat__resize-handle span {
-  width: 11px;
-  height: 11px;
-  background: repeating-linear-gradient(
-    135deg,
-    transparent 0 2px,
-    currentColor 2px 3px,
-    transparent 3px 5px
-  );
+.eaf-chat[data-header-tone='light'] .eaf-chat__resize-handle {
+  color: var(--reachai-chat-text-muted, #64748b);
+}
+
+.eaf-chat__resize-handle:focus-visible {
   opacity: 0.78;
 }
 
+.eaf-chat__resize-handle span {
+  width: 8px;
+  height: 8px;
+  border-top: 1.6px solid currentColor;
+  border-left: 1.6px solid currentColor;
+  border-top-left-radius: 2px;
+}
+
 .eaf-chat__resize-handle[data-resize-anchor='north-west'] {
-  top: 0;
-  left: 0;
-  border-bottom-right-radius: 10px;
+  top: 3px;
+  left: 3px;
 }
 
 .eaf-chat__resize-handle[data-resize-anchor='north-east'] {
-  top: 0;
-  right: 0;
-  border-bottom-left-radius: 10px;
+  top: 3px;
+  right: 3px;
   cursor: nesw-resize;
 }
 
+.eaf-chat__resize-handle[data-resize-anchor='north-east'] span {
+  transform: rotate(90deg);
+}
+
 .eaf-chat__resize-handle[data-resize-anchor='south-east'] {
-  right: 0;
-  bottom: 0;
-  border-top-left-radius: 10px;
+  right: 3px;
+  bottom: 3px;
+  color: var(--reachai-chat-text-muted, #64748b);
+}
+
+.eaf-chat__resize-handle[data-resize-anchor='south-east'] span {
+  transform: rotate(180deg);
 }
 
 .eaf-chat--resize-disabled .eaf-chat__resize-handle {
@@ -429,62 +460,164 @@
   transition: none !important;
 }
 
-/* 动态悬浮入口：打开面板时隐藏，最小化时才显示。 */
+/* ==========================================================================
+   Brand-Adaptive Dynamic Launcher (badge / pill / prism)
+   ========================================================================== */
 .eaf-chat__launcher-wrap {
   position: absolute;
   right: 4px;
   bottom: 4px;
   display: none;
-  width: 64px;
-  height: 64px;
+  width: max-content;
+  min-width: 56px;
+  height: 56px;
   pointer-events: auto;
   touch-action: none;
   user-select: none;
 }
 
 .eaf-chat--bottom-right .eaf-chat__launcher-wrap {
-  right: 24px;
-  bottom: 24px;
+  right: var(--reachai-chat-offset-x, 24px);
 }
 
 .eaf-chat--bottom-left .eaf-chat__launcher-wrap {
   right: auto;
-  bottom: 24px;
-  left: 24px;
+  left: var(--reachai-chat-offset-x, 24px);
+}
+
+.eaf-chat--bottom-left .eaf-chat__launcher-wrap,
+.eaf-chat--bottom-right .eaf-chat__launcher-wrap {
+  bottom: clamp(0px, var(--reachai-chat-launcher-offset-y, 24px), 100% - 76px);
 }
 
 .eaf-chat--closed .eaf-chat__launcher-wrap {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.eaf-chat[data-launcher-variant='none'] .eaf-chat__launcher-wrap {
+  display: none !important;
 }
 
 .eaf-chat--closed:not(.eaf-chat--bottom-right):not(.eaf-chat--bottom-left) {
-  width: 72px;
-  height: 72px;
+  width: 68px;
+  height: 68px;
   overflow: visible;
 }
 
+.eaf-chat[data-launcher-variant='none'].eaf-chat--closed:not(.eaf-chat--bottom-right):not(.eaf-chat--bottom-left) {
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Default 'badge' launcher — follows --reachai-chat-primary (pure brand hue, zero cyan drift) */
 .eaf-chat__launcher {
   position: relative;
-  display: grid;
-  width: 64px;
-  height: 64px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 54px;
+  height: 54px;
   padding: 0;
-  place-items: center;
-  border: 1px solid rgb(255 255 255 / 0.82);
-  border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 0.92);
+  border-radius: 999px;
   outline: none;
-  background:
-    radial-gradient(circle at 34% 26%, rgb(255 255 255 / 0.98) 0 6%, transparent 22%),
-    radial-gradient(circle at 52% 58%, #effcff 0 24%, #c9d2ff 51%, #746ff0 78%, #4941c7 100%);
+  color: var(--reachai-chat-primary-contrast, #ffffff);
+  background: linear-gradient(
+    180deg,
+    var(--reachai-chat-primary-light) 0%,
+    var(--reachai-chat-primary) 65%,
+    var(--reachai-chat-primary-deep) 100%
+  );
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.92),
-    inset -8px -10px 18px rgb(61 49 174 / 0.2),
-    0 10px 28px rgb(43 58 117 / 0.26),
-    0 0 0 5px rgb(255 255 255 / 0.54),
-    0 0 34px rgb(var(--reachai-chat-primary-rgb, 99 102 241) / 0.32);
+    0 12px 28px -4px rgb(var(--reachai-chat-primary-rgb, 99 102 241) / 0.42),
+    0 4px 12px rgb(15 23 42 / 0.16),
+    0 0 0 4px rgb(255 255 255 / 0.48);
   cursor: pointer;
   isolation: isolate;
-  transition: transform 180ms ease, box-shadow 180ms ease, filter 180ms ease;
+  transition: transform 170ms ease, box-shadow 170ms ease, filter 170ms ease;
+}
+
+.eaf-chat[data-launcher-variant='pill'] .eaf-chat__launcher {
+  width: auto;
+  max-width: 220px;
+  height: 48px;
+  padding: 0 16px 0 13px;
+}
+
+.eaf-chat__launcher-icon {
+  position: relative;
+  z-index: 3;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  flex: 0 0 auto;
+}
+
+.eaf-chat__launcher-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.eaf-chat__launcher-pill-text {
+  display: none;
+  position: relative;
+  z-index: 3;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eaf-chat[data-launcher-variant='pill'] .eaf-chat__launcher-pill-text {
+  display: block;
+}
+
+.eaf-chat[data-launcher-variant='pill'] .eaf-chat__launcher-label {
+  display: none;
+}
+
+.eaf-chat__launcher-pulse {
+  display: none;
+  position: absolute;
+  inset: -7px;
+  border-radius: 999px;
+  border: 2px solid var(--reachai-chat-primary);
+  pointer-events: none;
+}
+
+.eaf-chat[data-launcher-state='thinking']:not([data-launcher-variant='prism']) .eaf-chat__launcher-pulse {
+  display: block;
+  animation: reachai-launcher-pulse 1.6s ease-in-out infinite;
+}
+
+/* Hide classic prism sub-layers unless launcherVariant === 'prism' */
+.eaf-chat:not([data-launcher-variant='prism']) .eaf-chat__launcher-prism,
+.eaf-chat:not([data-launcher-variant='prism']) .eaf-chat__launcher-glass,
+.eaf-chat:not([data-launcher-variant='prism']) .eaf-chat__launcher-orbit,
+.eaf-chat:not([data-launcher-variant='prism']) .eaf-chat__launcher-particle {
+  display: none;
+}
+
+.eaf-chat[data-launcher-variant='prism'] .eaf-chat__launcher {
+  width: 64px;
+  height: 64px;
+  border: 1px solid rgb(255 255 255 / 0.82);
+  background:
+    radial-gradient(circle at 34% 26%, rgb(255 255 255 / 0.98) 0 6%, transparent 22%),
+    radial-gradient(circle at 52% 58%, #effcff 0 24%, #c9d2ff 51%, var(--reachai-chat-primary) 82%, var(--reachai-chat-primary-deep) 100%);
+}
+
+.eaf-chat[data-launcher-variant='prism'] .eaf-chat__launcher-icon,
+.eaf-chat[data-launcher-variant='prism'] .eaf-chat__launcher-pill-text {
+  display: none;
 }
 
 .eaf-chat__launcher--draggable {
@@ -497,13 +630,11 @@
 }
 
 .eaf-chat__launcher:hover {
-  transform: translateY(-2px) scale(1.045);
+  transform: translateY(-2px) scale(1.035);
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.96),
-    inset -8px -10px 18px rgb(61 49 174 / 0.18),
-    0 14px 34px rgb(43 58 117 / 0.3),
-    0 0 0 6px rgb(255 255 255 / 0.64),
-    0 0 44px rgb(var(--reachai-chat-primary-rgb, 99 102 241) / 0.42);
+    0 16px 34px -4px rgb(var(--reachai-chat-primary-rgb, 99 102 241) / 0.50),
+    0 6px 14px rgb(15 23 42 / 0.18),
+    0 0 0 5px rgb(255 255 255 / 0.62);
 }
 
 .eaf-chat__launcher-prism {
@@ -517,8 +648,7 @@
   background:
     var(--reachai-chat-prism-avatar) center / 71px 71px no-repeat,
     #f4f5ff;
-  box-shadow: inset 0 0 14px rgb(99 102 241 / 0.18), 0 3px 10px rgb(45 48 123 / 0.18);
-  filter: saturate(1.2) contrast(1.03);
+  box-shadow: inset 0 0 14px rgb(var(--reachai-chat-primary-rgb) / 0.18), 0 3px 10px rgb(15 23 42 / 0.18);
   pointer-events: none;
   animation: reachai-prism-breathe 3.2s ease-in-out infinite;
 }
@@ -546,11 +676,10 @@
   inset: 0;
   border: 2px solid transparent;
   border-top-color: #62e9ff;
-  border-right-color: rgb(151 117 255 / 0.76);
-  border-bottom-color: rgb(255 119 195 / 0.42);
+  border-right-color: rgb(var(--reachai-chat-primary-rgb) / 0.78);
+  border-bottom-color: rgb(255 255 255 / 0.42);
   border-radius: 50%;
   content: '';
-  filter: drop-shadow(0 0 4px rgb(98 233 255 / 0.75));
   animation: reachai-orbit-spin 3.8s linear infinite;
 }
 
@@ -573,8 +702,8 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 5px #fff, 0 0 10px #67e8f9;
+  background: #ffffff;
+  box-shadow: 0 0 5px #ffffff, 0 0 10px #67e8f9;
   transform-origin: 3px 28px;
   animation: reachai-particle-orbit 2.9s linear infinite;
   pointer-events: none;
@@ -587,29 +716,29 @@
   display: none;
   align-items: center;
   justify-content: center;
-  border: 2px solid #fff;
+  border: 2px solid #ffffff;
   border-radius: 999px;
-  color: #fff;
+  color: #ffffff;
   font-size: 10px;
   font-weight: 800;
 }
 
 .eaf-chat__launcher-badge {
-  top: -2px;
-  right: -2px;
+  top: -3px;
+  right: -3px;
   min-width: 20px;
   height: 20px;
   padding: 0 5px;
-  background: #f0446a;
-  box-shadow: 0 4px 10px rgb(240 68 106 / 0.34);
+  background: #e11d48;
+  box-shadow: 0 4px 10px rgb(225 29 72 / 0.36);
 }
 
 .eaf-chat__launcher-error {
-  right: 0;
-  bottom: 0;
-  width: 18px;
-  height: 18px;
-  background: #e5484d;
+  right: -2px;
+  bottom: -2px;
+  width: 19px;
+  height: 19px;
+  background: #d97706;
   font-size: 11px;
   font-weight: 900;
 }
@@ -618,65 +747,45 @@
   animation: reachai-prism-thinking 1.25s ease-in-out infinite;
 }
 
-.eaf-chat[data-launcher-state='thinking'] .eaf-chat__launcher-orbit::before {
-  animation-duration: 1.45s;
-}
-
-.eaf-chat[data-launcher-state='thinking'] .eaf-chat__launcher-orbit--back::before {
-  animation-duration: 2.1s;
-}
-
-.eaf-chat[data-launcher-state='thinking'] .eaf-chat__launcher-particle {
-  animation-duration: 1.2s;
-}
-
 .eaf-chat[data-launcher-state='unread'] .eaf-chat__launcher-badge {
   display: flex;
   animation: reachai-badge-pop 420ms cubic-bezier(0.2, 0.9, 0.2, 1.3);
 }
 
-.eaf-chat[data-launcher-state='unread'] .eaf-chat__launcher-prism {
+.eaf-chat[data-launcher-state='unread'] .eaf-chat__launcher-icon {
   animation: reachai-prism-unread 2.2s ease-in-out infinite;
 }
 
 .eaf-chat[data-launcher-state='error'] .eaf-chat__launcher {
-  filter: hue-rotate(115deg) saturate(1.3);
-  animation: none;
+  background: linear-gradient(135deg, #991b1b, #dc2626);
   box-shadow:
-    0 0 0 5px rgb(255 255 255 / 0.58),
-    0 10px 28px rgb(175 39 49 / 0.26),
-    0 0 34px rgb(229 72 77 / 0.3);
+    0 0 0 4px rgb(255 255 255 / 0.58),
+    0 10px 26px rgb(185 28 28 / 0.32);
 }
 
 .eaf-chat[data-launcher-state='error'] .eaf-chat__launcher-error {
   display: flex;
 }
 
-.eaf-chat[data-launcher-state='error'] .eaf-chat__launcher-orbit::before {
-  border-top-color: #ff8a8f;
-  border-right-color: #ffb2b5;
-  animation-duration: 8s;
-}
-
 .eaf-chat__launcher-label {
   position: absolute;
-  top: 15px;
-  right: 76px;
+  top: 50%;
+  right: calc(100% + 12px);
   width: max-content;
   max-width: 220px;
   overflow: hidden;
-  padding: 8px 11px;
-  border: 1px solid rgb(110 129 126 / 0.18);
-  border-radius: 9px;
-  color: #344b46;
-  background: rgb(255 255 255 / 0.94);
-  box-shadow: 0 9px 24px rgb(35 75 65 / 0.12);
+  padding: 7px 11px;
+  border: 1px solid rgb(15 23 42 / 0.10);
+  border-radius: 8px;
+  color: #0f172a;
+  background: rgb(255 255 255 / 0.97);
+  box-shadow: 0 10px 24px rgb(15 23 42 / 0.12);
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 600;
   opacity: 0;
   pointer-events: none;
   text-overflow: ellipsis;
-  transform: translateX(5px);
+  transform: translate(5px, -50%);
   transition: opacity 160ms ease, transform 160ms ease;
   white-space: nowrap;
 }
@@ -684,14 +793,19 @@
 .eaf-chat[data-launcher-dock='left'] .eaf-chat__launcher-label,
 .eaf-chat--bottom-left:not([data-launcher-dock='right']) .eaf-chat__launcher-label {
   right: auto;
-  left: 76px;
-  transform: translateX(-5px);
+  left: calc(100% + 12px);
+  transform: translate(-5px, -50%);
 }
 
 .eaf-chat__launcher-wrap:hover .eaf-chat__launcher-label,
 .eaf-chat__launcher-wrap:focus-within .eaf-chat__launcher-label {
   opacity: 1;
-  transform: translateX(0);
+  transform: translate(0, -50%);
+}
+
+@keyframes reachai-launcher-pulse {
+  0%, 100% { transform: scale(0.95); opacity: 0.65; }
+  50% { transform: scale(1.12); opacity: 0.20; }
 }
 
 @keyframes reachai-orbit-spin {
@@ -703,8 +817,8 @@
 }
 
 @keyframes reachai-prism-breathe {
-  0%, 100% { transform: scale(0.98); filter: saturate(1.12) contrast(1.02); }
-  50% { transform: scale(1.035); filter: saturate(1.3) contrast(1.05); }
+  0%, 100% { transform: scale(0.98); }
+  50% { transform: scale(1.035); }
 }
 
 @keyframes reachai-prism-thinking {
@@ -714,8 +828,8 @@
 
 @keyframes reachai-prism-unread {
   0%, 82%, 100% { transform: rotate(0); }
-  88% { transform: rotate(-4deg); }
-  94% { transform: rotate(4deg); }
+  88% { transform: rotate(-6deg); }
+  94% { transform: rotate(6deg); }
 }
 
 @keyframes reachai-badge-pop {
@@ -723,24 +837,12 @@
   to { opacity: 1; transform: scale(1); }
 }
 
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .eaf-chat__panel,
-  .reachai-chat-root {
-    background: var(--reachai-chat-glass-composer-fallback, rgb(255 255 255 / 0.94));
-  }
-
-  .eaf-chat__header {
-    background: linear-gradient(
-      135deg,
-      var(--reachai-chat-primary-soft, #818cf8),
-      var(--reachai-chat-primary, #6366f1)
-    );
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
+  .eaf-chat__more,
   .eaf-chat__toggle,
   .eaf-chat__launcher,
+  .eaf-chat__launcher-pulse,
+  .eaf-chat__launcher-icon,
   .eaf-chat__launcher-prism,
   .eaf-chat__launcher-orbit::before,
   .eaf-chat__launcher-particle,
@@ -758,12 +860,8 @@
     bottom: 8px;
     left: 8px;
     width: auto;
-    height: min(
-      var(--reachai-chat-user-height, var(--reachai-chat-height, 560px)),
-      calc(100vh - 16px)
-    );
     max-width: none;
-    max-height: calc(100vh - 16px);
+    max-height: calc(100% - 16px);
   }
 
   .eaf-chat--user-positioned.eaf-chat--bottom-right .eaf-chat__panel,
@@ -772,6 +870,7 @@
       var(--reachai-chat-user-width, var(--reachai-chat-width, 380px)),
       calc(100vw - 24px)
     );
+    max-height: calc(100% - 24px);
   }
 
   .eaf-chat__resize-handle {

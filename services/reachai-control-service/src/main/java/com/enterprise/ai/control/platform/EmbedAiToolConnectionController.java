@@ -202,18 +202,17 @@ public class EmbedAiToolConnectionController {
         if (!StringUtils.hasText(claims.getExternalUserId())) {
             throw new PlatformEmbedTokenException("embed token has no business-system user");
         }
-        String projectCode = StringUtils.hasText(claims.getProjectCode())
-                ? claims.getProjectCode().trim() : claims.getAppId();
-        if (!StringUtils.hasText(projectCode)) {
+        String projectCode = claims.getProjectCode();
+        if (!StringUtils.hasText(projectCode) || !StringUtils.hasText(claims.getTenantId())) {
             throw new PlatformEmbedTokenException("embed token has no business system");
         }
         // The ReachAI project code is the business system's id in the user directory, so the
         // account synced here is the one personal connections later resolve for that system.
-        String appId = projectCode;
+        projectCode = projectCode.trim();
         SyncedBusinessUser synced = businessUserSyncService.sync(new AttestedBusinessUser(
-                claims.getTenantId(), appId, claims.getExternalUserId(), claims.getGlobalUserId(),
+                claims.getTenantId(), projectCode, claims.getExternalUserId(),
                 claims.getUserName(), claims.getRoles()));
-        return new EmployeeOwner(synced.tenantId(), synced.businessUserId(), appId, projectCode,
+        return new EmployeeOwner(synced.tenantId(), synced.businessUserId(), projectCode, projectCode,
                 synced.externalUserId(), synced.externalUserName(), synced.roles());
     }
 

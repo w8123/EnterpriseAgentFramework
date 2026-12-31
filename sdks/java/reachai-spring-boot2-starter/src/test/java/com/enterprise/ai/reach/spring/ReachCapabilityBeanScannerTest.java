@@ -57,7 +57,7 @@ class ReachCapabilityBeanScannerTest {
     }
 
     @Test
-    void scanBeansFalseReturnsEmptyWithoutScanningContextBeans() {
+    void disabledScannerCannotProduceAnAuthoritativeEmptyInventory() {
         GenericApplicationContext context = new GenericApplicationContext();
         context.registerBean("explicitService", ExplicitService.class);
         context.refresh();
@@ -66,7 +66,7 @@ class ReachCapabilityBeanScannerTest {
             properties.getCapability().setScanBeans(false);
             ReachCapabilityBeanScanner scanner = new ReachCapabilityBeanScanner(context, properties);
 
-            assertEquals(0, scanner.scan().size());
+            assertThrows(ReachAiRegistryClient.ScanDisabledException.class, scanner::scanResult);
         } finally {
             context.close();
         }

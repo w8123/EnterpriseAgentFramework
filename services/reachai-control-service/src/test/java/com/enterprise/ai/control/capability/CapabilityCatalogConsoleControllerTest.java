@@ -40,7 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class CapabilityCatalogConsoleControllerTest {
     @Test void projectListsSendSignedSessionScopeAndRecheckOwnerWithoutAnIdentityHop() {
-        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway, globalSession());
+        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway);
         var session = projectSession("orders", PlatformPermissions.PLATFORM_READ);
         var body = Map.<String, Object>of("records", List.of("orders.read"));
         var grant = CatalogReadAuthorization.body(session, 7L);
@@ -54,21 +54,22 @@ class CapabilityCatalogConsoleControllerTest {
         verify(gateway).listCapabilities(1, 100, null, null, true, 7L, "7", grant);
     }
 
-    @Test void ungroupedMethodsUseTheSameSignedProjectScopeAndOwnerResponse() {
-        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway, globalSession());
-        var session = projectSession("orders", PlatformPermissions.PLATFORM_READ);
-        var request = request(session); request.setParameter("ungrouped", "true");
-        when(gateway.listBusinessMethods(2, 5, "query", true, 7L, "7", null, true, CatalogReadAuthorization.body(session, 7L)))
-                .thenReturn(ownerPage(7L, "orders", Map.of("records", List.of(), "total", 0)));
-        assertEquals(HttpStatus.OK, controller.listBusinessMethods(request, 2, 5, "query", true, 7L).getStatusCode());
-        verify(gateway, never()).getProjectById(any(), any());
-        var unscoped = request(globalSession()); unscoped.setParameter("ungrouped", "true");
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
-                () -> controller.listBusinessMethods(unscoped, 1, 20, null, null, null)).getStatusCode());
+    @Test void rejectsRetiredFiltersEvenForExplicitlyAuthorizedProjects() {
+        var gateway = mock(CapabilityReviewGateway.class);
+        var controller = controller(gateway);
+        for (String field : List.of("groupId", "ungrouped")) {
+            var request = request(projectSession("orders", PlatformPermissions.PLATFORM_READ));
+            request.setParameter(field, field.equals("groupId") ? "4" : "false");
+            assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                    () -> controller.listBusinessMethods(request, 1, 20, null, null, 7L)).getStatusCode());
+            assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                    () -> controller.list(request, 1, 20, null, null, null, 7L)).getStatusCode());
+        }
+        verifyNoInteractions(gateway);
     }
 
     @Test void globalReadDeclaresGlobalScopeAndPreservesExplicitFalse() {
-        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway, globalSession());
+        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway);
         var body = Map.<String, Object>of("records", List.of());
         when(gateway.listCapabilities(2, 500, "订单 & status=ALL#+/", "code+/source", false, null, "7",
                 CatalogReadAuthorization.body(globalSession(), null))).thenReturn(ownerPage(null, null, body));
@@ -77,7 +78,7 @@ class CapabilityCatalogConsoleControllerTest {
     }
 
     @Test void noSessionWriteOnlyInvalidIdAndUnscopedProjectGrantFailBeforeOwnerIo() {
-        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway, globalSession());
+        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway);
         assertEquals(HttpStatus.UNAUTHORIZED, assertThrows(ResponseStatusException.class,
                 () -> controller.list(new MockHttpServletRequest(), 1, 20, null, null, null, null)).getStatusCode());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
@@ -89,7 +90,7 @@ class CapabilityCatalogConsoleControllerTest {
     }
 
     @Test void ownerDeniedScopeCannotReturnCatalogDataAndUnexpectedOwnerCannotPassControlRecheck() {
-        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway, globalSession());
+        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway);
         var session = projectSession("orders", PlatformPermissions.PLATFORM_READ);
         var grant = CatalogReadAuthorization.body(session, 8L);
         when(gateway.listCapabilities(1, 20, null, null, null, 8L, "7", grant))
@@ -105,12 +106,12 @@ class CapabilityCatalogConsoleControllerTest {
     @Test void missingOrMismatchedOwnerHeadersFailClosedAndOwnerFailuresAreSanitized() {
         for (var malformed : List.of(ResponseEntity.<Object>ok(Map.of("records", List.of())),
                 ownerPage(8L, "orders", Map.of("records", List.of())))) {
-            var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway, globalSession());
+            var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway);
             when(gateway.listCapabilities(1, 20, null, null, null, 7L, "7", CatalogReadAuthorization.body(globalSession(), 7L)))
                     .thenReturn(malformed);
             assertEquals(HttpStatus.BAD_GATEWAY, controller.list(request(globalSession()), 1, 20, null, null, null, 7L).getStatusCode());
         }
-        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway, globalSession());
+        var gateway = mock(CapabilityReviewGateway.class); var controller = controller(gateway);
         when(gateway.listCapabilities(1, 20, null, null, null, 7L, "7", CatalogReadAuthorization.body(globalSession(), 7L)))
                 .thenReturn(ResponseEntity.status(503).body(Map.of("internalUrl", "private")));
         var failure = controller.list(request(globalSession()), 1, 20, null, null, null, 7L);
@@ -119,11 +120,11 @@ class CapabilityCatalogConsoleControllerTest {
     }
 
     @Test void legacyProxyCannotBypassTheCatalogFacadeAndRemovedSummaryMethodIsAbsent() throws Exception {
-        var gateway = mock(CapabilityReviewGateway.class); var catalog = controller(gateway, globalSession());
+        var gateway = mock(CapabilityReviewGateway.class); var catalog = controller(gateway);
         var legacy = new CapabilityCompatibilityProxyController(new RestTemplateBuilder(), "http://capability:18605");
         var mvc = MockMvcBuilders.standaloneSetup(catalog, legacy).build();
         mvc.perform(get("/api/tools")).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/tools/orders_read")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/tools/orders_read")).andExpect(status().isNotFound());
         mvc.perform(post("/api/tools")).andExpect(status().is4xxClientError());
         mvc.perform(get("/api/tools/orders_read/extra")).andExpect(status().isNotFound());
         assertEquals(false, java.util.Arrays.stream(CapabilityCatalogConsoleController.class.getDeclaredMethods())
@@ -141,15 +142,12 @@ class CapabilityCatalogConsoleControllerTest {
     @Test
     void authorizesAProjectCapabilityFromTheOwnerResolvedIdentity() {
         CapabilityReviewGateway gateway = mock(CapabilityReviewGateway.class);
-        CapabilityCatalogConsoleController controller = controller(gateway,
-                projectSession("orders", PlatformPermissions.PLATFORM_READ));
+        CapabilityCatalogConsoleController controller = controller(gateway);
         ResponseEntity<Object> definition = ownerPage(7L, "orders", Map.of(
                 "name", "orders_read", "projectId", 7L, "projectCode", "orders"));
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("orders_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(definition);
-        when(gateway.getProjectById(7L, "7")).thenReturn(ResponseEntity.ok(
-                Map.of("projectId", 7L, "projectCode", "orders")));
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("orders_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(definition);
 
-        assertEquals(definition.getBody(), controller.get(request(projectSession("orders", PlatformPermissions.PLATFORM_READ)),
+        assertEquals(definition.getBody(), controller.getBusinessMethod(request(projectSession("orders", PlatformPermissions.PLATFORM_READ)),
                 "orders_read").getBody());
         verify(gateway, never()).getProjectById(any(), any());
     }
@@ -157,55 +155,48 @@ class CapabilityCatalogConsoleControllerTest {
     @Test
     void globalReadCanReadProjectAndPlatformDefinitions() {
         CapabilityReviewGateway gateway = mock(CapabilityReviewGateway.class);
-        CapabilityCatalogConsoleController controller = controller(gateway, globalSession());
+        CapabilityCatalogConsoleController controller = controller(gateway);
         ResponseEntity<Object> projectDefinition = ownerPage(7L, "orders", Map.of(
                 "name", "orders_read", "projectId", 7L, "projectCode", "orders"));
         ResponseEntity<Object> platformDefinition = ownerPage(null, null, Map.of("name", "platform_read"));
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("orders_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(projectDefinition);
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("platform_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(platformDefinition);
-        when(gateway.getProjectById(7L, "7")).thenReturn(ResponseEntity.ok(
-                Map.of("projectId", 7L, "projectCode", "orders")));
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("orders_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(projectDefinition);
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("platform_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(platformDefinition);
 
-        assertEquals(projectDefinition.getBody(), controller.get(request(globalSession()), "orders_read").getBody());
-        assertEquals(platformDefinition.getBody(), controller.get(request(globalSession()), "platform_read").getBody());
+        assertEquals(projectDefinition.getBody(), controller.getBusinessMethod(request(globalSession()), "orders_read").getBody());
+        assertEquals(platformDefinition.getBody(), controller.getBusinessMethod(request(globalSession()), "platform_read").getBody());
         verify(gateway, never()).getProjectById(any(), any());
     }
 
     @Test
     void rejectsAProjectGrantForPlatformOrAnotherProjectCapability() {
         CapabilityReviewGateway gateway = mock(CapabilityReviewGateway.class);
-        CapabilityCatalogConsoleController controller = controller(gateway,
-                projectSession("orders", PlatformPermissions.PLATFORM_READ));
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("platform_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(
+        CapabilityCatalogConsoleController controller = controller(gateway);
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("platform_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(
                 ownerPage(null, null, Map.of("name", "platform_read")));
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("billing_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ownerPage(8L, "billing", Map.of(
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("billing_read"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ownerPage(8L, "billing", Map.of(
                 "name", "billing_read", "projectId", 8L, "projectCode", "billing")));
-        when(gateway.getProjectById(8L, "7")).thenReturn(ResponseEntity.ok(
-                Map.of("projectId", 8L, "projectCode", "billing")));
 
         assertEquals(HttpStatus.FORBIDDEN,
                 assertThrows(ResponseStatusException.class,
-                        () -> controller.get(request(projectSession("orders", PlatformPermissions.PLATFORM_READ)),
+                        () -> controller.getBusinessMethod(request(projectSession("orders", PlatformPermissions.PLATFORM_READ)),
                                 "platform_read")).getStatusCode());
         assertEquals(HttpStatus.FORBIDDEN,
                 assertThrows(ResponseStatusException.class,
-                        () -> controller.get(request(projectSession("orders", PlatformPermissions.PLATFORM_READ)),
+                        () -> controller.getBusinessMethod(request(projectSession("orders", PlatformPermissions.PLATFORM_READ)),
                                 "billing_read")).getStatusCode());
     }
 
     @Test
     void rejectsUnconfirmedAndMismatchedCapabilityProjectIdentityWithCodes() {
         CapabilityReviewGateway gateway = mock(CapabilityReviewGateway.class);
-        CapabilityCatalogConsoleController controller = controller(gateway, globalSession());
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("orphan"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.ok(Map.of(
+        CapabilityCatalogConsoleController controller = controller(gateway);
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("orphan"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.ok(Map.of(
                 "name", "orphan", "projectCode", "orders")));
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("conflict"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ownerPage(7L, "orders", Map.of(
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("conflict"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ownerPage(7L, "orders", Map.of(
                 "name", "conflict", "projectId", 7L, "projectCode", "billing")));
-        when(gateway.getProjectById(7L, "7")).thenReturn(ResponseEntity.ok(
-                Map.of("projectId", 7L, "projectCode", "orders")));
 
-        ResponseEntity<Object> orphan = controller.get(request(globalSession()), "orphan");
-        ResponseEntity<Object> conflict = controller.get(request(globalSession()), "conflict");
+        ResponseEntity<Object> orphan = controller.getBusinessMethod(request(globalSession()), "orphan");
+        ResponseEntity<Object> conflict = controller.getBusinessMethod(request(globalSession()), "conflict");
 
         assertEquals(HttpStatus.CONFLICT, orphan.getStatusCode());
         assertEquals("CAPABILITY_PROJECT_IDENTITY_UNCONFIRMED", ((Map<?, ?>) orphan.getBody()).get("code"));
@@ -216,14 +207,14 @@ class CapabilityCatalogConsoleControllerTest {
     @Test
     void rejectsMalformedCapabilityIdentityAndNameWithoutReturningDefinition() {
         CapabilityReviewGateway gateway = mock(CapabilityReviewGateway.class);
-        CapabilityCatalogConsoleController controller = controller(gateway, globalSession());
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("bad_id"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.ok(Map.of(
+        CapabilityCatalogConsoleController controller = controller(gateway);
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("bad_id"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.ok(Map.of(
                 "name", "bad_id", "projectId", "7")));
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("wrong_name"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.ok(Map.of(
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("wrong_name"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.ok(Map.of(
                 "name", "other")));
 
-        ResponseEntity<Object> invalidId = controller.get(request(globalSession()), "bad_id");
-        ResponseEntity<Object> wrongName = controller.get(request(globalSession()), "wrong_name");
+        ResponseEntity<Object> invalidId = controller.getBusinessMethod(request(globalSession()), "bad_id");
+        ResponseEntity<Object> wrongName = controller.getBusinessMethod(request(globalSession()), "wrong_name");
 
         assertEquals(HttpStatus.BAD_GATEWAY, invalidId.getStatusCode());
         assertEquals("CAPABILITY_CATALOG_RESPONSE_INVALID", ((Map<?, ?>) invalidId.getBody()).get("code"));
@@ -234,21 +225,21 @@ class CapabilityCatalogConsoleControllerTest {
     @Test
     void preservesOwnerNotFoundAndSanitizesOwnerFailuresForSingleReads() {
         CapabilityReviewGateway gateway = mock(CapabilityReviewGateway.class);
-        CapabilityCatalogConsoleController controller = controller(gateway, globalSession());
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("missing"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.notFound().build());
-        when(gateway.getCapability(org.mockito.ArgumentMatchers.eq("down"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.status(503)
+        CapabilityCatalogConsoleController controller = controller(gateway);
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("missing"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.notFound().build());
+        when(gateway.getBusinessMethod(org.mockito.ArgumentMatchers.eq("down"), org.mockito.ArgumentMatchers.eq("7"), org.mockito.ArgumentMatchers.anyMap())).thenReturn(ResponseEntity.status(503)
                 .body(Map.of("internalUrl", "http://capability:18605/internal")));
 
         assertEquals(HttpStatus.NOT_FOUND,
-                controller.get(request(globalSession()), "missing").getStatusCode());
-        ResponseEntity<Object> unavailable = controller.get(request(globalSession()), "down");
+                controller.getBusinessMethod(request(globalSession()), "missing").getStatusCode());
+        ResponseEntity<Object> unavailable = controller.getBusinessMethod(request(globalSession()), "down");
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, unavailable.getStatusCode());
         assertEquals("CAPABILITY_SERVICE_UNAVAILABLE", ((Map<?, ?>) unavailable.getBody()).get("code"));
         assertEquals(null, ((Map<?, ?>) unavailable.getBody()).get("internalUrl"));
     }
 
     private static CapabilityCatalogConsoleController controller(
-            CapabilityReviewGateway gateway, PlatformAuthenticatedSession ignored) {
+            CapabilityReviewGateway gateway) {
         return new CapabilityCatalogConsoleController(gateway, authorization());
     }
 

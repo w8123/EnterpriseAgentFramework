@@ -2,11 +2,11 @@ import { computed, defineComponent, h, inject, provide, type ComputedRef } from 
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import A2aTrustWorkspace from './trust/A2aTrustWorkspace.vue'
-import A2aDeveloperConsole from './developer/A2aDeveloperConsole.vue'
-import type { A2aCredential, A2aPrincipal, A2aPublicationDetail, A2aTrustProfile } from '@/types/a2aHub'
+import type { A2aCredential, A2aPrincipal, A2aTrustProfile } from '@/types/a2aHub'
+import { credentialBlocker } from './credentialValidity'
 
 const mocks = vi.hoisted(() => ({
-  profiles: vi.fn(), principals: vi.fn(), credentials: vi.fn(), agents: vi.fn(), publications: vi.fn(), publication: vi.fn(),
+  profiles: vi.fn(), principals: vi.fn(), credentials: vi.fn(), agents: vi.fn(),
   profileStatus: vi.fn(), principalStatus: vi.fn(), createKey: vi.fn(), createPrincipal: vi.fn(), createProfile: vi.fn(),
   revoke: vi.fn(), rotate: vi.fn(), rotateOutbound: vi.fn(), storeOutbound: vi.fn(), updateProfile: vi.fn(),
   confirm: vi.fn(), prompt: vi.fn(), copy: vi.fn(), permissions: ['*'],
@@ -17,9 +17,8 @@ vi.mock('@/api/a2aHub', () => ({
   createA2aApiKey: mocks.createKey, createA2aPrincipal: mocks.createPrincipal, createA2aTrustProfile: mocks.createProfile,
   revokeA2aCredential: mocks.revoke, rotateA2aCredential: mocks.rotate, rotateA2aOutboundSecret: mocks.rotateOutbound,
   storeA2aOutboundSecret: mocks.storeOutbound, updateA2aTrustProfile: mocks.updateProfile,
-  listA2aPublications: mocks.publications, getA2aPublication: mocks.publication,
 }))
-vi.mock('@/api/agent', () => ({ listAgents: mocks.agents }))
+vi.mock('@/api/workflow', () => ({ listAgents: mocks.agents }))
 vi.mock('@/auth/usePlatformCan', () => ({
   usePlatformCan: () => ({ can: (permission: string) => mocks.permissions.includes('*') || mocks.permissions.includes(permission) }),
 }))
@@ -45,14 +44,7 @@ const principal: A2aPrincipal = {
 const credential: A2aCredential = {
   schema: 'test', id: 3, credentialKey: 'partner-key', name: '合作方凭据', direction: 'INBOUND', credentialType: 'API_KEY',
   materialMode: 'HASH', fingerprint: 'fixture-fingerprint-0123456789abcdef', versionNo: 2, status: 'ACTIVE',
-  expiresAt: '2026-12-31T00:00:00Z', lastUsedAt: '2026-10-26T01:00:00Z', createdBy: 'test', createdAt: '', updatedAt: '',
-}
-function publication(id = 1): A2aPublicationDetail {
-  return {
-    schema: 'test',
-    publication: { schema: 'test', id, publicationKey: `service-${id}`, agentId: 'local-agent', environment: 'DEVELOPMENT', tenantScope: '', publicHost: `service-${id}.example.test`, trustProfileId: 1, currentRevisionId: id * 10, status: 'PUBLISHED', version: 1, createdBy: 'test', updatedBy: 'test', createdAt: '', updatedAt: '' },
-    revisions: [{ schema: 'test', id: id * 10, publicationId: id, revisionNo: 1, agentConfigVersionId: 9, agentVersion: 'v1', name: `服务 ${id}`, description: '', publicOrigin: `https://service-${id}.example.test`, protocolBasePath: '/a2a/v1', protocolBinding: 'HTTP+JSON', protocolVersion: '1.0', streamingSupported: false, pushNotificationsSupported: false, extendedCardSupported: false, defaultInputModes: ['text'], defaultOutputModes: ['text'], protocolSkills: [], agentCardJson: '{}', agentCardSha256: 'fixture-sha256', signatureStatus: 'UNSIGNED', conformanceStatus: 'NOT_RUN', validationSummaryJson: '{}', status: 'PUBLISHED', createdBy: 'test', createdAt: '' }],
-  }
+  expiresAt: '2099-12-31T00:00:00Z', lastUsedAt: '2026-10-26T01:00:00Z', createdBy: 'test', createdAt: '', updatedAt: '',
 }
 
 const slot = { template: '<div><slot /></div>' }
@@ -68,7 +60,7 @@ const column = defineComponent({
   },
 })
 const wrappers: VueWrapper[] = []
-function open(component: typeof A2aTrustWorkspace | typeof A2aDeveloperConsole) {
+function open(component: typeof A2aTrustWorkspace) {
   const wrapper = mount(component, { global: {
     directives: { loading: () => {} },
     stubs: {
@@ -84,7 +76,6 @@ function open(component: typeof A2aTrustWorkspace | typeof A2aDeveloperConsole) 
       WorkbenchPanel: { props: ['title'], template: '<section><h2 v-if="title">{{ title }}</h2><slot name="actions" /><slot /></section>' },
       AppDialog: { props: ['modelValue', 'title'], template: '<section v-if="modelValue" class="dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /></section>' },
       AppDrawer: { props: ['modelValue', 'title'], template: '<section v-if="modelValue" class="drawer"><h3>{{ title }}</h3><slot /></section>' },
-      AgentCardPreview: { props: ['revision'], template: '<pre>{{ revision.agentCardJson }}</pre>' },
       ElButton: { emits: ['click'], template: '<button @click="$emit(\'click\')"><slot /></button>' },
       ElForm: { name: 'ElForm', props: ['disabled'], template: '<form><slot /></form>' },
       ElInput: { name: 'ElInput', props: ['modelValue'], emits: ['update:modelValue'], template: '<input />' },
@@ -118,14 +109,28 @@ beforeEach(() => {
   mocks.profiles.mockResolvedValue({ data: { items: [structuredClone(profile)] } })
   mocks.principals.mockResolvedValue({ data: { items: [structuredClone(principal)] } })
   mocks.credentials.mockResolvedValue({ data: { items: [structuredClone(credential)] } })
-  mocks.publications.mockResolvedValue({ data: { items: [1, 2, 3].map(id => publication(id).publication) } })
-  mocks.publication.mockImplementation(async (id: number) => ({ data: publication(id) }))
   mocks.agents.mockResolvedValue({ data: [] })
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: mocks.copy } })
 })
 afterEach(() => wrappers.splice(0).forEach(wrapper => wrapper.unmount()))
 
 describe('A2A governance workspace', () => {
+  it('uses the current time window for an active credential and rejects revoked credentials', async () => {
+    const now = Date.parse('2026-06-01T00:00:00Z')
+    const start = new Date(now).toISOString()
+    const end = new Date(now + 1000).toISOString()
+    const active = { ...credential, notBefore: start, expiresAt: end }
+    expect(credentialBlocker(active, now - 1)).toBe('未生效')
+    expect(credentialBlocker(active, now)).toBe('')
+    expect(credentialBlocker(active, now + 1000)).toBe('已过期')
+    expect(credentialBlocker({ ...active, status: 'REVOKED' }, now)).toBe('已吊销')
+    mocks.credentials.mockResolvedValue({ data: { items: [{ ...credential, expiresAt: '2001-01-01T00:00:00Z' }] } })
+    const wrapper = open(A2aTrustWorkspace)
+    await flushPromises()
+    await tab(wrapper, 'credentials')
+    expect(wrapper.find('.table').text()).toContain('已过期')
+  })
+
   it('allows readers to inspect full policy, identity and credential details without write controls', async () => {
     mocks.permissions = ['a2a-hub:read']
     const wrapper = open(A2aTrustWorkspace)
@@ -277,87 +282,5 @@ describe('A2A governance workspace', () => {
     wrapper.findComponent({ name: 'LiquidGlassDropdown' }).vm.$emit('command', 'INBOUND')
     await flushPromises()
     expect(wrapper.find('.secret-box').exists()).toBe(false)
-  })
-})
-
-describe('A2A developer console', () => {
-  it('copies the complete current endpoint while optional content starts collapsed', async () => {
-    const wrapper = open(A2aDeveloperConsole)
-    await flushPromises()
-    expect(wrapper.findAll('.endpoint-list code').map(item => item.text())).toEqual([
-      'https://service-1.example.test/.well-known/agent-card.json',
-      'https://service-1.example.test/a2a/v1/message:send',
-      'https://service-1.example.test/a2a/v1/tasks/{taskId}',
-    ])
-    expect(wrapper.findAll('details')).toHaveLength(3)
-    expect(wrapper.find('details[open]').exists()).toBe(false)
-    await click(wrapper, '复制')
-    expect(mocks.copy).toHaveBeenCalledWith('https://service-1.example.test/.well-known/agent-card.json')
-  })
-
-  it('clears old endpoints during target changes and ignores out-of-order responses', async () => {
-    const wrapper = open(A2aDeveloperConsole)
-    await flushPromises()
-    const second = deferred<{ data: A2aPublicationDetail }>()
-    const third = deferred<{ data: A2aPublicationDetail }>()
-    mocks.publication.mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise)
-    const picker = wrapper.findComponent({ name: 'LiquidGlassSelect' })
-    picker.vm.$emit('change', 2)
-    await flushPromises()
-    expect(wrapper.find('.endpoint-list').exists()).toBe(false)
-    picker.vm.$emit('change', 3)
-    second.resolve({ data: publication(2) })
-    await flushPromises()
-    expect(wrapper.find('.endpoint-list').exists()).toBe(false)
-    third.resolve({ data: publication(3) })
-    await flushPromises()
-    expect(wrapper.find('.endpoint-list').text()).toContain('service-3.example.test')
-    expect(wrapper.find('.endpoint-list').text()).not.toContain('service-2.example.test')
-  })
-
-  it('shows a failed detail request and can recover by refreshing the selected service', async () => {
-    const wrapper = open(A2aDeveloperConsole)
-    await flushPromises()
-    mocks.publication.mockRejectedValueOnce(new Error('unavailable'))
-    wrapper.findComponent({ name: 'LiquidGlassSelect' }).vm.$emit('change', 2)
-    await flushPromises()
-    expect(wrapper.find('aside').text()).toBe('接入信息加载失败，请重试。')
-    expect(wrapper.find('.endpoint-list').exists()).toBe(false)
-    await wrapper.find('[aria-label="刷新"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.endpoint-list').text()).toContain('service-2.example.test')
-  })
-
-  it('clears a vanished publication on refresh without requesting its old detail', async () => {
-    const wrapper = open(A2aDeveloperConsole)
-    await flushPromises()
-    mocks.publications.mockResolvedValueOnce({ data: { items: [] } })
-    await wrapper.find('[aria-label="刷新"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.empty').text()).toBe('还没有已发布的服务')
-    expect(wrapper.find('.endpoint-list').exists()).toBe(false)
-    expect(mocks.publication).toHaveBeenCalledTimes(1)
-  })
-
-  it('does not substitute a draft or historical revision for the current published revision', async () => {
-    const data = publication()
-    data.publication.currentRevisionId = null
-    data.revisions[0].status = 'DRAFT'
-    mocks.publication.mockResolvedValueOnce({ data })
-    const wrapper = open(A2aDeveloperConsole)
-    await flushPromises()
-    expect(wrapper.find('.empty').text()).toBe('暂无可用的已发布修订')
-    expect(wrapper.find('.endpoint-list').exists()).toBe(false)
-  })
-
-  it.each([['NOT_RUN', '未执行'], ['FAILED', '未通过'], ['PASSED', '已通过'], ['RUNNING', '执行中'], ['ERROR', '执行出错'], ['UNKNOWN', 'UNKNOWN']])('reflects TCK status %s without claiming end-to-end verification', async (status, label) => {
-    const data = publication()
-    data.revisions[0].conformanceStatus = status
-    mocks.publication.mockResolvedValueOnce({ data })
-    const wrapper = open(A2aDeveloperConsole)
-    await flushPromises()
-    const rows = wrapper.findAll('.readiness-list > div')
-    expect(rows.find(row => row.text().includes('官方 TCK'))!.text()).toContain(label)
-    expect(rows.find(row => row.text().includes('双系统'))!.text()).toContain('未查询')
   })
 })

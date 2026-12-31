@@ -13,14 +13,3 @@ export function formatJson(value: string) {
     return value
   }
 }
-
-export function readJsonObject(value: string, fallback: Record<string, unknown>) {
-  try {
-    const parsed = JSON.parse(value)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : fallback
-  } catch {
-    return fallback
-  }
-}

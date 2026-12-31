@@ -17,6 +17,14 @@ import java.util.Map;
         configuration = CapabilityProjectOnboardingFeignConfig.class)
 public interface CapabilityProjectOnboardingClient {
 
+    /** Project lookup summaries use projectId. The separate onboarding detail uses id. */
+    static Long summaryProjectId(Map<?, ?> summary) {
+        if (summary == null || summary.containsKey("id")) return null;
+        Object id = summary.get("projectId");
+        if (id instanceof Integer value && value > 0) return value.longValue();
+        return id instanceof Long value && value > 0 ? value : null;
+    }
+
     @GetMapping("/internal/capability/projects/{projectCode}")
     Map<String, Object> getProjectByCode(@PathVariable("projectCode") String projectCode);
 
@@ -41,9 +49,6 @@ public interface CapabilityProjectOnboardingClient {
 
     @GetMapping("/internal/capability/projects/by-id/{projectId}/tools")
     List<Map<String, Object>> listProjectTools(@PathVariable("projectId") Long projectId);
-
-    @GetMapping("/internal/capability/projects/by-id/{projectId}/capability-labels")
-    com.enterprise.ai.common.agent.ProjectCapabilityLabels capabilityLabels(@PathVariable("projectId") Long projectId);
 
     @GetMapping("/internal/capability/projects/by-id/{projectId}/business-method-states")
     Map<String, Object> getBusinessMethodStates(

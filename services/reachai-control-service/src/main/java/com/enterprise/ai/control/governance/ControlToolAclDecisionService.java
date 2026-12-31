@@ -31,18 +31,6 @@ public class ControlToolAclDecisionService {
 
     private final ControlToolAclMapper mapper;
 
-    public boolean isAllowed(List<String> roles, String targetKind, String targetName) {
-        return DECISION_ALLOW.equals(decide(roles, targetKind, targetName));
-    }
-
-    /**
-     * Resolves the ACL decision for one target. Roles are taken from verified
-     * platform state (session roles, MCP Client roles) — never from request bodies.
-     */
-    public String decide(List<String> roles, String targetKind, String targetName) {
-        return decide(roles, null, null, targetKind, targetName);
-    }
-
     /** Project-aware decision used by externally issued credentials. Global rules still match every project. */
     public String decide(List<String> roles, Long projectId, String projectCode,
                          String targetKind, String targetName) {

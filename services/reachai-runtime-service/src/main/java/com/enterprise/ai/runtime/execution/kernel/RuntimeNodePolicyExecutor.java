@@ -2,12 +2,9 @@ package com.enterprise.ai.runtime.execution.kernel;
 
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.agent.graph.GraphSpec;
-import com.enterprise.ai.runtime.execution.RuntimeBusinessIndexResolutionPort;
-import com.enterprise.ai.runtime.execution.RuntimeBusinessIndexResolutionPort.HydrationBatch;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
-import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.util.StringUtils;
 
@@ -20,19 +17,19 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.cancelled;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.failure;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.step;
+
 /**
  * Wraps single-node execution with debug-pin short-circuiting, timeout isolation, bounded retry
- * backoff, business-index hydration, and node error-policy routing.
+ * backoff, and node error-policy routing.
  */
 final class RuntimeNodePolicyExecutor {
 
     @FunctionalInterface
     interface NodeAttemptInvoker {
-        RuntimeGraphSpecExecutionResult execute(GraphSpec.Node node,
-                                                Map<String, Object> context,
-                                                GraphSpec graph,
-                                                RuntimeGraphSpecExecutionEventSink eventSink,
-                                                RuntimeGraphSpecExecutionCancellation cancel);
+        RuntimeGraphSpecExecutionResult execute(GraphSpec.Node node, RuntimeNodeExecutionContext execution);
     }
 
     private static final int MAX_RETRY_ATTEMPTS = 5;
@@ -49,18 +46,15 @@ final class RuntimeNodePolicyExecutor {
     private final ObjectMapper objectMapper;
     private final RuntimeNodeRetryPolicy retryPolicy;
     private final RuntimeConcurrentNodeRunner concurrentRunner;
-    private final RuntimeBusinessIndexResolutionPort businessIndexResolutionPort;
     private final NodeAttemptInvoker attemptInvoker;
 
     RuntimeNodePolicyExecutor(ObjectMapper objectMapper,
                               RuntimeNodeRetryPolicy retryPolicy,
                               RuntimeConcurrentNodeRunner concurrentRunner,
-                              RuntimeBusinessIndexResolutionPort businessIndexResolutionPort,
                               NodeAttemptInvoker attemptInvoker) {
         this.objectMapper = objectMapper;
         this.retryPolicy = retryPolicy;
         this.concurrentRunner = concurrentRunner;
-        this.businessIndexResolutionPort = businessIndexResolutionPort;
         this.attemptInvoker = attemptInvoker;
     }
 
@@ -92,9 +86,6 @@ final class RuntimeNodePolicyExecutor {
                 return cancelled(node.getId(), nodeType);
             }
             if (attempt > 1) {
-                if (!retryPolicy.allowsRetry(node, nodeType, last)) {
-                    break;
-                }
                 long delayMs = computeRetryBackoffMs(backoffMs, attempt - 1,
                         ThreadLocalRandom.current().nextDouble());
                 if (!sleepRetryBackoff(delayMs, cancel)) {
@@ -104,14 +95,10 @@ final class RuntimeNodePolicyExecutor {
                     return cancelled(node.getId(), nodeType);
                 }
             }
-            last = executeNodeWithTimeout(node, context, graph, eventSink, cancel);
+            last = executeNodeWithTimeout(node, context, graph, eventSink, cancel, attempt);
             last = withAttemptMetadata(last, attempt, maxAttempts, attempt > 1 ? "retry" : "initial");
-            if (last.success()) {
-                last = resolveBusinessIndexReferences(last, context);
-            }
             if (last.success()
                     || last.isWaitingUser()
-                    || WorkflowInteractionCodes.WAITING.equals(last.code())
                     || "RUNTIME_GRAPH_CANCELLED".equals(last.code())) {
                 return last;
             }
@@ -180,18 +167,21 @@ final class RuntimeNodePolicyExecutor {
                                                                    Map<String, Object> context,
                                                                    GraphSpec graph,
                                                                    RuntimeGraphSpecExecutionEventSink eventSink,
-                                                                   RuntimeGraphSpecExecutionCancellation cancel) {
+                                                                   RuntimeGraphSpecExecutionCancellation cancel,
+                                                                   int attempt) {
         String nodeType = AgentGraphNodeType.normalize(node.getType());
         Long timeoutMs = nodeTimeoutMs(node);
         if (timeoutMs == null || TIMEOUT_EXCLUDED_TYPES.contains(nodeType)) {
-            return attemptInvoker.execute(node, context, graph, eventSink, cancel);
+            if (cancel.stopBeforeDispatch()) return cancelled(node.getId(), nodeType);
+            return attemptInvoker.execute(node, new RuntimeNodeExecutionContext(graph, context, eventSink, cancel, attempt));
         }
         // The attempt works on its own copy; an abandoned (timed-out) worker can never touch live variables.
         Map<String, Object> attemptContext = RuntimeContextCopies.copy(context);
         RuntimeConcurrentNodeRunner.GuardedEventSink guarded =
                 new RuntimeConcurrentNodeRunner.GuardedEventSink(eventSink, Map.of(), new Object());
         RuntimeGraphSpecExecutionResult result = concurrentRunner.runWithTimeout(
-                () -> attemptInvoker.execute(node, attemptContext, graph, guarded, cancel),
+                () -> cancel.stopBeforeDispatch() ? cancelled(node.getId(), nodeType)
+                        : attemptInvoker.execute(node, new RuntimeNodeExecutionContext(graph, attemptContext, guarded, cancel, attempt)),
                 timeoutMs,
                 () -> null);
         guarded.close();
@@ -216,62 +206,6 @@ final class RuntimeNodePolicyExecutor {
         return result;
     }
 
-    private RuntimeGraphSpecExecutionResult resolveBusinessIndexReferences(
-            RuntimeGraphSpecExecutionResult result,
-            Map<String, Object> context) {
-        if (businessIndexResolutionPort == null || result == null || !result.success()) {
-            return result;
-        }
-        Object structured = result.metadata() == null
-                ? null : result.metadata().get("structuredOutput");
-        if (structured == null && StringUtils.hasText(result.answer())) {
-            String answer = result.answer().trim();
-            if (answer.startsWith("{") || answer.startsWith("[")) {
-                try {
-                    structured = objectMapper.readValue(answer, Object.class);
-                } catch (Exception ignored) {
-                    return result;
-                }
-            }
-        }
-        if (structured == null) {
-            return result;
-        }
-        HydrationBatch batch = businessIndexResolutionPort.hydrate(
-                structured, RuntimeTrustedExecutionContexts.identity(context), context);
-        if (!batch.detected()) {
-            return result;
-        }
-
-        Map<String, Object> metadata = result.metadata() == null
-                ? new LinkedHashMap<>() : new LinkedHashMap<>(result.metadata());
-        Object safeOutput = batch.output();
-        String safeAnswer;
-        try {
-            safeAnswer = objectMapper.writeValueAsString(safeOutput);
-        } catch (Exception serializationFailure) {
-            safeOutput = Map.of(
-                    "authoritative", false,
-                    "hydrationRequired", true,
-                    "hydrationStatus", "SAFE_SERIALIZATION_FAILED");
-            try {
-                safeAnswer = objectMapper.writeValueAsString(safeOutput);
-            } catch (Exception impossible) {
-                safeAnswer = "{\"authoritative\":false,\"hydrationRequired\":true,"
-                        + "\"hydrationStatus\":\"SAFE_SERIALIZATION_FAILED\"}";
-            }
-        }
-        metadata.put("structuredOutput", safeOutput);
-        metadata.put("businessIndexResolution", Map.of(
-                "referenceCount", batch.referenceCount(),
-                "resolvedCount", batch.resolvedCount(),
-                "blockedCount", batch.blockedCount(),
-                "versionChangedCount", batch.versionChangedCount()));
-        return new RuntimeGraphSpecExecutionResult(
-                result.success(), result.code(), safeAnswer, result.nodeId(), result.nodeType(),
-                result.steps(), metadata, result.resumeCheckpoint());
-    }
-
     private RuntimeGraphSpecExecutionResult applyErrorPolicy(GraphSpec.Node node,
                                                              String nodeType,
                                                              RuntimeGraphSpecExecutionResult failed,
@@ -285,7 +219,7 @@ final class RuntimeNodePolicyExecutor {
         RuntimeGraphSpecExecutionResult base = failed == null
                 ? failure("RUNTIME_GRAPH_NODE_FAILED", "Node execution failed", node.getId(), nodeType)
                 : failed;
-        if (base.metadata() != null && Boolean.TRUE.equals(base.metadata().get("nonRecoverableWrite"))) {
+        if (RuntimeNodeRetryPolicy.blocksRecovery(nodeType, base)) {
             Map<String, Object> metadata = new LinkedHashMap<>(base.metadata());
             metadata.put("errorPolicyDecision", "TERMINATE_WRITE");
             return base.withMetadata(metadata);
@@ -452,32 +386,9 @@ final class RuntimeNodePolicyExecutor {
                                                                 String reason) {
         Map<String, Object> metadata = new LinkedHashMap<>(result.metadata() == null ? Map.of() : result.metadata());
         metadata.put("attempt", attempt);
-        metadata.put("attemptCount", attempt);
         metadata.put("maxAttempts", maxAttempts);
         metadata.put("attemptReason", reason);
         return result.withMetadata(metadata);
-    }
-
-    private static RuntimeGraphSpecExecutionResult cancelled(String nodeId, String nodeType) {
-        return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", nodeId, nodeType);
-    }
-
-    private static RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        if (StringUtils.hasText(nodeId)) {
-            metadata.put("nodeId", nodeId);
-        }
-        if (StringUtils.hasText(nodeType)) {
-            metadata.put("nodeType", nodeType);
-        }
-        return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, nodeType, List.of(), metadata);
-    }
-
-    private static Map<String, Object> step(String name, String detail) {
-        Map<String, Object> step = new LinkedHashMap<>();
-        step.put("name", name);
-        step.put("detail", detail);
-        return step;
     }
 
     private static String text(Object value) {

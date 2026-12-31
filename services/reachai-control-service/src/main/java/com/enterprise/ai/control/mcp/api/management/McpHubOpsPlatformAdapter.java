@@ -2,8 +2,10 @@ package com.enterprise.ai.control.mcp.api.management;
 
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformDelegatedRequestScope;
+import com.enterprise.ai.control.mcp.application.overview.McpHubOverviewReader;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read;
+import com.enterprise.ai.control.mcp.application.usage.UsageEvidence;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
@@ -17,7 +19,8 @@ import java.util.Map;
 @Component
 @RequiredArgsConstructor
 class McpHubOpsPlatformAdapter implements McpPlatformOpsReadPort {
-    private final McpHubOverviewController overview;
+    private final McpHubOverviewReader overviewReader;
+    private final McpHubManagementAccess access;
     private final McpUsageController usage;
     private final McpCallLogController callLogs;
     private final McpEmployeeConnectionController employeeConnections;
@@ -38,11 +41,18 @@ class McpHubOpsPlatformAdapter implements McpPlatformOpsReadPort {
         Integer offset = (Integer) query.get("offset");
         String projectCode = (String) query.get("projectCode");
         return scope.run(actor, request -> ResponseEntity.ok(switch (read) {
-            case MCP_OVERVIEW -> overview.overview(request, (Integer) query.get("days"));
+            case MCP_OVERVIEW -> {
+                access.require(request, McpHubManagementAccess.READ);
+                Integer days = (Integer) query.get("days");
+                yield overviewReader.read(days == null ? 7 : days);
+            }
             case MCP_USAGE -> usage.report(request, (Integer) query.get("days"), projectCode);
+            case MCP_USAGE_EVIDENCE -> usage.evidence(request, UsageEvidence.Kind.valueOf((String) query.get("kind")),
+                    (Integer) query.get("days"), projectCode, (Long) query.get("asOf"), (Boolean) query.get("failures"),
+                    (String) query.get("toolName"), null, null, false, offset, null, null, null, null);
             case MCP_USAGE_COST -> usage.cost(request, (Integer) query.get("days"), projectCode, null);
             case MCP_USAGE_ROUTES -> usage.routes(request, (Integer) query.get("days"), projectCode, null);
-            case MCP_CALL_LOGS -> callLogs.list(request, projectCode, (String) query.get("direction"), (Long) query.get("publicationId"), null,
+            case MCP_CALL_LOGS -> callLogs.list(request, projectCode, null, (Long) query.get("publicationId"), null,
                     (Long) query.get("connectionId"), null, (String) query.get("toolName"), (Boolean) query.get("success"),
                     (String) query.get("errorCategory"), (Integer) query.get("days"), limit, offset);
             case MCP_CALL_LOG -> callLogs.detail(request, Long.parseLong(id));

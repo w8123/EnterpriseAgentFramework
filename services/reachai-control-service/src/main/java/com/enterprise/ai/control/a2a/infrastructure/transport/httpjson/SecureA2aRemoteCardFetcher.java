@@ -89,7 +89,7 @@ public class SecureA2aRemoteCardFetcher implements A2aRemoteCardFetcher {
                 long latency = Duration.between(started, clock.instant()).toMillis();
                 String evidence = evidence(target, latency, body.length, contentType, tlsIdentity != null);
                 return new FetchResult(
-                        target.uri(), body, contentType,
+                        body,
                         header(response.getFirstHeader("ETag")),
                         header(response.getFirstHeader("Last-Modified")),
                         tlsIdentity, evidence);

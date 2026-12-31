@@ -66,8 +66,8 @@ class OfficeWorkspaceStoreTest {
 
     @Test
     void disabledWhenWorkspaceRootIsBlank() {
-        OfficeWorkspaceStore emptyRootStore = new OfficeWorkspaceStore(new ObjectMapper(), "");
-        OfficeWorkspaceStore whitespaceRootStore = new OfficeWorkspaceStore(new ObjectMapper(), "   ");
+        OfficeWorkspaceStore emptyRootStore = new OfficeWorkspaceStore(new ObjectMapper(), "", "local", java.util.Optional.empty());
+        OfficeWorkspaceStore whitespaceRootStore = new OfficeWorkspaceStore(new ObjectMapper(), "   ", "local", java.util.Optional.empty());
         OfficeWorkspaceStore.Scope scope = defaultScope();
         String contentBase64 = encodeUtf8("budget-data");
 
@@ -89,7 +89,7 @@ class OfficeWorkspaceStoreTest {
     @Test
     void uploadListDownloadDeleteAndPersistAcrossStoreInstances() {
         Path rootDir = tempDir.resolve("persistence");
-        OfficeWorkspaceStore store = new OfficeWorkspaceStore(new ObjectMapper(), rootDir.toString());
+        OfficeWorkspaceStore store = new OfficeWorkspaceStore(new ObjectMapper(), rootDir.toString(), "local", java.util.Optional.empty());
         OfficeWorkspaceStore.Scope scope = defaultScope();
         byte[] payload = "quarter,revenue\nQ1,1200\n".getBytes(StandardCharsets.UTF_8);
         String encoded = Base64.getEncoder().encodeToString(payload);
@@ -110,7 +110,7 @@ class OfficeWorkspaceStoreTest {
         assertThat(directDownload.artifact().id()).isEqualTo(uploaded.id());
         assertThat(Base64.getDecoder().decode(directDownload.contentBase64())).isEqualTo(payload);
 
-        OfficeWorkspaceStore reloadedStore = new OfficeWorkspaceStore(new ObjectMapper(), rootDir.toString());
+        OfficeWorkspaceStore reloadedStore = new OfficeWorkspaceStore(new ObjectMapper(), rootDir.toString(), "local", java.util.Optional.empty());
         assertThat(reloadedStore.list(scope))
                 .extracting(OfficeWorkspaceStore.Artifact::id)
                 .containsExactly(uploaded.id());
@@ -129,7 +129,7 @@ class OfficeWorkspaceStoreTest {
 
     @Test
     void publishRecordsMetadataLineageAndIncrementsVersionCaseInsensitively() {
-        OfficeWorkspaceStore store = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.resolve("publish").toString());
+        OfficeWorkspaceStore store = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.resolve("publish").toString(), "local", java.util.Optional.empty());
         OfficeWorkspaceStore.Scope scope = defaultScope();
 
         OfficeWorkspaceStore.Artifact reportVersionOne = store.upload(scope, "Report.xlsx", encodeUtf8("v1-bytes"));
@@ -174,7 +174,7 @@ class OfficeWorkspaceStoreTest {
 
     @Test
     void isolatesScopesAndRejectsInvalidScopeInputs() {
-        OfficeWorkspaceStore store = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.resolve("scopes").toString());
+        OfficeWorkspaceStore store = new OfficeWorkspaceStore(new ObjectMapper(), tempDir.resolve("scopes").toString(), "local", java.util.Optional.empty());
         OfficeWorkspaceStore.Scope epochOneScope = defaultScope();
         OfficeWorkspaceStore.Scope epochTwoScope = new OfficeWorkspaceStore.Scope(
                 "tenant-main", "user-main", "proj-main", "agent-main", "session-main", 2L);
@@ -298,7 +298,7 @@ class OfficeWorkspaceStoreTest {
     @Test
     void enforcesStoreFileCountAndTotalSizeLimits() {
         OfficeWorkspaceStore countStore = new OfficeWorkspaceStore(
-                new ObjectMapper(), tempDir.resolve("quota-count").toString());
+                new ObjectMapper(), tempDir.resolve("quota-count").toString(), "local", java.util.Optional.empty());
         OfficeWorkspaceStore.Scope scope = defaultScope();
         List<OfficeWorkspaceStore.Artifact> created = new ArrayList<>();
 
@@ -317,7 +317,7 @@ class OfficeWorkspaceStoreTest {
         assertThat(countStore.list(scope)).hasSize(32);
 
         OfficeWorkspaceStore byteStore = new OfficeWorkspaceStore(
-                new ObjectMapper(), tempDir.resolve("quota-bytes").toString());
+                new ObjectMapper(), tempDir.resolve("quota-bytes").toString(), "local", java.util.Optional.empty());
         byte[] chunk = new byte[3_900_000];
         String chunkBase64 = Base64.getEncoder().encodeToString(chunk);
         List<OfficeWorkspaceStore.Artifact> largeArtifacts = new ArrayList<>();
@@ -337,11 +337,11 @@ class OfficeWorkspaceStoreTest {
     @Test
     void expiryIsEnforcedBeforeCleanupAndCleanupIgnoresUnrelatedFiles() throws Exception {
         Path root = tempDir.resolve("ttl");
-        var original = new OfficeWorkspaceStore(new ObjectMapper(), root.toString());
+        var original = new OfficeWorkspaceStore(new ObjectMapper(), root.toString(), "local", java.util.Optional.empty());
         var unrelated = java.nio.file.Files.writeString(root.resolve("other.json"), "preserve");
         var item = original.upload(defaultScope(), "report.txt", "b2ZmaWNl");
         var future = new OfficeWorkspaceStore(new ObjectMapper(), root.toString(),
-                java.time.Clock.fixed(java.time.Instant.ofEpochMilli(item.expiresAt()), java.time.ZoneOffset.UTC));
+                java.time.Clock.fixed(java.time.Instant.ofEpochMilli(item.expiresAt()), java.time.ZoneOffset.UTC), null);
         assertThat(future.list(defaultScope())).isEmpty();
         assertThatThrownBy(() -> future.download(defaultScope(), item.id())).isInstanceOf(IllegalArgumentException.class);
         future.cleanup();

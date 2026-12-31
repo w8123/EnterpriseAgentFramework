@@ -36,9 +36,9 @@ class RuntimeMcpPlatformWorkflowTrialAdapterTest {
         var access = new RuntimeManagementAccess(new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects);
         var controller = new ControlWorkflowReadOnlyTrialController(runtime, mock(CapabilityReviewGateway.class), access,
                 mock(ControlToolAclDecisionService.class), gateway, new ObjectMapper());
-        adapter = new RuntimeMcpPlatformWorkflowTrialAdapter(controller, runtime, access, new RuntimeMcpActorScope());
+        adapter = new RuntimeMcpPlatformWorkflowTrialAdapter(controller, runtime, access, new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
-        when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));
+        when(projects.getProjectById(12L)).thenReturn(Map.of("projectId", 12L, "projectCode", "orders"));
         when(runtime.workflowWorkingCopy("wf-1")).thenReturn(ResponseEntity.ok(Map.of("workflowId", "wf-1",
                 "projectId", 12L, "projectCode", "orders", "revision", "saved-r1", "graphSpecJson",
                 "{\"nodes\":[{\"id\":\"answer\",\"type\":\"ANSWER\"}]}")));

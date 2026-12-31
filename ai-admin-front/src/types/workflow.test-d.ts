@@ -60,10 +60,13 @@ const releaseValidation: WorkflowReleaseValidationResult = {
 
 const publish: WorkflowPublishRequest = {
   version: 'v1.0.0',
-  rolloutPercent: 100,
   note: 'first release',
   baseRevision: '2026-07-14T10:30:00',
 }
+
+// @ts-expect-error Workflow publishes a fixed version in full.
+const partialPublish: WorkflowPublishRequest = { ...publish, rolloutPercent: 50 }
+void partialPublish
 
 const workflowKind: WorkflowKind = studio.workflowKind || 'GENERAL'
 const executionEngine: WorkflowExecutionEngine = studio.executionEngine || 'GRAPH_SPEC'

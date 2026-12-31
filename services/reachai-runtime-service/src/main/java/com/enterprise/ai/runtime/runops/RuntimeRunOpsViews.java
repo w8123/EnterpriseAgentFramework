@@ -36,7 +36,16 @@ public final class RuntimeRunOpsViews {
 
     public record RuntimeRunOpsDiagnosticsView(
             List<RuntimeRunOpsFailureClusterView> failureClusters,
-            List<RuntimeRunOpsVersionComparisonView> versionComparisons) {
+            List<RuntimeRunOpsVersionComparisonView> versionComparisons,
+            RuntimeRunOpsTotals totals) {
+        public RuntimeRunOpsDiagnosticsView(List<RuntimeRunOpsFailureClusterView> failureClusters,
+                                            List<RuntimeRunOpsVersionComparisonView> versionComparisons) {
+            this(failureClusters, versionComparisons, null);
+        }
+    }
+
+    /** All matching root runs before the diagnostics sample limit. */
+    public record RuntimeRunOpsTotals(long runs, long failed, long waitingApproval, Long averageLatencyMs) {
     }
 
     public record RuntimeRunOpsFailureClusterView(
@@ -197,15 +206,6 @@ public final class RuntimeRunOpsViews {
             LocalDateTime createdAt,
             String status,
             String statusSourceSpanId) {
-        /** success is the immutable observation; status is the current correlated outcome. */
-        public RuntimeRunOpsToolCallView(Long id, String toolName, String agentName, String sessionId,
-                                        String userId, String intentType, String projectCode, boolean success,
-                                        String argsJson, String resultSummary, String errorCode,
-                                        Integer elapsedMs, Integer tokenCost, LocalDateTime createdAt) {
-            this(id, toolName, agentName, sessionId, userId, intentType, projectCode, success,
-                    argsJson, resultSummary, errorCode, elapsedMs, tokenCost, createdAt,
-                    success ? "SUCCESS" : "FAILED", null);
-        }
     }
 
     public record RuntimeRunOpsGuardDecisionView(
@@ -232,8 +232,7 @@ public final class RuntimeRunOpsViews {
             Long workflowVersionId,
             String workflowVersion,
             String runtimeType,
-            Map<String, Object> snapshot,
-            String snapshotJson) {
+            Map<String, Object> snapshot) {
     }
 
     public record RuntimeRunOpsExecutionPathItemView(
@@ -254,5 +253,62 @@ public final class RuntimeRunOpsViews {
             String interactionId,
             LocalDateTime startedAt,
             LocalDateTime endedAt) {
+    }
+
+    public record RuntimeRunOpsOverviewView(
+            int days,
+            LocalDateTime windowStart,
+            LocalDateTime asOf,
+            long totalRuns,
+            long agentRuns,
+            long workflowRuns,
+            long otherRuns,
+            long completedRuns,
+            long failedRuns,
+            long timedOutRuns,
+            long cancelledRuns,
+            long runningRuns,
+            long windowSuspendedRuns,
+            long activeSuspendedRuns,
+            long guardDeniedCount,
+            long distinctUsers,
+            long identifiedRuns,
+            long recordedTokens,
+            long recordedTokenRuns,
+            List<RuntimeRunOpsOverviewTrendBucketView> trendBuckets,
+            List<RuntimeRunOpsOverviewAgentView> topAgents,
+            List<RuntimeRunOpsOverviewProjectView> projects) {
+    }
+
+    public record RuntimeRunOpsOverviewTrendBucketView(
+            String key,
+            String label,
+            long runs,
+            long tokens,
+            long users,
+            long completed,
+            long terminal) {
+    }
+
+    public record RuntimeRunOpsOverviewAgentView(
+            String key,
+            String agentId,
+            String agentKeySlug,
+            String agentName,
+            String projectCode,
+            long runs,
+            long completed,
+            long terminal) {
+    }
+
+    public record RuntimeRunOpsOverviewProjectView(
+            String projectCode,
+            long runs,
+            long users,
+            long tokens,
+            long recordedTokenRuns,
+            long completed,
+            long terminal,
+            List<Long> runSeries) {
     }
 }

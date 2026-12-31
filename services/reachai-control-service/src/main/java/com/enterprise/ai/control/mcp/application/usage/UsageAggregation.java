@@ -134,7 +134,7 @@ final class UsageAggregation {
         List<Operation> operations = operationRows(actions).filter(row -> !query.operations() || query.keyword().isEmpty()
                 || query.matches(row.label()) || query.matches(row.toolName()) || query.matches(row.systemName())).toList();
         var page = operations.stream().skip(query.offset(operations.size()))
-                .limit(query.legacy() ? MAX_OPERATIONS : query.size()).toList();
+                .limit(query.platform() ? MAX_OPERATIONS : query.size()).toList();
         var skills = query.skills() ? reader.capturedSkills(window.since(), window.until(), window.project(), MAX_SKILLS).stream()
                 .map(row -> new Skill(row.skillId(), row.standardName(), row.displayName(), row.version(), row.status(),
                         row.projectCode(), systemName(row.projectCode()), row.createdBy(), row.createdAt())).toList() : List.<Skill>of();

@@ -36,16 +36,21 @@ class PersonnelPersistenceTest {
     @BeforeEach void setup() throws Exception {
         var source = new DriverManagerDataSource("jdbc:h2:mem:directory_"+UUID.randomUUID()
                 +";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","sa","");
+        source.setDriverClassName("org.h2.Driver");
         db = new JdbcTemplate(source);
         Path sql = Path.of("../../sql/initV2.sql");
         String init = Files.readString(Files.exists(sql) ? sql : Path.of("sql/initV2.sql"));
+        for (String table : List.of("control_resource_owner", "control_resource_grant")) {
+            int start = init.indexOf("CREATE TABLE IF NOT EXISTS " + table + " ");
+            db.execute(init.substring(start,init.indexOf(" ENGINE=InnoDB",start)).replace(" COLLATE utf8mb4_bin",""));
+        }
         String tables = init.substring(init.indexOf("CREATE TABLE IF NOT EXISTS `control_platform_user`"),
                 init.indexOf("CREATE TABLE IF NOT EXISTS `control_platform_login_session`"));
         tables = tables.replaceAll("(?m)--.*$","").replaceAll("(?i) CHARACTER SET utf8mb4","")
                 .replaceAll("(?i) COLLATE utf8mb4_bin","").replaceAll("(?m) ENGINE=InnoDB[^;]*;",";");
         for (String ddl : tables.split(";")) if (!ddl.isBlank()) db.execute(ddl);
-        String seeds = init.substring(init.indexOf("INSERT IGNORE INTO control_platform_role (role_code"),
-                init.indexOf("INSERT IGNORE INTO `control_platform_role_permission`",init.indexOf("INSERT IGNORE INTO control_platform_role (role_code")));
+        String seeds = init.substring(init.indexOf("INSERT INTO control_platform_role (role_code"),
+                init.indexOf("INSERT INTO `control_platform_role_permission`",init.indexOf("INSERT INTO control_platform_role (role_code")));
         db.update("insert into control_platform_permission(permission_code,permission_name,resource_type,action) values('agent:read','读取','AGENT','READ')");
         for (String stmt : seeds.split(";")) if (!stmt.isBlank()) db.execute(stmt.replace(" JOIN control_platform_permission p"," CROSS JOIN control_platform_permission p"));
         var config = new MybatisConfiguration();
@@ -71,12 +76,26 @@ class PersonnelPersistenceTest {
         request = new MockHttpServletRequest();
         request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE,
                 new PlatformAuthenticatedSession(new PlatformPrincipal(99L,"operator","Operator"),"s",LocalDateTime.now().plusHours(1),
-                        List.of("PROJECT_ADMIN"),List.of(ProjectAccessService.MANAGE),
-                        List.of(new PlatformPermissionGrant(ProjectAccessService.MANAGE,"PROJECT","metro"))));
+                        List.of("PROJECT_ADMIN"),List.of(PlatformPermissions.PROJECT_MEMBER_MANAGE),
+                        List.of(new PlatformPermissionGrant(PlatformPermissions.PROJECT_MEMBER_MANAGE,"PROJECT","metro"))));
         person = directory.provision("EXCEL","employee:001","张明","ACTIVE");
     }
 
     @AfterEach void close() { if (session!=null) session.close(); }
+
+    @Test void resourceOwnershipAndTeamGrantsMustBeResolvedBeforeRemoval() {
+        directory.saveUnit(new Unit(null,"TEAM",null,"维护组"));
+        db.update("insert into control_resource_owner(resource_kind,resource_id,owner_user_id) values('AGENT','agent',?)",person);
+        db.update("insert into control_resource_grant(resource_kind,resource_id,subject_type,subject_id,action_code,granted_by)"
+                + " values('AGENT','agent','TEAM','1','READ',?)",person);
+        assertEquals(409,assertThrows(ResponseStatusException.class,() -> directory.removeUnit(1L)).getStatusCode().value());
+        assertEquals(409,assertThrows(ResponseStatusException.class,() -> directory.requireHandoverComplete(person)).getStatusCode().value());
+        db.update("delete from control_resource_grant where subject_type='TEAM' and subject_id='1'");
+        directory.removeUnit(1L);
+        assertTrue(directory.units().isEmpty());
+        db.update("update control_resource_owner set retired_at=current_timestamp where resource_id='agent'");
+        directory.requireHandoverComplete(person);
+    }
 
     @Test void derivedPermissionsFollowOneAppointmentAndTeamAndCanBeSuspended() {
         directory.saveUnit(new Unit(null,"ORG",null,"运营"));
@@ -166,6 +185,46 @@ class PersonnelPersistenceTest {
         assertEquals("SKIP",endpoint.preview("Bearer " + token,input).rows().get(0).action());
         assertEquals(2,directory.people().size());
         assertTrue(directory.profiles().stream().anyMatch(p -> "IAM".equals(p.origin()) && "008".equals(p.employeeNo())));
+    }
+
+    @Test void reassociationChecksAllBusinessAccountsAndCanRepeatAfterUnbinding() {
+        db.execute("create table control_business_user(id bigint primary key, display_name varchar(128), global_user_id varchar(128), status varchar(24))");
+        db.execute("create table control_external_user_binding(id bigint primary key, business_user_id bigint, app_id varchar(96), external_user_id varchar(128), status varchar(24))");
+        db.execute("create table control_platform_login_session(user_id bigint)");
+        db.update("insert into control_business_user values (77,'张明','employee77','ACTIVE')");
+        db.update("insert into control_external_user_binding values (11,77,'erp','accountA','ACTIVE'),(12,77,'crm','accountB','ACTIVE')");
+        long original = directory.provision("SDK", "business:77", "张明", "ACTIVE");
+        db.update("insert into control_personnel_identity(business_user_id,user_id) values(77,?)",original);
+        var admin = new MockHttpServletRequest();
+        admin.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE,
+                new PlatformAuthenticatedSession(new PlatformPrincipal(99L,"admin","Admin"), "s", LocalDateTime.now().plusHours(1),
+                        List.of("PLATFORM_ADMIN"),List.of("*"),List.of(new PlatformPermissionGrant("*","GLOBAL","*"))));
+        var personnel = new PersonnelController(directory,importer,new PlatformRequestAuthorization(authorization),authorization,
+                mock(PlatformAccountRoleController.class),mock(PlatformAuthAuditService.class),
+                session.getMapper(PlatformUserMapper.class),mock(org.springframework.security.crypto.password.PasswordEncoder.class),access,db);
+        var accounts = List.of(new PersonnelController.BoundAccount("erp","accountA"),
+                new PersonnelController.BoundAccount("crm","accountB"));
+        assertTrue(directory.identities().stream().noneMatch(Identity::detachable));
+        db.update("insert into control_resource_owner(resource_kind,resource_id,owner_user_id) values('AGENT','a',?)",person);
+        db.update("insert into control_resource_grant(resource_kind,resource_id,subject_type,subject_id,action_code,granted_by)"
+                + " values('AGENT','a','USER',?,'USE',?)",Long.toString(original),person);
+        assertEquals(409,assertThrows(ResponseStatusException.class, () -> personnel.associate(admin,person,
+                new PersonnelController.Association(directory.revision(),77L,original,"关联",accounts))).getStatusCode().value());
+        assertEquals(original,directory.identities().get(0).userId());
+        db.update("delete from control_resource_grant where subject_type='USER' and subject_id=?",Long.toString(original));
+        personnel.associate(admin,person,new PersonnelController.Association(directory.revision(),77L,original,"首次核对",accounts));
+        assertEquals(2,directory.identities().stream().filter(Identity::detachable).count());
+        var conflict = assertThrows(ResponseStatusException.class, () -> personnel.unbindIdentity(admin,person,77L,
+                new PersonnelController.Disassociation(directory.revision(),"漏了一个账号",accounts.subList(0,1))));
+        assertEquals(409,conflict.getStatusCode().value());
+        assertEquals(person,directory.identities().get(0).userId());
+        personnel.unbindIdentity(admin,person,77L,new PersonnelController.Disassociation(directory.revision(),"更正",accounts));
+        long detached = directory.identities().get(0).userId();
+        assertNotEquals(person,detached);
+        assertTrue(directory.identities().stream().allMatch(i -> i.userId()==detached && !i.detachable()));
+        personnel.associate(admin,person,new PersonnelController.Association(directory.revision(),77L,detached,"再次核对",accounts));
+        assertTrue(directory.identities().stream().allMatch(i -> i.userId()==person && i.detachable()));
+        assertEquals(2,db.queryForObject("select count(*) from control_platform_user where source_provider='ARCHIVED_SDK'",Integer.class));
     }
 
     @Test void sdkDoesNotBorrowAnExistingPersonAndDisabledPersonCannotReturn() {

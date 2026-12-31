@@ -39,8 +39,10 @@ export function runMatchesCurrentWorkflow(
   const currentId = textValue(workflowId)
   const currentName = textValue(workflowName)
   const currentSlug = textValue(workflowKeySlug)
-  if (currentId && textValue(run.workflowId) === currentId) return true
-  if (currentSlug && textValue(run.workflowKeySlug) === currentSlug) return true
+  const runId = textValue(run.workflowId)
+  if (currentId && runId) return runId === currentId
+  const runSlug = textValue(run.workflowKeySlug)
+  if (currentSlug && runSlug) return runSlug === currentSlug
   if (currentName && textValue(run.workflowName) === currentName) return true
   return !currentId && !currentName && !currentSlug
 }

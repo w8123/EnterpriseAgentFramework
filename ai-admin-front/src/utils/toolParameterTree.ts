@@ -1,4 +1,4 @@
-import type { ToolParameter } from '@/types/tool'
+import type { AssetParameter } from '@/types/assetParameter'
 
 function cloneValue<T>(value: T): T {
   if (value === undefined) return value
@@ -9,13 +9,13 @@ function cloneValue<T>(value: T): T {
   }
 }
 
-function syntheticParameter(name: string): ToolParameter {
+function syntheticParameter(name: string): AssetParameter {
   return { name, type: 'object', description: '', required: false, children: [] }
 }
 
 interface MutableParameterNode {
   name: string
-  declaration: ToolParameter
+  declaration: AssetParameter
   children: Map<string, MutableParameterNode>
 }
 
@@ -23,13 +23,13 @@ function mutableNode(name: string): MutableParameterNode {
   return { name, declaration: syntheticParameter(name), children: new Map() }
 }
 
-function mergeDeclaration(node: MutableParameterNode, source: ToolParameter) {
+function mergeDeclaration(node: MutableParameterNode, source: AssetParameter) {
   const children = Array.isArray(source.children) ? source.children : []
   node.declaration = { ...node.declaration, ...cloneValue(source), name: node.name, children: [] }
   for (const child of children) appendDeclaration(node.children, child)
 }
 
-function appendDeclaration(roots: Map<string, MutableParameterNode>, source: ToolParameter) {
+function appendDeclaration(roots: Map<string, MutableParameterNode>, source: AssetParameter) {
   const segments = String(source?.name || '').trim().split('.').filter(Boolean)
   if (!segments.length) return
   const rootName = segments[0]
@@ -47,7 +47,7 @@ function appendDeclaration(roots: Map<string, MutableParameterNode>, source: Too
   mergeDeclaration(current, source)
 }
 
-function materializeParameter(node: MutableParameterNode): ToolParameter {
+function materializeParameter(node: MutableParameterNode): AssetParameter {
   return {
     ...node.declaration,
     name: node.name,
@@ -60,7 +60,7 @@ function materializeParameter(node: MutableParameterNode): ToolParameter {
  * an authoring/view helper: callers must not write it back into the accepted
  * source contract or use it to invent fields.
  */
-export function logicalToolParameters(parameters: readonly ToolParameter[] | null | undefined): ToolParameter[] {
+export function logicalToolParameters(parameters: readonly AssetParameter[] | null | undefined): AssetParameter[] {
   const roots = new Map<string, MutableParameterNode>()
   for (const source of parameters || []) appendDeclaration(roots, source)
   return [...roots.values()].map(materializeParameter)

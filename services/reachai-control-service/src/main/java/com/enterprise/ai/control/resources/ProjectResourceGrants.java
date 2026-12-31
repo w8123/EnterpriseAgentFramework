@@ -12,6 +12,8 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Administrator-provisioned service-principal grants. Resource IDs survive alias/label changes.
@@ -30,14 +32,45 @@ public class ProjectResourceGrants {
         this.dynamicStore = dynamicStore;
     }
 
+    public record ModelGrant(String instanceId, boolean definitions, boolean direct) {}
+
+    public record KnowledgeGrant(Long baseId, boolean definitions, boolean direct) {}
+
     @Getter
     @Setter
     public static class Project {
         private Long projectId;
         private String workspaceId;
-        private Map<String, String> models = new LinkedHashMap<>();
+        private Map<String, ModelGrant> models = new LinkedHashMap<>();
         private Map<String, String> executors = new LinkedHashMap<>();
-        private Map<String, Long> knowledge = new LinkedHashMap<>();
+        private Map<String, KnowledgeGrant> knowledge = new LinkedHashMap<>();
+
+        public Map<String, String> directModels() {
+            return targets(models, ModelGrant::direct, ModelGrant::instanceId);
+        }
+
+        public Map<String, String> definitionModels() {
+            return targets(models, ModelGrant::definitions, ModelGrant::instanceId);
+        }
+
+        public Map<String, Long> directKnowledge() {
+            return targets(knowledge, KnowledgeGrant::direct, KnowledgeGrant::baseId);
+        }
+
+        public Map<String, Long> definitionKnowledge() {
+            return targets(knowledge, KnowledgeGrant::definitions, KnowledgeGrant::baseId);
+        }
+
+        private static <G, T> Map<String, T> targets(Map<String, G> grants,
+                                                      Predicate<G> allowed, Function<G, T> target) {
+            var result = new LinkedHashMap<String, T>();
+            grants.forEach((alias, grant) -> {
+                if (grant != null && allowed.test(grant) && target.apply(grant) != null) {
+                    result.put(alias, target.apply(grant));
+                }
+            });
+            return result;
+        }
     }
 
     Project require(CapabilityProjectRequestVerificationGateway.VerifiedProject identity) {
@@ -87,14 +120,25 @@ public class ProjectResourceGrants {
         return copy;
     }
 
-    public String requireModel(CapabilityProjectRequestVerificationGateway.VerifiedProject identity, String alias) {
-        return requireModel(identity.projectId(), identity.projectCode(), alias);
+    public String requireDirectModel(CapabilityProjectRequestVerificationGateway.VerifiedProject identity, String alias) {
+        ModelGrant grant = require(identity).getModels().get(alias);
+        if (grant == null || !grant.direct()) throw denied();
+        return instanceId(grant);
     }
 
-    public String requireModel(Long projectId, String projectCode, String alias) {
-        String instance = require(projectId, projectCode).getModels().get(alias);
-        if (instance == null || instance.isBlank()) throw denied();
-        return instance;
+    public String requireDefinitionModel(CapabilityProjectRequestVerificationGateway.VerifiedProject identity, String alias) {
+        return requireDefinitionModel(identity.projectId(), identity.projectCode(), alias);
+    }
+
+    public String requireDefinitionModel(Long projectId, String projectCode, String alias) {
+        ModelGrant grant = require(projectId, projectCode).getModels().get(alias);
+        if (grant == null || !grant.definitions()) throw denied();
+        return instanceId(grant);
+    }
+
+    private static String instanceId(ModelGrant grant) {
+        if (grant.instanceId() == null || grant.instanceId().isBlank()) throw denied();
+        return grant.instanceId();
     }
 
     public void requireReadOnlyExecutor(CapabilityProjectRequestVerificationGateway.VerifiedProject identity, String alias) {

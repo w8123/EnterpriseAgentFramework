@@ -20,7 +20,7 @@ final class RuntimePageActionResults {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("actionKey", actionKey);
         summary.put("success", response.success());
-        String status = firstText(response.status(), response.success() ? "SUCCESS" : "FAILED");
+        String status = firstText(response.status(), "FAILED");
         summary.put("status", status);
         if (isBusinessTerminalPageAction(response)) {
             summary.put("outcomeClass", "BUSINESS_TERMINAL");
@@ -48,14 +48,16 @@ final class RuntimePageActionResults {
         return Map.copyOf(summary);
     }
 
+    static boolean isValidCompletion(PageBridgeExecutionResponse response) {
+        return ("PAGE_BRIDGE_COMPLETED".equals(response.code()) && "SUCCESS".equals(response.status()))
+                || isBusinessTerminalPageAction(response);
+    }
+
     static boolean isBusinessTerminalPageAction(PageBridgeExecutionResponse response) {
-        if (response == null || !response.success()) return false;
-        if ("PAGE_BRIDGE_BUSINESS_TERMINAL".equalsIgnoreCase(response.code())) return true;
-        String status = text(response.status());
-        return "NO_DATA".equalsIgnoreCase(status)
-                || "PRECONDITION_FAILED".equalsIgnoreCase(status)
-                || "USER_CANCELLED".equalsIgnoreCase(status)
-                || "CANCELLED".equalsIgnoreCase(status);
+        return response.success() && "PAGE_BRIDGE_BUSINESS_TERMINAL".equals(response.code())
+                && ("NO_DATA".equals(response.status())
+                || "PRECONDITION_FAILED".equals(response.status())
+                || "USER_CANCELLED".equals(response.status()));
     }
 
     static String pageActionBusinessMessage(PageBridgeExecutionResponse response) {
@@ -69,7 +71,7 @@ final class RuntimePageActionResults {
         if ("PRECONDITION_FAILED".equalsIgnoreCase(status)) {
             return "当前业务状态不满足执行该页面操作的条件。";
         }
-        if ("USER_CANCELLED".equalsIgnoreCase(status) || "CANCELLED".equalsIgnoreCase(status)) {
+        if ("USER_CANCELLED".equalsIgnoreCase(status)) {
             return "已取消本次页面操作。";
         }
         return "页面操作已结束，未产生可继续执行的业务结果。";
@@ -94,7 +96,7 @@ final class RuntimePageActionResults {
             Long count = nonNegativeIntegralCount(payload.get(countKey));
             if (count != null) return count;
         }
-        for (String collectionKey : List.of("records", "rows", "items", "list", "courses")) {
+        for (String collectionKey : List.of("records", "rows", "items", "list")) {
             Object value = payload.get(collectionKey);
             if (value instanceof Collection<?> collection) return (long) collection.size();
         }

@@ -1,5 +1,5 @@
 import type { ConversationEventEnvelope } from '../conversationEvents'
-import { createEvent } from '../conversationEvents'
+import { createEvent, isTerminalTurn } from '../conversationEvents'
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -15,6 +15,11 @@ export function adaptWorkflowDebugStreamEvent(
   extras: { sessionId?: string; traceId?: string } = {},
 ): ConversationEventEnvelope | ConversationEventEnvelope[] | null {
   const record = asRecord(data)
+  // Invalid terminal frames must leave the transport free to read the saved session.
+  if (isTerminalTurn(eventName) && (!record || !Object.keys(record).length)) return null
+  if (eventName === 'turn.completed' && record?.status !== 'COMPLETED'
+    && (record?.status !== undefined || typeof record?.answer !== 'string')) return null
+  if (eventName === 'turn.waiting' && !asRecord(record?.uiRequest)) return null
   const sessionId = extras.sessionId
     || (record?.sessionId ? String(record.sessionId) : undefined)
   const traceId = extras.traceId
@@ -41,7 +46,6 @@ export function adaptWorkflowDebugStreamEvent(
     case 'node.completed':
       return createEvent('debug.workflow.node.completed', record || {}, { sessionId, traceId })
     case 'node.output.delta':
-    case 'debug.workflow.node.delta':
       // 节点轨迹专用。公共 message.delta 只由后端显式 message.delta 事件提供，
       // 禁止根据 publicUserOutput 再次推导，否则会与 Runtime live sink 重复追加。
       return createEvent('debug.workflow.node.delta', record || {}, { sessionId, traceId })

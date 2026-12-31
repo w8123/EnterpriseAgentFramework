@@ -56,4 +56,22 @@ class ReachAiInvocationTokenTest {
         assertThrows(IllegalArgumentException.class, () -> ReachAiInvocationToken.verify(
                 "secret", token, "bzsdk", "contract.delete", 1_700_000_030_000L));
     }
+
+    @Test
+    void rejectsAmbiguousClaimsAndRequiresMvcRouteOnlyForHttpApi() {
+        ReachAiInvocationClaims claims = ReachAiInvocationClaims.builder().projectCode("orders")
+                .capabilityName("http-api:orders:detail").appKey("demo").build();
+        String token = ReachAiInvocationToken.sign("secret", claims, 1_700_000_000_000L, 120);
+        assertThrows(IllegalArgumentException.class, () -> ReachAiInvocationToken.verifyHttpApi(
+                "secret", token, "orders", "GET", "/detail", 1_700_000_001_000L));
+        java.util.Map<String, Object> payload = claims.toMap();
+        payload.put("iat", 1L);
+        payload.put("exp", "100");
+        assertThrows(IllegalArgumentException.class, () -> ReachAiInvocationClaims.fromMap(payload));
+        payload.put("exp", 100.5);
+        assertThrows(IllegalArgumentException.class, () -> ReachAiInvocationClaims.fromMap(payload));
+        payload.put("exp", 100L);
+        payload.put("roles", Collections.singletonList(1));
+        assertThrows(IllegalArgumentException.class, () -> ReachAiInvocationClaims.fromMap(payload));
+    }
 }

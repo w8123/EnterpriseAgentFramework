@@ -1,16 +1,16 @@
 import { mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { describe, expect, it } from 'vitest'
-import { buildEvalWorkflowRows } from '@/views/runops/evalOverview'
+import { buildEvalTargetRows } from '@/views/runops/evalOverview'
 import { parseWorkflowGraphSpec } from '@/utils/workflowStudio'
 import { canvasToDefinition, definitionToCanvas } from '@/utils/studio'
 import WorkflowStudioEnvDialog from '@/views/workflow/studio-overlays/WorkflowStudioEnvDialog.vue'
 import UnifiedInteractionRenderer from '@/conversation/components/UnifiedInteractionRenderer.vue'
-import type { AgentForm, WorkflowGraphSpec } from '@/types/agent'
+import type { WorkflowCanvasSource, WorkflowGraphSpec } from '@/types/agent'
 
 describe('Route C frontend features (C1 Workflow Eval, C2 Conversation State, C3 HITL)', () => {
   it('C1: aggregates independent WORKFLOW eval rows alongside Agent evals', () => {
-    const rows = buildEvalWorkflowRows(
+    const rows = buildEvalTargetRows('WORKFLOW',
       [{ id: 'wf_1', keySlug: 'order-flow', name: '订单处理流', projectCode: 'erp' } as never],
       [
         { id: 1, tenantId: 'default', targetType: 'WORKFLOW', targetId: 'wf_1', projectCode: 'erp', name: 'wf ds', source: 'MANUAL', status: 'ACTIVE', currentVersionId: 1, versionCount: 1 },
@@ -26,8 +26,8 @@ describe('Route C frontend features (C1 Workflow Eval, C2 Conversation State, C3
       ],
     )
     expect(rows).toHaveLength(1)
-    expect(rows[0].workflowId).toBe('wf_1')
-    expect(rows[0].workflowName).toBe('订单处理流')
+    expect(rows[0].targetId).toBe('wf_1')
+    expect(rows[0].targetName).toBe('订单处理流')
     expect(rows[0].datasetCount).toBe(1)
     expect(rows[0].experimentCount).toBe(1)
     expect(rows[0].latestExperiment?.gateStatus).toBe('PASSED')
@@ -48,8 +48,7 @@ describe('Route C frontend features (C1 Workflow Eval, C2 Conversation State, C3
           name: '多轮助手',
           config: {
             modelInstanceId: 'mdl_1',
-            systemPrompt: '你是助手',
-            userPrompt: '{{ message }}',
+            messages: [{ role: 'system', content: '你是助手' }, { role: 'user', content: '{{ message }}' }],
             memoryEnabled: true,
             memoryWindowSize: 8,
           },
@@ -78,10 +77,8 @@ describe('Route C frontend features (C1 Workflow Eval, C2 Conversation State, C3
 
     const baseForm = {
       keySlug: 'wf_demo',
-      name: 'Demo',
-      agentMode: 'WORKFLOW',
       graphSpec: parsed,
-    } as unknown as AgentForm
+    } satisfies WorkflowCanvasSource
 
     const canvas = definitionToCanvas({ ...baseForm, id: 'wf_demo' } as never)
     const llmNode = canvas.nodes.find((n) => n.id === 'llm_1')

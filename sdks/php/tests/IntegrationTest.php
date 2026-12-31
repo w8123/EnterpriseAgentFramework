@@ -2,9 +2,6 @@
 
 declare(strict_types=1);
 
-use ReachAI\BusinessIndexAccessScope;
-use ReachAI\BusinessIndexRequest;
-use ReachAI\BusinessIndexResolution;
 use ReachAI\EmbedPrincipal;
 use ReachAI\EncryptedFileCredentialStore;
 use ReachAI\FileNonceStore;
@@ -122,7 +119,6 @@ return [
             static function () use ($reach) { $reach->capability('x', static function (): void {}, ['unknown' => 1]); },
             static function () use ($reach) { $reach->capability('x', static function (array $a): void {}, ['parameters' => ['a' => ['type' => 'object']]]); },
             static function () use ($reach) { $reach->capability('x', static function (array $a): void {}, ['parameters' => ['a' => ['type' => 'array']]]); },
-            static function () use ($reach) { $reach->capability('x', static function (BusinessIndexRequest $r): BusinessIndexResolution { throw new LogicException(); }, ['businessIndexResolver' => true]); },
         ];
         foreach ($cases as $i => $case) {
             throws(InvalidArgumentException::class, $case, 'declaration case ' . $i);
@@ -194,7 +190,7 @@ return [
         orderCapabilities($reach);
         $transport->replies[] = static function (string $url, array $headers, string $body) {
             $sync = json_decode($body, true);
-            return [200, ['code' => 200, 'data' => ['syncId' => 'snap-1', 'projectCode' => 'orders', 'received' => count($sync['capabilities'])]]];
+            return [200, ['syncId' => 'snap-1', 'projectCode' => 'orders', 'received' => count($sync['capabilities'])]];
         };
         $timestamp = (string) Protocol::nowMillis();
         $headers = ['X-ReachAI-App-Key' => 'rak_orders', 'X-ReachAI-Timestamp' => $timestamp, 'X-ReachAI-Nonce' => 'n-1',
@@ -205,7 +201,7 @@ return [
         same(2, $body['capabilityCount'], 'count');
         same(0, $body['httpApiCount'], 'http apis');
         $sent = $transport->lastJson();
-        same(['SDK_CALLBACK', false, 2], [$sent['source'], $sent['apply'], count($sent['capabilities'])], 'sync body');
+        same(['SDK_CALLBACK', false, 2], [$sent['source'], array_key_exists('apply', $sent), count($sent['capabilities'])], 'sync body');
         same('https://reachai.example.com/api/registry/projects/orders/capabilities/sync', $transport->requests[0]['url'], 'sync url');
         same(401, $reach->handle(new Request('POST', '/reachai/registry/capabilities/sync', $headers, ''))->status, 'replay');
         $bad = array_merge($headers, ['X-ReachAI-Nonce' => 'n-2']);
@@ -214,11 +210,13 @@ return [
         $stale = ['X-ReachAI-App-Key' => 'rak_orders', 'X-ReachAI-Timestamp' => $old, 'X-ReachAI-Nonce' => 'n-3',
             'X-ReachAI-Signature' => Protocol::registrySignature('orders', $old, 'n-3', 'ras_secret')];
         same(401, $reach->handle(new Request('POST', '/reachai/registry/capabilities/sync', $stale, ''))->status, 'stale timestamp');
-        $transport->replies[] = [200, ['code' => 200, 'data' => ['syncId' => 'snap-1', 'projectCode' => 'orders', 'received' => 1]]];
+        $transport->replies[] = [200, ['syncId' => 'snap-1', 'projectCode' => 'orders', 'received' => 1]];
         $t2 = (string) Protocol::nowMillis();
         $h2 = ['X-ReachAI-App-Key' => 'rak_orders', 'X-ReachAI-Timestamp' => $t2, 'X-ReachAI-Nonce' => 'n-4',
             'X-ReachAI-Signature' => Protocol::registrySignature('orders', $t2, 'n-4', 'ras_secret')];
         same(502, $reach->handle(new Request('POST', '/reachai/registry/capabilities/sync', $h2, ''))->status, 'count mismatch');
+        $transport->replies[] = [200, ['code' => 200, 'data' => ['projectCode' => 'orders', 'syncId' => 'snap-1', 'received' => 2]]];
+        throws(ReachAIException::class, static function () use ($reach) { $reach->sync(); }, 'wrapped receipt rejected');
     },
     'embed broker checks origin, principal and session binding' => static function (): void {
         $transport = new FakeTransport();
@@ -260,6 +258,8 @@ return [
         $transport->replies[] = [200, ['code' => 200]];
         $reach->revokeBusinessSession('sess-abc');
         same('https://reachai.example.com/api/embed/token/business-session/revoke', $transport->requests[3]['url'], 'revoke url');
+        $transport->replies[] = [200, ['token' => 'bare', 'expiresIn' => 900, 'businessSessionBound' => true, 'businessSessionExpiryApplied' => true]];
+        same(502, $reach->handle($request(['Origin' => 'https://erp.example.com', 'Cookie' => 'session=ok']))->status, 'bare response rejected');
         $transport->replies[] = [200, ['code' => 500]];
         throws(ReachAIException::class, static function () use ($reach) { $reach->revokeBusinessSession('sess-abc'); }, 'revoke not confirmed');
     },
@@ -271,15 +271,17 @@ return [
         $markerSeen = null;
         $transport->replies[] = static function (string $url, array $headers, string $body) use ($dir, &$markerSeen) {
             $markerSeen = is_file($dir . '/reachai.cred.enrollment-pending');
-            return [200, ['code' => 200, 'data' => ['projectCode' => 'orders', 'appKey' => 'rak_new', 'appSecret' => 'ras_new']]];
+            return [200, ['projectCode' => 'orders', 'appKey' => 'rak_new', 'appSecret' => 'ras_new']];
         };
-        $transport->replies[] = [200, ['code' => 200, 'data' => ['instance' => ['instanceId' => 'php-fixed']]]];
+        $transport->replies[] = [200, ['instance' => ['instanceId' => 'php-fixed']]];
         $reach = reach($transport, ['credentialStore' => $store], ['appKey' => '', 'appSecret' => '', 'enrollmentToken' => 'enroll-1', 'instanceId' => 'php-fixed']);
         $reach->markEmptyInventoryComplete();
         $reach->register();
         same(true, $markerSeen, 'marker written before request');
         same('enroll-1', $transport->requests[0]['headers']['X-ReachAI-Registry-Enrollment-Token'], 'token header');
-        same(null, $transport->lastJson()['appKey'], 'no app key on enrollment');
+        check(!isset($transport->requests[0]['headers']['X-ReachAI-App-Key']), 'enrollment uses token alone');
+        check(!array_key_exists('appKey', $transport->lastJson()), 'appKey omitted on enrollment');
+        check(!array_key_exists('appSecret', $transport->lastJson()), 'appSecret omitted on enrollment');
         same(['https://erp.example.com'], $transport->lastJson()['allowedOrigins'], 'allowedOrigins sent on register');
         check(!is_file($dir . '/reachai.cred.enrollment-pending'), 'marker cleared');
         $raw = (string) file_get_contents($dir . '/reachai.cred');
@@ -293,6 +295,14 @@ return [
         $reach->heartbeat();
         same('rak_new', $transport->requests[1]['headers']['X-ReachAI-App-Key'], 'heartbeat uses new credentials');
         same('php', $transport->lastJson()['metadata']['sdkLanguage'], 'sdk language');
+        $transport->replies[] = [200, ['projectCode' => 'orders']];
+        $reach->register();
+        $headers = $transport->requests[2]['headers'];
+        same('rak_new', $headers['X-ReachAI-App-Key'], 'registration uses issued key');
+        same(Protocol::registrySignature('orders', $headers['X-ReachAI-Timestamp'], $headers['X-ReachAI-Nonce'], 'ras_new'),
+            $headers['X-ReachAI-Signature'], 'signed registration');
+        check(!array_key_exists('appKey', $transport->lastJson()), 'appKey omitted on signed registration');
+        check(!array_key_exists('appSecret', $transport->lastJson()), 'appSecret omitted on signed registration');
         throws(ReachAIException::class, static function () use ($store) { $store->save(new \ReachAI\Credentials('a', 'b')); }, 'never overwrite');
         throws(ReachAIException::class, static function () use ($dir) {
             (new EncryptedFileCredentialStore($dir . '/reachai.cred', EncryptedFileCredentialStore::generateKey()))->load();
@@ -320,34 +330,41 @@ return [
         same(true, $a->claim('orders', 'n-old', Protocol::nowMillis() - 1), 'expired claim');
         same(true, $b->claim('orders', 'n-old', $expiry), 'expired nonce may be reused');
     },
-    'business index resolver re-checks authorized scope' => static function (): void {
+    'business index sends a signed project write' => static function (): void {
         $transport = new FakeTransport();
         $reach = reach($transport);
-        $reach->capability('order.resolve', static function (BusinessIndexRequest $request): BusinessIndexResolution {
-            $caller = ReachAI::currentInvocation();
-            $rowTenant = $request->resourceId === 'cross' ? 't2' : 't1';
-            $scope = BusinessIndexAccessScope::authorizeRow((string) $caller->tenantId, $rowTenant, (string) $caller->userId(),
-                'orders', $request->resourceType, $request->resourceId, $request->resourceId, true);
-            return BusinessIndexResolution::createAuthorized($scope, 'erp', 'v3', ['title' => '订单 ' . $request->resourceId]);
-        }, ['businessIdentityRequired' => true, 'businessIndexResolver' => true]);
-        $registration = $reach->catalog()->registrations()[0];
-        same(['business-index-resolver'], $registration['metadata']['tags'], 'resolver tag');
-        same(['resourceType', 'resourceId', 'expectedSourceVersion'], array_column($registration['parameters'][0]['children'], 'name'), 'request schema');
-        [$status, $body] = invoke($reach, 'order.resolve', '{"request":{"resourceType":"order","resourceId":"42","expectedSourceVersion":"v3"}}');
-        same(200, $status, 'resolved');
-        same(['reachai-business-index-resolution-v1', 't1', 'orders', '42', ['title' => '订单 42']],
-            [$body['schema'], $body['tenantId'], $body['projectCode'], $body['resourceId'], $body['data']], 'resolution');
-        same(200, invoke($reach, 'order.resolve', '{"resourceType":"order","resourceId":"43","expectedSourceVersion":"v3"}')[0], 'unwrapped request');
-        same(500, invoke($reach, 'order.resolve', '{"request":{"resourceType":"order","resourceId":"cross","expectedSourceVersion":"v3"}}')[0], 'cross tenant');
-        $transport->replies[] = [200, ['code' => 200]];
-        $reach->indexUpsert('orders_idx', ['bizId' => '42', 'title' => '订单']);
+        $transport->replies[] = [200, ['code' => 200, 'data' => ['received' => 1, 'accepted' => 1,
+            'unchanged' => 0, 'failed' => 0, 'items' => [['bizId' => '42', 'revision' => 1, 'status' => 'ACCEPTED']]]]];
+        $reach->businessIndex('orders_idx')->upsert(['bizId' => '42', 'revision' => 1, 'fields' => ['title' => '订单']]);
         $sent = $transport->requests[0];
         same('https://reachai.example.com/api/knowledge-ingress/projects/orders/biz-index/orders_idx/upsert', $sent['url'], 'index url');
         same(Protocol::bodySignature('POST', '/api/knowledge-ingress/projects/orders/biz-index/orders_idx/upsert', 'orders', 'rak_orders',
             $sent['headers']['X-ReachAI-Timestamp'], $sent['headers']['X-ReachAI-Nonce'], $sent['body'], 'ras_secret'),
             $sent['headers']['X-ReachAI-Signature'], 'project-only body signature');
         check(!isset($sent['headers']['X-ReachAI-Body-Signature']), 'no second signature header');
-        throws(InvalidArgumentException::class, static function () use ($reach) { $reach->indexDelete('../x', '1'); }, 'index path');
+        throws(InvalidArgumentException::class, static function () use ($reach) { $reach->businessIndex('../x'); }, 'index path');
+    },
+    'visible search returns only authorized rows and bad receipt stops checkpoint' => static function (): void {
+        $transport = new FakeTransport();
+        $index = reach($transport)->businessIndex('orders');
+        foreach ([2, 4] as $size) {
+            $hits = array_map(static fn($id) => ['bizId' => (string) $id, 'score' => 1, 'sourceVersion' => 'v1', 'text' => 'private'],
+                range(0, $size - 1));
+            $transport->replies[] = [200, ['code' => 200, 'data' => ['results' => $hits, 'costMs' => 0]]];
+        }
+        $batches = [];
+        $rows = $index->searchVisible(['query' => '采购', 'topK' => 2], static function ($ids) use (&$batches) {
+            $batches[] = $ids;
+            return ['3' => 'three', '2' => 'two', 'other' => 'private'];
+        });
+        same([['0','1'],['2','3']], $batches, 'batches');
+        same(['two','three'], $rows, 'visible rows');
+        $transport->replies[] = [200, ['code' => 200, 'data' => ['received' => 1]]];
+        throws(\ReachAI\IndexWriteException::class, static function () use ($index) {
+            $index->initialize(null, static fn($cursor) => ['items' => [['bizId' => '1', 'revision' => 1,
+                'fields' => ['name' => 'order']]], 'nextCursor' => '1'],
+                static function () { throw new LogicException('checkpoint advanced'); });
+        }, 'incomplete receipt');
     },
     'options validate configuration' => static function (): void {
         $bad = [

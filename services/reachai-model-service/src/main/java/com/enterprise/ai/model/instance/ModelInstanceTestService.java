@@ -45,7 +45,7 @@ public class ModelInstanceTestService {
         } catch (IllegalArgumentException e) {
             return validationFailure(request, e.getMessage());
         } catch (BizException e) {
-            if (e.getCode() == 404 || e.getCode() >= 500 || isArchivedError(e)) {
+            if (e.getCode() == 404 || e.getCode() >= 500 || e instanceof ModelInstanceService.ArchivedModelException) {
                 throw e;
             }
             return validationFailure(request, e.getMessage());
@@ -217,10 +217,5 @@ public class ModelInstanceTestService {
                 .modelName(request != null ? request.getModelName() : null)
                 .modelType(request != null && request.getModelType() != null ? request.getModelType().name() : null)
                 .build();
-    }
-
-    private static boolean isArchivedError(BizException e) {
-        String message = e.getMessage();
-        return message != null && message.toLowerCase().contains("archived");
     }
 }

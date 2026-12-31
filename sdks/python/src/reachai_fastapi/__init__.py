@@ -1,6 +1,6 @@
 """FastAPI integration for the ReachAI business-system protocol."""
 from .agent import ReachAgent, ReachAgentBuilder
-from .business_index import BusinessIndexAccessScope, BusinessIndexRequest, BusinessIndexResolution
+from .index_client import BusinessIndex, IndexWriteError
 from .client import ReachAIOptions
 from .credentials import CredentialStore, Credentials, EncryptedFileCredentialStore
 from .eval_trace import (
@@ -60,9 +60,8 @@ __all__ = [
     "CredentialStore",
     "Credentials",
     "EncryptedFileCredentialStore",
-    "BusinessIndexRequest",
-    "BusinessIndexAccessScope",
-    "BusinessIndexResolution",
+    "BusinessIndex",
+    "IndexWriteError",
     "CallbackNonceStore",
     "InMemoryCallbackNonceStore",
     "ReachAiClient",

@@ -47,7 +47,8 @@ class PluginMarketplaceTest {
     PluginMarketplaceTest() throws Exception {}
 
     private PluginRegistry registry() {
-        return new PluginRegistry(dir.toString(), audit, new AgentSkillPackageInspector(2000000, 2000000, 2000000, 100));
+        return new PluginRegistry(dir.toString(), audit, new AgentSkillPackageInspector(
+                2000000, 2000000, 2000000, 100, 64L << 20, 256L << 20, 64L << 20, 8192));
     }
 
     private void login(String permission) {
@@ -187,20 +188,24 @@ class PluginMarketplaceTest {
         assertTrue(bindings.resolve(refs).isEmpty());
         var active = store.update(ID, item.revision(), "ENABLE", null);
         var api = controller(null, null);
-        var run = JSON.createObjectNode().put("revision", active.revision()).put("reviewed", true);
+        var run = JSON.createObjectNode().put("revision", active.revision());
         run.putObject("inputs").put("count", 5);
-        login("platform:read");
+        login("agent:read");
         assertThrows(ResponseStatusException.class, () -> api.runPage(request, ID, "page", run));
-        var actor = (PlatformAuthenticatedSession) request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
+        var projectActor = (PlatformAuthenticatedSession) request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
         Map<String, Object> changes = Map.of("configJson", "{\"pluginBindings\":" + refs + "}");
+        bindings.validate(projectActor, changes);
+        login("platform:read");
+        var actor = (PlatformAuthenticatedSession) request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
         bindings.validate(actor, changes);
         assertThrows(ResponseStatusException.class, () -> bindings.validate(null, changes));
         assertEquals(CODE, bindings.resolve(refs).get(0).tool().get("code").asText());
         var tampered = refs.deepCopy();
         ((com.fasterxml.jackson.databind.node.ObjectNode) tampered.get(0)).put("code", "ignored");
         assertThrows(ResponseStatusException.class, () -> bindings.resolve(tampered));
-        login("platform:admin");
         when(gateway.execute(any(), anyString(), any())).thenReturn(JSON.readTree("{\"result\":10}"));
+        assertEquals(10, api.runPage(request, ID, "page", run).get("result").intValue());
+        login("platform:admin");
         assertEquals(10, api.runPage(request, ID, "page", run).get("result").intValue());
         assertThrows(ResponseStatusException.class, () -> api.runPage(request, ID, "calc", run));
         store.update(ID, active.revision(), "DISABLE", null);

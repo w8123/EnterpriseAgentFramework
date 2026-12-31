@@ -21,7 +21,7 @@ public final class SupervisorRepeatableReadPolicy {
 
     public boolean isRepeatable(RuntimeAgentWorkflowToolSnapshot tool, RuntimeResolvedWorkflowTarget target) {
         if (tool == null || !Boolean.TRUE.equals(tool.getReadOnly())
-                || !("READ".equalsIgnoreCase(tool.getRiskLevel()) || "READ_ONLY".equalsIgnoreCase(tool.getRiskLevel()))
+                || !"READ".equalsIgnoreCase(tool.getRiskLevel())
                 || target == null || target.version() == null) return false;
         String graph = target.version().getGraphSpecSnapshotJson();
         if (graph == null || graph.isBlank()) return false;

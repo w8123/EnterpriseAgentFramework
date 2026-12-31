@@ -1,4 +1,4 @@
-export type AgentSkillVisibility = 'PRIVATE' | 'PROJECT' | 'SHARED' | 'PUBLIC' | string
+export type AgentSkillVisibility = 'INDEPENDENT' | 'PRIVATE' | 'PROJECT' | 'SHARED' | 'PUBLIC' | string
 export type AgentSkillVersionStatus =
   | 'REVIEW_PENDING'
   | 'APPROVED'
@@ -65,6 +65,10 @@ export interface AgentSkillDetail {
     canBind: boolean
     canEdit?: boolean
     canAuthor?: boolean
+    canImport?: boolean
+    canDownload?: boolean
+    canReadFiles?: boolean
+    canManage?: boolean
   }
 }
 
@@ -148,11 +152,6 @@ export interface SkillSandboxEntrypoint {
   steps?: string[]
   inputs?: Record<string, string>
   outputs?: Record<string, string>
-}
-
-export interface SkillSandboxContract {
-  required: string[]
-  entrypoints: SkillSandboxEntrypoint[]
 }
 
 export interface AgentSkillBindingConfig {

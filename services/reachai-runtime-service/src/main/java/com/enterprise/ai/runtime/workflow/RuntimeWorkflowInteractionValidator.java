@@ -2,21 +2,18 @@ package com.enterprise.ai.runtime.workflow;
 
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces;
-import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCustomRenderers;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionNodeHandler;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionPresentationPolicy;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionUiRequestFactory;
 import org.springframework.util.StringUtils;
 
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.firstPresent;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.firstText;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.hasRouteEdge;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.hasUnconditionalEdge;
@@ -29,37 +26,13 @@ final class RuntimeWorkflowInteractionValidator {
 
     void validateInteractionNode(GraphSpec.Node node,
                                  List<GraphSpec.Edge> edges,
-                                 RuntimeWorkflowReleaseValidationResult.Builder report) {
-        validateInteractionNode(node, edges, List.of(), report);
-    }
-
-    void validateInteractionNode(GraphSpec.Node node,
-                                 List<GraphSpec.Edge> edges,
                                  List<String> exitNodeIds,
                                  RuntimeWorkflowReleaseValidationResult.Builder report) {
-        Map<String, Object> config = interactionConfig(node);
-        Object rawType = firstPresent(config.get("interactionType"), config.get("mode"), config.get("type"));
-        WorkflowInteractionType type;
-        try {
-            type = WorkflowInteractionType.from(rawType);
-            // Unknown tokens collapse to CUSTOM in from(); reject ambiguous legacy mode names.
-            if (rawType != null) {
-                String normalized = String.valueOf(rawType).trim().replace('-', '_').toUpperCase(Locale.ROOT);
-                if ("CONFIRM_ACTION".equals(normalized) || "COLLECT_INPUT".equals(normalized)
-                        || "USER_CHOICE".equals(normalized) || "PRESENT_OUTPUT".equals(normalized)
-                        || "CUSTOM".equals(normalized) || "REVIEW_EDIT".equals(normalized)) {
-                    type = WorkflowInteractionType.valueOf(normalized);
-                } else if (StringUtils.hasText(normalized)
-                        && type == WorkflowInteractionType.CUSTOM
-                        && !"CUSTOM".equals(normalized)) {
-                    report.error("GRAPH_INTERACTION_TYPE_UNSUPPORTED", node.getId(),
-                            "Unsupported INTERACTION interactionType: " + rawType);
-                    return;
-                }
-            }
-        } catch (Exception ex) {
+        Map<String, Object> config = node.configOrEmpty();
+        WorkflowInteractionType type = WorkflowInteractionType.resolve(config);
+        if (!type.enabledForExecution()) {
             report.error("GRAPH_INTERACTION_TYPE_UNSUPPORTED", node.getId(),
-                    "Unsupported INTERACTION interactionType: " + rawType);
+                    "Unsupported INTERACTION interactionType: " + config.get("interactionType"));
             return;
         }
         validateInteractionPresentation(node, type, config, report);
@@ -68,26 +41,9 @@ final class RuntimeWorkflowInteractionValidator {
             case USER_CHOICE -> validateUserChoiceInteraction(node, config, edges, exitNodeIds, report);
             case CONFIRM_ACTION -> validateConfirmActionInteraction(node, config, edges, report);
             case PRESENT_OUTPUT -> validatePresentOutputInteraction(node, config, report);
-            case CUSTOM -> validateCustomInteraction(node, config, report);
             default -> report.error("GRAPH_INTERACTION_TYPE_UNSUPPORTED", node.getId(),
                     "Unsupported INTERACTION interactionType: " + type);
         }
-        Object schema = config.get("schema");
-        if (schema instanceof String schemaText && containsUnsafeMarkup(schemaText)) {
-            report.error("GRAPH_INTERACTION_SCHEMA_UNSAFE", node.getId(),
-                    "INTERACTION schema must not contain HTML/JS/script markup");
-        }
-    }
-
-    private Map<String, Object> interactionConfig(GraphSpec.Node node) {
-        Map<String, Object> config = node == null || node.getConfig() == null
-                ? new LinkedHashMap<>()
-                : new LinkedHashMap<>(node.getConfig());
-        Map<String, Object> nested = mapValue(config.get("interactionConfig"));
-        if (!nested.isEmpty()) {
-            nested.forEach(config::putIfAbsent);
-        }
-        return config;
     }
 
     private void validateCollectInputInteraction(GraphSpec.Node node,
@@ -222,8 +178,8 @@ final class RuntimeWorkflowInteractionValidator {
             report.error("GRAPH_INTERACTION_REJECT_FALLBACK_UNSAFE", node.getId(),
                     "CONFIRM_ACTION reject/cancel must not fall through an always edge; declare explicit routes");
         }
-        Object protectedAction = firstPresent(config.get("protectedAction"), config.get("actionKey"));
-        if (protectedAction != null && !StringUtils.hasText(text(protectedAction))) {
+        if (config.containsKey("protectedAction") && (!(config.get("protectedAction") instanceof String action)
+                || !StringUtils.hasText(action))) {
             report.error("GRAPH_INTERACTION_PROTECTED_ACTION_EMPTY", node.getId(),
                     "CONFIRM_ACTION protectedAction cannot be blank when declared");
         }
@@ -232,23 +188,44 @@ final class RuntimeWorkflowInteractionValidator {
     private void validatePresentOutputInteraction(GraphSpec.Node node,
                                                   Map<String, Object> config,
                                                   RuntimeWorkflowReleaseValidationResult.Builder report) {
-        String component = firstText(text(config.get("component")), text(config.get("renderer")), "detail")
-                .toLowerCase(Locale.ROOT)
-                .replace('-', '_')
-                .replace(' ', '_');
+        String component = WorkflowInteractionUiRequestFactory.resolveComponent(WorkflowInteractionType.PRESENT_OUTPUT, config);
         if (!Set.of("detail", "card", "table", "list_card", "summary_card", "output_card", "markdown")
                 .contains(component)) {
             report.error("GRAPH_INTERACTION_PRESENT_RENDERER_UNSUPPORTED", node.getId(),
-                    "PRESENT_OUTPUT renderer/component is not supported: " + component);
+                    "PRESENT_OUTPUT component is not supported: " + component);
         }
         Object blocking = mapValue(config.get("behavior")).get("blocking");
         if (Boolean.TRUE.equals(blocking)) {
             report.error("GRAPH_INTERACTION_PRESENT_MUST_NOT_BLOCK", node.getId(),
                     "PRESENT_OUTPUT must be display-only (blocking=false)");
         }
+        var schema = mapValue(config.get("renderSchema"));
+        if (schema.containsKey("resultView") && (!"table".equals(component)
+                || "text_only".equals(WorkflowInteractionPresentationPolicy.normalizeMode(
+                        mapValue(config.get("presentation")).get("mode")))
+                || !validResultView(schema))) {
+            report.error("GRAPH_INTERACTION_RESULT_VIEW_INVALID", node.getId(),
+                    "Use a table with distinct category and value columns, or a namespaced local component key");
+        }
         if ("list_card".equals(component)) {
             validateListCardRenderSchema(node, config, report);
         }
+    }
+
+    private static boolean validResultView(Map<String, Object> schema) {
+        var view = mapValue(schema.get("resultView"));
+        Object type = view.get("type");
+        if ("document".equals(type)) return view.size() == 1;
+        if ("component".equals(type)) {
+            return view.size() == 2 && view.get("key") instanceof String key && key.length() <= 80
+                    && key.matches("[a-zA-Z][a-zA-Z0-9_-]*(?:[.][a-zA-Z][a-zA-Z0-9_-]*)+");
+        }
+        if (view.size() != 3 || !("bar".equals(type) || "line".equals(type))) return false;
+        Object columns = schema.get("columns");
+        int width = columns instanceof List<?> list && !list.isEmpty() ? Math.min(list.size(), 6) : 6;
+        return view.get("labelIndex") instanceof Integer label && label >= 0 && label < width
+                && view.get("valueIndex") instanceof Integer value && value >= 0 && value < width
+                && !label.equals(value);
     }
 
     private void validateInteractionPresentation(GraphSpec.Node node,
@@ -285,9 +262,6 @@ final class RuntimeWorkflowInteractionValidator {
                                               Map<String, Object> config,
                                               RuntimeWorkflowReleaseValidationResult.Builder report) {
         Map<String, Object> schema = mapValue(config.get("renderSchema"));
-        if (schema.isEmpty()) {
-            schema = mapValue(config.get("schema"));
-        }
         Object initialVisibleCount = schema.get("initialVisibleCount");
         if (initialVisibleCount != null) {
             int count = intValue(initialVisibleCount, -1);
@@ -301,46 +275,5 @@ final class RuntimeWorkflowInteractionValidator {
             report.error("GRAPH_INTERACTION_LIST_CARD_FIELDS_INVALID", node.getId(),
                     "LIST_CARD fields must be an array");
         }
-    }
-
-    private void validateCustomInteraction(GraphSpec.Node node,
-                                           Map<String, Object> config,
-                                           RuntimeWorkflowReleaseValidationResult.Builder report) {
-        Map<String, Object> renderSchema = mapValue(config.get("renderSchema"));
-        String rendererKey = firstText(text(renderSchema.get("rendererKey")), text(config.get("rendererKey")));
-        if (!WorkflowInteractionCustomRenderers.isSupported(rendererKey)) {
-            report.error("GRAPH_INTERACTION_CUSTOM_RENDERER_UNSUPPORTED", node.getId(),
-                    "CUSTOM rendererKey is not in the shared whitelist");
-            return;
-        }
-        Object schema = firstPresent(renderSchema.get("schema"), config.get("schema"), renderSchema);
-        if (schema == null || (schema instanceof Map<?, ?> map && map.isEmpty())) {
-            report.error("GRAPH_INTERACTION_CUSTOM_SCHEMA_REQUIRED", node.getId(),
-                    "CUSTOM interaction requires a schema");
-            return;
-        }
-        if (schema instanceof String schemaText && containsUnsafeMarkup(schemaText)) {
-            report.error("GRAPH_INTERACTION_SCHEMA_UNSAFE", node.getId(),
-                    "CUSTOM schema must not contain HTML/JS/script markup");
-        } else if (schema instanceof Map<?, ?> schemaMap) {
-            String serialized = String.valueOf(schemaMap);
-            if (containsUnsafeMarkup(serialized)) {
-                report.error("GRAPH_INTERACTION_SCHEMA_UNSAFE", node.getId(),
-                        "CUSTOM schema must not contain HTML/JS/script markup");
-            }
-        }
-    }
-
-    private boolean containsUnsafeMarkup(String text) {
-        if (!StringUtils.hasText(text)) {
-            return false;
-        }
-        String lower = text.toLowerCase(Locale.ROOT);
-        return lower.contains("<script")
-                || lower.contains("javascript:")
-                || lower.contains("onerror=")
-                || lower.contains("onload=")
-                || lower.contains("<iframe")
-                || lower.contains("<img");
     }
 }

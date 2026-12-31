@@ -14,29 +14,88 @@ public final class SchemaManager {
     public static final String LOCK = "reachai.schema.bootstrap";
     private static final String LEDGER = "control_schema_history";
     private static final String ROOT = "/reachai/schema/";
-    public enum State { EMPTY, LEGACY, INCOMPLETE, DRIFT, CONFLICT, PENDING, READY }
+    public enum State { EMPTY, INCOMPLETE, DRIFT, CONFLICT, PENDING, READY }
     public record Receipt(String version, String kind, String appliedAt) {}
     public record Report(String vendor, String productVersion, String currentVersion, String targetVersion,
                          State state, List<String> pending, List<Receipt> history, List<String> missing) {}
     record Step(String version, String sql, String hash) {}
     private final DatabaseVendor vendor;
     private final List<Step> steps;
+    private final Map<String, String> schemaDeltas;
 
     public SchemaManager(DatabaseVendor vendor) {
+        this(vendor, resource(vendor == DatabaseVendor.DM ? "database/dm/upgrade.sql" : "database/upgrade.sql"),
+                resource("database/upgrade.schema"));
+    }
+
+    SchemaManager(DatabaseVendor vendor, String migrations, String schema) {
         this.vendor = vendor;
-        this.steps = new ArrayList<>();
-        for (String line : resource("database/versions.txt").lines().toList()) {
-            if (line.isBlank() || line.startsWith("#")) continue;
-            String version = line.strip();
-            if (!version.matches("[0-9]{8}\\.[0-9]{2}") ||
-                    (!steps.isEmpty() && version.compareTo(target()) <= 0))
-                throw new IllegalStateException("Invalid migration order");
-            String local = "database/" + vendor.id + "/" + version + ".sql";
-            String sql = resource(SchemaManager.class.getResource(ROOT + local) == null
-                    ? "database/" + version + ".sql" : local);
-            steps.add(new Step(version, sql, sha256(sql)));
+        var scripts = sections(migrations);
+        schemaDeltas = sections(schema);
+        if (!scripts.keySet().equals(schemaDeltas.keySet()))
+            throw new IllegalStateException("Migration and schema versions differ");
+        steps = scripts.entrySet().stream()
+                .map(e -> new Step(e.getKey(), e.getValue(), sha256(e.getValue()))).toList();
+    }
+
+    // Delimiters and the file header are not part of a receipt. Preserve the body's final LF.
+    static Map<String, String> sections(String text) {
+        String[] parts = text.split("(?m)^-- @version ", -1);
+        if (parts.length < 2 || parts[0].lines().anyMatch(line -> !line.startsWith("-- ")))
+            throw new IllegalStateException("Expected versioned migration sections");
+        var result = new LinkedHashMap<String, String>();
+        String previous = "";
+        for (int i = 1; i < parts.length; i++) {
+            int newline = parts[i].indexOf('\n');
+            if (newline < 0) throw new IllegalStateException("Invalid migration header");
+            String version = parts[i].substring(0, newline);
+            String body = parts[i].substring(newline + 1);
+            if (!version.matches("[0-9]{8}\\.[0-9]{2}") || version.compareTo(previous) <= 0 || body.isBlank())
+                throw new IllegalStateException("Invalid migration or order: " + version);
+            result.put(version, body);
+            previous = version;
         }
-        if (steps.isEmpty()) throw new IllegalStateException("No migrations packaged");
+        return result;
+    }
+
+    /** Return a complete table definition from the packaged baseline, independent of release history. */
+    public String mysqlTableDdl(String table) {
+        if (vendor != DatabaseVendor.MYSQL || table == null || !table.matches("[a-z0-9_]+"))
+            throw new IllegalArgumentException("Expected a MySQL table name");
+        var pattern = java.util.regex.Pattern.compile(
+                "(?i)^CREATE TABLE (?:IF NOT EXISTS )?\\x60?" + table + "\\x60?\\s*\\(");
+        return SqlScriptSplitter.split(resource(vendor.baseline)).stream()
+                .filter(sql -> pattern.matcher(sql).find()).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown baseline table: " + table));
+    }
+
+    String migrationSql(String version) {
+        return steps.stream().filter(step -> step.version.equals(version)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown migration: " + version)).sql;
+    }
+
+    // The first section is a full snapshot. Later sections replace or remove whole table rows.
+    Collection<String> schemaAt(String version) {
+        var tables = new LinkedHashMap<String, String>();
+        for (var delta : schemaDeltas.entrySet()) {
+            var lines = delta.getValue().lines().iterator();
+            if (!lines.next().matches("# sql/initV2\\.sql [0-9a-f]{64}"))
+                throw new IllegalStateException("Missing schema checksum: " + delta.getKey());
+            while (lines.hasNext()) {
+                String line = lines.next();
+                if (line.startsWith("-")) {
+                    if (tables.remove(line.substring(1)) == null)
+                        throw new IllegalStateException("Unknown table in schema: " + line);
+                } else {
+                    int separator = line.indexOf('|');
+                    if (separator < 1 || line.chars().filter(c -> c == '|').count() != 3)
+                        throw new IllegalStateException("Invalid table in schema: " + line);
+                    tables.put(line.substring(0, separator), line);
+                }
+            }
+            if (delta.getKey().equals(version)) return tables.values();
+        }
+        throw new IllegalArgumentException("Unknown schema: " + version);
     }
 
     static String resource(String name) {
@@ -76,7 +135,7 @@ public final class SchemaManager {
             }
         }
         var history = new ArrayList<Receipt>();
-        State state = columns.isEmpty() ? State.EMPTY : State.LEGACY;
+        State state = columns.isEmpty() ? State.EMPTY : State.CONFLICT;
         var missing = new ArrayList<String>();
         if (columns.containsKey(LEDGER)) {
             state = State.INCOMPLETE;
@@ -92,7 +151,7 @@ public final class SchemaManager {
                     }
                     if (i >= steps.size() || !steps.get(i).version.equals(version)
                             || !steps.get(i).hash.equals(r.getString(2))
-                            || !Set.of("BASELINE", "ADOPT", "UPGRADE").contains(kind)) {
+                            || !("BASELINE".equals(kind) || (i > 0 && "UPGRADE".equals(kind)))) {
                         state = State.CONFLICT;
                         break;
                     }
@@ -101,14 +160,11 @@ public final class SchemaManager {
                 }
             }
         }
-        if (state == State.READY || state == State.LEGACY || state == State.PENDING) {
-            // For onboarding use the frozen pre-managed layout, never the newest release's columns.
-            String spec = "database/" + (state == State.LEGACY ? steps.get(0).version : history.get(history.size() - 1).version) + ".schema";
+        if (state == State.READY || state == State.PENDING) {
+            String version = history.get(history.size() - 1).version;
             Map<String, Set<String>> unique = uniqueKeys(c);
-            for (String line : resource(spec).lines().toList()) {
-                if (line.startsWith("#") || line.isBlank()) continue;
+            for (String line : schemaAt(version)) {
                 String[] parts = line.split("\\|", -1);
-                if (state == State.LEGACY && LEDGER.equals(parts[0])) continue;
                 Set<String> actual = columns.get(parts[0]);
                 if (actual == null) missing.add(parts[0]);
                 else {
@@ -125,7 +181,7 @@ public final class SchemaManager {
             if (!missing.isEmpty()) state = State.DRIFT;
         }
         List<String> pending = switch (state) {
-            case LEGACY, PENDING, EMPTY -> steps.subList(history.size(), steps.size()).stream().map(Step::version).toList();
+            case PENDING, EMPTY -> steps.subList(history.size(), steps.size()).stream().map(Step::version).toList();
             default -> List.of();
         };
         return new Report(vendor.id, c.getMetaData().getDatabaseProductVersion(),
@@ -163,23 +219,17 @@ public final class SchemaManager {
             }
             return sql;
         }
-        if (report.state != State.LEGACY && report.state != State.PENDING && report.state != State.READY)
+        if (report.state != State.PENDING && report.state != State.READY)
             throw new IllegalStateException("结构或历史异常，禁止生成执行计划");
         StringBuilder out = new StringBuilder();
         for (Step step : steps.subList(report.history.size(), steps.size())) {
             out.append("-- ReachAI ").append(step.version).append('\n');
-            // Onboarding creates the ledger itself. All later DDL may commit implicitly,
-            // so persist a marker first and never offer an interrupted step for blind replay.
-            boolean adopt = step == steps.get(0);
-            if (adopt) out.append(step.sql.strip()).append('\n');
+            // DDL can commit implicitly. A partial step must never be replayed automatically.
             out.append("INSERT INTO control_schema_history(version_id, script_hash, change_kind) VALUES ('")
-                    .append(step.version).append("', '").append(step.hash).append("', '")
-                    .append(adopt ? "ADOPT" : "STARTED").append("');\n");
-            if (!adopt) {
-                out.append(step.sql.strip()).append('\n')
-                        .append("UPDATE control_schema_history SET change_kind='UPGRADE', applied_at=CURRENT_TIMESTAMP ")
-                        .append("WHERE version_id='").append(step.version).append("' AND change_kind='STARTED';\n");
-            }
+                    .append(step.version).append("', '").append(step.hash).append("', 'STARTED');\n")
+                    .append(step.sql.strip()).append('\n')
+                    .append("UPDATE control_schema_history SET change_kind='UPGRADE', applied_at=CURRENT_TIMESTAMP ")
+                    .append("WHERE version_id='").append(step.version).append("' AND change_kind='STARTED';\n");
         }
         return out.toString();
     }
@@ -188,6 +238,8 @@ public final class SchemaManager {
     public Report execute(Connection c, Report before, String expectedDigest) throws SQLException {
         String script = export(before);
         if (!digest(c, script).equals(expectedDigest)) throw new SQLException("目标或计划已变化，请重新核对");
+        // A previously reviewed EMPTY or PENDING plan must still describe this locked session.
+        if (!before.equals(inspect(c))) throw new SQLException("数据库状态已变化，请重新核对");
         int number = 0;
         try (var s = c.createStatement()) {
             if (vendor == DatabaseVendor.MYSQL) s.execute("SET NAMES utf8mb4");
@@ -202,7 +254,8 @@ public final class SchemaManager {
                     e.getSQLState(), e.getErrorCode());
         }
         Report after = inspect(c);
-        if (after.state != State.READY) throw new SQLException("执行后结构或升级记录校验失败");
+        if (after.state != State.READY || !target().equals(after.currentVersion))
+            throw new SQLException("执行后结构或升级记录校验失败");
         return after;
     }
 

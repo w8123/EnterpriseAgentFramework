@@ -1,8 +1,13 @@
 package com.enterprise.ai.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
+import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.enterprise.ai.config.MyBatisPlusConfig;
 import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.pipeline.document.job.DocumentImportPublicationGuard;
 import com.enterprise.ai.pipeline.document.job.DocumentIndexExecutionStore;
+import com.enterprise.ai.pipeline.document.job.DocumentIndexTargetSnapshot;
 import com.enterprise.ai.pipeline.step.MetadataPersistStep;
 import com.enterprise.ai.pipeline.step.VectorStoreStep;
 import com.enterprise.ai.repository.*;
@@ -12,6 +17,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 final class KnowledgeIndexTestSupport {
+    static KnowledgeIndexWriteService.WorkflowUpsertCommand workflowText(
+            String kb, String fileId, String title, String... chunks) {
+        String text = String.join("\n\n", chunks);
+        return new KnowledgeIndexWriteService.WorkflowUpsertCommand(kb, fileId, title, text,
+                DocumentIndexTargetSnapshot.hash(title + "\0" + text), java.util.List.of(chunks));
+    }
+
     static KnowledgeBaseLifecycleService baseLifecycle(KnowledgeQueryTestDatabase db, VectorService vectors,
             KnowledgeFileDeletionService deletion) {
         return baseLifecycle(db, vectors, org.mockito.Mockito.mock(EmbeddingService.class), deletion);
@@ -30,13 +42,27 @@ final class KnowledgeIndexTestSupport {
                 new DataSourceTransactionManager(db.jdbc().getDataSource()));
     }
 
+    static org.mybatis.spring.SqlSessionTemplate session(javax.sql.DataSource source,
+            org.apache.ibatis.plugin.Interceptor... observers) throws Exception {
+        var config = new MybatisConfiguration();
+        config.setMapUnderscoreToCamelCase(true);
+        var global = GlobalConfigUtils.defaults().setMetaObjectHandler(new MyBatisPlusConfig().metaObjectHandler());
+        GlobalConfigUtils.setGlobalConfig(config, global);
+        for (var mapper : java.util.List.of(KnowledgeBaseRepository.class, FileInfoRepository.class,
+                ChunkRepository.class, DocumentImportJobRepository.class, DocumentIndexExecutionRepository.class,
+                KnowledgeCollectionLifecycleRepository.class)) {
+            config.addMapper(mapper);
+        }
+        for (var observer : observers) config.addInterceptor(observer);
+        var factory = new MybatisSqlSessionFactoryBean();
+        factory.setDataSource(source);
+        factory.setConfiguration(config);
+        factory.setGlobalConfig(global);
+        return new org.mybatis.spring.SqlSessionTemplate(factory.getObject());
+    }
+
     static DocumentIndexExecutionStore executions(org.mybatis.spring.SqlSessionTemplate session,
             org.springframework.transaction.PlatformTransactionManager manager) {
-        for (var mapper : java.util.List.of(KnowledgeBaseRepository.class, FileInfoRepository.class, ChunkRepository.class)) {
-            if (!session.getConfiguration().hasMapper(mapper)) {
-                session.getConfiguration().addMapper(mapper);
-            }
-        }
         return new DocumentIndexExecutionStore(session.getMapper(DocumentImportJobRepository.class),
                 session.getMapper(DocumentIndexExecutionRepository.class),
                 session.getMapper(KnowledgeBaseRepository.class), session.getMapper(FileInfoRepository.class),

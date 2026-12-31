@@ -22,12 +22,6 @@ public class PlatformLoginSessionEntity {
 
     private String accessTokenId;
 
-    private String refreshTokenId;
-
-    private String ip;
-
-    private String userAgent;
-
     private LocalDateTime expiresAt;
 
     private LocalDateTime revokedAt;

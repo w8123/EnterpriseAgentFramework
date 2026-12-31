@@ -25,7 +25,9 @@
           </p>
         </div>
         <div class="history-actions">
+          <el-tag v-if="occurrence" closable @close="showAll">运行 #{{ occurrence }}</el-tag>
           <el-select
+            v-else
             v-model="historyStatus"
             clearable
             placeholder="全部状态"
@@ -126,6 +128,19 @@
                 {{ pinned(row)?.targetSnapshot.version || '#' + pinned(row)?.targetVersionId }}
                 · {{ authorization(pinned(row)?.authorizedBy) }}
               </p>
+              <div v-for="receipt in row.deliveries" :key="receipt.id" class="delivery-record">
+                <strong>定时报表箱 · {{ authorization(receipt.recipient) }}</strong>
+                <span>交付单 {{ receipt.id.slice(0, 12) }} · 已提交 {{ receipt.attempts }} 次</span>
+                <span>{{ deliveryLabel(receipt) }}</span>
+                <el-button
+                  v-if="mayResend(receipt)"
+                  type="primary"
+                  :disabled="busy || rotatingWebhook"
+                  size="small"
+                  plain
+                  @click="operate('delivery', row, receipt)"
+                >仅重试这份报表</el-button>
+              </div>
               <div v-if="row.attempts?.length" class="attempt-list">
                 <div v-for="attempt in row.attempts" :key="attempt.id" class="attempt-item">
                   <span class="attempt-index">#{{ attempt.attemptNo }}</span>
@@ -260,6 +275,7 @@ import type {
   AutomationDetail,
   AutomationOccurrence,
   AutomationOccurrenceStatus,
+  AutomationReportDelivery,
   AutomationSummary,
 } from '@/types/automation'
 import {
@@ -280,6 +296,7 @@ import {
 } from './automationPresentation'
 const props = defineProps<{
   row: AutomationSummary
+  occurrence?: string
   issued?: AutomationDetail
   writable: boolean
   operable: boolean
@@ -290,6 +307,7 @@ const emit = defineEmits<{ close: []; changed: [] }>()
 const router = useRouter()
 const key = props.row.automationKey
 const page = ref(1)
+const occurrence = ref(props.occurrence)
 const size = ref(10)
 const total = ref(0)
 const busy = ref(false)
@@ -312,7 +330,7 @@ let historyListReqSeq = 0
 const selectedDetail = ref<AutomationDetail>()
 const detailTimeZone = computed(() => selectedDetail.value?.currentVersion?.timeZone)
 const history = ref<AutomationOccurrence[]>([])
-const historyStatus = ref(props.row.reviewCount ? 'REVIEW' : '')
+const historyStatus = ref(!props.occurrence && props.row.reviewCount ? 'REVIEW' : '')
 const revealedWebhookSecret = ref<string | null>(null)
 const rotatingWebhook = ref(false)
 const occurrenceStatuses: AutomationOccurrenceStatus[] = [
@@ -349,9 +367,8 @@ onMounted(() => {
   } else void retryOpenHistory()
 })
 function fullWebhookUrl(endpointPath: string) {
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost:18603'
-  return `${origin}${endpointPath}`
+  const origin = typeof window === 'undefined' ? '' : window.location.origin
+  return origin && origin !== 'null' ? origin + endpointPath : endpointPath
 }
 
 async function copyText(text: string, label: string) {
@@ -419,6 +436,11 @@ async function loadHistoryDrawerByKey(targetKey: string) {
   }
 }
 
+function showAll() {
+  occurrence.value = undefined
+  filterHistory()
+}
+
 function filterHistory() {
   page.value = 1
   void loadHistory()
@@ -434,6 +456,7 @@ async function loadHistory() {
   try {
     const { data } = await occurrencePage(targetKey, {
       status: statusSnapshot || undefined,
+      occurrenceId: occurrence.value,
       page: page.value,
       size: size.value,
     })
@@ -442,6 +465,12 @@ async function loadHistory() {
       selectedDetail.value?.automation.automationKey !== targetKey ||
       historyStatus.value !== statusSnapshot
     ) {
+      return
+    }
+    if (occurrence.value && (data.items.length !== 1 || String(data.items[0].id) !== occurrence.value)) {
+      history.value = []
+      total.value = 0
+      historyLoadError.value = '原运行记录不可用，请核对记录是否存在。'
       return
     }
     history.value = data.items
@@ -457,17 +486,38 @@ async function loadHistory() {
   }
 }
 
-async function operate(action: 'retry' | 'cancel' | 'review', row: AutomationOccurrence) {
+function deliveryLabel(receipt: AutomationReportDelivery) {
+  return {
+    GENERATED: '已生成，提交状态待核实',
+    SUBMITTED: '已提交，未确认送达，请先核实',
+    DELIVERED: '已送达报表箱，未确认查阅',
+    FAILED: '报表箱拒收，请清理空间后重试',
+    UNKNOWN: '结果不明，禁止重发，请核对原报表箱',
+    UNAVAILABLE: '未成功交付，原文件无法重投',
+  }[receipt.status] || '待核对'
+}
+const mayResend = (receipt: AutomationReportDelivery) => props.enabled && props.operable && !archived.value &&
+  receipt.retryAllowed && receipt.status === 'FAILED' && receipt.channel === 'EMPLOYEE_REPORT_BOX' && !!receipt.id
+
+async function operate(action: 'retry' | 'cancel' | 'review' | 'delivery', row: AutomationOccurrence, receipt?: AutomationReportDelivery) {
   if (!props.operable || archived.value || rotatingWebhook.value || busy.value || row.automationKey !== key) return
   busy.value = true
   try {
-    if (action === 'review') {
+    if (action === 'delivery') {
+      if (!receipt || !mayResend(receipt) || !row.deliveries?.includes(receipt)) return
+      await ElMessageBox.confirm(
+        '重新核验 ' + authorization(receipt.recipient) + ' 的员工账号，仅将原文件投递到该账号的定时报表箱。不会重新执行目标或发送其他文件。',
+        '仅重试这份报表', { type: 'warning' },
+      )
+      if (!alive || !mayResend(receipt)) return
+      await retryAutomationOccurrence(key, row.id, receipt.id)
+    } else if (action === 'review') {
       const answer = await ElMessageBox.prompt(
         '请先核实业务结果。记录依据后关闭待办，原始错误会保留，不会重跑。',
         '记录核对结果',
         {
           inputType: 'textarea',
-          inputPlaceholder: '例如已在报表箱核对文件编号，请勿填写凭据',
+          inputPlaceholder: '例如已在业务系统内 AI 助手的「办公文件 → 定时报表」核对文件编号，请勿填写凭据',
           inputValidator: (value) =>
             (!!value?.trim() && value.trim().length <= 500) || '请输入 1 至 500 字的核对说明',
           confirmButtonText: '确认记录',
@@ -499,7 +549,10 @@ async function operate(action: 'retry' | 'cancel' | 'review', row: AutomationOcc
     page.value = 1
     await retryOpenHistory()
   } catch (err) {
-    if (alive && err !== 'cancel' && err !== 'close') ElMessage.error(messageOf(err, '操作未确认，请刷新记录核对'))
+    if (alive && err !== 'cancel' && err !== 'close') {
+      ElMessage.error(messageOf(err, '操作未确认，请刷新记录核对'))
+      if (action === 'delivery') await retryOpenHistory()
+    }
   } finally {
     busy.value = false
   }
@@ -525,10 +578,6 @@ function openTrace(traceId: string) {
   cursor: pointer;
 }
 .cell-meta,
-.muted {
-  font-size: 12px;
-  color: var(--text-muted);
-}
 summary {
   cursor: pointer;
   color: var(--text-link);
@@ -649,6 +698,14 @@ summary {
 .history-table {
   --el-table-header-bg-color: var(--surface-solid-control);
 }
+.delivery-record {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 0;
+}
+
 .attempt-panel {
   padding: 10px 20px 16px 48px;
   background: var(--surface-glass-inset);

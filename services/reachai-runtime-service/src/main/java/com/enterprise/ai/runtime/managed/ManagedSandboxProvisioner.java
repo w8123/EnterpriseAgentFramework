@@ -32,6 +32,10 @@ public interface ManagedSandboxProvisioner {
             String acceptanceProfile,
             int maxWallTimeSeconds) {
 
+        int lifetimeSeconds(int graceSeconds) {
+            return ManagedExecutionTiming.lifetimeSeconds(executorProvider, maxWallTimeSeconds, graceSeconds);
+        }
+
         @Override
         public String toString() {
             return "ProvisioningRequest[executionId=" + executionId

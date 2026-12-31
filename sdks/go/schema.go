@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -177,6 +178,43 @@ func parseSchemaAt(m map[string]any, depth int) (*schema, error) {
 	}
 	return s, nil
 }
+// JSON integers may use fractions and exponents. Move the decimal point on the
+// original digits so neither rounding nor a huge exponent can manufacture a value.
+func fitsInt64(v json.Number) bool {
+	if _, err := v.Int64(); err == nil {
+		return true
+	}
+	raw := v.String()
+	if !json.Valid([]byte(raw)) {
+		return false
+	}
+	mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(raw), "e")
+	magnitude, negative := strings.CutPrefix(mantissa, "-")
+	whole, fraction, _ := strings.Cut(magnitude, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return true
+	}
+	var power int64
+	if hasExponent {
+		var err error
+		power, err = strconv.ParseInt(exponent, 10, 32)
+		if err != nil {
+			return false
+		}
+	}
+	integer := strings.TrimRight(digits, "0")
+	zeros := power - int64(len(fraction)) + int64(len(digits)-len(integer))
+	if zeros < 0 || int64(len(integer))+zeros > 19 {
+		return false
+	}
+	if negative {
+		integer = "-" + integer
+	}
+	_, err := strconv.ParseInt(integer+strings.Repeat("0", int(zeros)), 10, 64)
+	return err == nil
+}
+
 func (s *schema) validate(value any) error {
 	if value == nil {
 		if !s.nullable && s.kind != "null" {
@@ -206,11 +244,8 @@ func (s *schema) validate(value any) error {
 		if !ok {
 			return errors.New("integer required")
 		}
-		if _, err := v.Int64(); err != nil {
-			f, e := v.Float64()
-			if e != nil || math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || f < -9223372036854775808.0 || f >= 9223372036854775808.0 {
-				return errors.New("integer out of range")
-			}
+		if !fitsInt64(v) {
+			return errors.New("integer out of range")
 		}
 	case "number":
 		v, ok := value.(json.Number)

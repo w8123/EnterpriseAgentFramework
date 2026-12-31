@@ -52,6 +52,7 @@ class PlatformEmbedSessionServiceTest {
         assertThrows(PlatformEmbedTokenException.class,
                 () -> service.requireActiveSession("embed-1", claims));
         verify(mapper, never()).updateById(any());
+        verify(mapper, never()).update(any(), any());
     }
 
     @Test
@@ -70,6 +71,7 @@ class PlatformEmbedSessionServiceTest {
                 PlatformEmbedTokenException.class,
                 () -> service.requireActiveSession("embed-1", claims));
         verify(mapper, never()).updateById(any());
+        verify(mapper, never()).update(any(), any());
     }
 
     @Test
@@ -88,6 +90,7 @@ class PlatformEmbedSessionServiceTest {
         claims.setAppId(null);
         assertThrows(PlatformEmbedTokenException.class, () -> service.requireActiveSession("embed-1", claims));
         verify(mapper, never()).updateById(any());
+        verify(mapper, never()).update(any(), any());
     }
 
     @Test
@@ -160,6 +163,7 @@ class PlatformEmbedSessionServiceTest {
         assertThrows(PlatformEmbedTokenException.class,
                 () -> service.requireActiveSession("embed-1", tokens.verify(token.token())));
         verify(mapper, never()).updateById(any());
+        verify(mapper, never()).update(any(), any());
     }
 
     @Test

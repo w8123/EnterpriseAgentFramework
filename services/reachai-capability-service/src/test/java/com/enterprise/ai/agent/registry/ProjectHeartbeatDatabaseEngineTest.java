@@ -47,7 +47,7 @@ class ProjectHeartbeatDatabaseEngineTest {
             assertEquals(now, result.getLastHeartbeatAt());
             assertTrue(result.getMetadataJson().contains("实例"));
             var callbacks = session.getMapper(CapabilitySyncLogMapper.class);
-            callbacks.recordVerifiedCallback(item.getProjectId(), item.getProjectCode(), item.getBaseUrl(), "实例");
+            callbacks.recordVerifiedCallback(item.getProjectId(), item.getProjectCode(), item.getBaseUrl(), "实例", "python", "sync-1");
             assertNotNull(callbacks.lastVerifiedCallback(item.getProjectId(), item.getBaseUrl()));
             assertNull(callbacks.lastVerifiedCallback(item.getProjectId(), item.getBaseUrl().toUpperCase(java.util.Locale.ROOT)));
             session.rollback(true);

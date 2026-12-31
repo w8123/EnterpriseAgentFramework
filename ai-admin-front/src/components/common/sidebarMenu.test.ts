@@ -29,14 +29,16 @@ describe('sidebarMenu information architecture', () => {
     expect(new Set(targets).size).toBe(targets.length)
   })
 
-  it('keeps runtime user mappings after retiring domain, context governance and 实验室', () => {
+  it('retires runtime user mappings, domain, context governance and 实验室 while keeping erasure under identity', () => {
     const targets = sidebarMenu.flatMap((entry) => (
       entry.kind === 'item' ? [entry.index, ...(entry.children ?? []).map(child => child.index)] : []
     ))
 
     expect(targets.some(path => path === '/domain' || path.startsWith('/domain/'))).toBe(false)
     expect(targets.some(path => path.startsWith('/context/'))).toBe(false)
-    expect(targets).toEqual(expect.arrayContaining(['/settings/runtime-user-mappings']))
+    expect(targets).not.toContain('/settings/runtime-user-mappings')
+    expect(targets).not.toContain('/compliance-group')
+    expect(targets).toContain('/compliance/erasure')
     expect(targets).not.toContain('/diagnostics-group')
     expect(targets).not.toContain('/tool/retrieval')
   })
@@ -69,7 +71,6 @@ describe('sidebarMenu information architecture', () => {
     expect(integration?.kind).toBe('item')
     if (integration?.kind !== 'item') return
     expect(integration.children).toEqual([
-      { index: '/api-market', label: 'API 市场', requiredPermissions: ['platform:read'] },
       { index: '/plugins', label: '插件中心', requiredPermissions: ['platform:read'] },
       { index: '/mcp-hub', label: 'MCP 开放', requiredPermissions: ['mcp-hub:read'] },
       { index: '/a2a-hub', label: 'A2A 互联中心', requiredPermissions: ['a2a-hub:read'] },
@@ -86,15 +87,12 @@ describe('sidebarMenu information architecture', () => {
     expect(filterSidebarMenu(sidebarMenu, []).map(entry => entry.label)).toEqual(['智能化改造', '概览'])
   })
 
-  it('exposes one business capability workbench, with source changes owned by projects', () => {
+  it('keeps business capability management under the project entry', () => {
     const assets = sidebarMenu.filter(entry => entry.kind === 'item' && ['/business-capabilities', '/business-methods', '/apis'].includes(entry.index))
-    expect(assets.map(entry => entry.kind === 'item' ? entry.index : '')).toEqual(['/business-capabilities'])
-    for (const entry of assets) {
-      if (entry.kind !== 'item') continue
-      expect(entry.children).toBeUndefined()
-      expect(entry.label).toBe('业务能力')
-      expect(entry.requiredPermissions).toEqual(['platform:read'])
-    }
+    expect(assets).toHaveLength(0)
+    expect(sidebarMenu).toContainEqual(expect.objectContaining({
+      index: '/registry/projects', label: '项目管理', requiredPermissions: ['platform:read'],
+    }))
     const paths = sidebarMenu.flatMap(entry => entry.kind === 'item' ? [entry.index, ...(entry.children || []).map(child => child.index)] : [])
     expect(paths.some(path => path.startsWith('/capability'))).toBe(false)
   })
@@ -166,17 +164,15 @@ describe('resolveActiveMenu', () => {
   it.each([
     ['/knowledge/demo', '/knowledge'],
     ['/biz-index/orders', '/registry/projects'],
-    ['/skill-market', '/skills'],
-    ['/business-capabilities/java-methods', '/business-capabilities'],
-    ['/business-capabilities/http-apis', '/business-capabilities'],
-    ['/business-capabilities/http-apis/17', '/business-capabilities'],
-    ['/business-methods', '/business-capabilities'],
-    ['/apis/17', '/business-capabilities'],
-    ['/model', '/model/instances'],
+    ['/skills/12', '/skills'],
+    ['/registry/projects/orders/resources', '/registry/projects'],
+    ['/model/instances', '/model/instances'],
+    ['/model', '/model'],
+    ['/agents', '/agents'],
+    ['/model/operations', '/model/operations'],
     ['/automations', '/automations'],
     ['/automations/demo', '/automations'],
     ['/evolution', '/evolution'],
-    ['/runops/automations', '/automations'],
     ['/runops/trace-1', '/run-center'],
     ['/runops/evals/agent-1', '/run-center'],
   ])('maps %s to %s', (path, expected) => {
@@ -190,21 +186,19 @@ describe('resolveActiveMenu', () => {
 
 describe('resolveOpenGroups', () => {
   it.each([
-    ['/api-market', ['/integration-group']],
     ['/plugins', ['/integration-group']],
-    ['/api-market/17', ['/integration-group']],
     ['/business-methods', []],
     ['/registry/projects/orders', []],
     ['/settings/tool-acl', ['/identity-group']],
     ['/settings/business-users', ['/identity-group']],
     ['/me/memories', []],
-    ['/compliance/erasure', ['/compliance-group']],
+    ['/compliance/erasure', ['/identity-group']],
     ['/mcp-hub/call-logs', ['/integration-group']],
     ['/model/playground', ['/model-group']],
-    ['/a2a-hub/overview', ['/integration-group']],
+    ['/model/operations', ['/model-group']],
+    ['/a2a-hub/publications', ['/integration-group']],
     ['/agent/demo/edit', []],
     ['/tool/retrieval', []],
-    ['/settings/runtime-user-mappings', ['/identity-group']],
     ['/domain', []],
     ['/domain/board', []],
     ['/domain/classifier-test', []],

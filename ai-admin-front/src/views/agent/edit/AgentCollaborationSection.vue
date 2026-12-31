@@ -7,7 +7,7 @@
     density="compact"
   >
     <template #actions>
-      <el-button type="primary" :icon="Plus" :disabled="isNew" @click="openA2aBindingDialog">
+      <el-button type="primary" :icon="Plus" v-if="canBindRemote" @click="openA2aBindingDialog">
         添加 Agent
       </el-button>
     </template>
@@ -109,8 +109,8 @@
             </div>
           </div>
           <div class="config-asset-card__actions">
-            <el-switch v-model="row.enabled" size="small" :aria-label="`启用 ${row.remoteAgentKey || '协作 Agent'}`" />
-            <el-dropdown trigger="click">
+            <el-switch v-model="row.enabled" :disabled="!canBindRemote" size="small" :aria-label="`启用 ${row.remoteAgentKey || '协作 Agent'}`" />
+            <el-dropdown v-if="canBindRemote" trigger="click">
               <el-button link :icon="MoreFilled" aria-label="更多操作" />
               <template #dropdown>
                 <el-dropdown-menu>
@@ -122,7 +122,7 @@
             </el-dropdown>
           </div>
         </header>
-        <details class="config-asset-card__settings">
+        <details v-if="canBindRemote" class="config-asset-card__settings">
           <summary>高级</summary>
           <div class="tool-override-grid config-card-settings-grid">
             <el-form-item label="调用标识"><el-input v-model="row.toolName" placeholder="通常无需修改" /></el-form-item>
@@ -250,7 +250,7 @@
       <div class="a2a-dialog-footer">
         <span v-if="!localAgentPrincipals.length">完成设置后，再回来添加协作 Agent</span>
         <span v-else-if="!trustedRemoteAgents.length">建立信任后，再回来选择协作对象</span>
-        <span v-else>添加后会进入当前配置草稿，保存后才会生效</span>
+        <span v-else>添加后需保存草稿并发布配置才会生效</span>
         <div class="a2a-dialog-footer__actions">
           <LiquidGlassButton @click="a2aBindingDialogVisible = false">取消</LiquidGlassButton>
           <LiquidGlassButton v-if="!localAgentPrincipals.length" type="primary" @click="openA2aTrustWorkspace">打开信任与策略</LiquidGlassButton>
@@ -271,6 +271,7 @@ import { LiquidGlassNotice, LiquidGlassButton } from '@/components/common/liquid
 
 const {
   isNew,
+  canBindRemote,
   activeConfigSection,
   remoteAgentBindings,
   a2aBindingDialogVisible,
@@ -305,31 +306,13 @@ const {
 </script>
 
 <style scoped lang="scss">
+@use './agentAssetCard' as asset;
+
 .wide {
   grid-column: span 2;
 }
 
-.capability-empty-state {
-  display: grid;
-  min-height: 280px;
-  place-items: center;
-  align-content: center;
-  gap: 12px;
-  color: var(--text-primary);
-}
-
-.capability-empty-state__icon,
-.config-asset-card__icon {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  flex: 0 0 44px;
-  place-items: center;
-  border-radius: 12px;
-  color: var(--status-info);
-  background: color-mix(in srgb, var(--status-info) 10%, var(--surface-solid-control));
-  font-size: 20px;
-}
+@include asset.empty-state-and-icon();
 
 .capability-empty-state__icon.is-collaboration,
 .config-asset-card__icon.is-collaboration {
@@ -416,129 +399,9 @@ const {
   padding: 14px 16px;
 }
 
-.config-asset-card__copy {
-  min-width: 0;
-  flex: 1;
-}
+@include asset.summary();
 
-.config-asset-card__title {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.config-asset-card__title strong {
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 14px;
-  line-height: 22px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.config-asset-card__copy > p {
-  overflow: hidden;
-  margin: 3px 0 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 19px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.config-asset-card__actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-
-.config-asset-card__actions .el-button {
-  padding: 6px;
-}
-
-.asset-pill {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  color: var(--text-secondary);
-  background: var(--surface-glass-inset);
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 18px;
-  white-space: nowrap;
-}
-
-.asset-pill.is-read {
-  color: var(--brand-active);
-  background: var(--brand-selected-bg);
-}
-
-.asset-pill.is-info {
-  color: var(--status-info);
-  background: color-mix(in srgb, var(--status-info) 10%, var(--surface-solid-control));
-}
-
-.asset-pill.is-warning {
-  color: var(--status-warning);
-  background: color-mix(in srgb, var(--status-warning) 10%, var(--surface-solid-control));
-}
-
-.asset-pill.is-danger {
-  color: var(--status-danger);
-  background: color-mix(in srgb, var(--status-danger) 10%, var(--surface-solid-control));
-}
-
-.config-asset-card__settings {
-  border-top: 1px solid var(--border-divider);
-}
-
-.config-asset-card__settings summary {
-  display: flex;
-  min-height: 42px;
-  align-items: center;
-  gap: 8px;
-  padding: 0 16px;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  list-style: none;
-}
-
-.config-asset-card__settings summary::-webkit-details-marker {
-  display: none;
-}
-
-.config-asset-card__settings summary::after {
-  content: '展开';
-  margin-left: auto;
-  color: var(--brand-active);
-  font-size: 11px;
-  font-weight: 650;
-}
-
-.config-asset-card__settings[open] summary::after {
-  content: '收起';
-}
-
-.config-asset-card__settings[open] summary {
-  border-bottom: 1px solid var(--border-divider);
-}
-
-.config-card-settings-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  padding: 16px;
-}
-
-.config-card-settings-grid :deep(.el-form-item) {
-  margin-bottom: 0;
-}
+@include asset.settings();
 
 .config-asset-card__tags,
 .config-asset-task-list {

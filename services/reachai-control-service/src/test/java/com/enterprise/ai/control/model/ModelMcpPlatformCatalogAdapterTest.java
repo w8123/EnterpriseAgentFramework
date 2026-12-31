@@ -21,7 +21,7 @@ import static org.mockito.Mockito.*;
 class ModelMcpPlatformCatalogAdapterTest {
     private final ControlModelCatalogClient owner = mock(ControlModelCatalogClient.class);
     private final ModelMcpPlatformCatalogAdapter adapter = new ModelMcpPlatformCatalogAdapter(
-            new ControlModelInstanceController(owner, new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null))),
+            new ControlModelInstanceController(owner, new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), mock(ModelReferenceSummary.class), mock(ResourceAccessService.class)),
             new PlatformDelegatedRequestScope());
     private final MockHttpServletRequest request = new MockHttpServletRequest();
 
@@ -47,10 +47,10 @@ class ModelMcpPlatformCatalogAdapterTest {
     @Test void outOfProjectFiltersFailBeforeOwnerAndDetailsUseOwnerScope() {
         assertThrows(ResponseStatusException.class, () -> adapter.list(actor(), "finance", null, null, false, 0, 50));
         verifyNoInteractions(owner);
-        when(owner.get("finance-model")).thenReturn(ResponseEntity.ok(Map.of("data", Map.of("projectCode", "finance"))));
+        when(owner.get("finance-model")).thenReturn(ResponseEntity.ok(Map.of("data", Map.of("id", "finance-model", "projectCode", "finance"))));
         assertThrows(ResponseStatusException.class, () -> adapter.get(actor(), "finance-model"));
         assertNull(request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE));
-        when(owner.get("orders-model")).thenReturn(ResponseEntity.ok(Map.of("data", Map.of("projectCode", "orders"))));
+        when(owner.get("orders-model")).thenReturn(ResponseEntity.ok(Map.of("data", Map.of("id", "orders-model", "projectCode", "orders"))));
         assertEquals(200, adapter.get(actor(), "orders-model").getStatusCode().value());
     }
 

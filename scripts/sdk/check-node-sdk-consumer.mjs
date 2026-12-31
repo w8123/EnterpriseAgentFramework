@@ -43,12 +43,16 @@ try {
     // Run the same contract tests against what npm actually installed, even on a dirty checkout.
     const vectors = 'shared/ai-runtime-contract/src/main/resources/contracts/reachai-sdk-protocol-v1.vectors.json'
     cpSync(join(root, vectors), join(temp, vectors))
+    for (const file of ['workflow-contract.json', 'workflow-evidence.json']) {
+      cpSync(join(root, 'scripts/fixtures', file), join(temp, 'scripts/fixtures', file))
+    }
     cpSync(join(root, 'sdks/node/test'), join(app, 'test'), { recursive: true })
     cpSync(join(app, 'node_modules/@reachai/node-sdk/dist'), join(app, 'dist'), { recursive: true })
-    const tests = ['protocol', 'integration', 'workflow', 'resources-and-runner', 'p1-developer-platform']
-    const suite = spawnSync(process.execPath, ['--test', ...tests.map(name => `test/${name}.test.cjs`)], {
+    // Match the SDK's native test discovery without relying on shell glob expansion.
+    const suite = spawnSync(process.execPath, ['--test'], {
       cwd: app, stdio: 'inherit',
     })
+    if (suite.error) throw suite.error
     if (suite.status !== 0) throw new Error('Installed SDK contract tests failed')
     const snippet = spawnSync(process.execPath, [join(root, 'ai-admin-front/scripts/check-node-sdk-snippet.cjs'), app], { stdio: 'inherit' })
     if (snippet.status !== 0) throw new Error('Node wizard snippet failed')

@@ -42,7 +42,6 @@ public class RuntimeManagedRunProjectionWriter {
                 .eq(RuntimeRunEntity::getId, existing.getId())
                 .eq(RuntimeRunEntity::getTraceId, projection.executionId())
                 .eq(RuntimeRunEntity::getRunType, RUN_TYPE)
-                .set(RuntimeRunEntity::getRuntimeType, projection.runtimeType())
                 .set(RuntimeRunEntity::getStatus, projection.status())
                 .set(RuntimeRunEntity::getSuspensionReason, projection.suspensionReason())
                 .set(RuntimeRunEntity::getOutputSummary, projection.outputSummary())
@@ -58,8 +57,7 @@ public class RuntimeManagedRunProjectionWriter {
     private void requireIdentity(RuntimeRunEntity run, Projection projection) {
         if (run == null || !RUN_TYPE.equals(run.getRunType())
                 || !Objects.equals(run.getTraceId(), projection.executionId())
-                || !(Objects.equals(run.getRuntimeType(), projection.runtimeType())
-                    || ("CODEX_HARNESS".equals(run.getRuntimeType()) && "OPENCODE_HARNESS".equals(projection.runtimeType())))
+                || !Objects.equals(run.getRuntimeType(), projection.runtimeType())
                 || !Objects.equals(run.getTenantId(), projection.tenantId())
                 || !Objects.equals(run.getProjectCode(), projection.projectCode())
                 || !Objects.equals(run.getEntryType(), projection.sourceType())

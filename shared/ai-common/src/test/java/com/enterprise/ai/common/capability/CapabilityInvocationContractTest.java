@@ -12,13 +12,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class CapabilityInvocationContractTest {
 
     @Test
-    void rejectsPathBodyMismatchAndClassifiesLegacyFailuresFailClosed() {
+    void rejectsTargetMismatchAndClassifiesInvokerFailuresFailClosed() {
         assertThrows(IllegalArgumentException.class, () -> CapabilityInvocationRequest.fromRuntime(
                 "orders:query", Map.of("qualifiedName", "orders:update")));
 
         CapabilityInvocationRequest request = CapabilityInvocationRequest.fromRuntime(
                 "orders:query", Map.of("invocationId", "inv-1"));
-        CapabilityInvocationResponse business = CapabilityInvocationResponse.fromLegacy(request, Map.of(
+        CapabilityInvocationResponse business = CapabilityInvocationResponse.fromInvokerResult(request, Map.of(
                 "success", false,
                 "code", "CAPABILITY_BUSINESS_RESPONSE_FAILED",
                 "businessCode", "ORDER_CLOSED",
@@ -27,13 +27,24 @@ class CapabilityInvocationContractTest {
         assertEquals(CapabilityInvocationFailureCategory.BUSINESS_RESPONSE, business.failureCategory());
         assertFalse(business.retryable());
 
-        CapabilityInvocationResponse unknown = CapabilityInvocationResponse.fromLegacy(request, Map.of(
+        CapabilityInvocationResponse unknown = CapabilityInvocationResponse.fromInvokerResult(request, Map.of(
                 "success", false,
                 "code", "UNKNOWN",
                 "retryable", true));
         assertEquals(CapabilityInvocationStatus.TECHNICAL_FAILED, unknown.status());
         assertEquals(CapabilityInvocationFailureCategory.INTERNAL, unknown.failureCategory());
         assertFalse(unknown.retryable());
+    }
+
+    @Test
+    void rejectsUnknownOrContradictoryFailureCategories() {
+        var request = CapabilityInvocationRequest.fromRuntime("orders:query", Map.of("invocationId", "inv-1"));
+        assertThrows(IllegalArgumentException.class, () -> CapabilityInvocationResponse.fromInvokerResult(
+                request, Map.of("success", true, "failureCategory", "TIMEOUT")));
+        assertThrows(IllegalArgumentException.class, () -> CapabilityInvocationResponse.fromInvokerResult(
+                request, Map.of("success", false, "failureCategory", "NONE")));
+        assertThrows(IllegalArgumentException.class, () -> CapabilityInvocationResponse.fromInvokerResult(
+                request, Map.of("success", false, "failureCategory", "UNKNOWN")));
     }
 
     @Test
@@ -64,7 +75,7 @@ class CapabilityInvocationContractTest {
     }
 
     @Test
-    void legacyInvokerAdapterPreservesExecutionControlFields() {
+    void wireRoundTripPreservesExecutionControlFields() {
         CapabilityInvocationRequest request = new CapabilityInvocationRequest(
                 1,
                 "inv-7",
@@ -77,12 +88,13 @@ class CapabilityInvocationContractTest {
                 "wf:inv-7",
                 Map.of("traceparent", "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"));
 
-        Map<String, Object> legacy = request.toLegacyExecutionMap();
+        Map<String, Object> wire = request.toWireMap();
+        assertEquals(request, CapabilityInvocationRequest.fromWire(wire));
 
-        assertEquals("inv-7", legacy.get("invocationId"));
-        assertEquals(123456789L, legacy.get("deadlineEpochMs"));
-        assertEquals("wf:inv-7", legacy.get("idempotencyKey"));
-        assertEquals(request.traceContext(), legacy.get("traceContext"));
+        assertEquals("inv-7", wire.get("invocationId"));
+        assertEquals(123456789L, wire.get("deadlineEpochMs"));
+        assertEquals("wf:inv-7", wire.get("idempotencyKey"));
+        assertEquals(request.traceContext(), wire.get("traceContext"));
     }
 
     @Test

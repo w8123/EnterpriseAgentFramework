@@ -82,7 +82,6 @@
       collapsible
       :default-open="!!config.systemPrompt || !!config.userPrompt || !!promptInputWarning"
     >
-      <template v-if="config.mode === 'llm'">
         <el-form-item label="系统提示词">
           <el-input
             v-model="config.systemPrompt"
@@ -117,7 +116,6 @@
           class="parameter-prompt-alert"
           source="backdrop"
         />
-      </template>
     </ConfigSection>
   </div>
 </template>
@@ -130,7 +128,8 @@ import { computed } from 'vue'
 import type { CanvasNodeData, ParameterNodeConfig, StudioVariableOption } from '@/types/studio'
 import type { ModelInstance } from '@/types/model'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
-import { addField, ensureFieldList } from './panelUtils'
+import { defaultParameterConfig } from '@/utils/studio/defaults'
+import { addField, useEditableConfig } from './panelUtils'
 import { parameterPromptInputWarning } from './parameterPromptContract'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 
@@ -146,22 +145,16 @@ const emit = defineEmits<{
   reloadModelOptions: []
 }>()
 
-const config = computed<ParameterNodeConfig>(() => {
-  props.data.parameterConfig ||= {
-    mode: 'expression',
-    inputExpression: 'input',
-    systemPrompt: '',
-    userPrompt: '',
-    modelParams: {},
-    fields: [{ name: 'value', type: 'string', required: false, source: 'lastOutput' }],
-  }
-  return props.data.parameterConfig
-})
+const config = useEditableConfig<ParameterNodeConfig>(
+  () => props.data.parameterConfig,
+  value => { props.data.parameterConfig = value },
+  defaultParameterConfig,
+)
 const modeOptions = [
   { label: '按表达式', value: 'expression' },
   { label: '用模型提取', value: 'llm' },
 ]
-const fields = computed(() => ensureFieldList(props.data))
+const fields = computed(() => config.value.fields)
 const promptInputWarning = computed(() => parameterPromptInputWarning(config.value))
 
 function handleModelSelectVisible(visible: boolean) {

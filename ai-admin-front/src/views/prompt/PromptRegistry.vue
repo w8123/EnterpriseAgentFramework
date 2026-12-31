@@ -16,7 +16,7 @@
             source="wallpaper"
             :icon="Refresh"
             :loading="loading"
-            :disabled="!activeProjectCode"
+            :disabled="!scopeReady"
             @click="loadTemplates()"
           >
             刷新
@@ -26,7 +26,7 @@
             source="wallpaper"
             type="primary"
             :icon="Plus"
-            :disabled="!activeProjectCode"
+            :disabled="!scopeReady"
             @click="openCreateDialog"
           >
             新建提示词
@@ -41,7 +41,7 @@
       aria-label="提示词库项目范围"
     >
       <ProjectScopeState
-        :allow-all="false"
+        all-label="独立授权"
         quick-pick
         :title="pageProjectScope.status.value === 'pending' ? '正在确认项目范围' : '请选择业务系统项目'"
         :message="pageProjectScope.feedbackMessage.value || '提示词模板按项目隔离，请先选择一个已授权项目'"
@@ -63,9 +63,9 @@
       class="prompt-catalog-shell workbench-list-surface"
       density="compact"
       :loading="loading"
-      :empty="Boolean(loadError) || !activeProjectCode || filteredTemplates.length === 0"
+      :empty="Boolean(loadError) || !scopeReady || filteredTemplates.length === 0"
       :empty-description="tableEmptyDescription"
-      :total="loadError || !activeProjectCode ? 0 : filteredTemplates.length"
+      :total="loadError || !scopeReady ? 0 : filteredTemplates.length"
       :page-sizes="[10, 20, 50]"
     >
       <template #toolbar>
@@ -78,7 +78,7 @@
         >
           <PageProjectScopeSelect
             v-if="pageProjectScope?.isActive?.value"
-            :allow-all="false"
+            all-label="独立授权"
             placeholder="请选择项目"
             class="prompt-filter-control is-project-scope"
           />
@@ -117,9 +117,9 @@
       </template>
 
       <el-table
-        v-if="!loadError && activeProjectCode"
+        v-if="!loadError && scopeReady"
         :data="pagedTemplates"
-        row-key="promptKey"
+        :row-key="independentMode ? 'templateId' : 'promptKey'"
         class="prompt-row-table"
         @row-click="openDetail"
       >
@@ -127,7 +127,7 @@
           <template #default="{ row }">
             <div class="prompt-identity">
               <strong>{{ row.name || row.promptKey }}</strong>
-              <code>{{ row.promptKey }}</code>
+              <code>{{ row.promptKey }}{{ independentMode ? ' #' + row.templateId : '' }}</code>
             </div>
           </template>
         </el-table-column>
@@ -170,8 +170,9 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" :width="independentMode ? 230 : 150" fixed="right">
           <template #default="{ row }">
+            <ResourceAccessButton v-if="independentMode && row.resourceActions?.includes('MANAGE')" resource-type="PROMPT" :id="row.templateId" :name="row.name" />
             <el-button link type="primary" @click.stop="openDetail(row)">
               版本与渲染
             </el-button>
@@ -187,10 +188,10 @@
         >
           <LiquidGlassButton type="primary" :loading="loading" @click="loadTemplates()">重试</LiquidGlassButton>
         </LiquidGlassEmptyState>
-        <template v-else-if="!activeProjectCode">
+        <template v-else-if="!scopeReady">
           <ProjectScopeState
             v-if="pageProjectScope?.isActive?.value"
-            :allow-all="false"
+            all-label="独立授权"
             quick-pick
             status="blocked"
             title="请先选择业务系统项目"
@@ -229,21 +230,25 @@
     </LiquidGlassTable>
 
     <PromptPublishDialog
-      v-if="activeProjectCode"
+      v-if="scopeReady"
       v-model="publishVisible"
       :project-code="activeProjectCode"
       :project-id="activeProjectId"
       :seed-version="forkSeedVersion"
+      :independent="independentMode"
+      :template-id="forkSeedVersion ? activeTemplate?.templateId : undefined"
       @published="handleVersionPublished"
     />
 
     <PromptDetailDrawer
-      v-if="activeProjectCode"
+      v-if="scopeReady"
       ref="detailDrawerRef"
       v-model="detailVisible"
       :project-code="activeProjectCode"
       :template-summary="activeTemplate"
-      :can-write="canWritePrompts"
+      :key="independentMode ? activeTemplate?.templateId : activeProjectCode"
+      :can-write="independentMode ? !!activeTemplate?.resourceActions?.includes('WRITE') && activeTemplate.resourceActions.includes('PUBLISH') : canWritePrompts"
+      :can-publish="independentMode ? !!activeTemplate?.resourceActions?.includes('PUBLISH') : canWritePrompts"
       @updated="loadTemplates()"
       @fork-version="openForkDialog"
     />
@@ -275,7 +280,9 @@ import {
 } from '@/auth/platformAccess'
 import { useCollapsiblePageHeader } from '@/composables/useCollapsiblePageHeader'
 import { usePageProjectScope } from '@/composables/usePageProjectScope'
-import { listPromptTemplates } from '@/api/prompt'
+import { listPromptTemplates, listIndependentPromptTemplates } from '@/api/prompt'
+import ResourceAccessButton from '@/components/common/ResourceAccessButton.vue'
+import { canCreateIndependent } from '@/auth/independentResources'
 import type { PromptTemplateSummary, PromptVersionView } from '@/types/prompt'
 import { formatDateTime } from '@/utils/dateTime'
 import { promptLabelTagType } from './promptRegistryHelpers'
@@ -303,7 +310,13 @@ const detailDrawerRef = ref<InstanceType<typeof PromptDetailDrawer> | null>(null
 const activeProjectCode = computed(() => pageProjectScope?.requestParams.value?.projectCode || '')
 const activeProjectId = computed(() => pageProjectScope?.requestParams.value?.projectId ?? null)
 
-const headerDescription = computed(() =>
+const independentMode = computed(() => !activeProjectCode.value && !!pageProjectScope?.canLoadData?.value
+  && pageProjectScope.resolution?.value?.kind === 'all')
+const scopeReady = computed(() => !!activeProjectCode.value || independentMode.value)
+
+const headerDescription = computed(() => independentMode.value
+  ? '独立提示词按模板 ID 复用。将使用权授予指定智能体或工作流后，可在编辑器中引用。'
+  :
   activeProjectCode.value
     ? '在 Agent 的「工作要求」或 Workflow 的大模型节点中点击「引用提示词」，选择固定版本或跟随生产版。'
     : '把常用的回答规范、审核规则保存为模板，供同一项目的 Agent、Workflow 和业务代码复用。',
@@ -311,10 +324,9 @@ const headerDescription = computed(() =>
 
 const canWritePrompts = computed(() => {
   const proj = activeProjectCode.value
-  if (!proj) return false
+  if (!proj) return independentMode.value && [PLATFORM_PERMISSION_WORKFLOW_WRITE, PLATFORM_PERMISSION_AGENT_WRITE, PLATFORM_PERMISSION_WRITE]
+    .some(perm => canCreateIndependent(platformSessionUser.value, perm))
   const grants = platformSessionUser.value?.permissionGrants
-  const perms = platformSessionUser.value?.permissions ?? []
-  if (perms.includes('*')) return true
   return [
     PLATFORM_PERMISSION_WORKFLOW_WRITE,
     PLATFORM_PERMISSION_AGENT_WRITE,
@@ -323,6 +335,7 @@ const canWritePrompts = computed(() => {
 })
 
 const tableEmptyDescription = computed(() => {
+  if (independentMode.value) return '暂无可查看的独立提示词。'
   if (!activeProjectCode.value) {
     return '提示词模板按项目隔离管理，请先选择一个业务系统项目后再查看或新建。'
   }
@@ -359,39 +372,35 @@ function isForbiddenError(err: unknown): boolean {
   return Number(candidate?.status) === 403 || Number(candidate?.code) === 403 || Number(candidate?.response?.status) === 403
 }
 
-async function loadTemplates(options?: { clearExisting?: boolean }) {
+async function loadTemplates() {
   const proj = activeProjectCode.value
-  if (!proj) {
+  if (!scopeReady.value) {
     requestSeq += 1
     loading.value = false
     loadError.value = null
     loadErrorForbidden.value = false
-    templates.value = []
-    activeTemplate.value = null
     return
   }
   const seq = ++requestSeq
-  if (options?.clearExisting) {
-    templates.value = []
-    activeTemplate.value = null
-  }
   loadError.value = null
   loadErrorForbidden.value = false
   loading.value = true
   try {
-    const res = await listPromptTemplates(proj)
+    const res = independentMode.value ? await listIndependentPromptTemplates() : await listPromptTemplates(proj)
     if (seq !== requestSeq || activeProjectCode.value !== proj) return
-    const rows = ((res as unknown as { data?: PromptTemplateSummary[] })?.data ?? res) as PromptTemplateSummary[]
-    templates.value = Array.isArray(rows) ? rows : []
+    const rows = res.data
+    templates.value = Array.isArray(rows) ? rows.filter(row => !independentMode.value ||
+      (!row.projectCode && Number.isSafeInteger(row.templateId) && Number(row.templateId) > 0)) : []
     if (activeTemplate.value) {
-      activeTemplate.value = templates.value.find((t) => t.promptKey === activeTemplate.value?.promptKey) || null
+      activeTemplate.value = templates.value.find((t) => independentMode.value
+        ? t.templateId === activeTemplate.value?.templateId : t.promptKey === activeTemplate.value?.promptKey) || null
     }
   } catch (err) {
     if (seq !== requestSeq) return
     templates.value = []
     loadErrorForbidden.value = isForbiddenError(err)
     loadError.value = loadErrorForbidden.value
-      ? '当前账号无权读取该项目的提示词模板，请切换项目范围或联系项目管理员。'
+      ? independentMode.value ? '当前账号无权读取独立提示词，请联系模板负责人。' : '当前账号无权读取该项目的提示词模板，请切换项目范围或联系项目管理员。'
       : (err instanceof Error && err.message.trim()
           ? `提示词模板列表加载失败：${err.message.trim()}`
           : '提示词模板列表加载失败，请稍后重试。')
@@ -433,21 +442,14 @@ async function handleVersionPublished() {
 }
 
 watch(
-  () => activeProjectCode.value,
-  (proj) => {
+  [activeProjectCode, independentMode],
+  () => {
     currentPage.value = 1
     detailVisible.value = false
     publishVisible.value = false
     templates.value = []
     activeTemplate.value = null
-    loadError.value = null
-    loadErrorForbidden.value = false
-    if (proj) {
-      void loadTemplates({ clearExisting: true })
-    } else {
-      requestSeq += 1
-      loading.value = false
-    }
+    void loadTemplates()
   },
   { immediate: true },
 )

@@ -161,13 +161,5 @@ public class PageWorkbenchWorkflowDeliveryApplicationService {
             String modelInstanceId,
             String publishedBy,
             String replaceWorkflowId) {
-        public DeliveryCommand(
-                String pageKey,
-                String version,
-                String agentId,
-                String modelInstanceId,
-                String publishedBy) {
-            this(pageKey, version, agentId, modelInstanceId, publishedBy, null);
-        }
     }
 }

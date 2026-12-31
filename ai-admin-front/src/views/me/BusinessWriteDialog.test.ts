@@ -1,0 +1,191 @@
+import { describe, expect, it, vi, afterEach } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
+import BusinessWriteDialog from '@/components/personal-work/BusinessWriteDialog.vue'
+
+const api = vi.hoisted(() => ({ writePlans: vi.fn(), writeCatalog: vi.fn(), writeDetail: vi.fn(), decideWrites: vi.fn(), previewWrites: vi.fn() }))
+vi.mock('@/api/businessWrites', () => api)
+vi.mock('@/auth/platformSession', async () => ({ platformSessionId: (await import('vue')).ref('employee') }))
+vi.mock('@/components/common/AppDialog.vue', () => ({ default: { template: '<div><slot/><slot name="footer"/></div>' } }))
+vi.mock('@/components/common/liquid-glass', () => ({ LiquidGlassButton: { template: '<button><slot/></button>' } }))
+
+const plan = { id: 'plan', agentId: 'returns', version: '7', revision: 4, userId: 9, updated: 1234,
+  expiresAt: Date.now()+3600000, state: 'READY', nextAction: 'EXECUTE', channel: 'PERSONAL', history: [], steps: [{ index: 0, projectCode: 'erp', name: '创建退货单',
+    version: 'v1', sourceRef: 'orders.return', sourceKind: 'CAPABILITY', status: 'APPROVED', policy: 'CONFIRM_APPROVAL_RESUME', arguments: { id: 81 } }] }
+const dialog = (props = {}) => mount(BusinessWriteDialog, { props, global: { plugins: [ElementPlus] } })
+afterEach(() => vi.resetAllMocks())
+
+describe('business actions', () => {
+  it('opens only the referenced review step and refreshes the work summary after a decision', async () => {
+    const review = { ...plan, state: 'REVIEW', nextAction: null, steps: [0,1].map(index => ({
+      ...plan.steps[0], index, status: 'PENDING', name: '操作 ' + index,
+    })) }
+    api.writeDetail.mockResolvedValue({ data: review })
+    api.decideWrites.mockResolvedValue({ data: plan })
+    const wrapper = dialog({ review: true, projectCode: 'erp', planId: 'plan', step: '1' })
+    await flushPromises()
+    expect(api.writeDetail).toHaveBeenCalledWith('plan', 'erp')
+    expect(api.writePlans).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('操作 1')
+    expect(wrapper.text()).not.toContain('操作 0')
+    await wrapper.findAll('button').find(b => b.text() === '驳回')!.trigger('click')
+    await flushPromises()
+    expect(api.decideWrites).toHaveBeenCalledWith(review, 'DENY', 1, undefined)
+    expect(wrapper.emitted('changed')).toHaveLength(1)
+    wrapper.unmount()
+  })
+  it.each(['DRAFT', 'READY'])('never infers a missing action from %s', async state => {
+    api.writeDetail.mockResolvedValue({ data: { ...plan, state, nextAction: undefined } })
+    const wrapper = dialog({ planId: 'plan' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('取消后续步骤')
+    expect(wrapper.text()).not.toContain('执行已审批操作')
+    expect(wrapper.find('input[type=checkbox]').exists()).toBe(false)
+    expect(api.decideWrites).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it.each([['DIRECT','直接办理'], ['SUBMIT','提交审批']])('consumes the explicit %s action once, never on opening the dialog', async (action,label) => {
+    const current = { ...plan, state: 'DRAFT', nextAction: action }
+    api.writeDetail.mockResolvedValue({ data: current })
+    api.decideWrites.mockResolvedValue({ data: plan })
+    const wrapper = dialog({ planId: 'plan' })
+    await flushPromises()
+    expect(api.decideWrites).not.toHaveBeenCalled()
+    expect(wrapper.find('input[type=checkbox]').exists()).toBe(false)
+    await wrapper.findAll('button').find(b=>b.text()===label)!.trigger('click')
+    await flushPromises()
+    expect(api.decideWrites).toHaveBeenCalledExactlyOnceWith(current, action, undefined, undefined)
+    wrapper.unmount()
+  })
+  it('uses typed nested fields in place of manual JSON', async () => {
+    const option = { ...plan.steps[0], projectId: 1, condition: '必须等于已核对的正缺口', inputSchema: JSON.stringify({ type: 'object', properties: {
+      body: { type:'object', properties: { amount: { type: 'integer', title: '数量' } }, required: ['amount'] },
+    } }) }
+    api.writeCatalog.mockResolvedValue({ data: { version: '7', options: [option] } })
+    api.previewWrites.mockResolvedValue({ data: plan })
+    const wrapper = dialog({ agentId: 'returns' })
+    await flushPromises()
+    wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', 0)
+    await flushPromises()
+    expect(wrapper.text()).toContain('必须等于已核对的正缺口')
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    await wrapper.get('input[aria-label="数量 *"]').setValue('36')
+    await wrapper.findAll('button').find(b=>b.text()==='预检并核对')!.trigger('click')
+    await flushPromises()
+    expect(api.previewWrites).toHaveBeenCalledWith(expect.any(String), 'returns', '7',
+      [expect.objectContaining({arguments:{body:{amount:36}}})])
+    expect(api.previewWrites.mock.calls[0][3][0]).not.toHaveProperty('condition')
+    wrapper.unmount()
+  })
+  it('shows a released application and requires a fresh preflight before any execution', async () => {
+    const expired = { ...plan, state: 'EXPIRED', nextAction: null,
+      history: [{ time: 2000, actor: 0, action: 'EXPIRED' }] }
+    api.writePlans.mockResolvedValue({ data: [expired] })
+    api.writeDetail.mockResolvedValue({ data: expired })
+    api.decideWrites.mockResolvedValue({ data: { ...plan, state: 'DRAFT', nextAction: 'CONFIRM', revision: 5 } })
+    const wrapper = dialog()
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '查看详情')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('系统 · 预检已过期')
+    expect(wrapper.text()).not.toContain('执行已审批操作')
+    expect(api.decideWrites).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(b => b.text() === '重新预检')!.trigger('click')
+    await flushPromises()
+    expect(api.decideWrites).toHaveBeenCalledTimes(1)
+    expect(api.decideWrites.mock.calls[0][1]).toBe('RESUBMIT')
+    expect(wrapper.text()).toContain('确认并提交审批')
+    wrapper.unmount()
+  })
+  it('does not send merely because approvals are complete and never retries on an uncertain reply', async () => {
+    api.writePlans.mockResolvedValue({ data: [plan] })
+    api.writeDetail.mockResolvedValue({ data: plan })
+    api.decideWrites.mockRejectedValue(new Error('timeout'))
+    const wrapper = dialog()
+    await flushPromises()
+    await wrapper.findAll('button').find(b=>b.text()==='查看详情')!.trigger('click')
+    await flushPromises()
+    const execute = wrapper.findAll('button').find(b=>b.text()==='执行已审批操作')!
+    expect(execute.attributes('disabled')).toBeDefined()
+    expect(api.decideWrites).not.toHaveBeenCalled()
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    await execute.trigger('click')
+    await flushPromises()
+    expect(api.decideWrites).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('结果尚未确认')
+    expect(wrapper.text()).not.toContain('执行已审批操作')
+    api.writeDetail.mockResolvedValue({ data: { ...plan, state: 'UNKNOWN', nextAction: null } })
+    await wrapper.findAll('button').find(b=>b.text()==='重新读取办理结果')!.trigger('click')
+    await flushPromises()
+    expect(api.writeDetail).toHaveBeenLastCalledWith('plan', undefined)
+    expect(api.decideWrites).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('等待核对回执')
+    wrapper.unmount()
+  })
+  it('does not offer dispatch or resubmission for redacted steps', async () => {
+    const item = { ...plan, steps: [{ ...plan.steps[0], arguments: null }] }
+    api.writePlans.mockResolvedValue({ data: [item] })
+    api.writeDetail.mockResolvedValue({ data: item })
+    const wrapper = dialog()
+    await flushPromises()
+    await wrapper.findAll('button').find(b=>b.text()==='查看详情')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('取消后续步骤')
+    expect(wrapper.text()).not.toContain('执行已审批操作')
+    expect(wrapper.find('input[type=checkbox]').exists()).toBe(false)
+    expect(api.decideWrites).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('does not open reviewer data without an explicit target and requires a receipt', async () => {
+    const item = { ...plan, state: 'UNKNOWN', nextAction: null, steps: [{ ...plan.steps[0], status: 'UNKNOWN' }] }
+    api.writePlans.mockResolvedValue({ data: [item] })
+    api.writeDetail.mockResolvedValue({ data: item })
+    const wrapper = dialog({ review: true })
+    await flushPromises()
+    expect(api.writePlans).not.toHaveBeenCalled()
+    await wrapper.get('input').setValue('erp')
+    await wrapper.findAll('button').find(b=>b.text()==='查看待处理')!.trigger('click')
+    await flushPromises()
+    expect(api.writePlans).toHaveBeenCalledWith(0,'erp')
+    await wrapper.findAll('button').find(b=>b.text()==='查看详情')!.trigger('click')
+    await flushPromises()
+    expect(api.writeDetail).toHaveBeenCalledWith('plan','erp')
+    expect(wrapper.text()).not.toContain('执行已审批操作')
+    expect(wrapper.findAll('button').find(b=>b.text()==='已核实成功')!.attributes('disabled')).toBeDefined()
+    expect(api.decideWrites).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('keeps read-only access when no writes were approved', async () => {
+    api.writeCatalog.mockResolvedValue({ data: { version: '7', options: [] } })
+    const wrapper = dialog({ agentId: 'returns' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂无可办理的操作')
+    expect(api.previewWrites).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+it.each([400,409,422,403,401])('allows only a fresh read after %s and hides revoked details', async status => {
+  api.writeDetail.mockResolvedValue({ data:plan })
+  api.decideWrites.mockRejectedValue({response:{status,data:{message:'private-detail'}}})
+  const w = dialog({planId:'plan'})
+  await flushPromises()
+  await w.get('input[type=checkbox]').setValue(true)
+  await w.findAll('button').find(b=>b.text()==='执行已审批操作')!.trigger('click')
+  await flushPromises()
+  const read = w.findAll('button').find(b=>b.text()==='重新读取办理结果')
+  expect(!!read).toBe(![401,403].includes(status))
+  expect(w.text()).not.toContain('执行已审批操作')
+  expect(w.text()).not.toContain('private-detail')
+  expect(w.text()).not.toContain('81')
+  expect(w.text().includes('请核对步骤 1 · erp · 创建退货单')).toBe([400,422].includes(status))
+  if (read) {
+    api.writeDetail.mockRejectedValue({response:{status:403}})
+    await read.trigger('click')
+    await flushPromises()
+    expect(w.text()).not.toContain('申请编号')
+    expect(w.text()).not.toContain('创建退货单')
+  }
+  expect(api.decideWrites).toHaveBeenCalledTimes(1)
+  w.unmount()
+})

@@ -168,27 +168,42 @@ class RuntimeHttpApiInvocationPersistenceTest {
     void changedCredentialBeforeDispatchTerminalizesWithoutSending() {
         when(connections.selectedCredential(eq("API_KEY_HEADER"), eq("cred-1"), any()))
                 .thenReturn(credential("c".repeat(64)), credential("d".repeat(64)));
-        HttpApiConsoleContracts.InvocationOutcome outcome = service.invoke(
-                command(UUID.randomUUID().toString(), "O-456"));
+        var request = command(UUID.randomUUID().toString(), "O-456");
+        HttpApiConsoleContracts.InvocationOutcome outcome = service.invoke(request);
 
         assertEquals("NOT_DISPATCHED", outcome.status());
+        assertEquals("NOT_DISPATCHED", outcome.dispatchStage());
         assertEquals("HTTP_API_CREDENTIAL_REVISION_CHANGED", outcome.errorCode());
+        assertEquals(request.expectedCredentialRevision(), outcome.credentialRevision());
+        var replay = service.invoke(request);
+        assertEquals(outcome.runId(), replay.runId());
+        assertEquals(outcome.errorCode(), replay.errorCode());
+        verify(connections, times(2)).selectedCredential(eq("API_KEY_HEADER"), eq("cred-1"), any());
         verifyNoInteractions(http);
         assertEquals("FAILED", database.jdbc().queryForObject(
                 "SELECT status FROM runtime_run WHERE id = ?", String.class, outcome.runId()));
     }
 
     @Test
+    void changedConnectionBeforeDispatchStaysDistinctFromCredentialDrift() {
+        when(connections.snapshot(any())).thenReturn(connection("http://example.org")).thenReturn(null);
+        var outcome = service.invoke(command(UUID.randomUUID().toString(), "connection-removed"));
+        assertEquals("NOT_DISPATCHED", outcome.status());
+        assertEquals("HTTP_API_PRE_DISPATCH_CHANGED", outcome.errorCode());
+        verifyNoInteractions(http);
+    }
+
+    @Test
     void invalidInputAndStaleConnectionCannotClaimOrSend() {
         HttpApiConsoleContracts.InvocationCommand invalid = new HttpApiConsoleContracts.InvocationCommand(
                 1, UUID.randomUUID().toString(), "actor-1", 9L, "orders.dev.GET./orders/{orderId}",
-                7L, "orders", "dev", HASH, SOURCE, 1L,
-                Map.of("unknown", "O-1"), Map.of(), System.currentTimeMillis() + 30_000);
+                7L, "orders", "dev", HASH, SOURCE, 3L,
+                Map.of("unknown", "O-1"), Map.of(), System.currentTimeMillis() + 30_000, null, false, "c".repeat(64));
         assertThrows(IllegalArgumentException.class, () -> service.invoke(invalid));
         HttpApiConsoleContracts.InvocationCommand stale = new HttpApiConsoleContracts.InvocationCommand(
                 1, UUID.randomUUID().toString(), "actor-1", 9L, "orders.dev.GET./orders/{orderId}",
                 7L, "orders", "dev", HASH, SOURCE, 2L,
-                Map.of("orderId", "O-1"), Map.of(), System.currentTimeMillis() + 30_000);
+                Map.of("orderId", "O-1"), Map.of(), System.currentTimeMillis() + 30_000, null, false, "c".repeat(64));
         assertEquals("HTTP_API_CONNECTION_CHANGED",
                 assertThrows(RuntimeHttpApiInvocationService.Conflict.class, () -> service.invoke(stale)).code());
         assertEquals(0, database.jdbc().queryForObject(
@@ -351,13 +366,14 @@ class RuntimeHttpApiInvocationPersistenceTest {
                 current.projectCode(), current.environment(), current.httpMethod(), current.routeTemplate(),
                 false, "SOURCE_UNCONFIRMED", "本次未确认", current.candidateContractHash(),
                 current.acceptedContractHash(), current.sourceSetRevision(), current.acceptedContract(),
-                current.firstCallSupported(), current.unsupportedReason()));
+                current.firstCallSupported(), current.unsupportedReason(), current.consoleCallSupported(), current.consoleUnsupportedReason()));
         assertEquals("HTTP_API_CONTRACT_CHANGED", assertThrows(RuntimeHttpApiInvocationService.Conflict.class,
                 () -> service.invoke(command(UUID.randomUUID().toString(), "O-1"))).code());
         when(connections.owner(any())).thenReturn(current);
         when(connections.selectedCredential(eq("API_KEY_HEADER"), eq("cred-1"), any())).thenReturn(null);
+        var missing = withCredentialRevision(command(UUID.randomUUID().toString(), "O-1"), null, false);
         assertEquals("HTTP_API_AUTH_MISMATCH", assertThrows(RuntimeHttpApiInvocationService.Conflict.class,
-                () -> service.invoke(command(UUID.randomUUID().toString(), "O-1"))).code());
+                () -> service.invoke(missing)).code());
         assertEquals(0, database.jdbc().queryForObject(
                 "SELECT COUNT(*) FROM runtime_console_capability_invocation", Integer.class));
         verifyNoInteractions(http);
@@ -365,8 +381,8 @@ class RuntimeHttpApiInvocationPersistenceTest {
 
     private HttpApiConsoleContracts.InvocationCommand command(String id, String orderId) {
         return new HttpApiConsoleContracts.InvocationCommand(1, id, "actor-1", 9L,
-                "orders.dev.GET./orders/{orderId}", 7L, "orders", "dev", HASH, SOURCE, 1L,
-                Map.of("orderId", orderId), Map.of("expanded", true), System.currentTimeMillis() + 30_000);
+                "orders.dev.GET./orders/{orderId}", 7L, "orders", "dev", HASH, SOURCE, 3L,
+                Map.of("orderId", orderId), Map.of("expanded", true), System.currentTimeMillis() + 30_000, null, false, "c".repeat(64));
     }
 
     @Test
@@ -381,7 +397,7 @@ class RuntimeHttpApiInvocationPersistenceTest {
         verify(http, never()).execute(any());
         var current = new HttpApiConsoleContracts.InvocationCommand(1, UUID.randomUUID().toString(), "actor-1", 9L,
                 "orders.dev.GET./orders/{orderId}", 7L, "orders", "dev", HASH, SOURCE, 4L,
-                Map.of("orderId", "inherited"), Map.of(), System.currentTimeMillis() + 30_000);
+                Map.of("orderId", "inherited"), Map.of(), System.currentTimeMillis() + 30_000, null, false, "c".repeat(64));
         var outcome = service.invoke(current);
         assertEquals("SUCCEEDED", outcome.status());
         assertEquals(4L, outcome.connectionRevision());
@@ -399,16 +415,53 @@ class RuntimeHttpApiInvocationPersistenceTest {
         assertEquals(0, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_trace_span", Integer.class));
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
-    void readCurrentOrOmittedCredentialRevisionRemainsCompatible(boolean explicit) {
+    @Test
+    void anonymousReadRequiresBothCredentialFieldsAbsentAndConsoleSupport() throws Exception {
+        var owner = owner();
+        var contract = (com.fasterxml.jackson.databind.node.ObjectNode) owner.acceptedContract().deepCopy();
+        contract.putObject("authentication").put("state", "NONE");
+        when(connections.snapshot(any())).thenReturn(new RuntimeHttpApiConnectionService.ConnectionSnapshot(
+                7L, "orders", "dev", "http://example.org", "NONE", null,
+                RuntimeHttpApiConnectionService.effectiveRevision(1L, true), "OVERRIDE", 1L));
+        var request = withCredentialRevision(command(UUID.randomUUID().toString(), "anonymous"), null, false);
+        for (boolean supported : new boolean[]{false, true}) {
+            when(connections.owner(any())).thenReturn(new HttpApiConsoleContracts.ExecutionContext(
+                    1, 9L, owner.qualifiedName(), 7L, "orders", "dev", "GET", "/orders/{orderId}",
+                    true, "ACCEPTED", null, HASH, HASH, SOURCE, contract, false, "not eligible for first call",
+                    supported, supported ? null : "disabled"));
+            if (!supported) {
+                assertEquals("HTTP_API_CONTRACT_CHANGED", assertThrows(RuntimeHttpApiInvocationService.Conflict.class,
+                        () -> service.invoke(request)).code());
+                verifyNoInteractions(http);
+            } else {
+                var stale = withCredentialRevision(request, "c".repeat(64), false);
+                assertEquals("HTTP_API_CREDENTIAL_CHANGED", assertThrows(RuntimeHttpApiInvocationService.Conflict.class,
+                        () -> service.invoke(stale)).code());
+                verifyNoInteractions(http);
+                when(http.execute(any())).thenReturn(response(200, true, Map.of("ok", true), "application/json"));
+                assertEquals("SUCCEEDED", service.invoke(request).status());
+                verify(http).execute(any());
+            }
+        }
+    }
+
+    @Test
+    void missingReadCredentialRevisionCannotClaimOrDispatch() {
+        var request = withCredentialRevision(command(UUID.randomUUID().toString(), "read-missing"), null, false);
+        var conflict = assertThrows(RuntimeHttpApiInvocationService.Conflict.class, () -> service.invoke(request));
+        assertEquals("HTTP_API_CREDENTIAL_CHANGED", conflict.code());
+        verifyNoInteractions(http);
+        assertEquals(0, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_console_capability_invocation", Integer.class));
+    }
+
+    @Test
+    void readRequiresCurrentCredentialRevisionAndReplaysOnce() {
         when(http.execute(any())).thenAnswer(call -> {
             WorkflowHttpClient.HttpExecutionRequest request = call.getArgument(0);
             assertEquals("c".repeat(64), request.expectedCredentialRevision());
             return response(200, true, Map.of("ok", true), "application/json");
         });
-        var command = withCredentialRevision(command(UUID.randomUUID().toString(), "read-compatible"),
-                explicit ? "c".repeat(64) : null, false);
+        var command = command(UUID.randomUUID().toString(), "read-current");
         var first = service.invoke(command);
         assertEquals("SUCCEEDED", first.status());
         assertEquals(first.runId(), service.invoke(command).runId());
@@ -500,7 +553,7 @@ class RuntimeHttpApiInvocationPersistenceTest {
                     database.mapper(RuntimeRunMapper.class), new RuntimeTraceRootService(database.mapper(RuntimeTraceSpanMapper.class), json),
                     connections, real, json, new DataSourceTransactionManager(database.jdbc().getDataSource()));
             var command = new HttpApiConsoleContracts.InvocationCommand(1, UUID.randomUUID().toString(), "actor-1", 9L,
-                    "orders.dev.GET./orders/{orderId}", 7L, "orders", "dev", HASH, SOURCE, 1L,
+                    "orders.dev.GET./orders/{orderId}", 7L, "orders", "dev", HASH, SOURCE, 3L,
                     Map.of("orderId", "fixture"), Map.of(), System.currentTimeMillis() + 30_000, body, true, "c".repeat(64));
             var first = service.invoke(command); var replay = service.invoke(command);
             assertEquals("SUCCEEDED", first.status()); assertEquals(first.runId(), replay.runId()); assertEquals(1, received.get());
@@ -523,13 +576,13 @@ class RuntimeHttpApiInvocationPersistenceTest {
                  "requestBody":null,"responses":[{"schema":{"type":"object"},"contentTypes":["application/json"]}],
                  "authentication":{"state":"REQUIRED","schemes":["api_key:header:X-API-Key"],
                    "requiredHeaderNames":["X-API-Key"]}}
-                """), true, null);
+                """), true, null, true, null);
     }
 
-    /** Effective connection with opaque effective revision 1, as pinned by the commands in this test. */
+    /** Override row revision 1 has effective revision 3. */
     private RuntimeHttpApiConnectionService.ConnectionSnapshot connection(String origin) {
         return new RuntimeHttpApiConnectionService.ConnectionSnapshot(7L, "orders", "dev", origin,
-                "API_KEY_HEADER", "cred-1", 1L);
+                "API_KEY_HEADER", "cred-1", RuntimeHttpApiConnectionService.effectiveRevision(1L, true), "OVERRIDE", 1L);
     }
 
     private RuntimeWorkflowCredentialRuntime credential(String revision) {

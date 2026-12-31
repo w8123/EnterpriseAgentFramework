@@ -65,7 +65,7 @@ public class FileInfo {
 
     public String requireRecordGeneration() {
         if (recordGeneration == null || !recordGeneration.matches("[0-9a-f]{32}")) {
-            throw new IllegalStateException("文件缺少有效记录身份，请完成数据库升级");
+            throw new IllegalStateException("文件缺少有效记录身份，拒绝操作");
         }
         return recordGeneration;
     }

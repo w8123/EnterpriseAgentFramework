@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -21,18 +20,21 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
-import org.springframework.web.util.UriUtils;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+
+import static com.enterprise.ai.control.knowledge.KnowledgeConsoleRequest.actorId;
+import static com.enterprise.ai.control.knowledge.KnowledgeConsoleRequest.encode;
+import static com.enterprise.ai.control.knowledge.KnowledgeConsoleRequest.sha256;
 
 /** Authenticated and resource-scoped public BFF for durable document imports. */
 @RestController
 @RequestMapping("/api/knowledge")
 public class KnowledgeDocumentImportController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.enterprise.ai.control.identity.ResourceAccessService resources;
+
 
     static final String READ_PERMISSION = "knowledge:read";
     static final String WRITE_PERMISSION = "knowledge:write";
@@ -97,7 +99,7 @@ public class KnowledgeDocumentImportController {
                 Map.of("knowledgeBaseCode", code,
                         "fileSize", file == null ? 0L : file.getSize(),
                         "resourceScope", scope.scope()));
-        return respond(gateway.exchangeDocumentMultipart(
+        return KnowledgeBizIndexGateway.respond(gateway.exchangeDocumentMultipart(
                 KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/jobs",
                 consoleTenantId,
                 actorId(actor),
@@ -111,7 +113,7 @@ public class KnowledgeDocumentImportController {
         String path = KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/knowledge-bases/"
                 + encode(requiredIdentifier(knowledgeBaseCode, "knowledgeBaseCode", 64));
         var scope = authorizeScope(actor, READ_PERMISSION, path + "/scope");
-        return respond(gateway.exchange("POST", path + "/recent-jobs", consoleTenantId, actorId(actor),
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST", path + "/recent-jobs", consoleTenantId, actorId(actor),
                 scopeAssertion(scope), MediaType.APPLICATION_JSON_VALUE));
     }
 
@@ -127,7 +129,7 @@ public class KnowledgeDocumentImportController {
         String id = requiredIdentifier(jobId, "jobId", 64);
         authorizeScope(actor, READ_PERMISSION, jobScopePath(id));
         String path = jobPath(id) + (includePreview ? "/preview" : "");
-        return respond(gateway.exchange("GET", path, consoleTenantId, actorId(actor), null, null));
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("GET", path, consoleTenantId, actorId(actor), null, null));
     }
 
     @PostMapping("/import-jobs/{jobId}/commit")
@@ -145,7 +147,7 @@ public class KnowledgeDocumentImportController {
         return mutateJob(request, jobId, "cancel", "KNOWLEDGE_DOCUMENT_IMPORT_CANCELLED");
     }
 
-    @PostMapping({"/import-files/{fileId}/reparse", "/import-files/{fileId}/reparse-preview"})
+    @PostMapping("/import-files/{fileId}/reparse-preview")
     public ResponseEntity<byte[]> reparse(HttpServletRequest request, @PathVariable String fileId) {
         return platformReparse(requireSession(request), fileId);
     }
@@ -159,7 +161,7 @@ public class KnowledgeDocumentImportController {
         byte[] body = scopeAssertion(scope);
         audit(actor, "KNOWLEDGE_DOCUMENT_REPARSE_REQUESTED", id,
                 Map.of("resourceScope", scope.scope()));
-        return respond(gateway.exchange("POST",
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST",
                 KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT
                         + "/files/" + encode(id) + "/reparse-preview",
                 consoleTenantId,
@@ -180,7 +182,7 @@ public class KnowledgeDocumentImportController {
         String jobId = requiredIdentifier(rawJobId, "jobId", 64);
         authorizeScope(actor, WRITE_PERMISSION, jobScopePath(jobId));
         audit(actor, eventType, jobId, Map.of());
-        return respond(gateway.exchange("POST", jobPath(jobId) + "/" + operation,
+        return KnowledgeBizIndexGateway.respond(gateway.exchange("POST", jobPath(jobId) + "/" + operation,
                 consoleTenantId, actorId(actor), null, null));
     }
 
@@ -190,6 +192,12 @@ public class KnowledgeDocumentImportController {
         KnowledgeBizIndexGateway.GatewayResponse response = gateway.exchange(
                 "GET", scopePath, consoleTenantId, actorId(actor), null, null);
         ResourceScope scope = parseScope(response);
+        if ("RESOURCE".equals(scope.scope())) {
+            if (!resources.allows(actor, "KNOWLEDGE", scope.id(), WRITE_PERMISSION.equals(permission) ? "WRITE" : "READ")) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "缺少知识库文件权限");
+            }
+            return scope;
+        }
         authorizationService.requireResourcePermission(
                 actor, permission, scope.scope(), scope.workspaceId(), scope.projectCode());
         return scope;
@@ -206,14 +214,14 @@ public class KnowledgeDocumentImportController {
             String workspaceId = requiredIdentifier(data.path("workspaceId").asText(null), "workspaceId", 64);
             String scope = requiredIdentifier(data.path("scope").asText(null), "resourceScope", 20)
                     .toUpperCase(java.util.Locale.ROOT);
-            if (!scope.equals("SHARED") && !scope.equals("WORKSPACE") && !scope.equals("PROJECT")) {
+            if (!scope.equals("SHARED") && !scope.equals("WORKSPACE") && !scope.equals("PROJECT") && !scope.equals("RESOURCE")) {
                 throw new IllegalArgumentException("unsupported Knowledge resource scope");
             }
             String projectCode = optionalIdentifier(data.path("projectCode").asText(null), 64);
             if (scope.equals("PROJECT") && projectCode == null) {
                 throw new IllegalArgumentException("project-scoped Knowledge resource has no projectCode");
             }
-            return new ResourceScope(workspaceId, projectCode, scope);
+            return new ResourceScope(workspaceId, projectCode, scope, data.path("id").asText(null));
         } catch (ResponseStatusException expected) {
             throw expected;
         } catch (Exception invalid) {
@@ -255,19 +263,6 @@ public class KnowledgeDocumentImportController {
         }
     }
 
-    private static ResponseEntity<byte[]> respond(KnowledgeBizIndexGateway.GatewayResponse response) {
-        MediaType mediaType;
-        try {
-            mediaType = MediaType.parseMediaType(response.contentType());
-        } catch (Exception invalid) {
-            mediaType = MediaType.APPLICATION_JSON;
-        }
-        return ResponseEntity.status(response.status())
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .contentType(mediaType)
-                .body(response.body());
-    }
-
     private static String jobPath(String jobId) {
         return KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/jobs/" + encode(jobId);
     }
@@ -293,23 +288,6 @@ public class KnowledgeDocumentImportController {
         return StringUtils.hasText(value) ? requiredIdentifier(value, "projectCode", maxLength) : null;
     }
 
-    private static String encode(String value) {
-        return UriUtils.encodePathSegment(value, StandardCharsets.UTF_8);
-    }
-
-    private static String actorId(PlatformAuthenticatedSession actor) {
-        return String.valueOf(actor.user().getId());
-    }
-
-    private static String sha256(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(String.valueOf(value).getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
-    }
-
-    private record ResourceScope(String workspaceId, String projectCode, String scope) {
+    private record ResourceScope(String workspaceId, String projectCode, String scope, String id) {
     }
 }

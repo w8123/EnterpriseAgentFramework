@@ -76,7 +76,7 @@ public class AgentSkillAuthoringService {
         String skillMd = ensureSkillFrontmatter(command.skillMd(), name, effectiveDesc);
         byte[] archive = packFiles(name, Map.of("SKILL.md", skillMd.getBytes(StandardCharsets.UTF_8)));
 
-        ImportResult imported = catalogService.importPackage(archive, new ImportCommand(
+        ImportCommand input = new ImportCommand(
                 publisher,
                 version,
                 displayName,
@@ -85,7 +85,10 @@ public class AgentSkillAuthoringService {
                 "online-author:SKILL.md",
                 command.operator(),
                 command.ownerUserId(),
-                projectCode));
+                projectCode);
+        ImportResult imported = "INDEPENDENT".equals(visibility)
+                ? catalogService.importIndependent(archive, input, actor, null, true)
+                : catalogService.importPackage(archive, input);
 
         if (command.publishImmediately()
                 && accessPolicy.canDirectPublish(actor, imported.skill(), imported.version().hasScripts())) {
@@ -137,7 +140,7 @@ public class AgentSkillAuthoringService {
                 : nextPatchVersion(detail.versions());
         String sourceRef = buildEditSourceRef(targetPath, command.releaseNote());
 
-        ImportResult imported = catalogService.importPackage(nextArchive, new ImportCommand(
+        ImportCommand input = new ImportCommand(
                 skill.publisher(),
                 nextVersion,
                 skill.displayName(),
@@ -146,7 +149,10 @@ public class AgentSkillAuthoringService {
                 sourceRef,
                 command.operator(),
                 skill.ownerUserId() != null ? skill.ownerUserId() : command.ownerUserId(),
-                skill.projectCode()));
+                skill.projectCode());
+        ImportResult imported = accessPolicy.independent(skill)
+                ? catalogService.importIndependent(nextArchive, input, actor, skillId, true)
+                : catalogService.importPackage(nextArchive, input);
 
         if (command.publishImmediately()
                 && accessPolicy.canDirectPublish(actor, imported.skill(), imported.version().hasScripts())) {

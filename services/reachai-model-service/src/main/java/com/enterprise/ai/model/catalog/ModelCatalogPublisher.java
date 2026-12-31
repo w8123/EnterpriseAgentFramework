@@ -76,14 +76,6 @@ public class ModelCatalogPublisher {
         ModelTemplateEntity existing = MODEL_TYPES.contains(modelType)
                 ? templateMapper.findByCatalogKey(source.getProvider(), modelType, modelName)
                 : null;
-        if (existing == null) {
-            List<ModelTemplateEntity> sameName = templateMapper.findByProviderAndModelName(source.getProvider(), modelName);
-            if (sameName.size() == 1) {
-                existing = sameName.get(0);
-                modelType = existing.getModelType();
-            }
-        }
-
         String validationError = validate(source, snapshot, candidate, modelName, modelType, lifecycle);
         String changeType = changeType(existing, candidate, lifecycle);
         ModelCatalogChangeEntity change = baseChange(source, run, snapshot, candidate, modelName, modelType, changeType);

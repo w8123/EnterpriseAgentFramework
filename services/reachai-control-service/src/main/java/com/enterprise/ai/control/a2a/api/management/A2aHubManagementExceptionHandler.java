@@ -13,6 +13,7 @@ import java.util.Locale;
 
 @RestControllerAdvice(assignableTypes = {
         A2aHubOverviewController.class,
+        A2aHubStatusController.class,
         A2aTrustProfileController.class,
         A2aPublicationController.class,
         A2aCredentialController.class,

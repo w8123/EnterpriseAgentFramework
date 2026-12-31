@@ -1,5 +1,5 @@
 <template>
-  <div ref="listEl" class="reachai-message-list" role="log" aria-live="polite" @scroll="onScroll">
+  <div ref="listEl" class="reachai-message-list" data-reachai-part="message-list" role="log" aria-live="polite" @scroll="onScroll">
     <div v-if="!messages.length" class="reachai-message-list__empty">
       <slot name="empty">开始对话吧</slot>
     </div>

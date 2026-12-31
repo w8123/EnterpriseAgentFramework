@@ -35,59 +35,14 @@ public class A2aOutboundPolicyAuthorizer {
             A2aRemoteAuthenticationPlanner.Binding authentication,
             long encodedMessageBytes,
             LocalDateTime now) {
-        requireOutbound(principalTrust, "LOCAL_AGENT");
-        requireOutbound(remoteTrust, "remote Agent");
-        requireAllowed(principalTrust.authorizationPolicy().remoteAgentKeys(),
-                remoteAgent.remoteAgentKey(), "A2A_REMOTE_AGENT_FORBIDDEN");
-        requireAllowed(remoteTrust.authorizationPolicy().remoteAgentKeys(),
-                remoteAgent.remoteAgentKey(), "A2A_REMOTE_AGENT_FORBIDDEN");
-        requireAllowed(principalTrust.authorizationPolicy().operations(),
-                "message:send", "A2A_OUTBOUND_OPERATION_FORBIDDEN");
-        requireAllowed(remoteTrust.authorizationPolicy().operations(),
-                "message:send", "A2A_OUTBOUND_OPERATION_FORBIDDEN");
-
-        String tenant = scope(principal.tenantScope());
-        if (!tenant.equals(scope(remoteAgent.tenantScope()))) {
-            throw forbidden("A2A_OUTBOUND_TENANT_MISMATCH",
-                    "the LOCAL_AGENT Principal and remote Agent must share a tenant scope");
-        }
-        requireTenant(principalTrust, tenant);
-        requireTenant(remoteTrust, tenant);
-
         String skillId = text(request.protocolSkillId());
         if (skillId == null) {
             throw new A2aDomainException("A2A_OUTBOUND_SKILL_REQUIRED",
                     "protocolSkillId is required for governed outbound delegation");
         }
-        if (revision.card().protocolSkills().stream().noneMatch(skill -> skill.id().equals(skillId))) {
-            throw forbidden("A2A_OUTBOUND_SKILL_NOT_DECLARED",
-                    "the selected protocol AgentSkill is not declared by the fixed remote revision");
-        }
-        requireAllowed(principalTrust.authorizationPolicy().protocolSkillIds(), skillId,
-                "A2A_OUTBOUND_SKILL_FORBIDDEN");
-        requireAllowed(remoteTrust.authorizationPolicy().protocolSkillIds(), skillId,
-                "A2A_OUTBOUND_SKILL_FORBIDDEN");
-
-        A2aAuthenticationMethod method = authentication.authenticated()
-                ? A2aAuthenticationMethod.valueOf(authentication.credentialType().name())
-                : A2aAuthenticationMethod.ANONYMOUS;
-        if (!principalTrust.authenticationMethods().contains(method)
-                || !remoteTrust.authenticationMethods().contains(method)) {
-            throw forbidden("A2A_OUTBOUND_AUTH_FORBIDDEN",
-                    "the reviewed authentication method is outside the effective Trust Profile intersection");
-        }
-        requireScopes(principal.scopes(), authentication.scopes());
-        requireScopes(principalTrust.allowedScopes(), authentication.scopes());
-        requireScopes(remoteTrust.allowedScopes(), authentication.scopes());
-
         String classification = classification(request.contentClassification());
-        requireClassification(principalTrust, classification);
-        requireClassification(remoteTrust, classification);
-        if (!principalTrust.dataPolicy().allowTextParts()
-                || !remoteTrust.dataPolicy().allowTextParts()) {
-            throw forbidden("A2A_OUTBOUND_TEXT_FORBIDDEN",
-                    "text Parts are outside the effective data policy");
-        }
+        String tenant = requireIntersection("message:send", principal, principalTrust, remoteAgent, revision,
+                remoteInterface, remoteTrust, authentication, skillId, classification);
         long maxRequestBytes = Math.min(principalTrust.maxRequestBytes(), remoteTrust.maxRequestBytes());
         if (encodedMessageBytes <= 0 || encodedMessageBytes > maxRequestBytes) {
             throw new A2aDomainException("A2A_OUTBOUND_REQUEST_TOO_LARGE",
@@ -150,59 +105,11 @@ public class A2aOutboundPolicyAuthorizer {
             throw new A2aDomainException("A2A_OUTBOUND_OPERATION_INVALID",
                     "the outbound Task operation is invalid");
         }
-        if (remoteInterface == null || !remoteInterface.supportedByFirstRelease()) {
-            throw new A2aDomainException("A2A_REMOTE_INTERFACE_NOT_SUPPORTED",
-                    "the fixed Task interface is not A2A 1.0 HTTP+JSON");
-        }
-        requireOutbound(principalTrust, "LOCAL_AGENT");
-        requireOutbound(remoteTrust, "remote Agent");
-        requireAllowed(principalTrust.authorizationPolicy().remoteAgentKeys(),
-                remoteAgent.remoteAgentKey(), "A2A_REMOTE_AGENT_FORBIDDEN");
-        requireAllowed(remoteTrust.authorizationPolicy().remoteAgentKeys(),
-                remoteAgent.remoteAgentKey(), "A2A_REMOTE_AGENT_FORBIDDEN");
-        requireAllowed(principalTrust.authorizationPolicy().operations(),
-                normalizedOperation, "A2A_OUTBOUND_OPERATION_FORBIDDEN");
-        requireAllowed(remoteTrust.authorizationPolicy().operations(),
-                normalizedOperation, "A2A_OUTBOUND_OPERATION_FORBIDDEN");
-
-        String tenant = scope(principal.tenantScope());
-        if (!tenant.equals(scope(remoteAgent.tenantScope()))) {
-            throw forbidden("A2A_OUTBOUND_TENANT_MISMATCH",
-                    "the LOCAL_AGENT Principal and remote Agent must share a tenant scope");
-        }
-        requireTenant(principalTrust, tenant);
-        requireTenant(remoteTrust, tenant);
         String skillId = text(accepted.protocolSkillId());
-        if (skillId == null
-                || revision.card().protocolSkills().stream().noneMatch(skill -> skill.id().equals(skillId))) {
-            throw forbidden("A2A_OUTBOUND_SKILL_NOT_DECLARED",
-                    "the accepted protocol AgentSkill is not declared by the fixed remote revision");
-        }
-        requireAllowed(principalTrust.authorizationPolicy().protocolSkillIds(), skillId,
-                "A2A_OUTBOUND_SKILL_FORBIDDEN");
-        requireAllowed(remoteTrust.authorizationPolicy().protocolSkillIds(), skillId,
-                "A2A_OUTBOUND_SKILL_FORBIDDEN");
-
-        A2aAuthenticationMethod method = authentication.authenticated()
-                ? A2aAuthenticationMethod.valueOf(authentication.credentialType().name())
-                : A2aAuthenticationMethod.ANONYMOUS;
-        if (!principalTrust.authenticationMethods().contains(method)
-                || !remoteTrust.authenticationMethods().contains(method)) {
-            throw forbidden("A2A_OUTBOUND_AUTH_FORBIDDEN",
-                    "the fixed authentication method is outside the current Trust Profile intersection");
-        }
-        requireScopes(principal.scopes(), authentication.scopes());
-        requireScopes(principalTrust.allowedScopes(), authentication.scopes());
-        requireScopes(remoteTrust.allowedScopes(), authentication.scopes());
-
+        if (skillId == null) throw forbidden("A2A_OUTBOUND_SKILL_NOT_DECLARED", "accepted protocol skill is missing");
         String classification = classification(accepted.contentClassification());
-        requireClassification(principalTrust, classification);
-        requireClassification(remoteTrust, classification);
-        if (!principalTrust.dataPolicy().allowTextParts()
-                || !remoteTrust.dataPolicy().allowTextParts()) {
-            throw forbidden("A2A_OUTBOUND_TEXT_FORBIDDEN",
-                    "text Parts are outside the current data policy");
-        }
+        String tenant = requireIntersection(normalizedOperation, principal, principalTrust, remoteAgent, revision,
+                remoteInterface, remoteTrust, authentication, skillId, classification);
         List<String> outputs = normalizeModes(accepted.acceptedOutputModes());
         if (outputs.isEmpty()) {
             throw new A2aDomainException("A2A_OUTBOUND_POLICY_SNAPSHOT_INVALID",
@@ -232,6 +139,63 @@ public class A2aOutboundPolicyAuthorizer {
                 tenant, classification, outputs, skillId, governedTimeout, retention,
                 maxRequest, maxResponse, maxArtifact,
                 Math.min(principalTrust.maxConcurrentTasks(), remoteTrust.maxConcurrentTasks()));
+    }
+
+    private String requireIntersection(
+            String operation, A2aPrincipal principal, A2aTrustProfile principalTrust, A2aRemoteAgent remoteAgent,
+            A2aRemoteAgentRevision revision, A2aRemoteInterface remoteInterface, A2aTrustProfile remoteTrust,
+            A2aRemoteAuthenticationPlanner.Binding authentication, String skillId, String classification) {
+        if (remoteInterface == null || !remoteInterface.supportedByFirstRelease()) {
+            throw new A2aDomainException("A2A_REMOTE_INTERFACE_NOT_SUPPORTED",
+                    "the selected interface is not A2A 1.0 HTTP+JSON");
+        }
+        requireOutbound(principalTrust, "LOCAL_AGENT");
+        requireOutbound(remoteTrust, "remote Agent");
+        requireAllowed(principalTrust.authorizationPolicy().remoteAgentKeys(),
+                remoteAgent.remoteAgentKey(), "A2A_REMOTE_AGENT_FORBIDDEN");
+        requireAllowed(remoteTrust.authorizationPolicy().remoteAgentKeys(),
+                remoteAgent.remoteAgentKey(), "A2A_REMOTE_AGENT_FORBIDDEN");
+        requireAllowed(principalTrust.authorizationPolicy().operations(),
+                operation, "A2A_OUTBOUND_OPERATION_FORBIDDEN");
+        requireAllowed(remoteTrust.authorizationPolicy().operations(),
+                operation, "A2A_OUTBOUND_OPERATION_FORBIDDEN");
+
+        String tenant = scope(principal.tenantScope());
+        if (!tenant.equals(scope(remoteAgent.tenantScope()))) {
+            throw forbidden("A2A_OUTBOUND_TENANT_MISMATCH",
+                    "the LOCAL_AGENT Principal and remote Agent must share a tenant scope");
+        }
+        requireTenant(principalTrust, tenant);
+        requireTenant(remoteTrust, tenant);
+        if (revision.card().protocolSkills().stream().noneMatch(skill -> skill.id().equals(skillId))) {
+            throw forbidden("A2A_OUTBOUND_SKILL_NOT_DECLARED",
+                    "the selected protocol AgentSkill is not declared by the fixed remote revision");
+        }
+        requireAllowed(principalTrust.authorizationPolicy().protocolSkillIds(), skillId,
+                "A2A_OUTBOUND_SKILL_FORBIDDEN");
+        requireAllowed(remoteTrust.authorizationPolicy().protocolSkillIds(), skillId,
+                "A2A_OUTBOUND_SKILL_FORBIDDEN");
+
+        A2aAuthenticationMethod method = authentication.authenticated()
+                ? A2aAuthenticationMethod.valueOf(authentication.credentialType().name())
+                : A2aAuthenticationMethod.ANONYMOUS;
+        if (!principalTrust.authenticationMethods().contains(method)
+                || !remoteTrust.authenticationMethods().contains(method)) {
+            throw forbidden("A2A_OUTBOUND_AUTH_FORBIDDEN",
+                    "the fixed authentication method is outside the current Trust Profile intersection");
+        }
+        requireScopes(principal.scopes(), authentication.scopes());
+        requireScopes(principalTrust.allowedScopes(), authentication.scopes());
+        requireScopes(remoteTrust.allowedScopes(), authentication.scopes());
+
+        requireClassification(principalTrust, classification);
+        requireClassification(remoteTrust, classification);
+        if (!principalTrust.dataPolicy().allowTextParts()
+                || !remoteTrust.dataPolicy().allowTextParts()) {
+            throw forbidden("A2A_OUTBOUND_TEXT_FORBIDDEN",
+                    "text Parts are outside the current data policy");
+        }
+        return tenant;
     }
 
     private void requireOutbound(A2aTrustProfile trust, String subject) {

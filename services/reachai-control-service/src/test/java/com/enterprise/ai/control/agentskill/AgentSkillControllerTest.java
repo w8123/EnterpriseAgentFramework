@@ -1,6 +1,11 @@
 package com.enterprise.ai.control.agentskill;
 
 import com.enterprise.ai.control.identity.PlatformPrincipal;
+import com.enterprise.ai.control.identity.PlatformDelegatedRequestScope;
+import com.enterprise.ai.control.mcp.application.port.McpPlatformSkillGovernancePort.Operation;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import com.enterprise.ai.control.config.web.AgentSkillExceptionHandler;
 
@@ -56,19 +61,42 @@ class AgentSkillControllerTest {
     private AgentSkillCatalogService catalogService;
     private PlatformAuthAuditService auditService;
     private MockMvc mockMvc;
+    private AgentSkillController controller;
 
     @BeforeEach
     void setUp() {
         catalogService = mock(AgentSkillCatalogService.class);
         auditService = mock(PlatformAuthAuditService.class);
-        AgentSkillController controller = new AgentSkillController(
-                catalogService,
-                new AgentSkillAccessPolicy(),
-                new AgentSkillPackageInspector(12_345L, 54_321L, 2_345L, 17),
-                auditService);
+        var policy = new AgentSkillAccessPolicy();
+        var inspector = new AgentSkillPackageInspector(12_345L, 54_321L, 2_345L, 17,
+                64L << 20, 256L << 20, 64L << 20, 8192);
+        controller = new AgentSkillController(catalogService, policy, inspector, auditService,
+                new AgentSkillAuthoringService(catalogService, policy, inspector),
+                mock(com.enterprise.ai.control.client.runtime.RuntimeProxyClient.class));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new AgentSkillExceptionHandler())
                 .build();
+    }
+
+    @Test
+    void mcpReviewUsesOnlyTheDelegatedDecisionAndComment() {
+        var actor = session(7L, "skill:review", "GLOBAL", "*");
+        var target = skill(11L, "report", "PUBLIC", null, null);
+        var reviewed = version(21L, 11L, "1.0.0", "APPROVED");
+        when(catalogService.detail(11L)).thenReturn(new SkillDetail(target, List.of(reviewed)));
+        when(catalogService.review(eq(11L), eq(21L), any())).thenReturn(reviewed);
+        var adapter = new AgentSkillMcpPlatformCatalogAdapter(controller, new PlatformDelegatedRequestScope());
+        var previous = RequestContextHolder.getRequestAttributes();
+        var request = new MockHttpServletRequest();
+        try {
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+            var reply = adapter.change(actor, 11L, 21L, Operation.REVIEW, "APPROVE", "checked");
+            assertEquals(reviewed, reply.getBody());
+            verify(catalogService).review(eq(11L), eq(21L), argThat(command ->
+                    "APPROVE".equals(command.decision()) && "checked".equals(command.comment()) && command.findings() == null));
+        } finally {
+            RequestContextHolder.setRequestAttributes(previous);
+        }
     }
 
     @Test
@@ -219,7 +247,8 @@ class AgentSkillControllerTest {
         ArgumentCaptor<ImportCommand> commandCaptor = ArgumentCaptor.forClass(ImportCommand.class);
         verify(catalogService).importPackage(archiveCaptor.capture(), commandCaptor.capture());
         AgentSkillPackageInspector.PackageInspection selected = new AgentSkillPackageInspector(
-                12_345L, 54_321L, 2_345L, 17).inspect(archiveCaptor.getValue());
+                12_345L, 54_321L, 2_345L, 17,
+                64L << 20, 256L << 20, 64L << 20, 8192).inspect(archiveCaptor.getValue());
         assertEquals("two", selected.name());
         assertEquals("", selected.sourceRoot());
         assertEquals(List.of("SKILL.md", "assets/template.txt"),
@@ -268,7 +297,7 @@ class AgentSkillControllerTest {
         SkillSummary updated = new SkillSummary(
                 11L, "community", "erp-query", "财务库存查询", "按商品编码查询各仓库实时库存",
                 "PROJECT", null, "finance-core", "ACTIVE", 21L, 21L, 1L, LocalDateTime.now(),
-                "1.0.0", "PUBLISHED", "1.0.0");
+                "1.0.0", "PUBLISHED", "1.0.0", false, null);
         when(catalogService.detail(11L)).thenReturn(new SkillDetail(existing, List.of()));
         when(catalogService.updateMetadata(eq(11L), any())).thenReturn(updated);
 
@@ -348,7 +377,7 @@ class AgentSkillControllerTest {
         return new SkillSummary(
                 id, "community", name, name, "Description", visibility,
                 ownerUserId, projectCode, "ACTIVE", 21L, 21L, 1L, LocalDateTime.now(),
-                "1.0.0", "PUBLISHED", "1.0.0");
+                "1.0.0", "PUBLISHED", "1.0.0", false, null);
     }
 
     private VersionView version(Long id, Long skillId, String version, String status) {
@@ -357,7 +386,7 @@ class AgentSkillControllerTest {
                 id, skillId, version, status, "UPLOAD", "skill.zip",
                 "a".repeat(64), "b".repeat(64), 100L,
                 null, null, false, null, null, null, null, null,
-                null, null, null, null, now, now);
+                null, null, null, null, now, now, "测试技能");
     }
 
     private byte[] repositoryBundle() throws IOException {

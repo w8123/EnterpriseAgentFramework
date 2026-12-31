@@ -87,6 +87,38 @@ function functionParameters(node) {
   return parameters
 }
 
+function bindsName(binding, name) {
+  if (ts.isIdentifier(binding)) return binding.text === name
+  return binding.elements.some(element => ts.isBindingElement(element) && bindsName(element.name, name))
+}
+
+// Follow earlier local constants across nested blocks (e.g. a URL reused in a try block).
+// An unknown local still shadows any same-named outer constant.
+function localInitializer(identifier) {
+  for (let scope = identifier.parent; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope)) {
+      const parameter = scope.parameters.find(p => bindsName(p.name, identifier.text))
+      if (parameter) return ts.isIdentifier(parameter.name) ? undefined : null
+    }
+    if (ts.isCatchClause(scope) && scope.variableDeclaration
+        && bindsName(scope.variableDeclaration.name, identifier.text)) return null
+    if ((ts.isForOfStatement(scope) || ts.isForInStatement(scope) || ts.isForStatement(scope))
+        && scope.initializer && ts.isVariableDeclarationList(scope.initializer)
+        && scope.initializer.declarations.some(d => bindsName(d.name, identifier.text))) return null
+    if (!ts.isBlock(scope)) continue
+    for (const statement of scope.statements) {
+      if (!ts.isVariableStatement(statement)) continue
+      const list = statement.declarationList
+      for (const declaration of list.declarations) {
+        if (!bindsName(declaration.name, identifier.text)) continue
+        if (!(list.flags & ts.NodeFlags.Const) || !ts.isIdentifier(declaration.name)
+            || declaration.end > identifier.pos) return null
+        return declaration.initializer ?? null
+      }
+    }
+  }
+}
+
 function renderExpression(node, bindings, parameters, values = new Map(), seen = new Set()) {
   if (!node) return { value: '{?missing}', unresolved: true }
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) {
@@ -97,6 +129,9 @@ function renderExpression(node, bindings, parameters, values = new Map(), seen =
   }
   if (ts.isIdentifier(node)) {
     if (values.has(node.text)) return values.get(node.text)
+    const local = localInitializer(node)
+    if (local === null) return { value: `{?${node.text}}`, unresolved: true }
+    if (local) return renderExpression(local, bindings, parameters, values, seen)
     if (parameters.has(node.text)) return { value: `{${node.text}}`, unresolved: false }
     if (bindings.constants.has(node.text) && !seen.has(node.text)) {
       const next = new Set(seen).add(node.text)
@@ -123,7 +158,7 @@ function renderExpression(node, bindings, parameters, values = new Map(), seen =
     if (node.expression.text === 'encodeURIComponent' && node.arguments.length === 1) {
       const part = renderExpression(node.arguments[0], bindings, parameters, values, seen)
       // Resolve these fields only when they occupy a complete segment below a known API root.
-      const field = part.unresolved && part.value.match(/^\{\?(?:\w+\.)*(id|version)\}$/)
+      const field = part.unresolved && part.value.match(/^\{\?(?:\w+\.)*(id|version|projectCode)\}$/)
       return field ? { value: '{?encoded:' + field[1] + '}', unresolved: true } : part
     }
     const helperName = node.expression.text
@@ -179,7 +214,13 @@ function surface(file, node) {
     }
   }
   if (file.startsWith('ai-admin-front/src/sdk/')) return 'embedded-sdk'
-  if (file === 'ai-admin-front/src/views/EmployeePortal.vue') return 'employee-portal'
+  if (file === 'ai-admin-front/src/views/EmployeePortal.vue'
+      || file === 'ai-admin-front/src/api/employeePortal.ts') return 'employee-portal'
+  if (file === 'ai-admin-front/src/api/memory.ts') {
+    for (let parent = node?.parent; parent; parent = parent.parent) {
+      if (ts.isFunctionDeclaration(parent) && parent.name?.text === 'portalMemoryTransport') return 'employee-portal'
+    }
+  }
   return 'admin-frontend'
 }
 
@@ -216,6 +257,53 @@ function addImportedRoots(source, bindings, sources) {
   }
 }
 
+function requestOption(options, key) {
+  if (!options || !ts.isObjectLiteralExpression(options)) return
+  let value
+  for (const option of options.properties) {
+    if (ts.isSpreadAssignment(option) || ts.isComputedPropertyName(option.name)) value = undefined
+    else if (option.name.text === key) value = ts.isPropertyAssignment(option) ? option.initializer
+      : ts.isShorthandPropertyAssignment(option) ? option.name : undefined
+  }
+  return value
+}
+
+function httpMethod(node) {
+  return node && ts.isStringLiteralLike(node) && HTTP_METHODS.has(node.text.toLowerCase())
+    ? node.text.toUpperCase() : 'UNKNOWN'
+}
+
+// Expand a typed request adapter only when its path and method are forwarded unchanged.
+// An unrecognised adapter stays visible as an unresolved request.
+function memoryControlRequests(call, url, method, sources) {
+  if (!sources || !url || !ts.isBinaryExpression(url) || url.operatorToken.kind !== ts.SyntaxKind.PlusToken
+      || !ts.isIdentifier(url.right) || !method || !ts.isIdentifier(method)) return []
+  const adapter = ts.findAncestor(call, ts.isArrowFunction)
+  const factory = adapter?.parent
+  if (!factory || !ts.isCallExpression(factory) || !ts.isIdentifier(factory.expression)
+      || factory.expression.text !== 'memoryControls' || factory.arguments[0] !== adapter
+      || adapter.parameters[0]?.name.getText() !== url.right.text
+      || adapter.parameters[1]?.name.getText() !== method.text) return []
+  const file = 'ai-admin-front/src/components/memory/memoryControls.ts'
+  const text = sources.get(file)
+  if (!text || !call.getSourceFile().statements.some(stmt => ts.isImportDeclaration(stmt)
+      && stmt.moduleSpecifier.text === '@/components/memory/memoryControls')) return []
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const definition = source.statements.find(stmt => ts.isFunctionDeclaration(stmt) && stmt.name?.text === 'memoryControls')
+  if (!definition?.body) return []
+  const send = definition.parameters[0]?.name.getText()
+  const requests = []
+  function visit(node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === send) {
+      const suffix = renderExpression(node.arguments[0], topLevelBindings(source), functionParameters(node))
+      requests.push({ method: httpMethod(node.arguments[1]), values: new Map([[url.right.text, suffix]]) })
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(definition.body)
+  return requests
+}
+
 /** Count distinct paths at one call independently; keep unresolved branches visible. */
 export function collectRequestSites(file, text, sources) {
   const sourceText = file.endsWith('.vue') ? stripVueMarkup(text) : text
@@ -229,12 +317,20 @@ export function collectRequestSites(file, text, sources) {
     if (ts.isCallExpression(node)) {
       let client
       let method
+      let url = node.arguments[0]
+      let forwarded = []
       if (ts.isPropertyAccessExpression(node.expression)
           && ts.isIdentifier(node.expression.expression)
           && clients.has(node.expression.expression.text)
-          && HTTP_METHODS.has(node.expression.name.text)) {
+          && (HTTP_METHODS.has(node.expression.name.text) || node.expression.name.text === 'request')) {
         client = clients.get(node.expression.expression.text)
-        method = node.expression.name.text.toUpperCase()
+        if (node.expression.name.text === 'request') {
+          const options = node.arguments[0]
+          url = requestOption(options, 'url')
+          const verb = requestOption(options, 'method')
+          method = httpMethod(verb)
+          forwarded = memoryControlRequests(node, url, verb, sources)
+        } else method = node.expression.name.text.toUpperCase()
       } else if (ts.isIdentifier(node.expression) && node.expression.text === 'fetch') {
         client = { name: 'fetch', base: '' }
         method = fetchMethod(node)
@@ -243,21 +339,24 @@ export function collectRequestSites(file, text, sources) {
         const parameters = functionParameters(node)
         const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
         const paths = new Set()
-        for (const branch of pathBranches(node.arguments[0])) {
-          const rendered = renderExpression(branch, bindings, parameters)
+        const requests = forwarded.length ? forwarded : [{ method }]
+        for (const request of requests) for (const branch of pathBranches(url)) {
+          const rendered = renderExpression(branch, bindings, parameters, request.values)
           // Keep unknown prefixes, partial segments and arbitrary expressions unresolved.
-          if (rendered.unresolved && rendered.value.startsWith('/api/')) {
+          const knownRoot = rendered.value.startsWith('/api/') || (client.base && rendered.value.startsWith('/'))
+          if (rendered.unresolved && knownRoot) {
             rendered.value = rendered.value
               .replace(/\/\{\?\w+(?:\??\.\w+)*\??\.id\}(?=\/|$)/g, '/{id}')
-              .replace(/\/\{\?encoded:(id|version)\}(?=\/|$)/g, '/{$1}')
+              .replace(/\/\{\?encoded:(id|version|projectCode)\}(?=\/|$)/g, '/{$1}')
             rendered.unresolved = rendered.value.includes('{?')
           }
-          if (paths.has(rendered.value)) continue
-          paths.add(rendered.value)
+          const key = request.method + ' ' + rendered.value
+          if (paths.has(key)) continue
+          paths.add(key)
           sites.push({
             file, line, function: functionName(node), surface: surface(file, node), client: client.name,
-            method, path: client.base + rendered.value,
-            pathResolved: !rendered.unresolved, methodResolved: method !== 'UNKNOWN',
+            method: request.method, path: client.base + rendered.value,
+            pathResolved: !rendered.unresolved, methodResolved: request.method !== 'UNKNOWN',
           })
         }
       }

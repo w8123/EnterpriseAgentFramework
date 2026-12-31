@@ -8,12 +8,14 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Real Control signer ↔ Runtime-equivalent verifier on the same serialized bytes.
@@ -33,6 +35,7 @@ class InternalServiceTransportContractTest {
                 "POST",
                 RuntimeAgentExecutionInternalClient.EXECUTE_PATH,
                 "AGENT",
+                "test-tenant",
                 "42",
                 payload);
 
@@ -63,6 +66,7 @@ class InternalServiceTransportContractTest {
                 "POST",
                 RuntimeAgentExecutionInternalClient.EXECUTE_STREAM_PATH,
                 "EMBED_SESSION",
+                "test-tenant",
                 "embed-user",
                 payload);
         assertTrue(verifyLikeRuntime(
@@ -77,6 +81,36 @@ class InternalServiceTransportContractTest {
         assertEquals(
                 headers.get(InternalServiceAuthHeaders.BODY_SHA256),
                 InternalServiceHmac.bodySha256Hex(payload));
+    }
+
+    @Test
+    void candidateDraftSignsTheExactSystemIdentityAndTenantWithoutAPersonalSession() {
+        String secret = "transport-contract-secret-32bytes!!";
+        var signer = new InternalServiceAuthSigner(secret);
+        String path = "/internal/runtime/runops/workflow-candidates/drafts";
+        byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+        String source = InternalServiceAuthHeaders.IDENTITY_SOURCE_TRACE_WORKFLOW_CANDIDATE;
+        String control = InternalServiceAuthHeaders.CALLER_CONTROL;
+        var headers = signer.sign("POST", path, source, "default", control, body);
+        assertThrows(IllegalArgumentException.class, () -> signer.sign("POST", path, source, control, body));
+        assertThrows(IllegalArgumentException.class, () -> signer.sign("POST", path, source, null, control, body));
+        assertThrows(IllegalArgumentException.class, () -> signer.sign("POST", path, source, "other", control, body));
+        assertThrows(IllegalArgumentException.class, () -> signer.sign("POST", path, source, "default", "42", body));
+        assertThrows(IllegalArgumentException.class, () -> signer.sign("POST", path,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "default", control, body));
+        assertThrows(IllegalArgumentException.class, () -> signer.sign("GET", path, source, "default", control, body));
+        assertThrows(IllegalArgumentException.class, () -> signer.sign("POST", path + "/other", source, "default", control, body));
+        long now = System.currentTimeMillis();
+        assertTrue(verifyLikeRuntime(secret, "POST", path, headers, body, now));
+        assertFalse(verifyLikeRuntime(secret, "POST", path + "/other", headers, body, now));
+        for (String field : List.of(InternalServiceAuthHeaders.IDENTITY_TENANT_ID,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE, InternalServiceAuthHeaders.IDENTITY_USER_ID)) {
+            var changed = new LinkedHashMap<>(headers);
+            changed.put(field, "forged");
+            assertFalse(verifyLikeRuntime(secret, "POST", path, changed, body, now));
+            changed.remove(field);
+            assertFalse(verifyLikeRuntime(secret, "POST", path, changed, body, now));
+        }
     }
 
     @Test
@@ -108,12 +142,13 @@ class InternalServiceTransportContractTest {
         Set<String> callers = Set.of(InternalServiceAuthHeaders.CALLER_CONTROL);
         String caller = headers.get(InternalServiceAuthHeaders.CALLER);
         String source = headers.get(InternalServiceAuthHeaders.IDENTITY_SOURCE);
+        String tenant = headers.get(InternalServiceAuthHeaders.IDENTITY_TENANT_ID);
         String userId = headers.getOrDefault(InternalServiceAuthHeaders.IDENTITY_USER_ID, "");
         String timestamp = headers.get(InternalServiceAuthHeaders.TIMESTAMP);
         String nonce = headers.get(InternalServiceAuthHeaders.NONCE);
         String bodyShaHeader = headers.get(InternalServiceAuthHeaders.BODY_SHA256);
         String signature = headers.get(InternalServiceAuthHeaders.SIGNATURE);
-        if (caller == null || source == null || timestamp == null || nonce == null
+        if (caller == null || source == null || tenant == null || tenant.isBlank() || timestamp == null || nonce == null
                 || bodyShaHeader == null || signature == null) {
             return false;
         }
@@ -134,7 +169,7 @@ class InternalServiceTransportContractTest {
             return false;
         }
         String canonical = InternalServiceHmac.canonical(
-                method, path, caller.trim(), source.trim(), userId.trim(),
+                method, path, caller.trim(), source.trim(), tenant.trim(), userId.trim(),
                 timestamp.trim(), nonce.trim(), actual);
         return InternalServiceHmac.verifyConstantTime(secret, canonical, signature);
     }
@@ -148,6 +183,7 @@ class InternalServiceTransportContractTest {
         envelope.put("body", body);
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("source", source);
+        identity.put("tenantId", "test-tenant");
         identity.put("userId", userId);
         envelope.put("identity", identity);
         return objectMapper.writeValueAsBytes(envelope);

@@ -15,7 +15,7 @@ function safeUrl(value: string, image: boolean) {
 export function renderSafeMarkdown(content: string | null | undefined): string {
   if (!content) return ''
   const template = document.createElement('template')
-  template.innerHTML = marked.parse(content, { async: false }) as string
+  template.innerHTML = marked.parse(content, { async: false, breaks: true }) as string
   function clean(node: ParentNode) {
     for (const child of Array.from(node.children)) {
       if (discardTags.has(child.tagName)) { child.remove(); continue }

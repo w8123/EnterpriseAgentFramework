@@ -85,7 +85,7 @@ describe('useTheme appearance preferences', () => {
     expect(localStorage.getItem('glassRefraction')).toBe('false')
     expect(localStorage.getItem('brandTheme')).toBe('deep-ocean')
     expect(localStorage.getItem('themeMode')).toBe('dark')
-    expect(localStorage.getItem('theme')).toBe('dark')
+    expect(localStorage.getItem('theme')).toBeNull()
 
     appearance.setThemeMode('light')
     await nextTick()
@@ -94,8 +94,8 @@ describe('useTheme appearance preferences', () => {
   })
 
   it('opens the dark mode entry while keeping light as the default', async () => {
-    const { DARK_THEME_ENTRY_READY, useTheme } = await loadTheme()
-    expect(DARK_THEME_ENTRY_READY).toBe(true)
+    const { useTheme } = await loadTheme()
+    expect(useTheme().themeModeOptions.map(item => item.value)).toEqual(['light', 'dark', 'system'])
     expect(useTheme().themeMode.value).toBe('light')
   })
 })

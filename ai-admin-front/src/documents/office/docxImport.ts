@@ -14,6 +14,7 @@ import {
   WP_NS,
 } from './constants'
 import {
+  getRelsPathForPart,
   resolveZipRelativePath,
   unzipDocxSafely,
   validateOoxmlPackageSecurity,
@@ -64,16 +65,6 @@ interface PendingRevisionRecord {
   deletedText: string
   insertedText: string
   author?: string
-}
-
-function getRelsPathForPart(partPath: string): string {
-  const idx = partPath.lastIndexOf('/')
-  if (idx < 0) {
-    return `_rels/${partPath}.rels`
-  }
-  const dir = partPath.slice(0, idx)
-  const name = partPath.slice(idx + 1)
-  return `${dir}/_rels/${name}.rels`
 }
 
 interface DocRelationships {
@@ -1157,7 +1148,6 @@ export function importDocxBytes(bytes: Uint8Array): DocContent {
   }
 
   const comments: DocComment[] = []
-  const fallbackBlockId = blocks[0]?.id ?? 'b-1'
 
   for (const [cid, meta] of commentsMeta.entries()) {
     if (meta.isReply || consumedBasisCommentIds.has(cid)) {
@@ -1167,12 +1157,11 @@ export function importDocxBytes(bytes: Uint8Array): DocContent {
       continue
     }
     const anchor = anchoredComments.get(cid)
-    const blockId = anchor?.blockId ?? fallbackBlockId
+    if (!anchor) continue
+    const { blockId, start, end } = anchor
     const blk = blockMap.get(blockId)
-    const maxLen = blk ? blk.text.length : 0
-    const start = anchor ? Math.max(0, Math.min(anchor.start, maxLen)) : 0
-    const end = anchor ? Math.max(start, Math.min(anchor.end, maxLen)) : 0
-    const quote = blk ? blk.text.slice(start, end) : ''
+    if (!blk || start < 0 || end < start || end > blk.text.length) continue
+    const quote = blk.text.slice(start, end)
 
     comments.push({
       id: `c-${cid}`,

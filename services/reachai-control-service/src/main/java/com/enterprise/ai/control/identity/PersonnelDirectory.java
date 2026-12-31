@@ -19,7 +19,8 @@ public class PersonnelDirectory {
     public record Appointment(Long orgId, Long positionId) {}
     public record Person(long id, String name, String username, String status,
                          List<Appointment> appointments, List<Long> teamIds) {}
-    public record Identity(long userId, long businessId, String projectCode, String externalUserId, String status) {}
+    public record Identity(long userId, long businessId, String projectCode, String externalUserId, String status,
+                           boolean detachable) {}
     public record Profile(long userId, String employeeNo, String origin) {}
 
     static ResponseStatusException bad(String message) {
@@ -75,13 +76,21 @@ public class PersonnelDirectory {
                 (rs,n) -> new Profile(rs.getLong(1),rs.getString(2),rs.getString(3)));
     }
 
+    static boolean detachable(String provider, String subject, long businessId) {
+        // SDK profiles can own other, subsequently associated identities too.
+        return !"SDK".equalsIgnoreCase(provider) || !("business:" + businessId).equals(subject);
+    }
+
     List<Identity> identities() {
         return db.query("""
                 select i.user_id,b.id,e.app_id,e.external_user_id,
-                case when b.status='ACTIVE' then e.status else b.status end
+                case when b.status='ACTIVE' then e.status else b.status end,
+                u.source_provider,u.external_subject
                 from control_personnel_identity i join control_business_user b on i.business_user_id=b.id
+                join control_platform_user u on u.id=i.user_id
                 join control_external_user_binding e on b.id=e.business_user_id order by i.user_id,e.id
-                """, (rs,n) -> new Identity(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getString(5)));
+                """, (rs,n) -> new Identity(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getString(5),
+                        detachable(rs.getString(6),rs.getString(7),rs.getLong(2))));
     }
 
     List<Person> people() {
@@ -133,7 +142,26 @@ public class PersonnelDirectory {
         }
     }
 
+    /** Lock the same user row as registration and transfer before checking current ownership. */
+    void requireHandoverComplete(long userId) {
+        if (db.queryForList("select id from control_platform_user where id=? for update",
+                Long.class,userId).isEmpty()) throw bad("人员不存在");
+        if (!db.queryForList("""
+                select resource_id from control_resource_owner
+                where owner_user_id=? and retired_at is null limit 1 for update
+                """,String.class,userId).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"该人员仍是独立资源负责人，请先在资源授权中完成交接");
+        }
+    }
+
     void removeUnit(long id) {
+        // Serialize with team grant replacement. Never leave a dangling team reference.
+        if (!db.queryForList("select id from control_personnel_unit where id=? and kind='TEAM' for update",
+                Long.class,id).isEmpty() && !db.queryForList("""
+                select resource_id from control_resource_grant where subject_type='TEAM' and subject_id=? limit 1 for update
+                """,String.class,Long.toString(id)).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"该团队仍有独立资源授权，请先在资源授权中移除");
+        }
         int refs = db.queryForObject("""
                 select (select count(*) from control_personnel_unit where parent_id=?)
                 +(select count(*) from control_personnel_appointment where org_id=? or position_id=?)

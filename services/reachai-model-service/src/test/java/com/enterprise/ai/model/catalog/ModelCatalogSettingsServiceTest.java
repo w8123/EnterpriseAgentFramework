@@ -17,6 +17,21 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ModelCatalogSettingsServiceTest {
+    @Test
+    void statusUsesOnlyTheWritableAutoSyncSetting() {
+        var settings = mock(ModelCatalogSettingsService.class);
+        when(settings.autoSyncEnabled()).thenReturn(true);
+        when(settings.analyzerModelInstanceId()).thenReturn("analyzer");
+        var sources = mock(ModelCatalogSourceMapper.class);
+        when(sources.selectEnabled()).thenReturn(java.util.List.of(new ModelCatalogSourceEntity()));
+        var status = new ModelCatalogStatusService(sources, mock(ModelCatalogSyncRunMapper.class),
+                new ModelCatalogSyncProperties(), settings).status();
+        var wire = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules().valueToTree(status);
+        assertTrue(wire.path("autoSyncEnabled").asBoolean());
+        assertFalse(wire.has("enabled"));
+        assertFalse(status.getMessage().contains("10 分钟"));
+    }
+
 
     private final ModelInstanceService instances = mock(ModelInstanceService.class);
 

@@ -2,9 +2,6 @@ package com.enterprise.ai.model.runtime;
 
 import com.enterprise.ai.model.service.ModelStreamEvent;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -14,12 +11,7 @@ import java.util.Map;
  */
 public final class OpenAiToolCallStreamAggregator {
 
-    private final ObjectMapper objectMapper;
     private final Map<Integer, PartialToolCall> byIndex = new LinkedHashMap<>();
-
-    public OpenAiToolCallStreamAggregator(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
-    }
 
     public ModelStreamEvent.ToolCallDelta accept(JsonNode toolCallNode) {
         if (toolCallNode == null || toolCallNode.isNull()) {
@@ -38,11 +30,9 @@ public final class OpenAiToolCallStreamAggregator {
         String argsDelta = null;
         if (function.hasNonNull("name")) {
             nameDelta = function.get("name").asText();
-            partial.name = (partial.name == null ? "" : partial.name) + nameDelta;
         }
         if (function.hasNonNull("arguments")) {
             argsDelta = function.get("arguments").asText();
-            partial.arguments = (partial.arguments == null ? "" : partial.arguments) + argsDelta;
         }
         return ModelStreamEvent.ToolCallDelta.builder()
                 .index(index)
@@ -53,27 +43,8 @@ public final class OpenAiToolCallStreamAggregator {
                 .build();
     }
 
-    public JsonNode assembledToolCalls() {
-        ArrayNode array = objectMapper.createArrayNode();
-        for (PartialToolCall partial : byIndex.values()) {
-            ObjectNode node = array.addObject();
-            if (partial.id != null) node.put("id", partial.id);
-            node.put("type", partial.type == null ? "function" : partial.type);
-            ObjectNode function = node.putObject("function");
-            function.put("name", partial.name == null ? "" : partial.name);
-            function.put("arguments", partial.arguments == null ? "{}" : partial.arguments);
-        }
-        return array;
-    }
-
-    public boolean hasToolCalls() {
-        return !byIndex.isEmpty();
-    }
-
     private static final class PartialToolCall {
         private String id;
         private String type;
-        private String name;
-        private String arguments;
     }
 }

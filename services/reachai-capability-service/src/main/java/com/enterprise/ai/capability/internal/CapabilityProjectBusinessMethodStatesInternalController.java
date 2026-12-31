@@ -62,7 +62,8 @@ public class CapabilityProjectBusinessMethodStatesInternalController {
         }
         List<BusinessMethodAssetEntity> projectAssets = wanted.isEmpty() ? List.of()
                 : assets.selectList(Wrappers.<BusinessMethodAssetEntity>lambdaQuery()
-                .eq(BusinessMethodAssetEntity::getProjectId, projectId));
+                .eq(BusinessMethodAssetEntity::getProjectId, projectId)
+                .ne(BusinessMethodAssetEntity::getStatus, "REMOVED"));
         List<CapabilityDiffItemEntity> pending = wanted.isEmpty() ? List.of()
                 : differences.selectList(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
                 .eq(CapabilityDiffItemEntity::getProjectId, projectId)
@@ -87,6 +88,7 @@ public class CapabilityProjectBusinessMethodStatesInternalController {
     }
 
     static Map<String, Object> row(String name, BusinessMethodAssetEntity asset, CapabilityDiffItemEntity change) {
+        if (asset != null && "REMOVED".equals(asset.getStatus())) asset = null;
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("name", name);
         boolean accepted = asset != null && asset.getAcceptedRevisionId() != null;
@@ -115,8 +117,6 @@ public class CapabilityProjectBusinessMethodStatesInternalController {
         for (String value : values) {
             if (value == null) continue;
             if (Objects.equals(name, value)) return true;
-            int colon = value.lastIndexOf(':');
-            if (colon >= 0 && Objects.equals(name, value.substring(colon + 1))) return true;
         }
         return false;
     }

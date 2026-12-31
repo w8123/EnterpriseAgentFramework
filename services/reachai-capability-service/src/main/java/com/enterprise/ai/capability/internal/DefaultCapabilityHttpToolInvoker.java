@@ -1,6 +1,8 @@
 package com.enterprise.ai.capability.internal;
 
 import lombok.RequiredArgsConstructor;
+import com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner;
 import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
@@ -84,9 +86,10 @@ public class DefaultCapabilityHttpToolInvoker implements CapabilityHttpToolInvok
                 headers.set("traceparent", traceparent);
             }
         }
-        HttpEntity<?> entity = method == HttpMethod.GET
+        Object payload = invocation.payload();
+        HttpEntity<?> entity = (method == HttpMethod.GET || payload == null)
                 ? new HttpEntity<>(headers)
-                : new HttpEntity<>(invocation.body(), headers);
+                : new HttpEntity<>(payload, headers);
         // Some valid SDK handlers return a scalar value. Depending on Spring MVC's selected
         // message converter, that value can arrive as unquoted text despite an application/json
         // content type. Read bytes first so a scalar response remains callable instead of being
@@ -94,21 +97,32 @@ public class DefaultCapabilityHttpToolInvoker implements CapabilityHttpToolInvok
         ResponseEntity<byte[]> response = restTemplate.exchange(endpoint, method, entity, byte[].class);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("statusCode", response.getStatusCode().value());
-        body.put("body", decodeResponse(response.getBody(), response.getHeaders().getContentType()));
+        Object responseType = invocation.metadata() == null ? null : invocation.metadata().get("responseType");
+        body.put("body", decodeResponse(response.getBody(), response.getHeaders().getContentType(),
+                "java.lang.String".equals(responseType) || "string".equalsIgnoreCase(String.valueOf(responseType))));
         return body;
     }
 
-    private Object decodeResponse(byte[] response, MediaType contentType) {
+    private Object decodeResponse(byte[] response, MediaType contentType, boolean stringResult) {
         if (response == null || response.length == 0) {
             return null;
         }
         if (isJson(contentType)) {
             try {
-                return responseMapper.readValue(response, Object.class);
-            } catch (Exception malformedJson) {
-                // Some valid SDK handlers emit an unquoted scalar while MVC labels it JSON.
-                // Preserve that legacy endpoint behavior without treating text/* as JSON.
-                return decodeText(response, contentType);
+                return responseMapper.readerFor(Object.class)
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(response);
+            } catch (java.io.IOException malformedJson) {
+                // Spring's String converter may emit an unquoted value for an explicit String return type.
+                if (stringResult && "json".equalsIgnoreCase(contentType.getSubtype())) {
+                    String text = decodeText(response, contentType);
+                    String stripped = text.stripLeading();
+                    if (!stripped.isEmpty() && "{[\"<".indexOf(stripped.charAt(0)) < 0
+                            && text.indexOf('\uFFFD') < 0 && text.chars().noneMatch(Character::isISOControl)) {
+                        return text;
+                    }
+                }
+                throw new CapabilityInvocationPolicyException("CAPABILITY_RESPONSE_INVALID",
+                        CapabilityInvocationFailureCategory.RESPONSE_INVALID, "业务系统返回了无效的 JSON。");
             }
         }
         if (isText(contentType)) {
@@ -148,7 +162,8 @@ public class DefaultCapabilityHttpToolInvoker implements CapabilityHttpToolInvok
         }
         long remaining = deadline - nowEpochMs;
         if (remaining <= 0L) {
-            throw new IllegalStateException("Capability invocation deadline has expired");
+            throw new CapabilityInvocationPolicyException("CAPABILITY_DEADLINE_EXCEEDED",
+                    CapabilityInvocationFailureCategory.TIMEOUT, "Capability invocation deadline has expired");
         }
         return Math.max(1L, Math.min(MAX_OUTBOUND_TIMEOUT_MS, remaining));
     }

@@ -9,11 +9,13 @@ import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinition
 import com.enterprise.ai.agent.registry.CapabilityDiffItemEntity;
 import com.enterprise.ai.agent.registry.RegistryContracts.CapabilityRegistration;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore;
-import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService;
+import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore.ProjectionSource;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,19 +27,23 @@ import java.util.Objects;
 
 /** Persists the scan catalog and invocation definition within the Registry decision transaction. */
 @Component
-@RequiredArgsConstructor
+@RequiredArgsConstructor(onConstructor_ = @Autowired)
 public class CapabilityCatalogProjectionStore {
     private final ScanProjectToolMapper scanProjectToolMapper;
     private final ToolDefinitionMapper toolDefinitionMapper;
     private final ObjectMapper objectMapper;
     private final CapabilityChangePolicy changePolicy;
     private final BusinessMethodAssetStore businessMethods;
-    private final CapabilityCatalogGroupingService grouping;
+    private final CapabilityMethodRemoval removal;
 
     public String captureState(String qualifiedName, ScanProjectToolEntity scan, ToolDefinitionEntity invocation) {
+        return captureState(businessMethods.captureState(qualifiedName), scan, invocation);
+    }
+
+    String captureState(JsonNode asset, ScanProjectToolEntity scan, ToolDefinitionEntity invocation) {
         try {
             ObjectNode state = (ObjectNode) objectMapper.readTree(CapabilityCatalogStateCodec.capture(objectMapper, scan, invocation));
-            state.set("businessMethodAsset", businessMethods.captureState(qualifiedName));
+            state.set("businessMethodAsset", asset);
             return objectMapper.writeValueAsString(state);
         } catch (Exception invalid) {
             throw new IllegalStateException("无法保存业务方法与调用投影的接纳前状态", invalid);
@@ -47,12 +53,10 @@ public class CapabilityCatalogProjectionStore {
     @Transactional(propagation = Propagation.MANDATORY)
     public void applySdkCapabilityCatalogRow(ScanProjectEntity project,
                                               CapabilityRegistration registration,
-                                              String storageName,
-                                              String qualifiedName,
-                                              String capabilityName,
                                               CapabilityDiffItemEntity acceptedItem) {
         changePolicy.requireComplete(registration);
         registration = acceptBusinessMethod(project, registration, acceptedItem);
+        String qualifiedName = acceptedItem.getQualifiedName();
         if (!Objects.equals(qualifiedName, project.getProjectCode() + ":" + registration.name())) {
             throw new IllegalArgumentException("调用投影必须属于本次接纳的方法资产");
         }
@@ -80,12 +84,36 @@ public class CapabilityCatalogProjectionStore {
                     .eq(ScanProjectToolEntity::getName, storageName)
                     .last("limit 1"));
         }
+        var global = findGlobalTool(existing, qualifiedName, null);
+        if (global == null) {
+            global = toolDefinitionMapper.selectOne(Wrappers.<ToolDefinitionEntity>lambdaQuery()
+                    .eq(ToolDefinitionEntity::getProjectId, project.getId())
+                    .eq(ToolDefinitionEntity::getSourceLocation, sourceLocation)
+                    .last("limit 1"));
+        }
+        return writeProjection(project, ProjectionSource.from(method), registration, existing, global,
+                recoveredScanId, recoveredInvocationId);
+    }
+
+    Long writeProjection(ScanProjectEntity project, ProjectionSource method,
+                         CapabilityRegistration registration, ScanProjectToolEntity existing,
+                         ToolDefinitionEntity global, Long recoveredScanId, Long recoveredInvocationId) {
+        String qualifiedName = project.getProjectCode() + ":" + registration.name();
+        if (method == null || !Objects.equals(method.projectId(), project.getId())
+                || !Objects.equals(method.projectCode(), project.getProjectCode())
+                || !Objects.equals(method.qualifiedName(), qualifiedName)
+                || !Objects.equals(method.methodCode(), registration.name())) {
+            throw new IllegalArgumentException("调用投影必须属于本次接纳的方法资产");
+        }
+        String storageName = method.invocationName();
+        String sourceLocation = "sdk:" + project.getProjectCode().trim() + ":" + registration.name();
         boolean inserting = existing == null;
         ScanProjectToolEntity row = inserting ? new ScanProjectToolEntity() : existing;
+        var previousRow = new ScanProjectToolEntity();
+        if (!inserting) BeanUtils.copyProperties(existing, previousRow);
         if (inserting) {
             row.setId(recoveredScanId);
             row.setProjectId(project.getId());
-            row.setModuleId(null);
             row.setGlobalToolDefinitionId(null);
             row.setCreateTime(LocalDateTime.now());
         }
@@ -103,21 +131,21 @@ public class CapabilityCatalogProjectionStore {
         row.setEndpointPath(registration.endpointPath());
         row.setRequestBodyType(registration.requestBodyType());
         row.setResponseType(registration.responseType());
-        row.setEnabled(Boolean.TRUE.equals(method.getEnabled()));
-        row.setCapabilityMetadataJson(writeJson(changePolicy.mergeSdkMetadata(registration)));
+        row.setEnabled(method.enabled());
+        row.setCapabilityMetadataJson(writeJson(registration.metadata()));
         row.setRemovedFromSource(false);
         row.setRemovedAt(null);
-        row.setUpdateTime(LocalDateTime.now());
-        if (inserting) {
-            scanProjectToolMapper.insert(row);
-        } else {
-            scanProjectToolMapper.updateById(row);
-            clearSdkNullableFields(row);
+        if (inserting || !row.equals(previousRow)) {
+            row.setUpdateTime(LocalDateTime.now());
+            if (inserting) {
+                scanProjectToolMapper.insert(row);
+            } else {
+                scanProjectToolMapper.updateById(row);
+                clearSdkNullableFields(row);
+            }
         }
-        grouping.bootstrap(project.getId(), List.of(row));
-        grouping.seedOwner(project.getId(), "BUSINESS_METHOD", method.getId(), List.of(row.getModuleId()));
-        ensureSdkCapabilityGlobalTool(project, row, registration, qualifiedName, recoveredInvocationId);
-        return method.getId();
+        ensureSdkCapabilityGlobalTool(project, row, registration, qualifiedName, recoveredInvocationId, global);
+        return method.id();
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -139,25 +167,13 @@ public class CapabilityCatalogProjectionStore {
                                                 ScanProjectToolEntity scanTool,
                                                 CapabilityRegistration registration,
                                                 String qualifiedName,
-                                                Long recoveredInvocationId) {
-        ToolDefinitionEntity globalTool = scanTool.getGlobalToolDefinitionId() == null
-                ? null
-                : toolDefinitionMapper.selectById(scanTool.getGlobalToolDefinitionId());
-        if (globalTool == null) {
-            globalTool = toolDefinitionMapper.selectOne(Wrappers.<ToolDefinitionEntity>lambdaQuery()
-                    .eq(ToolDefinitionEntity::getQualifiedName, qualifiedName)
-                    .last("limit 1"));
-        }
-        if (globalTool == null) {
-            globalTool = toolDefinitionMapper.selectOne(Wrappers.<ToolDefinitionEntity>lambdaQuery()
-                    .eq(ToolDefinitionEntity::getProjectId, project.getId())
-                    .eq(ToolDefinitionEntity::getSourceLocation, scanTool.getSourceLocation())
-                    .last("limit 1"));
-        }
-
-        boolean inserting = globalTool == null;
+                                                Long recoveredInvocationId,
+                                                ToolDefinitionEntity existing) {
+        boolean inserting = existing == null;
+        var globalTool = inserting ? new ToolDefinitionEntity() : existing;
+        var previousTool = new ToolDefinitionEntity();
+        if (!inserting) BeanUtils.copyProperties(existing, previousTool);
         if (inserting) {
-            globalTool = new ToolDefinitionEntity();
             globalTool.setId(recoveredInvocationId);
             globalTool.setCreateTime(LocalDateTime.now());
         } else if (!Objects.equals(project.getId(), globalTool.getProjectId())
@@ -165,12 +181,14 @@ public class CapabilityCatalogProjectionStore {
             throw new IllegalArgumentException("调用投影被其他项目或资产占用，不能覆盖");
         }
         applySdkCapabilityToGlobalTool(project, scanTool, registration, qualifiedName, globalTool);
-        globalTool.setUpdateTime(LocalDateTime.now());
-        if (inserting) {
-            toolDefinitionMapper.insert(globalTool);
-        } else {
-            toolDefinitionMapper.updateById(globalTool);
-            clearSdkNullableFields(globalTool);
+        if (inserting || !globalTool.equals(previousTool)) {
+            globalTool.setUpdateTime(LocalDateTime.now());
+            if (inserting) {
+                toolDefinitionMapper.insert(globalTool);
+            } else {
+                toolDefinitionMapper.updateById(globalTool);
+                clearSdkNullableFields(globalTool);
+            }
         }
 
         if (!Objects.equals(scanTool.getGlobalToolDefinitionId(), globalTool.getId())) {
@@ -225,35 +243,21 @@ public class CapabilityCatalogProjectionStore {
         globalTool.setProjectId(project.getId());
         globalTool.setProjectCode(project.getProjectCode());
         globalTool.setQualifiedName(qualifiedName);
-        globalTool.setModuleId(scanTool.getModuleId());
         globalTool.setEnabled(Boolean.TRUE.equals(scanTool.getEnabled()));
         globalTool.setSideEffect(CapabilityChangePolicy.sideEffect(registration.sideEffect()));
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void markCatalogRowRemoved(ScanProjectEntity project, CapabilityDiffItemEntity item) {
-        markCatalogRowRemoved(project, item, null);
-    }
-
-    private void markCatalogRowRemoved(ScanProjectEntity project,
-                                       CapabilityDiffItemEntity item,
-                                       ScanProjectToolEntity knownRow) {
-        businessMethods.remove(item.getQualifiedName());
-        ScanProjectToolEntity row = knownRow == null ? findCatalogRow(project, item) : knownRow;
-        if (row != null) {
-            row.setEnabled(false);
-            row.setRemovedFromSource(true);
-            row.setRemovedAt(LocalDateTime.now());
-            row.setUpdateTime(LocalDateTime.now());
-            scanProjectToolMapper.updateById(row);
-        }
-
-        ToolDefinitionEntity globalTool = findGlobalTool(row, item.getQualifiedName(), item.getExistingToolId());
-        if (globalTool != null && !Boolean.FALSE.equals(globalTool.getEnabled())) {
-            globalTool.setEnabled(false);
-            globalTool.setUpdateTime(LocalDateTime.now());
-            toolDefinitionMapper.updateById(globalTool);
-        }
+        var owner = businessMethods.find(item.getQualifiedName())
+                .filter(asset -> "ACCEPTED".equals(asset.getStatus()) && asset.getAcceptedRevisionId() != null
+                        && Objects.equals(project.getId(), asset.getProjectId())
+                        && Objects.equals(project.getProjectCode(), asset.getProjectCode())
+                        && Objects.equals(item.getQualifiedName(), asset.getQualifiedName())
+                        && Objects.equals(item.getName(), asset.getMethodCode()))
+                .orElseThrow(() -> new IllegalArgumentException("待下线业务方法不属于当前项目或未接纳"));
+        removal.remove(project.getId(), project.getProjectCode(), item, owner.getId());
+        businessMethods.deleteConfirmed(owner);
     }
 
     ScanProjectToolEntity findCatalogRow(ScanProjectEntity project, CapabilityDiffItemEntity item) {
@@ -303,7 +307,7 @@ public class CapabilityCatalogProjectionStore {
 
     void assertCatalogStateUnchanged(ScanProjectEntity project, CapabilityDiffItemEntity item) {
         if (!StringUtils.hasText(item.getBeforeStateJson())) {
-            return;
+            throw new IllegalArgumentException("评审项缺少应用前状态，请刷新 SDK 快照后重新评审");
         }
         JsonNode expected;
         JsonNode current;

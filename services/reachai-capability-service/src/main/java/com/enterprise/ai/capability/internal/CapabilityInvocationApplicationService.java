@@ -8,7 +8,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 
 /** Typed Capability application boundary: resolve -> policy -> invoke -> classify -> audit-safe result. */
@@ -39,26 +38,28 @@ public class CapabilityInvocationApplicationService {
             correlated.putIfAbsent("toolTitle", asset.title());
             correlated.put("latencyMs", elapsedSince(startedAt));
             correlated.putIfAbsent("attempt", 1);
-            CapabilityInvocationResponse response = CapabilityInvocationResponse.fromLegacy(request, correlated);
+            CapabilityInvocationResponse response;
+            try {
+                response = CapabilityInvocationResponse.fromInvokerResult(request, correlated);
+            } catch (IllegalArgumentException malformed) {
+                return failed(request, asset, "CAPABILITY_RESPONSE_INVALID", "Invalid capability result",
+                        CapabilityInvocationFailureCategory.RESPONSE_INVALID, false, startedAt);
+            }
             if (response.status() == CapabilityInvocationStatus.TECHNICAL_FAILED
                     && response.failureCategory() == CapabilityInvocationFailureCategory.INTERNAL
                     && Boolean.FALSE.equals(correlated.get("success"))) {
                 return failed(request, asset, text(correlated.get("code"), "CAPABILITY_RESPONSE_INVALID"),
-                        text(correlated.get("message"), "Capability invoker returned an invalid response"),
+                        "Capability invoker returned an invalid response",
                         CapabilityInvocationFailureCategory.RESPONSE_INVALID, false, startedAt);
             }
             return response;
         } catch (CapabilityInvocationPolicyException rejected) {
             return failed(request, asset, rejected.code(), rejected.getMessage(),
                     rejected.category(), false, startedAt, rejected.safeMetadata());
-        } catch (IllegalStateException rejected) {
-            if (failureText(rejected.getMessage()).contains("deadline")) {
-                return failed(request, asset, "CAPABILITY_DEADLINE_EXCEEDED", rejected.getMessage(),
-                        CapabilityInvocationFailureCategory.TIMEOUT, false, startedAt);
-            }
-            CapabilityInvocationFailureCategory category = rejectedCategory(rejected.getMessage());
-            return failed(request, asset, "CAPABILITY_TOOL_EXECUTION_REJECTED", rejected.getMessage(),
-                    category, false, startedAt);
+        } catch (IllegalStateException invalid) {
+            return failed(request, asset, "CAPABILITY_TOOL_EXECUTION_REJECTED",
+                    "业务能力配置不可用，请检查项目接入和调用配置。",
+                    CapabilityInvocationFailureCategory.CONFIGURATION_INVALID, false, startedAt);
         } catch (RuntimeException failure) {
             CapabilityInvocationFailureCategory category = technicalCategory(failure);
             boolean retryable = category == CapabilityInvocationFailureCategory.TIMEOUT
@@ -117,39 +118,22 @@ public class CapabilityInvocationApplicationService {
                 || category == CapabilityInvocationFailureCategory.CONFIGURATION_INVALID;
     }
 
-    private static CapabilityInvocationFailureCategory rejectedCategory(String message) {
-        String normalized = failureText(message);
-        if (normalized.contains("disabled")) return CapabilityInvocationFailureCategory.DISABLED;
-        if (normalized.contains("identity")) return CapabilityInvocationFailureCategory.IDENTITY_REQUIRED;
-        if (normalized.contains("policy") || normalized.contains("side_effect")
-                || normalized.contains("side-effect") || normalized.contains("does not belong")
-                || normalized.contains("does not match")) {
-            return CapabilityInvocationFailureCategory.POLICY_REJECTED;
-        }
-        return CapabilityInvocationFailureCategory.CONFIGURATION_INVALID;
-    }
-
     private static CapabilityInvocationFailureCategory technicalCategory(Throwable failure) {
-        StringBuilder chain = new StringBuilder();
+        boolean connectivity = false;
         Throwable current = failure;
-        for (int depth = 0; current != null && depth < 6; depth++, current = current.getCause()) {
-            chain.append(' ').append(current.getClass().getName())
-                    .append(' ').append(current.getMessage());
+        for (int depth = 0; current != null && depth < 8; depth++, current = current.getCause()) {
+            if (current instanceof java.net.SocketTimeoutException
+                    || current instanceof java.net.http.HttpTimeoutException
+                    || current instanceof java.util.concurrent.TimeoutException) {
+                return CapabilityInvocationFailureCategory.TIMEOUT;
+            }
+            if (current instanceof java.net.SocketException || current instanceof java.net.UnknownHostException
+                    || current instanceof java.nio.channels.UnresolvedAddressException) {
+                connectivity = true;
+            }
         }
-        String normalized = failureText(chain.toString());
-        if (normalized.contains("timeout") || normalized.contains("timed out")) {
-            return CapabilityInvocationFailureCategory.TIMEOUT;
-        }
-        if (normalized.contains("connect") || normalized.contains("socket")
-                || normalized.contains("unreachable") || normalized.contains("connection refused")
-                || normalized.contains("unknownhost")) {
-            return CapabilityInvocationFailureCategory.CONNECTIVITY;
-        }
-        return CapabilityInvocationFailureCategory.INTERNAL;
-    }
-
-    private static String failureText(String value) {
-        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        return connectivity ? CapabilityInvocationFailureCategory.CONNECTIVITY
+                : CapabilityInvocationFailureCategory.INTERNAL;
     }
 
     private static String safeFailureMessage(String value) {

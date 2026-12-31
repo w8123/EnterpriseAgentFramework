@@ -12,6 +12,10 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = Path("services/reachai-control-service/src/main/resources/ai-assist/sdk-releases.json")
+LEGACY_INDEX = Path("sdks/releases-1.x.json")
+# Public 7c31c979 included snapshots that cannot be represented as 2.x releases.
+LEGACY_SHA256 = "d108b5e0e81eab97b5d04944715aa5032c557bd27bd2ab5d80ecdd274f6ac655"
+INITIAL_V2_SHA256 = "5fef1423b31ff4e37109a33b168fcec14742797e4ad2a86718b117446c8ece23"
 JAVA = ("reachai-capability-sdk", "reachai-spring-boot2-starter", "reachai-workflow-jvm")
 PACKAGES = {
     "java": [name + "-{}." + ext for name in JAVA for ext in ("jar", "pom")],
@@ -22,7 +26,9 @@ PACKAGES = {
     "php": ["reachai-php-sdk-{}.zip"],
 }
 FIELDS = ("runtime", "dependencies", "notes", "upgrade")
-LEGACY = "1.0.0-SNAPSHOT"
+# The final internal development catalog predates the first 2.0.0 distribution.
+# Pin its exact bytes so no published catalog can opt out of history checks.
+UNPUBLISHED_CATALOG_SHA256 = "ff1bf339826e41b4c79a986664a309c412dfa93069e726a8739144923c8b2663"
 
 
 def require(condition, message):
@@ -60,19 +66,17 @@ def number(version):
 def validate(index, previous=None):
     require(index.keys() == PACKAGES.keys(), "Missing or unknown SDK product")
     for lang, releases in index.items():
-        require(isinstance(releases, list) and releases, f"Empty release history: {lang}")
+        require(isinstance(releases, list), f"Invalid release history: {lang}")
         if previous is not None:
             old = previous[lang]
             require(releases[-len(old):] == old, f"Published {lang} record changed. Append a new version.")
+        require(releases, f"Empty release history: {lang}")
         newer = None
-        for i, item in enumerate(releases):
+        for item in releases:
             version = item["version"]
-            if lang == "java" and version == LEGACY:
-                require(i > 0 and i == len(releases) - 1, "Only the earliest Java snapshot is retained")
-            else:
-                current = number(version)
-                require(newer is None or newer > current, f"{lang} versions must be unique and newest first")
-                newer = current
+            current = number(version)
+            require(newer is None or newer > current, f"{lang} versions must be unique and newest first")
+            newer = current
             require(item["protocol"] == 1, f"Unsupported registry protocol for {lang} {version}")
             require(all(isinstance(item[k], str) and item[k].strip() for k in FIELDS),
                     f"Missing compatibility or upgrade notes: {lang} {version}")
@@ -184,8 +188,7 @@ def check_java(name, data, version):
 
 
 def payloads(language, version, *, required):
-    if version != LEGACY:
-        number(version)
+    number(version)
     result = {}
     for name in files(language, version):
         path = folder(language) / name
@@ -195,10 +198,18 @@ def payloads(language, version, *, required):
         data = path.read_bytes() if required or not optional or path.exists() else None
         if data is not None:
             require(digest(data) == expected, f"File differs from its checksum: {name}")
-            if language == "java" and version != LEGACY:
+            if language == "java":
                 check_java(name, data, version)
         result[name] = (expected, data)
     return result
+
+
+def check_inventory(language, releases):
+    """A withdrawn or unrecorded package must not ship in Control's resource tree."""
+    suffixes = ("", ".sha256") if language == "java" else ("", ".sha256", ".source.sha256")
+    allowed = {name + suffix for item in releases for name in item["sha256"] for suffix in suffixes}
+    unexpected = sorted(p.name for p in folder(language).iterdir() if p.name not in allowed or not p.is_file())
+    require(not unexpected, f"Unrecorded {language} SDK files: {unexpected}")
 
 
 def check_current(language, release, *, required=False):
@@ -256,17 +267,30 @@ def verify(path, index):
     print(f"Verified {path}  sha256={digest(path.read_bytes())}")
 
 
+def check_history(index):
+    """Protect both sides of the 1.x to 2.x transition, even in shallow clones."""
+    archive = ROOT / LEGACY_INDEX
+    require(archive.is_file() and digest(archive.read_bytes()) == LEGACY_SHA256,
+            "The public 1.x SDK catalog must be preserved byte for byte")
+    initial = {lang: releases[-1:] for lang, releases in index.items()}
+    require(digest(encoded(initial)) == INITIAL_V2_SHA256, "The initial 2.0.0 SDK catalog changed")
+    return initial
+
+
 def baseline(ref):
     if not ref or re.fullmatch("0{40}", ref):
         return None
     require(ref == "HEAD" or re.fullmatch("[a-fA-F0-9]{40}", ref), "Expected HEAD or an exact base commit")
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT)
-    # The comparison commit can predate the services/ directory.
-    for path in (INDEX, INDEX.relative_to("services")):
-        if git("ls-tree", "--name-only", ref, "--", path.as_posix()).strip():
-            return json.loads(git("show", f"{ref}:{path.as_posix()}"))
-    return None  # First introduction of the index.
+    if not git("ls-tree", "--name-only", ref, "--", INDEX.as_posix()).strip():
+        return None  # First introduction of the index.
+    contents = git("show", f"{ref}:{INDEX.as_posix()}")
+    if digest(contents) == UNPUBLISHED_CATALOG_SHA256:
+        return None
+    if digest(contents) == LEGACY_SHA256:
+        return check_history(load(ROOT / INDEX))
+    return json.loads(contents)
 
 
 def record(index, args):
@@ -318,7 +342,9 @@ def main():
         path.write_bytes(encoded(updated))
         print("Recorded", args.language, updated[args.language][0]["version"])
     elif args.action == "check":
+        check_history(index)
         for lang, releases in index.items():
+            check_inventory(lang, releases)
             check_current(lang, releases[0], required=args.require_files)
             print(f"OK {lang} {releases[0]['version']}")
     else:

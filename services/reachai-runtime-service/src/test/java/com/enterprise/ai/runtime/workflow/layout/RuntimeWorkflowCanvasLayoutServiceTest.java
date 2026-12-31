@@ -31,8 +31,8 @@ class RuntimeWorkflowCanvasLayoutServiceTest {
     void alignsVariableSizeLinearChainWithEqualBoundaryGaps() {
         GraphSpec graph = graph(
                 List.of(
-                        node("input", "USER_INPUT", 200, 100),
-                        node("answer", "ANSWER", 320, 220)),
+                        node("input", "USER_INPUT"),
+                        node("answer", "ANSWER")),
                 List.of(edge("input-answer", "input", "answer")),
                 "input",
                 List.of("answer"));
@@ -64,10 +64,10 @@ class RuntimeWorkflowCanvasLayoutServiceTest {
     void centersBranchAndMergeWithoutOverlap() {
         GraphSpec graph = graph(
                 List.of(
-                        node("router", "INTENT_CLASSIFIER", 300, 180),
-                        node("yes", "TOOL", 240, 150),
-                        node("no", "TOOL", 240, 190),
-                        node("merge", "VARIABLE_AGGREGATOR", 240, 160)),
+                        node("router", "INTENT_CLASSIFIER"),
+                        node("yes", "TOOL"),
+                        node("no", "TOOL"),
+                        node("merge", "VARIABLE_AGGREGATOR")),
                 List.of(
                         edge("router-yes", "router", "yes"),
                         edge("router-no", "router", "no"),
@@ -89,7 +89,7 @@ class RuntimeWorkflowCanvasLayoutServiceTest {
     }
 
     @Test
-    void flatAndLegacyBranchConfigurationsHaveTheSameLayout() {
+    void onlyCurrentBranchConfigurationsContributeToNodeHeight() {
         List<Map<String, Object>> branches = List.of(
                 Map.of("id", "first"), Map.of("id", "second"),
                 Map.of("id", "third"), Map.of("id", "fourth"));
@@ -107,15 +107,15 @@ class RuntimeWorkflowCanvasLayoutServiceTest {
                     GraphSpec.Node.builder().id("other").type("TEMPLATE").build()),
                     List.of(), "router", List.of("router"));
 
-            assertEquals(service.projectAndLayout(nested, Map.of(), RuntimeWorkflowCanvasLayoutService.Options.defaults()),
-                    service.projectAndLayout(flat, Map.of(), RuntimeWorkflowCanvasLayoutService.Options.defaults()), type);
+            assertFalse(service.projectAndLayout(nested, Map.of(), RuntimeWorkflowCanvasLayoutService.Options.defaults()).equals(
+                    service.projectAndLayout(flat, Map.of(), RuntimeWorkflowCanvasLayoutService.Options.defaults())), type);
         }
     }
 
     @Test
     void reachableCycleTerminatesAndKeepsMainDirection() {
         GraphSpec graph = graph(
-                List.of(node("a", "TOOL", 240, 156), node("b", "TOOL", 240, 156)),
+                List.of(node("a", "TOOL"), node("b", "TOOL")),
                 List.of(edge("a-b", "a", "b"), edge("b-a", "b", "a")),
                 "a",
                 List.of("b"));
@@ -135,7 +135,7 @@ class RuntimeWorkflowCanvasLayoutServiceTest {
     @Test
     void packsDisconnectedNodesBelowMainGraphAndIsIdempotent() {
         GraphSpec graph = graph(
-                List.of(node("main", "TOOL", 240, 156), node("orphan", "TOOL", 240, 156)),
+                List.of(node("main", "TOOL"), node("orphan", "TOOL")),
                 List.of(),
                 "main",
                 List.of("main"));
@@ -176,7 +176,7 @@ class RuntimeWorkflowCanvasLayoutServiceTest {
     @Test
     void projectionRemovesStaleCanvasItemsAndBackfillsGraphItems() {
         GraphSpec graph = graph(
-                List.of(node("kept", "ANSWER", 240, 156), node("added", "TOOL", 240, 156)),
+                List.of(node("kept", "ANSWER"), node("added", "TOOL")),
                 List.of(edge("kept-added", "kept", "added")),
                 "kept",
                 List.of("added"));
@@ -205,7 +205,7 @@ class RuntimeWorkflowCanvasLayoutServiceTest {
     @Test
     void projectionIgnoresFinishNodesThatDoNotExistInGraph() {
         GraphSpec graph = graph(
-                List.of(node("kept", "ANSWER", 240, 156)),
+                List.of(node("kept", "ANSWER")),
                 List.of(),
                 "kept",
                 List.of("deleted"));
@@ -234,7 +234,7 @@ class RuntimeWorkflowCanvasLayoutServiceTest {
                 .build();
     }
 
-    private GraphSpec.Node node(String id, String type, double width, double height) {
+    private GraphSpec.Node node(String id, String type) {
         return GraphSpec.Node.builder()
                 .id(id)
                 .type(type)

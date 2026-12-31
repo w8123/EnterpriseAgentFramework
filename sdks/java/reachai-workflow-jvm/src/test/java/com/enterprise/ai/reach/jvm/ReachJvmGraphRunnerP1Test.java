@@ -14,6 +14,73 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ReachJvmGraphRunnerP1Test {
 
     @Test
+    void validatesLanguagesBeforeInvokingHostAndPinsChildVersion() {
+        var runner = ReachJvmGraphRunner.builder()
+                .codeRunner((language, code, inputs) -> { throw new AssertionError("Unexpected CODE invocation"); })
+                .mockSubWorkflow("child", 2L, ReachGraph.workflow("child").answer("a", "ok").build()).build();
+        for (String language : List.of("js", "py", "python3")) {
+            var graph = ReachGraph.workflow("invalid").code("code", "x").build();
+            graph.getGraphSpec().getNodes().get(0).setConfig(Map.of("language", language));
+            assertEquals("JVM_GRAPH_INVALID", runner.run(graph, Map.of()).code());
+        }
+        var parent = ReachGraph.workflow("parent").subWorkflow("s", "child", 1L).build();
+        var result = runner.run(parent, Map.of());
+        assertFalse(result.success());
+        assertTrue(result.errorMessage().contains("versionId"));
+    }
+
+    @Test
+    void variableAssignSeparatesSnapshotOrderedAndInvalidInputs() {
+        var runner = ReachJvmGraphRunner.builder().build();
+        var graph = ReachGraph.workflow("local-assignment")
+                .variableAssign("seed").assign("var.n", 10)
+                .variableAssign("step").assignOp("var.n", "increment", 2)
+                .answer("done", "{{ var.n }}|{{ var.previous }}")
+                .edge("seed", "step").edge("step", "done").exit("done").build();
+        var step = graph.getGraphSpec().getNodes().get(1);
+        var increment = Map.of("target", "var.n", "operator", "increment", "value", 2);
+        assertEquals("12|", runner.run(graph, Map.of()).answer());
+
+        var plain = new java.util.LinkedHashMap<String, Object>();
+        plain.put("var.n", 2);
+        plain.put("var.previous", "var.n");
+        step.setConfig(Map.of("assignments", plain, "operations", List.of()));
+        assertEquals("2|10", runner.run(graph, Map.of()).answer());
+
+        step.setConfig(Map.of("assignments", Map.of(), "operations", List.of(
+                increment, Map.of("target", "conversation.profile.count", "operator", "set", "value", "var.n"),
+                Map.of("target", "var.previous", "operator", "set", "value", "conversation.profile.count"),
+                Map.of("target", "var.tags", "operator", "append", "value", "old"),
+                Map.of("target", "var.tags", "operator", "clear"),
+                Map.of("target", "var.tags", "operator", "append", "value", "new"))));
+        var ordered = runner.run(graph, Map.of());
+        assertEquals("12|12", ordered.answer());
+        assertEquals(List.of("new"), ((Map<?, ?>) ordered.nodeOutputs().get("step")).get("tags"));
+
+        for (var invalid : List.<Map<String, Object>>of(
+                Map.of("assignments", Map.of("var.n", 2), "operations", List.of(increment)),
+                Map.of("assignments", Map.of("other", 2), "operations", List.of(increment)),
+                Map.of("assignments", List.of(), "operations", List.of(increment)),
+                Map.of("operations", List.of(increment, Map.of())),
+                Map.of("operations", List.of(Map.of("target", "n", "operator", "overwrite", "value", 2))),
+                Map.of("operations", List.of(Map.of("target", "n", "operator", "add", "value", 2))),
+                Map.of("operations", List.of(Map.of("target", "n", "operator", "subtract", "value", 2))),
+                Map.of("operations", List.of(Map.of("target", "n", "operator", "typo"))),
+                Map.of("assignments", Map.of("n", 1, "var.n", 2)), Map.of())) {
+            step.setConfig(invalid);
+            var failure = runner.run(graph, Map.of());
+            assertFalse(failure.success(), invalid.toString());
+            assertEquals("JVM_GRAPH_INVALID", failure.code());
+            assertTrue(failure.visitedNodeIds().isEmpty());
+        }
+        step.setConfig(Map.of("operations", List.of(increment,
+                Map.of("target", "var.n", "operator", "divide", "value", 0))));
+        var failed = runner.run(graph, Map.of());
+        assertFalse(failed.success());
+        assertTrue(failed.errorMessage().contains("Division by zero"), failed.errorMessage());
+    }
+
+    @Test
     void supportsControlledCyclicBackEdgeAndStopsWhenMaxTraversalsExceeded() {
         ReachAgentGraph graph = ReachGraph.workflow("local-cyclic")
                 .variableAssign("inc")
@@ -59,7 +126,7 @@ class ReachJvmGraphRunnerP1Test {
                 .dynamicParallel("fan", "params.scores", "item", "idx", 10, 4, "join")
                 .variableAssign("worker")
                 .assignOp("var.tags", "append", "item_{{ var.idx }}={{ var.item }}")
-                .assign("var.scoreSum", "var.item")
+                .assignOp("var.scoreSum", "set", "var.item")
                 .answer("join", "SUM={{ var.scoreSum }};TAGS={{ var.tags }}")
                 .edge("fan", "worker")
                 .edge("worker", "join")

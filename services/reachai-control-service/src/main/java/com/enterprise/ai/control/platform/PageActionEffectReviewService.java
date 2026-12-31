@@ -7,6 +7,8 @@ import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService;
 import com.enterprise.ai.control.pageworkbench.application.PageActionEffectReviewStore;
 import com.enterprise.ai.control.pageworkbench.application.PageActionEffectReviewStore.Review;
+import com.enterprise.ai.control.pageworkbench.application.PageReviewStatusPort;
+import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageView;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -21,6 +23,7 @@ import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -28,11 +31,14 @@ import java.util.Set;
 /** Administrator attestation of host behavior; it is not a remote proof of that behavior. */
 @Service
 @RequiredArgsConstructor
-public class PageActionEffectReviewService {
+public class PageActionEffectReviewService implements PageReviewStatusPort {
     private final PageCatalogApplicationService catalog;
     private final PageActionEffectReviewStore reviews;
     private final PlatformAuthAuditService audit;
     private final ObjectMapper objectMapper;
+    private final PlatformPageActionEventMapper events;
+
+    private record Location(String page, String action) {}
 
     @Transactional
     public ContractPreview preview(PlatformAuthenticatedSession actor, String projectCode, String pageKey, String actionKey) {
@@ -131,11 +137,65 @@ public class PageActionEffectReviewService {
         Long generation = reviews.lockGeneration(locked.action().id());
         if (generation == null) return Optional.empty();
         var row = reviews.latest(locked.action().id());
-        if (row == null || !"APPROVED".equals(row.getDecision()) || !Objects.equals(generation, row.getRevision())
+        if (!Objects.equals(projectCode, locked.page().projectCode()) || !Objects.equals(pageKey, locked.page().pageKey())
+                || !Objects.equals(actionKey, locked.action().actionKey())) return Optional.empty();
+        return effectiveApproval(locked, generation, row);
+    }
+
+    @Override
+    public List<ReviewedPage> withReviewStatuses(String projectCode, List<PageView> pages) {
+        if (pages.isEmpty()) return List.of();
+        var latest = reviews.latestForProject(projectCode);
+        var receipts = new LinkedHashMap<Location, PlatformPageActionEventEntity>();
+        boolean unavailable = false;
+        try {
+            for (var event : events.latestReceipts(projectCode)) {
+                receipts.put(new Location(event.getTargetPageKey(), event.getActionKey()), event);
+            }
+        } catch (org.springframework.dao.DataAccessException ex) {
+            unavailable = true;
+            org.slf4j.LoggerFactory.getLogger(getClass()).warn("Cannot load page receipts for {}", projectCode, ex);
+        }
+        boolean unavailableReceipts = unavailable;
+        return pages.stream().map(page -> {
+            var evidence = new LinkedHashMap<Long, Verification>();
+            var statuses = new LinkedHashMap<Long, Status>();
+            for (var action : page.actions()) {
+                var row = latest.get(action.id());
+                Status status = Status.PENDING;
+                if (row != null && "APPROVED".equals(row.getDecision()) && Objects.equals(projectCode, page.projectCode())) {
+                    var declared = new PageCatalogApplicationService.LockedPageAction(page, action);
+                    status = effectiveApproval(declared, row.getCurrentRevision(), row).isPresent()
+                            && "ACTIVE".equals(page.lifecycleStatus()) && "ACTIVE".equals(action.status())
+                            ? Status.APPROVED : Status.CONTRACT_CHANGED;
+                }
+                statuses.put(action.id(), status);
+                var event = receipts.get(new Location(page.pageKey(), action.actionKey()));
+                if (unavailableReceipts || !Objects.equals(page.projectCode(), projectCode)) {
+                    evidence.put(action.id(), new Verification("UNKNOWN", null));
+                } else if (event != null) {
+                    boolean sameContract = event.getActionContractHash() != null && event.getActionContractHash()
+                            .equals(PageActionContractFingerprint.of(action, page, objectMapper));
+                    boolean sameApproval = event.getEffectApprovalId() == null
+                            ? event.getEffectApprovalRevision() == null
+                            : status == Status.APPROVED && event.getEffectApprovalId().equals(row.getId())
+                                && Objects.equals(event.getEffectApprovalRevision(), row.getRevision());
+                    String state = sameContract && sameApproval ? event.getStatus() : "EXPIRED";
+                    evidence.put(action.id(), new Verification(state, event.getCompletedAt()));
+                }
+            }
+            return new ReviewedPage(page, statuses, evidence);
+        }).toList();
+    }
+
+    private Optional<ActiveApproval> effectiveApproval(PageCatalogApplicationService.LockedPageAction locked,
+                                                       Long generation, Review row) {
+        if (row == null || generation == null || !"APPROVED".equals(row.getDecision()) || !Objects.equals(generation, row.getRevision())
+                || !Objects.equals(row.getActionId(), locked.action().id())
                 || !Objects.equals(row.getPageId(), locked.page().id())
                 || !Objects.equals(row.getProjectId(), locked.page().projectId())
-                || !Objects.equals(row.getProjectCode(), projectCode) || !Objects.equals(row.getPageKey(), pageKey)
-                || !Objects.equals(row.getActionKey(), actionKey)
+                || !Objects.equals(row.getProjectCode(), locked.page().projectCode()) || !Objects.equals(row.getPageKey(), locked.page().pageKey())
+                || !Objects.equals(row.getActionKey(), locked.action().actionKey())
                 || !Objects.equals(row.getCatalogHash(), PageActionContractFingerprint.of(locked.action(), locked.page(), objectMapper))
                 || !validVersion(row.getImplementationVersion())
                 || !StringUtils.hasText(row.getTargetAlias()) || row.getTargetAlias().trim().length() < 2

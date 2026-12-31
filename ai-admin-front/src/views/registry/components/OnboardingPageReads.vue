@@ -3,7 +3,7 @@
     审核只读页面操作
   </LiquidGlassButton>
   <AppDialog v-model="visible" title="审核所选模块的只读页面操作" width="min(780px, 94vw)"
-    description="请先核对实际代码。仅勾选不提交、不自动保存的查询。已审核、曾撤销、需要确认或不支持的操作请在页面接入中心单独管理。"
+    description="请先核对实际代码。仅勾选不提交、不自动保存的查询。已审核、曾撤销、需要确认或不支持的操作请在页面管理中单独审核。"
     :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving">
     <div class="read-review">
       <p v-if="!rows.length">没有可集中审核的新查询。请确认业务页面已同步实施版本和输入字段。</p>
@@ -42,7 +42,7 @@ import { previewPageActionEffect, approvePageActionEffect, type PageActionReview
 
 const props = defineProps<{ projectCode: string; modules: OnboardingModuleCard[] }>()
 const candidates = computed(() => props.modules.filter(m => m.selected).flatMap(m =>
-  m.pages.flatMap(page => (page.actions ?? [])
+  (m.pages ?? []).flatMap(page => (page.actions ?? [])
     .filter(a => ['READ', 'READ_ONLY'].includes(a.riskLevel || '') && !a.confirmRequired)
     .map(a => ({ page: page.title, pageKey: page.pageKey, action: a.actionKey, alias: a.targetAlias || page.title })))))
 const scope = computed(() => JSON.stringify([props.projectCode, candidates.value]))

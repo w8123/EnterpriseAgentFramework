@@ -12,11 +12,7 @@ export function skillStatusTone(status?: string | null): StatusTone {
 export function skillScopeLabel(skill: AgentSkillSummary) {
   return skill.visibility === 'PROJECT' && skill.projectCode
     ? `项目 · ${skill.projectCode}`
-    : ({ PRIVATE: '私有', PROJECT: '项目', SHARED: '共享', PUBLIC: '公开' } as Record<string, string>)[skill.visibility] || skill.visibility
-}
-
-export function skillPublisherTrustLabel(publisher: string) {
-  return publisher === 'reachai' ? '内置可信' : '发布者未验证'
+    : ({ INDEPENDENT: '独立授权', PRIVATE: '私有', PROJECT: '项目', SHARED: '共享', PUBLIC: '公开' } as Record<string, string>)[skill.visibility] || skill.visibility
 }
 
 export function skillSourceLabel(sourceType?: string | null, publisher?: string | null) {

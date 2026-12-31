@@ -3,9 +3,33 @@ import { adaptAgentStreamEvent, expandAgentAdapted } from './adaptAgentStreamEve
 import { adaptEmbedEvent, expandEmbedAdapted } from './adaptEmbedEvent'
 import { adaptWorkflowDebugStreamEvent, expandWorkflowDebugAdapted } from './adaptWorkflowDebugStreamEvent'
 import { adaptWorkflowSessionViewToEvents, adaptWorkflowSessionViewToSnapshot } from './adaptWorkflowSessionView'
-import { adaptChatResponseToSnapshot } from './adaptChatResponse'
 
 describe('adaptAgentStreamEvent', () => {
+  it.each(['confirm', 'approval_pending'])('recognises a suspended Workflow %s as waiting', component => {
+    const interactionId = 'wfi_' + '1'.repeat(32)
+    const event = {
+      success: false, metadata: { code: 'RUNTIME_GRAPH_INTERACTION_WAITING', interactionId, interactionPending: true },
+      uiRequest: { schemaVersion: '1.0', interactionId, type: 'CONFIRM_ACTION', component, behavior: { blocking: true },
+        extension: { interactionType: 'CONFIRM_ACTION' } },
+    }
+    const types = () => [...expandAgentAdapted(adaptAgentStreamEvent('execution.completed', event))].map(e => e.type)
+    expect(types()).toEqual(['ui.requested', 'turn.waiting'])
+    event.uiRequest.behavior.blocking = false
+    expect(types()).toEqual(['turn.failed'])
+  })
+
+  it('recognises only the matching suspended A2UI request as waiting on success=false', () => {
+    const event = {
+      success: false, sessionId: 's1', answer: '请补充信息',
+      metadata: { code: 'AGENT_INPUT_REQUIRED', interactionId: 'i1', interactionPending: true },
+      uiRequest: { interactionId: 'i1', component: 'a2ui', type: 'AGENT_INPUT', behavior: { blocking: true } },
+    }
+    const types = () => [...expandAgentAdapted(adaptAgentStreamEvent('execution.completed', event))].map(e => e.type)
+    expect(types()).toEqual(['ui.requested', 'turn.waiting'])
+    event.uiRequest.interactionId = 'different'
+    expect(types()).toEqual(['turn.failed'])
+  })
+
   it('maps supervisor.step to debug event', () => {
     const event = adaptAgentStreamEvent('supervisor.step', { thought: 'plan' })
     expect(event && !Array.isArray(event) && event.type).toBe('debug.supervisor.step')
@@ -125,14 +149,14 @@ describe('adaptEmbedEvent', () => {
       answer: 'done',
       uiRequest: {
         interactionId: 'output-1',
-        component: 'list_card',
+        schemaVersion: '1.0', component: 'list_card',
         behavior: { blocking: false },
       },
     }))]
     const interactive = [...expandEmbedAdapted(adaptEmbedEvent('message.completed', {
       sessionId: 's-confirm',
       answer: 'confirm',
-      uiRequest: { interactionId: 'confirm-1', component: 'confirm' },
+      uiRequest: { schemaVersion: '1.0', interactionId: 'confirm-1', component: 'confirm' },
     }))]
 
     expect(readonly.map((event) => event.type)).toEqual(['ui.requested', 'turn.completed'])
@@ -141,6 +165,10 @@ describe('adaptEmbedEvent', () => {
 })
 
 describe('adaptWorkflowDebugStreamEvent', () => {
+  it.each(['turn.waiting', 'turn.completed', 'turn.failed', 'turn.cancelled'])('ignores truncated %s frames so the session can be restored', name => {
+    expect(adaptWorkflowDebugStreamEvent(name, '{"status":"')).toBeNull()
+  })
+
   it('maps node events to debug.workflow.node.*', () => {
     const event = adaptWorkflowDebugStreamEvent('node.started', { nodeId: 'n1' }, { sessionId: 's1' })
     expect(event && !Array.isArray(event) && event.type).toBe('debug.workflow.node.started')
@@ -163,7 +191,7 @@ describe('adaptWorkflowDebugStreamEvent', () => {
   it('maps turn.waiting with ui.requested', () => {
     const types = [...expandWorkflowDebugAdapted(adaptWorkflowDebugStreamEvent('turn.waiting', {
       sessionId: 's1',
-      uiRequest: { component: 'form', interactionId: 'i1' },
+      uiRequest: { schemaVersion: '1.0', component: 'form', interactionId: 'i1' },
     }))].map((e) => e.type)
     expect(types).toContain('ui.requested')
     expect(types).toContain('turn.waiting')
@@ -227,13 +255,13 @@ describe('adaptWorkflowSessionView', () => {
   it('builds snapshot and node debug events', () => {
     const view = {
       sessionId: 'ws1',
-      status: 'WAITING',
+      status: 'SUSPENDED',
       messages: [
         { id: 'm1', role: 'user', content: 'hi' },
-        { id: 'm2', role: 'assistant', content: 'need input', uiRequest: { component: 'form', interactionId: 'i1', fields: [] } },
+        { id: 'm2', role: 'assistant', content: 'need input', uiRequest: { schemaVersion: '1.0', component: 'form', interactionId: 'i1', fields: [] } },
       ],
       steps: [{ nodeId: 'n1', status: 'WAITING', nodeName: 'Ask' }],
-      uiRequest: { component: 'form', interactionId: 'i1' },
+      uiRequest: { schemaVersion: '1.0', component: 'form', interactionId: 'i1' },
       traceId: 't1',
     }
     const snapshot = adaptWorkflowSessionViewToSnapshot(view)
@@ -261,7 +289,7 @@ describe('adaptWorkflowSessionView', () => {
 
   it('restores card-only output without reintroducing persisted fallback text', () => {
     const uiRequest = {
-      component: 'list_card',
+      schemaVersion: '1.0', component: 'list_card',
       interactionId: 'history-card-only',
       presentation: { mode: 'card_only' },
     }
@@ -285,33 +313,5 @@ describe('adaptWorkflowSessionView', () => {
       answer: 'persisted fallback details',
       uiRequest,
     })
-  })
-})
-
-describe('adaptChatResponse', () => {
-  it('converts answer + uiRequest to blocks', () => {
-    const snapshot = adaptChatResponseToSnapshot({
-      answer: 'hello',
-      uiRequest: { component: 'confirm', interactionId: 'c1', message: '?' },
-      sessionId: 's',
-    }, { userMessage: 'q' })
-    expect(snapshot.messages).toHaveLength(2)
-    expect(snapshot.turnStatus).toBe('waiting')
-  })
-
-  it('keeps the answer as transport fallback but renders only a card in card-only snapshots', () => {
-    const snapshot = adaptChatResponseToSnapshot({
-      answer: 'duplicated details',
-      uiRequest: {
-        component: 'list_card',
-        interactionId: 'output-card-only',
-        presentation: { mode: 'card_only' },
-      },
-      sessionId: 's-card-only',
-    })
-    const assistant = snapshot.messages.find((message) => message.role === 'assistant')
-    expect(assistant?.blocks.filter((block) => block.type === 'text')).toHaveLength(0)
-    expect(assistant?.blocks.filter((block) => block.type === 'interaction')).toHaveLength(1)
-    expect(snapshot.turnStatus).toBe('completed')
   })
 })

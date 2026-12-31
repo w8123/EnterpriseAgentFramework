@@ -1,47 +1,53 @@
 <template>
-  <section class="capability-review-panel" :class="{ 'capability-review-panel--compact': density === 'compact', 'capability-review-panel--status': presentation === 'status' }" aria-label="能力变化">
-    <div v-if="presentation === 'status'" class="review-status" :class="{ 'is-attention': !loading && (Boolean(error) || pending > 0) }">
-      <span :role="error ? 'alert' : 'status'" aria-live="polite" class="review-status__message" :class="{ 'is-warning': error || pending > 0 }">
-        <span class="review-status__dot" aria-hidden="true">
-          <el-icon><component :is="error || pending > 0 ? Warning : loading ? Clock : CircleCheck" /></el-icon>
-        </span>
-        <span class="review-status__copy">
-          <strong>{{ loading ? '正在读取来源变化…' : error ? `来源变化读取失败：${error}` : !projectCode ? '请选择项目查看来源变化' : pending > 0 ? `${pending} 项变化待确认` : '暂无待处理变化' }}</strong>
-          <small v-if="!loading && !error && projectCode && pending === 0" class="review-status__hint">可信声明已自动接纳</small>
-        </span>
-      </span>
-      <div class="review-status__actions">
-        <el-button v-if="error" size="small" class="review-status__btn" @click="loadChanges">重新加载</el-button>
-        <el-button v-if="pending > 0 && !error" size="small" type="primary" class="review-status__btn is-primary" :disabled="loading" :aria-expanded="reviewExpanded && state === 'PENDING'" @click="openReview('PENDING')">查看变化</el-button>
-        <el-button size="small" class="review-status__btn" :disabled="loading || !projectCode" :aria-expanded="reviewExpanded && state === 'PROCESSED'" @click="openReview('PROCESSED')">处理记录</el-button>
-      </div>
-    </div>
-    <div v-if="presentation !== 'status' || reviewExpanded" class="review-expanded">
+  <section class="capability-review-panel" aria-label="能力变化">
+    <div v-show="!detailVisible" class="review-expanded">
     <div class="review-toolbar">
-      <el-radio-group v-model="state" class="review-tabs" aria-label="变化范围" @change="changeFilter">
-        <el-radio-button value="PENDING">待处理 <span v-if="pending" class="tab-count">{{ pending }}</span></el-radio-button>
+      <el-radio-group v-model="state" class="review-tabs" aria-label="变化范围" :disabled="batch.collecting || !!batch.decision" @change="changeFilter">
+        <el-radio-button value="PENDING">待处理 <span v-if="!method && !error && pending" class="tab-count">{{ pending }}</span></el-radio-button>
         <el-radio-button value="PROCESSED">处理记录</el-radio-button>
       </el-radio-group>
       <div class="review-filters">
-        <el-input v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索能力名称或标识"
-          aria-label="搜索能力" class="review-search" @compositionstart="composing = true" @compositionend="compositionEnd" />
-        <el-button :icon="Refresh" :loading="loading" :disabled="!projectCode" @click="loadChanges">刷新</el-button>
-        <el-button v-if="presentation === 'status'" link @click="reviewExpanded = false">收起</el-button>
+        <el-input v-if="!method || keyword" v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索能力名称或标识"
+          aria-label="搜索能力" class="review-search" :disabled="!!batch.decision" @compositionstart="composing = true" @compositionend="compositionEnd" />
+        <el-button :icon="Refresh" :loading="loading" :disabled="!projectCode || batch.locked" @click="refresh">刷新</el-button>
       </div>
     </div>
-    <p v-if="density !== 'compact'" class="review-summary">
+    <p v-if="method" class="review-summary">
       <el-icon aria-hidden="true"><InfoFilled /></el-icon>
-      <span>{{ state === 'PENDING' ? '系统自动处理可确定的变化，只在需要业务判断时留待确认。' : '自动处理、人工决定与已被替代的变化，都保存在这里。' }}</span>
+      <span>仅显示业务方法 <code>{{ method }}</code> 的{{ state === 'PENDING' ? '待处理变化' : '处理记录' }}</span>
+    </p>
+        <p v-else class="review-summary">
+      <el-icon aria-hidden="true"><InfoFilled /></el-icon>
+      <span>{{ state === 'PENDING' ? '系统自动处理可确定的变化，只在需要业务判断时留待确认。' : '可查看自动处理、人工决定和已被替代的变化。已下线的能力不保留变更记录。' }}</span>
     </p>
 
+    <div v-if="batchEnabled && items.length && !error" class="review-batch" role="group" aria-label="批量处理待确认变更">
+      <el-checkbox :model-value="!!batch.available.length && batch.selectedHere === batch.available.length"
+        :indeterminate="batch.selectedHere > 0 && batch.selectedHere < batch.available.length"
+        :disabled="batch.locked || !batch.available.length" @change="batch.toggle(batch.available, !!$event)">全选本页</el-checkbox>
+      <LiquidGlassButton v-if="total > items.length && batch.checked.size < total" class="batch-all" link type="primary"
+        :disabled="batch.locked" :loading="batch.collecting" @click="batch.selectAll">
+        {{ batch.collecting ? `正在读取 ${batch.progress} / ${total}` : `${keyword.trim() ? '全选搜索结果' : '全选'} ${total} 项` }}
+      </LiquidGlassButton>
+      <span class="batch-count" role="status">已选 {{ batch.checked.size }} 项</span>
+      <LiquidGlassButton v-if="batch.checked.size" link :disabled="batch.locked" @click="batch.reset">清空选择</LiquidGlassButton>
+      <div class="batch-actions">
+        <LiquidGlassButton :disabled="batch.locked || !batch.checked.size" @click="batch.prepare('IGNORE')">批量忽略</LiquidGlassButton>
+        <LiquidGlassButton type="primary" :disabled="batch.locked || !batch.checked.size" @click="batch.prepare('APPLY')">批量接受</LiquidGlassButton>
+      </div>
+    </div>
+    <div v-if="batch.result" ref="batchResult" class="batch-result">
+      <LiquidGlassNotice type="warning" source="backdrop" :title="batch.result.message">
+        <template #actions><LiquidGlassButton link @click="batch.result = undefined">关闭提示</LiquidGlassButton></template>
+      </LiquidGlassNotice>
+      <details v-if="batch.result.issues.length">
+        <summary>查看未确认项和原因（{{ batch.result.issues.length }}）</summary>
+        <ul><li v-for="(issue, index) in batch.result.issues" :key="index">{{ issue }}</li></ul>
+      </details>
+    </div>
     <div v-loading="loading" element-loading-text="正在加载变化…" class="review-content" :aria-busy="loading">
       <template v-if="error">
-        <div v-if="density === 'compact'" class="review-state" role="alert">
-          <el-icon class="review-state__icon is-warning" aria-hidden="true"><Warning /></el-icon>
-          <div class="review-state__copy"><strong>暂时无法加载能力变化</strong><p>{{ error }}</p></div>
-          <el-button class="review-state__action" @click="loadChanges">重新加载</el-button>
-        </div>
-        <el-empty v-else class="review-empty" :image-size="48" description="暂时无法加载能力变化">
+            <el-empty class="review-empty" role="alert" :image-size="48" description="暂时无法加载能力变化">
           <template #image><el-icon class="empty-icon is-warning"><Warning /></el-icon></template>
           <p class="empty-hint">{{ error }}</p>
           <el-button @click="loadChanges">重新加载</el-button>
@@ -49,20 +55,30 @@
       </template>
       <template v-else-if="projectCode && items.length">
         <div class="review-cards" aria-label="能力变化列表">
-          <article v-for="item in items" :key="item.id">
+          <article v-for="item in items" :key="item.id" :class="{ 'is-checked': batch.checked.has(item.id) }">
             <div class="card-heading">
-              <strong>{{ displayName(item) }}</strong>
+              <el-checkbox v-if="batchEnabled" :model-value="batch.checked.has(item.id)" :aria-label="`选择${displayName(item)}`"
+                :disabled="batch.locked || !batch.eligible(item)" @change="batch.toggle([item], !!$event)">
+                <strong>{{ displayName(item) }}</strong>
+              </el-checkbox>
+              <strong v-else>{{ displayName(item) }}</strong>
               <StatusTag :label="state === 'PROCESSED' ? statusLabel(item) : changeLabel(item)" :tone="state === 'PROCESSED' ? statusTone(item) : changeTone(item)" />
             </div>
             <code class="capability-id">{{ item.qualifiedName }}</code>
-            <p class="card-reason">{{ impactOf(item).reason || '查看变化详情' }}</p>
+            <p class="card-reason">{{ summaryFor(item) }}</p>
             <div class="card-footer">
               <span class="evidence-caption">{{ evidenceLabel(item) }}</span>
-              <el-button link type="primary" @click="openDetail(item)">查看详情<el-icon class="detail-arrow" aria-hidden="true"><ArrowRight /></el-icon></el-button>
+              <el-button link type="primary" :disabled="batch.locked" @click="openDetail(item)">查看详情<el-icon class="detail-arrow" aria-hidden="true"><ArrowRight /></el-icon></el-button>
             </div>
           </article>
         </div>
         <el-table class="review-table" :data="items" row-key="id" aria-label="能力变化列表">
+          <el-table-column v-if="batchEnabled" width="48" align="center">
+            <template #default="{ row }">
+              <el-checkbox :model-value="batch.checked.has(row.id)" :aria-label="`选择${displayName(row)}`"
+                :disabled="batch.locked || !batch.eligible(row)" @change="batch.toggle([row], !!$event)" />
+            </template>
+          </el-table-column>
           <el-table-column label="能力" min-width="230">
             <template #default="{ row }"><div class="ability-cell"><strong>{{ displayName(row) }}</strong><code class="capability-id">{{ row.qualifiedName }}</code></div></template>
           </el-table-column>
@@ -70,23 +86,18 @@
             <template #default="{ row }"><StatusTag :label="changeLabel(row)" :tone="changeTone(row)" /></template>
           </el-table-column>
           <el-table-column :label="state === 'PENDING' ? '需要确认的原因' : '处理说明'" min-width="300">
-            <template #default="{ row }"><div class="reason-cell"><span>{{ impactOf(row).reason || '查看变化详情' }}</span><small class="evidence-caption">{{ evidenceLabel(row) }}</small></div></template>
+            <template #default="{ row }"><div class="reason-cell"><span>{{ summaryFor(row) }}</span><small class="evidence-caption">{{ evidenceLabel(row) }}</small></div></template>
           </el-table-column>
           <el-table-column v-if="state === 'PROCESSED'" label="结果" width="122">
             <template #default="{ row }"><StatusTag :label="statusLabel(row)" :tone="statusTone(row)" /></template>
           </el-table-column>
           <el-table-column label="操作" width="124" align="right" fixed="right">
-            <template #default="{ row }"><el-button link type="primary" @click="openDetail(row)">查看详情<el-icon class="detail-arrow" aria-hidden="true"><ArrowRight /></el-icon></el-button></template>
+            <template #default="{ row }"><el-button link type="primary" :disabled="batch.locked" @click="openDetail(row)">查看详情<el-icon class="detail-arrow" aria-hidden="true"><ArrowRight /></el-icon></el-button></template>
           </el-table-column>
         </el-table>
       </template>
       <template v-else-if="!loading">
-        <div v-if="density === 'compact'" class="review-state" role="status" aria-live="polite">
-          <el-icon class="review-state__icon" :class="{ 'is-clear': projectCode && !keyword && state === 'PENDING' }" aria-hidden="true"><component :is="!projectCode ? FolderOpened : keyword ? Search : state === 'PENDING' ? CircleCheck : Clock" /></el-icon>
-          <div class="review-state__copy"><strong>{{ projectCode ? emptyDescription : '选择项目，查看需要确认的变化' }}</strong><p>{{ emptyHint }}</p></div>
-          <el-button v-if="keyword && projectCode" class="review-state__action" @click="keyword = ''">清除搜索</el-button>
-        </div>
-        <el-empty v-else class="review-empty" :description="projectCode ? emptyDescription : '选择项目，查看需要确认的变化'" :image-size="48">
+            <el-empty class="review-empty" role="status" :description="projectCode ? emptyDescription : '选择项目，查看需要确认的变化'" :image-size="48">
           <template #image><el-icon class="empty-icon" :class="{ 'is-clear': projectCode && !keyword && state === 'PENDING' }"><component :is="!projectCode ? FolderOpened : keyword ? Search : state === 'PENDING' ? CircleCheck : Clock" /></el-icon></template>
           <p class="empty-hint">{{ emptyHint }}</p>
           <el-button v-if="keyword && projectCode" @click="keyword = ''">清除搜索</el-button>
@@ -94,19 +105,19 @@
       </template>
     </div>
     <div v-if="projectCode && total > 0 && !error" class="review-pagination">
-      <el-pagination v-model:current-page="page" v-model:page-size="size" :total="total" :page-sizes="[10, 20, 50]"
+      <el-pagination v-model:current-page="page" v-model:page-size="size" :total="total" :page-sizes="[10, 20, 50]" :disabled="batch.locked"
         layout="total, sizes, prev, pager, next" @current-change="changePage" @size-change="changeFilter" />
     </div>
     </div>
 
-    <AppDrawer v-model="detailVisible" class="capability-change-drawer" title="变化详情" size="min(720px, 96vw)" append-to-body destroy-on-close>
-      <div v-if="selected" class="change-detail">
+    <section v-if="detailVisible && selected" ref="detailSection" class="change-inspector" aria-label="变化详情" tabindex="-1">
+      <div class="change-detail">
         <section class="detail-identity">
           <div class="detail-heading"><h3>{{ displayName(selected) }}</h3><StatusTag :label="statusLabel(selected)" :tone="statusTone(selected)" /></div>
           <code class="capability-id">{{ selected.qualifiedName }}</code>
-          <p class="detail-reason">{{ impact.reason || '核对本次能力定义变化。' }}</p>
+          <p class="detail-reason">{{ summaryFor(selected) }}</p>
           <LiquidGlassNotice
-            v-if="sourceWarning"
+            v-if="selected.reviewStatus === 'PENDING' && sourceWarning"
             :title="sourceWarning"
             type="warning"
             source="backdrop"
@@ -120,7 +131,7 @@
             <li v-for="(reference, index) in references" :key="index">
               <span class="reference-icon" aria-hidden="true"><el-icon><component :is="reference.kind === 'AGENT' ? User : reference.kind === 'WORKFLOW' ? Connection : Share" /></el-icon></span>
               <div class="reference-name"><strong>{{ reference.name || reference.id }}</strong><span>{{ referenceKindLabel(reference.kind) }}</span></div>
-              <span class="reference-stage">{{ stageLabel(reference.stage) }}{{ reference.version ? ` · ${reference.version}` : '' }}</span>
+              <span class="reference-stage">{{ referenceStage(reference.stage, 'review') }}{{ reference.version ? ` · ${reference.version}` : '' }}</span>
             </li>
           </ul>
           <p v-else class="detail-muted">{{ evidenceComplete ? '当前检查未发现 Workflow、Agent 或开放发布引用。' : '暂无已确认的引用。' }}</p>
@@ -139,12 +150,12 @@
           <p v-if="!fields.length" class="detail-muted">{{ selected.changeType === 'DELETED' ? '本次上报中已没有这项能力。' : selected.changeType === 'ADDED' ? '本次上报新增了这项能力。' : '没有字段差异。' }}</p>
           <dl v-if="selected.changeType === 'ADDED' && impact.candidate" class="candidate-summary">
             <div><dt>业务用途</dt><dd>{{ impact.candidate.description || '尚未说明' }}</dd></div>
-            <div><dt>读写行为</dt><dd>{{ impact.candidate.sideEffect === 'READ_ONLY' ? '只读查询' : '会修改业务数据，请核对操作范围' }}</dd></div>
+            <div><dt>读写行为</dt><dd>{{ capabilitySideEffectLabel(impact.candidate.sideEffect) }}</dd></div>
             <div><dt>调用入口</dt><dd>{{ impact.candidate.httpMethod }} {{ impact.candidate.endpointPath }}</dd></div>
           </dl>
         </section>
 
-        <section v-if="selected.reviewNote" class="detail-section"><header class="detail-section-heading"><h4>处理说明</h4></header><p class="review-note">{{ selected.reviewNote }}</p></section>
+        <section v-if="selected.reviewNote && selected.reviewNote !== impact.reason" class="detail-section"><header class="detail-section-heading"><h4>处理说明</h4></header><p class="review-note">{{ selected.reviewNote }}</p></section>
         <el-collapse class="technical-record">
           <el-collapse-item title="来源与处理记录" name="source">
             <dl class="source-facts"><div><dt>同步标识</dt><dd>{{ selected.syncId }}</dd></div><div><dt>策略版本</dt><dd>{{ impact.policyVersion || '历史记录' }}</dd></div></dl>
@@ -153,19 +164,57 @@
         </el-collapse>
         <p v-if="!canReview" class="permission-note"><el-icon aria-hidden="true"><Lock /></el-icon><span>当前账号可以查看记录，处理变化需要项目管理权限。</span></p>
       </div>
-      <template #footer>
         <div class="detail-actions">
-          <LiquidGlassButton @click="detailVisible = false">关闭</LiquidGlassButton>
+          <LiquidGlassButton @click="closeDetail">{{ direct ? '关闭' : '返回列表' }}</LiquidGlassButton>
           <div class="decision-actions">
-            <template v-if="selected && canReview && selected.reviewStatus === 'PENDING' && impact.currentCandidate !== false">
+          <span v-if="selected?.reviewStatus === 'PENDING' && impact.currentCandidate !== true">未能确认当前候选，请刷新后核对。</span>
+          <template v-if="selected && canReview && selected.reviewStatus === 'PENDING' && impact.currentCandidate === true">
               <LiquidGlassButton @click="prepareDecision('IGNORE')">忽略这次变化</LiquidGlassButton>
               <LiquidGlassButton type="primary" @click="prepareDecision('APPLY')">{{ selected.changeType === 'DELETED' ? '确认下线' : '接受变化' }}</LiquidGlassButton>
             </template>
-            <LiquidGlassButton v-if="selected?.rollbackAvailable && ['APPLIED', 'AUTO_APPLIED'].includes(selected.reviewStatus) && canReview" type="warning" @click="prepareDecision('ROLLBACK')">恢复上次目录定义</LiquidGlassButton>
+            <LiquidGlassButton v-if="selected?.rollbackAvailable && selected.changeType !== 'DELETED' && ['APPLIED', 'AUTO_APPLIED'].includes(selected.reviewStatus) && canReview" type="warning" @click="prepareDecision('ROLLBACK')">恢复上次目录定义</LiquidGlassButton>
           </div>
         </div>
+    </section>
+    <AppDialog v-if="batch.decision" :model-value="true" class="batch-dialog" width="min(560px, 94vw)"
+      :title="`${batch.decision.action === 'APPLY' ? '批量接受' : '批量忽略'} ${batch.decision.rows.length} 项变化`"
+      :show-close="!batch.submitting" :close-on-click-modal="false" :close-on-press-escape="!batch.submitting"
+      @update:model-value="!$event && !batch.submitting && (batch.decision = undefined)">
+      <div class="batch-confirm">
+        <span>项目 {{ projectCode }}{{ keyword.trim() ? ` · 搜索“${keyword.trim()}”` : '' }}</span>
+        <strong>新增 {{ batch.summary.added }} 项 · 定义变化 {{ batch.summary.changed }} 项 · {{ batch.decision.action === 'APPLY' ? '下线' : '停止提供' }} {{ batch.summary.deleted }} 项</strong>
+        <template v-if="batch.decision.action === 'APPLY'">
+          <LiquidGlassNotice v-if="batch.summary.deleted" type="warning" source="backdrop"
+            :title="`将永久删除 ${batch.summary.deleted} 项能力及其版本和变更记录，无法恢复。请确认调用方已迁移。`" />
+          <span>涉及写入 {{ batch.summary.writes }} 项，读写待核实 {{ batch.summary.unknown }} 项。{{ batch.summary.referenced }} 项有已确认引用，{{ batch.summary.incomplete }} 项引用证据不完整。</span>
+          <span>接受后更新项目目录。已有发布保留原契约，受影响的调用方需重新校验并发布。</span>
+        </template>
+        <span v-else>所选变化将移入处理记录，相同变化不再提醒。保留现有目录定义，来源不一致时调用仍会暂停。</span>
+        <details v-if="!batch.submitting">
+          <summary>核对所选变化（{{ batch.decision.rows.length }}）</summary>
+          <ul>
+            <li v-for="row in batch.decision.rows" :key="row.id">
+              {{ row.title }} · {{ changeLabel(row) }}{{ row.changeType === 'DELETED' ? '' : ` · ${capabilitySideEffectLabel(row.effect)}` }}
+              <code class="capability-id">{{ row.qualifiedName }}</code>
+            </li>
+          </ul>
+        </details>
+        <LiquidGlassInput v-if="!batch.submitting" v-model="batch.note" type="textarea" aria-label="批量处理说明"
+          placeholder="处理说明（可选，确认下线的能力不保留记录）" :rows="3" resize="none" maxlength="500" show-word-limit />
+        <div v-else role="status">
+          {{ batch.stopping ? '正在停止，等待当前项返回' : '正在处理' }} · {{ batch.progress }} / {{ batch.decision.rows.length }}
+          <el-progress :percentage="Math.floor(batch.progress * 100 / batch.decision.rows.length)" :show-text="false" />
+          已完成的决定已生效，停止后不再提交剩余项。
+        </div>
+      </div>
+      <template #footer>
+        <LiquidGlassButton v-if="batch.submitting" :disabled="batch.stopping" @click="batch.stopping = true">停止后续处理</LiquidGlassButton>
+        <template v-else>
+          <LiquidGlassButton @click="batch.decision = undefined">取消</LiquidGlassButton>
+          <LiquidGlassButton type="primary" @click="batch.submit">{{ batch.decision.action === 'APPLY' ? '确认接受' : '确认忽略' }}</LiquidGlassButton>
+        </template>
       </template>
-    </AppDrawer>
+    </AppDialog>
     <AppDialog v-model="decisionVisible" class="capability-change-dialog" :title="decisionTitle" width="min(540px, 94vw)" append-to-body :show-close="!acting" :close-on-click-modal="!acting" :close-on-press-escape="!acting">
       <div class="decision-context"><strong>{{ selected ? displayName(selected) : '' }}</strong><p>{{ decisionDescription }}</p></div>
       <LiquidGlassNotice
@@ -175,41 +224,61 @@
         class="decision-error"
         source="backdrop"
       />
-      <el-form label-position="top"><el-form-item label="处理说明（可选）"><el-input v-model="note" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" resize="none" maxlength="500" show-word-limit :disabled="acting" /></el-form-item></el-form>
+      <el-form v-if="!deleting" label-position="top"><el-form-item label="处理说明（可选）"><el-input v-model="note" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" resize="none" maxlength="500" show-word-limit :disabled="acting" /></el-form-item></el-form>
       <template #footer><LiquidGlassButton :disabled="acting" @click="decisionVisible = false">取消</LiquidGlassButton><LiquidGlassButton type="primary" :loading="acting" @click="submitDecision">{{ decisionTitle }}</LiquidGlassButton></template>
     </AppDialog>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowRight, CircleCheck, Clock, Connection, FolderOpened, InfoFilled, Lock, Refresh, Search, Share, User, Warning } from '@element-plus/icons-vue'
 import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
-import { platformSessionUser } from '@/auth/platformSession'
-import AppDrawer from '@/components/common/AppDrawer.vue'
+import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import AppDialog from '@/components/common/AppDialog.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import type { StatusTone } from '@/components/common/glassWorkbench'
 import { listCapabilityChanges, reviewCapabilityDiffItem, rollbackCapabilityDiffItem } from '@/api/registry'
 import type { CapabilityDiffReviewItem } from '@/types/registry'
-import { capabilityFieldLabel, parseCapabilityFieldDiffs, prettyCapabilityValue } from '@/views/capability/capabilityGovernance'
-import { LiquidGlassNotice, LiquidGlassButton } from '@/components/common/liquid-glass'
+import { referenceStage } from '@/views/capability/referenceUsage'
+import { capabilityFieldLabel, capabilitySideEffectLabel, parseCapabilityFieldDiffs, prettyCapabilityValue } from '@/views/capability/capabilityGovernance'
+import { LiquidGlassNotice, LiquidGlassButton, LiquidGlassInput } from '@/components/common/liquid-glass'
+import { errorText, impactOf, useCapabilityReviewBatch } from './useCapabilityReviewBatch'
 
 type Action = 'APPLY' | 'IGNORE' | 'ROLLBACK'
-type Reference = { kind: string; id: string; name?: string; stage?: string; version?: string }
-interface Impact { reason?: string; policyVersion?: string; sourceAvailability?: string; currentCandidate?: boolean; runtimeEvidence?: string; publicationEvidence?: string; references?: Reference[]; checkedAt?: string; candidate?: { title?: string; description?: string; sideEffect?: string; httpMethod?: string; endpointPath?: string } }
-const props = withDefaults(defineProps<{ projectCode: string; density?: 'comfortable' | 'compact'; presentation?: 'panel' | 'status' }>(), { density: 'comfortable', presentation: 'panel' })
-const emit = defineEmits<{ summaryChange: [summary: { pending: number; attention: number; state: 'unselected' | 'loading' | 'ready' | 'error' }]; catalogChange: [] }>()
+const props = defineProps<{
+  projectCode: string
+  methodTitles?: ReadonlyMap<string, string>
+}>()
+const emit = defineEmits<{ summaryChange: [summary: { pending: number; attention: number; state: 'unselected' | 'loading' | 'ready' | 'error' }]; catalogChange: []; close: [] }>()
 const route = useRoute(); const router = useRouter()
 const state = ref<'PENDING' | 'PROCESSED'>(route.query.changes === 'history' ? 'PROCESSED' : 'PENDING')
-const reviewExpanded = ref(Boolean(route.query.changes || route.query.changeSearch || route.query.changePage))
+const method = computed(() => typeof route.query.changeMethod === 'string' ? route.query.changeMethod : '')
 const keyword = ref(String(route.query.changeSearch || '')); const page = ref(Math.max(1, Number(route.query.changePage) || 1)); const size = ref(20)
 const items = ref<CapabilityDiffReviewItem[]>([]); const total = ref(0); const pending = ref(0); const loading = ref(false); const error = ref(''); const composing = ref(false)
 const selected = ref<CapabilityDiffReviewItem | null>(null); const detailVisible = ref(false); const decisionVisible = ref(false); const action = ref<Action>('APPLY'); const acting = ref(false); const note = ref(''); const decisionError = ref('')
 let sequence = 0; let restoringRoute = false; let timer: ReturnType<typeof setTimeout> | undefined
+let openSinglePending = false
+const direct = ref(false)
+const detailSection = ref<HTMLElement>()
+let detailTrigger: HTMLElement | undefined
 const canReview = computed(() => hasPlatformResourcePermission(platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_WRITE, 'PROJECT', null, props.projectCode))
+const loadedKeyword = ref('')
+const batchEnabled = computed(() => !!props.projectCode && !!platformSessionId.value && canReview.value && state.value === 'PENDING'
+  && loadedKeyword.value === keyword.value.trim())
+const batchResult = ref<HTMLElement>()
+const batch = useCapabilityReviewBatch({
+  project: () => props.projectCode, enabled: batchEnabled, method, keyword, items, total, loading, title: displayName,
+  refresh: async () => {
+    emit('catalogChange')
+    await loadChanges()
+  },
+})
+watch(() => batch.result, result => {
+  if (result) batchResult.value?.scrollIntoView?.({ block: 'center' })
+}, { flush: 'post' })
 const emptyDescription = computed(() => keyword.value.trim() ? '没有匹配的变化，试试其他关键词' : state.value === 'PENDING' ? '目前没有需要你处理的变化' : '暂无处理记录')
 
 const emptyHint = computed(() => !props.projectCode ? '项目内的变化和处理记录会显示在这里。' : keyword.value.trim() ? '可以调整关键词，或清除搜索查看所有变化。' : state.value === 'PENDING' ? '后续需要你确认的变化会显示在这里。' : '系统处理与人工决定会保存在这里。')
@@ -217,163 +286,183 @@ function changeTone(item: CapabilityDiffReviewItem): StatusTone { return item.ch
 function statusTone(item: CapabilityDiffReviewItem): StatusTone { return ['AUTO_APPLIED', 'APPLIED'].includes(item.reviewStatus) ? 'success' : item.reviewStatus === 'PENDING' ? 'warning' : 'neutral' }
 function referenceKindLabel(kind: string) { return ({ WORKFLOW: 'Workflow', AGENT: 'Agent', MCP: 'MCP 开放', A2A: 'A2A 开放' } as Record<string, string>)[kind] || kind }
 
-function impactOf(item: CapabilityDiffReviewItem): Impact { try { return JSON.parse(item.impactJson || '{}') || {} } catch { return {} } }
-function displayName(item: CapabilityDiffReviewItem) { return impactOf(item).candidate?.title || item.name }
+function displayName(item: CapabilityDiffReviewItem) {
+  return impactOf(item).candidate?.title || props.methodTitles?.get(item.qualifiedName) || item.name
+}
+function summaryFor(item: CapabilityDiffReviewItem) {
+  switch (item.reviewStatus) {
+    case 'PENDING': return impactOf(item).reason || '核对本次能力定义变化。'
+    case 'APPLIED': return item.changeType === 'ADDED' ? '已将该业务方法纳入目录。' : '已按本次上报更新目录定义。'
+    case 'AUTO_APPLIED': return item.changeType === 'ADDED' ? '系统已自动将该方法纳入目录。' : '系统已自动更新目录定义。'
+    case 'IGNORED': return '本次上报未应用到目录。'
+    case 'ROLLED_BACK': return '已恢复接受本次变化前的目录定义。'
+    case 'SUPERSEDED': return '已有新的上报替代本次变化。'
+    case 'UNCHANGED': return '本次上报与目录定义一致。'
+    case 'DIAGNOSTIC': return '仅作诊断记录。'
+  }
+}
 const impact = computed(() => selected.value ? impactOf(selected.value) : {})
 const references = computed(() => Array.isArray(impact.value.references) ? impact.value.references : [])
 const fields = computed(() => selected.value ? parseCapabilityFieldDiffs(selected.value) : [])
 const evidenceComplete = computed(() => impact.value.runtimeEvidence === 'COMPLETE' && impact.value.publicationEvidence === 'COMPLETE')
-const sourceWarning = computed(() => ({ SOURCE_MISSING: '来源已停止提供，相关调用已暂停。恢复目录不能恢复业务实现。', CONTRACT_DRIFT: '来源契约已变化，相关调用已暂停。接受变化前请确认调用方已适配。', SOURCE_UNKNOWN: '来源尚未确认，请从业务系统重新同步。' } as Record<string, string>)[impact.value.sourceAvailability || ''])
-function changeLabel(item: CapabilityDiffReviewItem) { return { ADDED: '新增能力', CHANGED: '定义变化', DELETED: '停止提供', UNCHANGED: '无变化' }[item.changeType] }
+const sourceWarning = computed(() => ({ SOURCE_MISSING: '来源已停止提供，相关调用已暂停。确认下线将永久删除能力及其版本和变更记录。', CONTRACT_DRIFT: '来源契约已变化，相关调用已暂停。接受变化前请确认调用方已适配。', SOURCE_UNKNOWN: '来源尚未确认，请从业务系统重新同步。' } as Record<string, string>)[impact.value.sourceAvailability || ''])
+function changeLabel(item: Pick<CapabilityDiffReviewItem, 'changeType'>) { return { ADDED: '新增能力', CHANGED: '定义变化', DELETED: '停止提供', UNCHANGED: '无变化' }[item.changeType] }
 function statusLabel(item: CapabilityDiffReviewItem) { return { PENDING: '待确认', AUTO_APPLIED: '自动完成', APPLIED: '已接受', UNCHANGED: '无需处理', IGNORED: '已忽略', SUPERSEDED: '已被替代', ROLLED_BACK: '已恢复目录', DIAGNOSTIC: '诊断记录' }[item.reviewStatus] }
-function stageLabel(stage?: string) { return ({ DRAFT: '草稿', PUBLISHED: '已发布', HISTORICAL: '历史版本', EXTERNAL_PIN: '开放发布固定版本' } as Record<string, string>)[stage || ''] || stage || '' }
-function evidenceLabel(item: CapabilityDiffReviewItem) { const value = impactOf(item); const count = value.references?.length || 0; return `${count ? `${count} 处已确认引用` : '暂无已确认引用'}${value.runtimeEvidence !== 'COMPLETE' || value.publicationEvidence !== 'COMPLETE' ? ' · 证据待补全' : ''}` }
-function openDetail(item: CapabilityDiffReviewItem) { selected.value = item; detailVisible.value = true }
-function errorText(reason: unknown) { const value = reason as { response?: { data?: { message?: string } }; message?: string }; return value?.response?.data?.message || value?.message || '请求未完成，请稍后重试' }
+function evidenceLabel(item: CapabilityDiffReviewItem) {
+  const value = impactOf(item)
+  const count = value.references?.length || 0
+  const labels = [count ? `${count} 处已确认引用` : '暂无已确认引用']
+  if (value.runtimeEvidence !== 'COMPLETE' || value.publicationEvidence !== 'COMPLETE') labels.push('证据待补全')
+  if (item.reviewStatus === 'PENDING') {
+    if (value.currentCandidate === false) labels.unshift('已被替代')
+    else if (item.changeType !== 'DELETED') labels.unshift(capabilitySideEffectLabel(value.candidate?.sideEffect))
+  }
+  return labels.join(' · ')
+}
+function inScope(item: CapabilityDiffReviewItem) {
+  return item.projectCode === props.projectCode && (!method.value || item.qualifiedName === method.value)
+}
+function openDetail(item: CapabilityDiffReviewItem, fromMethod = false) {
+  if (!inScope(item) || (state.value === 'PENDING') !== (item.reviewStatus === 'PENDING')) return
+  direct.value = fromMethod
+  detailTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+  selected.value = item
+  detailVisible.value = true
+  void nextTick(() => detailSection.value?.focus())
+}
+function closeDetail() {
+  if (direct.value) emit('close')
+  else {
+    resetDetail()
+    void nextTick(() => detailTrigger?.focus())
+  }
+}
+function resetDetail() {
+  direct.value = false
+  decisionVisible.value = false
+  detailVisible.value = false
+  selected.value = null
+  acting.value = false
+  note.value = decisionError.value = ''
+}
+function refresh() {
+  batch.reset()
+  return loadChanges()
+}
 function persistFilters() { void router.replace({ query: { ...route.query, changes: state.value === 'PROCESSED' ? 'history' : undefined, changeSearch: keyword.value || undefined, changePage: page.value > 1 ? String(page.value) : undefined } }) }
 async function loadChanges(): Promise<void> {
+  if (batch.collecting || batch.decision) batch.reset()
   const requestId = ++sequence; const project = props.projectCode
+  const qualifiedName = method.value
+  const search = keyword.value.trim()
+  resetDetail()
   if (!project) { items.value = []; total.value = 0; loading.value = false; emit('summaryChange', { pending: 0, attention: 0, state: 'unselected' }); return }
   loading.value = true; error.value = ''; emit('summaryChange', { pending: pending.value, attention: 0, state: 'loading' })
   try {
-    const response = await listCapabilityChanges(project, { state: state.value, keyword: keyword.value.trim(), current: page.value, size: size.value })
-    if (requestId !== sequence || project !== props.projectCode) return
-    const data = response.data; items.value = data.records; total.value = data.total; pending.value = data.pending
-    if (page.value > 1 && !items.value.length && total.value < (page.value - 1) * size.value + 1) { page.value = Math.max(1, Math.ceil(total.value / size.value)); return loadChanges() }
+    if (route.query.changeMethod !== undefined && (!qualifiedName.startsWith(project + ':') || !qualifiedName.slice(project.length + 1).trim())) {
+      throw new Error('业务方法标识与当前项目不匹配，请从业务能力列表重新打开。')
+    }
+    const { data } = await listCapabilityChanges(project, {
+      state: state.value, keyword: search, current: page.value, size: size.value,
+      ...(qualifiedName ? { qualifiedName } : {}),
+    })
+    if (requestId !== sequence || project !== props.projectCode || qualifiedName !== method.value) return
+    if (!Array.isArray(data?.records) || !Number.isSafeInteger(data.pending) || data.pending < 0 || !Number.isSafeInteger(data.total) || data.total < 0) {
+      throw new Error('变更数据不完整，请刷新后重试。')
+    }
+    if (data.records.some(item => (state.value === 'PENDING') !== (item.reviewStatus === 'PENDING'))) {
+      throw new Error('返回的记录与当前处理状态不匹配，请刷新后重试。')
+    }
+    if (data.records.some(item => !inScope(item))) {
+      throw new Error(qualifiedName ? '返回的记录与当前业务方法不匹配，请检查后端是否已升级并支持按方法精确查询。' : '返回的记录与当前项目不匹配，请刷新后重试。')
+    }
+    loadedKeyword.value = search
+    items.value = data.records.filter(item => !['APPLIED', 'AUTO_APPLIED'].includes(item.reviewStatus)
+      || item.changeType !== 'DELETED' && (!props.methodTitles || props.methodTitles.has(item.qualifiedName)))
+    total.value = Math.max(0, data.total - (data.records.length - items.value.length))
+    pending.value = data.pending
+    if (page.value > 1 && !items.value.length && total.value < (page.value - 1) * size.value + 1) {
+      page.value = Math.max(1, Math.ceil(total.value / size.value))
+      persistFilters()
+      return loadChanges()
+    }
+    if (openSinglePending && state.value === 'PENDING' && !keyword.value && total.value === 1 &&
+        items.value.length === 1 && items.value[0]?.reviewStatus === 'PENDING') {
+      openDetail(items.value[0], true)
+    }
+    openSinglePending = false
     emit('summaryChange', { pending: pending.value, attention: pending.value, state: 'ready' })
   } catch (reason) { if (requestId === sequence) { error.value = errorText(reason); items.value = []; total.value = 0; emit('summaryChange', { pending: 0, attention: 0, state: 'error' }) } }
   finally { if (requestId === sequence) loading.value = false }
 }
 function changePage() { persistFilters(); void loadChanges() }
 function changeFilter() { clearTimeout(timer); page.value = 1; changePage() }
-function openReview(nextState: 'PENDING' | 'PROCESSED') {
-  reviewExpanded.value = true
-  state.value = nextState
-  restoringRoute = true; keyword.value = ''; restoringRoute = false
-  changeFilter()
-}
 function scheduleSearch() { clearTimeout(timer); if (!composing.value) timer = setTimeout(changeFilter, 300) }
 function compositionEnd() { composing.value = false; scheduleSearch() }
 watch(keyword, () => { if (!restoringRoute) scheduleSearch() }, { flush: 'sync' })
-watch(() => props.projectCode, (_project, previous) => { clearTimeout(timer); detailVisible.value = false; decisionVisible.value = false; selected.value = null; error.value = ''; pending.value = 0; if (previous) page.value = 1; void loadChanges() }, { immediate: true })
-watch(() => [route.query.changes, route.query.changeSearch, route.query.changePage], () => {
-  const nextState = route.query.changes === 'history' ? 'PROCESSED' : 'PENDING'; const nextKeyword = String(route.query.changeSearch || ''); const nextPage = Math.max(1, Number(route.query.changePage) || 1)
-  if (nextState === state.value && nextKeyword === keyword.value && nextPage === page.value) return
-  if (route.query.changes || route.query.changeSearch || route.query.changePage) reviewExpanded.value = true
-  restoringRoute = true; state.value = nextState; keyword.value = nextKeyword; page.value = nextPage; restoringRoute = false
-  clearTimeout(timer); void loadChanges()
-})
-const decisionTitle = computed(() => action.value === 'IGNORE' ? '忽略这次变化' : action.value === 'ROLLBACK' ? '恢复上次目录定义' : selected.value?.changeType === 'DELETED' ? '确认下线' : '接受变化')
-const decisionDescription = computed(() => action.value === 'IGNORE' ? '移入处理记录，相同变化不会重复提醒。忽略不会恢复业务接口，也不会解除来源不一致时的调用暂停。' : action.value === 'ROLLBACK' ? '只恢复上次接受前的目录定义。业务系统和已发布版本保持各自状态；来源仍不一致时，调用继续暂停。' : selected.value?.changeType === 'DELETED' ? '将能力从可用目录下线。请先处理仍依赖它的调用方。' : '使用本次上报更新目录。已发布的 Workflow 和 MCP 保留原契约，契约变化后需校验并重新发布才能继续调用。')
-function prepareDecision(next: Action) { if (!selected.value || !canReview.value || selected.value.projectCode !== props.projectCode) return; action.value = next; note.value = ''; decisionError.value = ''; decisionVisible.value = true }
+watch([() => props.projectCode, platformSessionId, canReview, () => route.query.changeMethod,
+  () => route.query.changes, () => route.query.changeSearch, () => route.query.changePage],
+([project, session, writable, scope, changes, search, current], previous) => {
+  const scopeChanged = project !== previous[0] || session !== previous[1] || writable !== previous[2] || scope !== previous[3]
+  const nextState = changes === 'history' ? 'PROCESSED' : 'PENDING'
+  const nextKeyword = String(search || '')
+  const nextPage = previous[0] && project !== previous[0] ? 1 : Math.max(1, Number(current) || 1)
+  if (!scopeChanged && nextState === state.value && nextKeyword === keyword.value && nextPage === page.value) return
+  if (scopeChanged) {
+    pending.value = 0
+    openSinglePending = !!scope && nextState === 'PENDING'
+  }
+  items.value = []
+  total.value = 0
+  clearTimeout(timer)
+  restoringRoute = true
+  state.value = nextState
+  keyword.value = nextKeyword
+  page.value = nextPage
+  restoringRoute = false
+  void loadChanges()
+}, { immediate: true })
+const deleting = computed(() => action.value === 'APPLY' && selected.value?.changeType === 'DELETED')
+const decisionTitle = computed(() => action.value === 'IGNORE' ? '忽略这次变化' : action.value === 'ROLLBACK' ? '恢复上次目录定义' : deleting.value ? '确认下线' : '接受变化')
+const decisionDescription = computed(() => action.value === 'IGNORE' ? '移入处理记录，相同变化不会重复提醒。忽略不会恢复业务接口，也不会解除来源不一致时的调用暂停。' : action.value === 'ROLLBACK' ? '只恢复上次接受前的目录定义。业务系统和已发布版本保持各自状态；来源仍不一致时，调用继续暂停。' : selected.value?.changeType === 'DELETED' ? '将永久删除该能力及其版本和变更记录，无法恢复。请确认调用方已迁移。' : '使用本次上报更新目录。已发布的 Workflow 和 MCP 保留原契约，契约变化后需校验并重新发布才能继续调用。')
+function mayDecide(item: CapabilityDiffReviewItem, next: Action) {
+  return next === 'ROLLBACK'
+    ? item.rollbackAvailable && item.changeType !== 'DELETED' && ['APPLIED', 'AUTO_APPLIED'].includes(item.reviewStatus)
+    : item.reviewStatus === 'PENDING' && impactOf(item).currentCandidate === true
+}
+function prepareDecision(next: Action) { if (!selected.value || !canReview.value || !inScope(selected.value) || !mayDecide(selected.value, next)) return; action.value = next; note.value = ''; decisionError.value = ''; decisionVisible.value = true }
 async function submitDecision() {
   const item = selected.value; const project = props.projectCode
-  if (!item || acting.value || !canReview.value || item.projectCode !== project) return
+  const requestId = sequence
+  if (!item || acting.value || !canReview.value || !inScope(item) || !mayDecide(item, action.value)) return
   acting.value = true; decisionError.value = ''
   try {
-    if (action.value === 'ROLLBACK') await rollbackCapabilityDiffItem(project, item.id, { note: note.value.trim() || undefined })
-    else await reviewCapabilityDiffItem(project, item.id, { action: action.value, note: note.value.trim() || undefined })
-    if (project !== props.projectCode) return
-    decisionVisible.value = false; detailVisible.value = false; selected.value = null; ElMessage.success('处理结果已保存'); emit('catalogChange'); await loadChanges()
-  } catch (reason) { if (project === props.projectCode) decisionError.value = errorText(reason) }
-  finally { acting.value = false }
+    const choice = action.value
+    const { data } = choice === 'ROLLBACK'
+      ? await rollbackCapabilityDiffItem(project, item.id, { note: note.value.trim() || undefined })
+      : await reviewCapabilityDiffItem(project, item.id, { action: choice, note: note.value.trim() || undefined })
+    if (requestId !== sequence || !inScope(item)) return
+    const expected = choice === 'ROLLBACK' ? 'ROLLED_BACK' : choice === 'APPLY' ? 'APPLIED' : 'IGNORED'
+    if (data?.id !== item.id || data.projectCode !== project || data.qualifiedName !== item.qualifiedName || data.reviewStatus !== expected) {
+      throw new Error('处理回执与当前记录不符，请刷新后核对。')
+    }
+    batch.checked.delete(item.id)
+    ElMessage.success({ message: deleting.value ? '已删除能力及其版本和变更记录' : '处理结果已保存', grouping: true })
+    emit('catalogChange')
+    if (direct.value) {
+      resetDetail()
+      emit('close')
+      return
+    }
+    await loadChanges()
+  } catch (reason) { if (requestId === sequence && inScope(item)) decisionError.value = errorText(reason) }
+  finally { if (requestId === sequence) acting.value = false }
 }
 onBeforeUnmount(() => { sequence++; clearTimeout(timer) })
-defineExpose({ refresh: loadChanges })
 </script>
 
 <style scoped lang="scss">
 .capability-review-panel { min-width: 0; padding: 20px 24px 0; container-type: inline-size; }
-.capability-review-panel--status { padding: 0; }
-.review-status {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  min-height: 44px;
-  padding: 8px 12px;
-  border: 1px solid var(--border-divider);
-  border-radius: var(--radius-md);
-  background: var(--surface-glass-inset);
-}
-.review-status.is-attention {
-  border-color: color-mix(in srgb, var(--status-warning) 30%, transparent);
-  background: var(--status-warning-soft);
-}
-.review-status__message {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-  color: var(--text-primary);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.review-status__dot {
-  display: inline-grid;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--status-success-soft);
-  color: var(--status-success);
-  font-size: 14px;
-}
-.review-status__message.is-warning .review-status__dot {
-  background: color-mix(in srgb, var(--status-warning) 18%, transparent);
-  color: var(--status-warning);
-}
-.review-status__copy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 10px;
-  min-width: 0;
-
-  strong {
-    font-size: 13px;
-    font-weight: 600;
-    line-height: 1.45;
-  }
-}
-.review-status__hint {
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.4;
-}
-.review-status__actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.review-status__actions :deep(.el-button + .el-button) { margin-left: 0; }
-.review-status__btn {
-  border-color: var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--surface-solid-control);
-  color: var(--text-secondary);
-  font-weight: 500;
-
-  &:not(.is-disabled):hover {
-    border-color: var(--brand-primary);
-    background: var(--brand-soft-bg);
-    color: var(--brand-on-surface);
-  }
-}
-.review-status__btn.is-primary {
-  border-color: transparent;
-  background: var(--brand-primary);
-  color: var(--text-on-brand);
-
-  &:not(.is-disabled):hover {
-    background: var(--brand-hover);
-    color: var(--text-on-brand);
-  }
-}
-.review-expanded { min-width: 0; }
-.capability-review-panel--status .review-expanded {
-  margin-top: var(--density-compact-section-gap);
-  padding-top: var(--density-compact-section-gap);
-  border-top: 1px solid var(--border-divider);
-}
 .review-toolbar, .review-filters { display: flex; align-items: center; gap: 12px; }
 .review-toolbar { justify-content: space-between; flex-wrap: wrap; }
 .review-filters { margin-left: auto; }
@@ -386,6 +475,34 @@ defineExpose({ refresh: loadChanges })
 .tab-count { min-width: 19px; padding: 1px 5px; border-radius: var(--radius-sm); background: color-mix(in srgb, currentColor 18%, transparent); font-size: 11px; line-height: 17px; font-variant-numeric: tabular-nums; }
 .review-summary { display: flex; align-items: flex-start; gap: 7px; margin: 16px 0 20px; color: var(--text-secondary); font-size: 12px; line-height: 1.7; }
 .review-summary .el-icon { margin-top: 3px; color: var(--text-muted); flex-shrink: 0; }
+.review-summary code { color: var(--text-primary); overflow-wrap: anywhere; }
+.review-batch {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border-divider);
+  border-radius: var(--radius-md);
+  background: var(--surface-reading-sticky);
+}
+.review-batch :deep(.el-checkbox), .review-batch :deep(.el-button) { margin: 0; }
+.review-batch :deep(.el-checkbox__label), .review-batch :deep(.el-button) { font-size: 13px; }
+.review-batch :deep(.batch-all) { color: var(--brand-on-surface); }
+.batch-count { color: var(--text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.batch-actions { display: flex; margin-left: auto; gap: 10px; }
+.batch-confirm { display: grid; gap: 12px; color: var(--text-secondary); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.batch-confirm strong { color: var(--text-primary); font-size: 15px; }
+.batch-confirm .el-progress { margin: 8px 0; }
+.batch-result { margin-bottom: 12px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.batch-result details { margin-top: 6px; }
+.batch-result summary, .batch-confirm summary { cursor: pointer; color: var(--brand-on-surface); }
+.batch-result ul, .batch-confirm ul { max-height: 24vh; overflow: auto; margin: 8px 0; padding-left: 20px; }
+.batch-result li + li, .batch-confirm li + li { margin-top: 6px; }
 .review-content { min-height: 220px; margin-bottom: 20px; }
 .review-content :deep(.el-loading-mask) { border-radius: var(--radius-md); }
 .review-table { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); overflow: hidden; --el-table-text-color: var(--text-primary); --el-table-header-bg-color: var(--surface-solid-control); }
@@ -402,6 +519,17 @@ defineExpose({ refresh: loadChanges })
 .detail-arrow { margin-left: 5px; font-size: 11px; }
 .review-cards { display: none; gap: 12px; }
 .review-cards article { min-width: 0; padding: 18px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-solid-control); }
+.review-cards article.is-checked { border-color: var(--brand-primary); }
+.review-batch ~ .review-content .review-cards {
+  gap: 8px;
+  article { padding: 12px 14px; }
+  .card-heading { margin-bottom: 3px; gap: 6px; }
+  .card-reason { margin: 6px 0 8px; }
+  .card-footer { padding-top: 6px; }
+}
+.card-heading :deep(.el-checkbox) { min-width: 0; height: auto; margin: 0; align-items: flex-start; white-space: normal; }
+.card-heading :deep(.el-checkbox__input) { margin-top: 5px; }
+.card-heading :deep(.el-checkbox__label) { min-width: 0; }
 .card-heading, .card-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .card-heading { align-items: flex-start; margin-bottom: 7px; }
 .card-heading strong { min-width: 0; color: var(--text-primary); font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
@@ -413,15 +541,6 @@ defineExpose({ refresh: loadChanges })
 .review-pagination { display: flex; justify-content: flex-end; padding: 18px 0; border-top: 1px solid var(--border-divider); }
 .review-pagination :deep(.el-pagination) { justify-content: flex-end; flex-wrap: wrap; row-gap: 10px; }
 .review-empty { min-height: 300px; padding: 38px 16px 48px; }
-.capability-review-panel--compact .review-content { min-height: 80px; margin: var(--density-compact-section-gap) 0 0; }
-.review-state { display: flex; min-width: 0; min-height: 80px; box-sizing: border-box; align-items: center; gap: 12px; padding-block: 12px; }
-.review-state__icon { display: grid; width: 32px; height: 32px; place-items: center; flex-shrink: 0; border-radius: var(--radius-md); background: var(--status-neutral-soft); color: var(--text-muted); font-size: 22px; }
-.review-state__icon.is-clear { color: var(--status-success); background: var(--status-success-soft); }
-.review-state__icon.is-warning { color: var(--status-warning); background: var(--status-warning-soft); }
-.review-state__copy { min-width: 0; flex: 1; }
-.review-state__copy strong { display: block; color: var(--text-primary); font-size: 13px; font-weight: 600; line-height: 1.6; }
-.review-state__copy p { margin: 3px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.review-state__action { flex-shrink: 0; }
 .review-empty :deep(.el-empty__image) { opacity: 1; }
 .empty-icon { display: grid; width: 48px; height: 48px; place-items: center; border-radius: var(--radius-lg); background: var(--status-neutral-soft); color: var(--text-muted); font-size: 27px; }
 .empty-icon :deep(svg) { color: inherit; }
@@ -477,7 +596,11 @@ defineExpose({ refresh: loadChanges })
 .source-json { max-height: 320px; margin: 16px 0 0; padding: 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-solid-control); font: 11px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
 .permission-note { display: flex; align-items: flex-start; gap: 7px; margin: -6px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
 .permission-note .el-icon { margin-top: 3px; flex-shrink: 0; }
-.detail-actions { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 16px; }
+.detail-actions {
+  display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 16px;
+  position: sticky; bottom: 0; z-index: 1; margin-top: 18px; padding: 10px; box-sizing: border-box;
+  background: var(--surface-reading-sticky); border-radius: var(--radius-lg); border: 1px solid var(--border-divider);
+}
 .decision-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .decision-actions .el-button + .el-button { margin-left: 0; }
 .decision-context strong { color: var(--text-primary); font-size: 16px; font-weight: 650; }
@@ -485,9 +608,14 @@ defineExpose({ refresh: loadChanges })
 .decision-error { margin-bottom: 20px; }
 
 @container (max-width: 830px) { .review-table { display: none; } .review-cards { display: grid; } }
-@container (max-width: 630px) { .review-filters { width: 100%; margin-left: 0; } .review-search { width: auto; flex: 1; } }
+@container (max-width: 630px) {
+  .review-filters { width: 100%; margin-left: 0; }
+  .review-search { width: auto; flex: 1; }
+  .review-batch { gap: 6px 12px; padding: 8px 10px; }
+  .review-batch :deep(.el-checkbox) { height: 24px; }
+  .batch-actions { flex-basis: 100%; justify-content: flex-end; }
+}
 @container (max-width: 330px) { .card-heading { display: grid; } .card-heading :deep(.status-tag) { justify-self: start; } }
-@container (max-width: 420px) { .review-state { flex-wrap: wrap; } .review-state__copy { flex-basis: calc(100% - 44px); } .review-state__action { margin-left: 44px; } }
 @media (max-width: 900px) { .capability-review-panel { padding: 16px 16px 0; } }
 @media (max-width: 600px) {
   .review-cards article { padding: 15px; }
@@ -495,7 +623,7 @@ defineExpose({ refresh: loadChanges })
   .review-pagination :deep(.el-pagination__sizes) { display: none; }
   .field-comparison { grid-template-columns: 1fr; }
   .detail-heading h3 { font-size: 19px; }
-  .detail-actions { flex-wrap: wrap; gap: 10px; }
+  .detail-actions { flex-wrap: wrap; gap: 10px; width: calc(100% + 24px); margin-inline: -12px; }
   .decision-actions { margin-left: auto; }
   .source-facts { grid-template-columns: 1fr; }
 }

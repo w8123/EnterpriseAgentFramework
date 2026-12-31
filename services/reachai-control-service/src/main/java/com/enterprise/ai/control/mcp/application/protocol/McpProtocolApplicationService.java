@@ -13,6 +13,7 @@ import com.enterprise.ai.control.mcp.domain.publication.McpPublication;
 import com.enterprise.ai.control.mcp.domain.publication.McpPublicationRevision;
 import com.enterprise.ai.control.mcp.domain.publication.McpPublicationStatus;
 import com.enterprise.ai.control.mcp.domain.publication.McpToolProjection;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -186,6 +187,8 @@ public class McpProtocolApplicationService {
     private McpToolCallResult execute(McpAuthenticatedSession session, McpToolProjection tool,
                                       Map<String, Object> arguments) {
         McpClient client = session.client();
+        var prepared = McpDottedArgumentShape.unflatten(arguments == null ? Map.of() : arguments,
+                parseSchema(objectMapper, tool.inputSchemaJson()));
         McpRuntimeExecutionGateway.ExecutionOutcome outcome;
         try {
             outcome = executionGateway.execute(
@@ -194,7 +197,7 @@ public class McpProtocolApplicationService {
                             tool.sourceRef(),
                             tool.workflowVersionId(),
                             tool.name(),
-                            arguments == null ? Map.of() : shapedArguments(tool, arguments),
+                            prepared,
                             client.id(),
                             client.name(),
                             client.projectId(),
@@ -225,7 +228,6 @@ public class McpProtocolApplicationService {
                 client == null ? null : client.publicationId(),
                 client == null ? null : client.id(),
                 client == null ? null : bounded(client.name(), null, 128),
-                null,
                 bounded(request.method(), "unknown", 64),
                 bounded(request.toolName(), null, 128),
                 client == null ? null : client.projectId(),
@@ -286,16 +288,7 @@ public class McpProtocolApplicationService {
         return view;
     }
 
-    private Map<String, Object> shapedArguments(McpToolProjection tool, Map<String, Object> arguments) {
-        try {
-            return McpDottedArgumentShape.unflatten(arguments,
-                    tool.inputSchemaJson() == null ? null : objectMapper.readTree(tool.inputSchemaJson()));
-        } catch (Exception unreadable) {
-            return arguments;
-        }
-    }
-
-    private static Object parseSchema(ObjectMapper objectMapper, String inputSchemaJson) {
+    private static JsonNode parseSchema(ObjectMapper objectMapper, String inputSchemaJson) {
         if (inputSchemaJson == null || inputSchemaJson.isBlank()) {
             throw new McpDomainException("MCP_PUBLICATION_REVISION_INVALID",
                     "the frozen tool schema is missing");

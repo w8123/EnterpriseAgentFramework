@@ -11,7 +11,7 @@ provideLiquidGlassSource(source)
 </script>
 
 <template>
-  <component :is="props.as" class="liquid-glass-card glass-surface-frost glass-loading-surface"
+  <component :is="props.as" class="liquid-glass-card glass-surface-frost"
     :class="{ 'glass-workspace-adaptive': source === 'wallpaper', 'is-interactive': props.interactive }">
     <slot />
   </component>

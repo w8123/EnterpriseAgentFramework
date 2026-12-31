@@ -1,7 +1,6 @@
 package com.enterprise.ai.service.impl;
 
 import com.enterprise.ai.domain.dto.KnowledgeBaseRequest;
-import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
 import com.enterprise.ai.domain.entity.KnowledgeBase;
 import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.pipeline.document.artifact.DocumentArtifactStore;
@@ -24,6 +23,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
+import static com.enterprise.ai.service.impl.KnowledgeIndexTestSupport.workflowText;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -34,10 +34,9 @@ class KnowledgeCollectionLifecycleIT {
     void deletingAndRecreatingARealKnowledgeBaseRetiresOnlyTheOldPhysicalCollection()throws Exception {
         withStores(f->{
             var old=f.create("kb");f.importFile();
-            f.jdbc.update("INSERT INTO knowledge_user_file_permission(user_id,file_id) VALUES ('测试用户','file')");
             f.lifecycle.deleteByCode("kb");assertEquals(0,f.count("knowledge_base"));
             assertEquals("RECLAIMING",f.state(old.getVectorCollectionName()));assertTrue(f.exists(old.getVectorCollectionName()));
-            for(String table:List.of("knowledge_file_info","knowledge_chunk","knowledge_user_file_permission"))assertEquals(0,f.count(table),table);
+            for(String table:List.of("knowledge_file_info","knowledge_chunk"))assertEquals(0,f.count(table),table);
             var current=f.create("kb");assertNotEquals(old.getId(),current.getId());assertNotEquals(old.getVectorCollectionName(),current.getVectorCollectionName());
             f.reclaimer().reclaimPending();assertFalse(f.exists(old.getVectorCollectionName()));assertTrue(f.exists(current.getVectorCollectionName()));
             assertEquals("RECLAIMED",f.state(old.getVectorCollectionName()));assertEquals("READY",f.state(current.getVectorCollectionName()));
@@ -124,8 +123,7 @@ class KnowledgeCollectionLifecycleIT {
         final DocumentIndexExecutionStore executions;final KnowledgeIndexWriteService writer;
         final Set<String> owned=new LinkedHashSet<>();boolean failAfterCreate;
         Fixture(KnowledgePublicationMysqlDatabase source)throws Exception {
-            jdbc=new JdbcTemplate(source);session=KnowledgeWriteLifecycleIT.session(source);manager=new DataSourceTransactionManager(source);
-            session.getConfiguration().addMapper(KnowledgeCollectionLifecycleRepository.class);
+            jdbc=new JdbcTemplate(source);session=KnowledgeIndexTestSupport.session(source);manager=new DataSourceTransactionManager(source);
             var connect=ConnectParam.newBuilder().withHost(System.getenv("MILVUS_HOST")).withPort(Integer.parseInt(System.getenv("MILVUS_PORT")))
                     .withAuthorization(System.getenv("MILVUS_USERNAME"),System.getenv("MILVUS_PASSWORD"));
             client=new MilvusServiceClient(connect.build());remote=new MilvusVectorService(client);guarded=spy(remote);
@@ -153,7 +151,10 @@ class KnowledgeCollectionLifecycleIT {
             var base=new KnowledgeBase();base.setCode("kb");base.setName("等待发布的中文知识库");base.setDimension(2);base.setVectorCollectionName("reachai_kb_"+UUID.randomUUID().toString().replace("-",""));
             store.register(base);guarded.ensureCollection(base.getVectorCollectionName(),2);store.acknowledge(base.getVectorCollectionName());return base;
         }
-        void importFile(){var request=new KnowledgeImportRequest();request.setKnowledgeBaseCode("kb");request.setFileId("file");request.setFileName("原文件.txt");request.setChunks(List.of("真实整库退场正文"));writer.importChunks(request);assertEquals("真实整库退场正文",jdbc.queryForObject("SELECT content FROM knowledge_chunk",String.class));}
+        void importFile() {
+            writer.upsertWorkflowText(workflowText("kb", "file", "原文件.txt", "真实整库退场正文"));
+            assertEquals("真实整库退场正文", jdbc.queryForObject("SELECT content FROM knowledge_chunk", String.class));
+        }
         KnowledgeCollectionReclaimer reclaimer(){return new KnowledgeCollectionReclaimer(session.getMapper(KnowledgeCollectionLifecycleRepository.class),new KnowledgeCollectionLifecycleStore(session.getMapper(KnowledgeCollectionLifecycleRepository.class),session.getMapper(KnowledgeBaseRepository.class),session.getMapper(ChunkRepository.class),manager),remote);}
         String state(String collection){return jdbc.queryForObject("SELECT state FROM knowledge_collection_lifecycle WHERE collection_name=?",String.class,collection);}
         int count(String table){return jdbc.queryForObject("SELECT COUNT(*) FROM "+table,Integer.class);}

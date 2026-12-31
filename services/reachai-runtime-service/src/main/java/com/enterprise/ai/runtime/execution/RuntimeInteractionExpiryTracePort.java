@@ -12,4 +12,6 @@ public interface RuntimeInteractionExpiryTracePort {
     void expireResumingInteraction(String traceId, String interactionId, LocalDateTime expiredAt);
 
     void expireSupervisorApprovalResume(String traceId, String interactionId, LocalDateTime expiredAt);
+
+    void expireAgentInputResume(String traceId, String interactionId, LocalDateTime expiredAt);
 }

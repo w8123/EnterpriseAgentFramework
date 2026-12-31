@@ -1,5 +1,8 @@
 package com.enterprise.ai.runtime.execution.kernel;
 
+import com.enterprise.ai.runtime.execution.market.MarketBinding;
+import com.enterprise.ai.runtime.execution.market.RuntimeMarketExecution;
+import com.enterprise.ai.runtime.execution.market.RuntimeMarketConnections.App;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.common.response.BusinessResponseEnvelope;
 import com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeRetrievalClient;
@@ -23,6 +26,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.cancelled;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.evalSideEffectBlocked;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.failure;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.nodeMetadata;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.step;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.success;
 
 /** Executes read-oriented Knowledge and governed HTTP GraphSpec nodes. */
 final class RuntimeIoNodeHandlers {
@@ -55,8 +65,10 @@ final class RuntimeIoNodeHandlers {
             "totalCostMs");
 
     private final ObjectMapper objectMapper;
+    com.enterprise.ai.runtime.client.ResourceUseClient resourceUse;
     private final RuntimeKnowledgeRetrievalClient knowledgeClient;
     private final WorkflowHttpClient httpClient;
+    RuntimeMarketExecution market;
     private final RuntimeNodeValueResolver valueResolver;
     private volatile RuntimeWorkflowFileResolver workflowFileResolver;
     private volatile RuntimeModelUsageTap modelUsage;
@@ -87,17 +99,21 @@ final class RuntimeIoNodeHandlers {
             return failure("RUNTIME_KNOWLEDGE_CLIENT_UNAVAILABLE",
                     "Knowledge retrieval client is unavailable", node.getId(), "KNOWLEDGE_RETRIEVAL");
         }
-        Map<String, Object> config = mergedConfig(node, "knowledgeConfig");
-        List<String> codes = stringList(config.get("knowledgeBaseCodes"));
-        if (codes.isEmpty() && StringUtils.hasText(text(config.get("knowledgeBaseCode")))) {
-            codes = List.of(text(config.get("knowledgeBaseCode")));
+        Map<String, Object> config = node.configOrEmpty();
+        if (config.containsKey("knowledgeBaseCode") || config.containsKey("minScore")) {
+            return failure("GRAPH_KNOWLEDGE_RETRIEVAL_CONFIG_INVALID",
+                    "Use knowledgeBaseCodes and similarityThreshold", node.getId(), "KNOWLEDGE_RETRIEVAL");
         }
+        Object rawCodes = config.get("knowledgeBaseCodes");
+        List<String> codes = rawCodes instanceof List<?> list
+                && list.stream().allMatch(item -> item instanceof String code && StringUtils.hasText(code))
+                ? list.stream().map(String.class::cast).map(String::trim).toList() : List.of();
         if (codes.isEmpty()) {
             return failure("RUNTIME_KNOWLEDGE_BASE_REQUIRED",
                     "KNOWLEDGE_RETRIEVAL requires knowledgeBaseCodes", node.getId(), "KNOWLEDGE_RETRIEVAL");
         }
         String queryExpression = firstText(text(config.get("query")), "input");
-        String query = inputText(queryExpression, context);
+        String query = valueResolver.inputText(queryExpression, context);
         if (!StringUtils.hasText(query)) {
             return failure("RUNTIME_KNOWLEDGE_QUERY_REQUIRED",
                     "KNOWLEDGE_RETRIEVAL query resolved to empty", node.getId(), "KNOWLEDGE_RETRIEVAL");
@@ -108,13 +124,22 @@ final class RuntimeIoNodeHandlers {
         // Unset values are left to the knowledge base's own retrieval settings.
         Integer topK = config.get("topK") == null || String.valueOf(config.get("topK")).isBlank()
                 ? null : Math.max(1, Math.min(20, intValue(config.get("topK"), 5)));
-        Object rawThreshold = config.get("similarityThreshold") != null
-                ? config.get("similarityThreshold")
-                : config.get("minScore");
-        Float threshold = rawThreshold == null
-                ? null : (float) doubleValue(rawThreshold, 0.5D);
+        Object rawThreshold = config.get("similarityThreshold");
+        Float threshold = null;
+        if (rawThreshold != null && !"".equals(rawThreshold)) {
+            double value = doubleValue(rawThreshold, Double.NaN);
+            if (!Double.isFinite(value) || value < 0 || value > 1) {
+                return failure("GRAPH_KNOWLEDGE_THRESHOLD_INVALID", "similarityThreshold must be between 0 and 1",
+                        node.getId(), "KNOWLEDGE_RETRIEVAL");
+            }
+            threshold = (float) value;
+        }
         Boolean rerankRequested = config.get("rerankEnabled") instanceof Boolean enabled ? enabled : null;
-        String evidencePolicy = normalizeKnowledgeEvidencePolicy(config.get("evidencePolicy"));
+        String evidencePolicy = text(config.get("evidencePolicy"));
+        if (!"REQUIRED".equals(evidencePolicy) && !"OPTIONAL".equals(evidencePolicy)) {
+            return failure("GRAPH_KNOWLEDGE_EVIDENCE_POLICY_INVALID",
+                    "KNOWLEDGE_RETRIEVAL evidencePolicy must be REQUIRED or OPTIONAL", node.getId(), "KNOWLEDGE_RETRIEVAL");
+        }
         WorkflowExecutionIdentity identity = RuntimeTrustedExecutionContexts.identity(context);
         // Only a Control-verified platform console user carries the PLATFORM identity domain for
         // platform-scoped file ACL grants; business-system users carry PROJECT:<code> for audit
@@ -134,6 +159,19 @@ final class RuntimeIoNodeHandlers {
         Integer contextWindowChunks = config.get("contextWindowChunks") == null
                 || String.valueOf(config.get("contextWindowChunks")).isBlank()
                 ? null : Math.max(0, Math.min(3, intValue(config.get("contextWindowChunks"), 0)));
+        boolean independent = identity.independentWorkflow();
+        boolean externalQuery = false;
+        if (independent) {
+            if (codes.size() != 1 || config.get("expectedBaseId") == null || config.containsKey("sdkKnowledgeBindings")
+                    || resourceUse == null) return failure("KNOWLEDGE_ACCESS_DENIED",
+                    "独立工作流只能检索获授权的指定知识库", node.getId(), "KNOWLEDGE_RETRIEVAL");
+            try {
+                externalQuery = resourceUse.require("WORKFLOW", identity.workflowId(), "KNOWLEDGE",
+                        String.valueOf(config.get("expectedBaseId"))).externalQuery();
+            } catch (RuntimeException denied) {
+                return failure("KNOWLEDGE_ACCESS_DENIED", "知识库授权已失效或无法确认", node.getId(), "KNOWLEDGE_RETRIEVAL");
+            }
+        }
         List<String> extraQueries = resolveExpandedQueries(query, config, context);
         try {
             KnowledgeRetrievalResult result = knowledgeClient.retrieve(KnowledgeRetrievalRequest.builder()
@@ -143,6 +181,8 @@ final class RuntimeIoNodeHandlers {
                             config.get("sdkKnowledgeBindings"), new com.fasterxml.jackson.core.type.TypeReference<List<com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding>>() { }) : null)
                     .userId(userId)
                     .identityDomain(identityDomain)
+                    .resourceAuthorized(independent ? Boolean.TRUE : null)
+                    .externalQuery(externalQuery ? Boolean.TRUE : null)
                     .executionProjectCode(identity.projectTrusted() ? identity.projectCode() : null)
                     .expectedBaseId(config.get("expectedBaseId") == null ? null
                             : Long.valueOf(String.valueOf(config.get("expectedBaseId"))))
@@ -159,7 +199,7 @@ final class RuntimeIoNodeHandlers {
             if (cancel.isCancelled()) {
                 return cancelled(node.getId(), "KNOWLEDGE_RETRIEVAL");
             }
-            if (result == null || (result.getCode() != 0 && result.getCode() != 200)) {
+            if (result == null || result.getCode() != 200) {
                 boolean retryable = result == null
                         || RuntimeTransientFailureClassifier.isRetryableHttpStatus(result.getCode());
                 return failure("RUNTIME_KNOWLEDGE_FAILED",
@@ -221,7 +261,7 @@ final class RuntimeIoNodeHandlers {
             if ("REQUIRED".equals(evidencePolicy)) {
                 knowledgeTrace.put("route", empty ? "no_evidence" : "evidence");
             }
-            copyKnowledgeDiagnostics(knowledgeTrace, diagnostics);
+            knowledgeTrace.putAll(diagnostics);
             metadata.put("traceSummary", knowledgeTrace);
             String answer;
             try {
@@ -294,18 +334,46 @@ final class RuntimeIoNodeHandlers {
                     "Eval execution blocks raw HTTP_REQUEST nodes until a sandbox HTTP adapter is configured",
                     evaluation);
         }
-        Map<String, Object> raw = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> nested = mapValue(raw.get("httpConfig"));
-        if (raw.containsKey("marketRef") || nested != null && nested.containsKey("marketRef")) {
+        Map<String, Object> config = node.configOrEmpty();
+        Map<String, Object> nested = mapValue(config.get("httpConfig"));
+        if (config.containsKey("marketRef") || nested != null && nested.containsKey("marketRef")) {
             return failure("RUNTIME_HTTP_API_MARKET_BINDING_REQUIRED",
                     "旧市场 HTTP_REQUEST+marketRef 不具备受控来源证明；请从市场接入项目并在 API 详情验证后选择 API 节点",
                     node.getId(), "HTTP_REQUEST");
+        }
+        if (MarketBinding.present(config)) {
+            WorkflowExecutionIdentity identity = RuntimeTrustedExecutionContexts.identity(context);
+            if (!identity.independentWorkflow() || market == null) {
+                return failure("WORKFLOW_MARKET_OPERATION_DENIED", "当前工作流不能调用市场操作", node.getId(), "HTTP_REQUEST");
+            }
+            try {
+                var pin = MarketBinding.workflow(objectMapper, config);
+                var args = new LinkedHashMap<String, Object>();
+                for (String name : List.of("pathParams", "queryParams")) {
+                    if (!nested.containsKey(name)) continue;
+                    var values = new LinkedHashMap<String, Object>();
+                    mapValue(nested.get(name)).forEach((key, expression) -> {
+                        var mapped = valueResolver.renderPresentInputValue(expression, context);
+                        if (mapped.present()) values.put(key, mapped.value());
+                    });
+                    args.put(name, values);
+                }
+                var receipt = market.invoke(new App("WORKFLOW", identity.workflowId()), pin, args, cancel::isCancelled);
+                if (cancel.isCancelled()) return cancelled(node.getId(), "HTTP_REQUEST");
+                var metadata = nodeMetadata(node, "HTTP_REQUEST");
+                var output = Map.of("body", receipt.body(), "statusCode", receipt.statusCode());
+                metadata.put("structuredOutput", output);
+                metadata.put("traceSummary", Map.of("operationId", pin.operationId(), "connectionId", pin.connectionId(),
+                        "connectionRevision", pin.connectionRevision(), "durationMs", receipt.durationMs(), "statusCode", receipt.statusCode()));
+                return success(node, "HTTP_REQUEST", objectMapper.writeValueAsString(output), metadata);
+            } catch (Exception denied) {
+                return failure("WORKFLOW_MARKET_OPERATION_FAILED", "市场操作失败，请检查连接、授权和参数", node.getId(), "HTTP_REQUEST");
+            }
         }
         if (httpClient == null) {
             return failure("RUNTIME_HTTP_CLIENT_UNAVAILABLE", "HTTP client is unavailable",
                     node.getId(), "HTTP_REQUEST");
         }
-        Map<String, Object> config = httpConfig(node);
         String method = firstText(text(config.get("method")), "GET");
         String urlTemplate = text(config.get("url"));
         if (!StringUtils.hasText(urlTemplate)) {
@@ -392,7 +460,8 @@ final class RuntimeIoNodeHandlers {
     }
 
     boolean allowsAutomaticHttpRetry(GraphSpec.Node node) {
-        Map<String, Object> config = httpConfig(node);
+        if (MarketBinding.present(node.getConfig())) return false;
+        Map<String, Object> config = node.configOrEmpty();
         String method = firstText(text(config.get("method")), "GET");
         boolean allowNonIdempotent = Boolean.TRUE.equals(config.get("retryAllowNonIdempotent"));
         return httpClient == null || httpClient.isIdempotentMethod(method) || allowNonIdempotent;
@@ -400,38 +469,6 @@ final class RuntimeIoNodeHandlers {
 
     boolean isRetryableHttpStatus(int status) {
         return httpClient != null && httpClient.isRetryableStatus(status);
-    }
-
-    private String inputText(String expression, Map<String, Object> context) {
-        if (!StringUtils.hasText(expression)) {
-            return valueResolver.userInputText(context);
-        }
-        if (expression.contains("{{")) {
-            return firstText(valueResolver.renderTemplate(expression, context), "");
-        }
-        if ("input".equals(expression.trim()) || "userInput".equals(expression.trim())
-                || "query".equals(expression.trim())) {
-            return valueResolver.userInputText(context);
-        }
-        Object value = valueResolver.resolveContextValue(expression, context);
-        return value == null ? "" : String.valueOf(value);
-    }
-
-    private String normalizeKnowledgeEvidencePolicy(Object rawPolicy) {
-        String policy = firstText(text(rawPolicy), "OPTIONAL").toUpperCase(Locale.ROOT);
-        return "REQUIRED".equals(policy) ? "REQUIRED" : "OPTIONAL";
-    }
-
-    private void copyKnowledgeDiagnostics(Map<String, Object> trace, Map<String, Object> diagnostics) {
-        if (trace == null || diagnostics == null || diagnostics.isEmpty()) {
-            return;
-        }
-        for (String key : KNOWLEDGE_DIAGNOSTIC_KEYS) {
-            Object value = diagnostics.get(key);
-            if (value instanceof Number || value instanceof Boolean) {
-                trace.put(key, value);
-            }
-        }
     }
 
     private Map<String, Object> sanitizeKnowledgeDiagnostics(Map<String, Object> diagnostics) {
@@ -446,25 +483,6 @@ final class RuntimeIoNodeHandlers {
             }
         }
         return sanitized;
-    }
-
-    private Map<String, Object> httpConfig(GraphSpec.Node node) {
-        return mergedConfig(node, "httpConfig");
-    }
-
-    private Map<String, Object> mergedConfig(GraphSpec.Node node, String nestedKey) {
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> nested = mapValue(config.get(nestedKey));
-        if (nested == null || nested.isEmpty()) {
-            return config;
-        }
-        Map<String, Object> merged = new LinkedHashMap<>(nested);
-        config.forEach((key, value) -> {
-            if (!nestedKey.equals(key) && value != null) {
-                merged.put(key, value);
-            }
-        });
-        return merged;
     }
 
     private String resolveHttpBody(Map<String, Object> config, String bodyType, Map<String, Object> context) {
@@ -616,78 +634,11 @@ final class RuntimeIoNodeHandlers {
         }
         source.forEach((key, value) -> {
             if (StringUtils.hasText(key)) {
-                Object resolved = valueResolver.renderInputValue(value, context);
-                rendered.put(key, resolved == null ? "" : String.valueOf(resolved));
+                var mapped = valueResolver.renderPresentInputValue(value, context);
+                if (mapped.present()) rendered.put(key, mapped.value() == null ? "" : String.valueOf(mapped.value()));
             }
         });
         return rendered;
-    }
-
-    private List<String> stringList(Object value) {
-        if (value instanceof List<?> items) {
-            return items.stream().map(this::text).filter(StringUtils::hasText).toList();
-        }
-        if (value instanceof String raw && StringUtils.hasText(raw)) {
-            return List.of(raw.trim());
-        }
-        return List.of();
-    }
-
-    private RuntimeGraphSpecExecutionResult success(GraphSpec.Node node,
-                                                    String nodeType,
-                                                    String answer,
-                                                    Map<String, Object> metadata) {
-        return new RuntimeGraphSpecExecutionResult(
-                true, "RUNTIME_GRAPH_EXECUTED", answer, node.getId(), nodeType,
-                List.of(step("execute-node", node.getId())), metadata);
-    }
-
-    private RuntimeGraphSpecExecutionResult cancelled(String nodeId, String nodeType) {
-        return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", nodeId, nodeType);
-    }
-
-    private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
-        return failure(code, answer, nodeId, nodeType, false);
-    }
-
-    private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType,
-                                                    boolean retryableFailure) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        if (StringUtils.hasText(nodeId)) metadata.put("nodeId", nodeId);
-        if (StringUtils.hasText(nodeType)) metadata.put("nodeType", nodeType);
-        if (retryableFailure) metadata.put("retryableFailure", true);
-        return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, nodeType, List.of(), metadata);
-    }
-
-    private RuntimeGraphSpecExecutionResult evalSideEffectBlocked(GraphSpec.Node node,
-                                                                  String nodeType,
-                                                                  String message,
-                                                                  RuntimeEvalExecutionContext evaluation) {
-        Map<String, Object> metadata = nodeMetadata(node, nodeType);
-        metadata.put("evalMode", evaluation.mode().name());
-        putIfPresent(metadata, "experimentId", evaluation.experimentId());
-        putIfPresent(metadata, "itemId", evaluation.itemId());
-        return new RuntimeGraphSpecExecutionResult(
-                false, "EVAL_SIDE_EFFECT_BLOCKED", message, node.getId(), nodeType,
-                List.of(step("eval-side-effect-blocked", node.getId())), metadata);
-    }
-
-    private Map<String, Object> nodeMetadata(GraphSpec.Node node, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("nodeId", node.getId());
-        metadata.put("nodeType", nodeType);
-        return metadata;
-    }
-
-    private Map<String, Object> step(String name, String detail) {
-        Map<String, Object> step = new LinkedHashMap<>();
-        step.put("name", name);
-        step.put("detail", detail);
-        return step;
-    }
-
-    private void putIfPresent(Map<String, Object> target, String key, Object value) {
-        if (value != null) target.put(key, value);
     }
 
     @SuppressWarnings("unchecked")

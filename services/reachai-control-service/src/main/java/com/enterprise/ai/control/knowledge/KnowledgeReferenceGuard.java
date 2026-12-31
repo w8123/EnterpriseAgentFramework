@@ -45,7 +45,8 @@ public class KnowledgeReferenceGuard {
             var project = flow.path("projectCode").asText(null);
             String scope = target.path("scope").asText();
             if ((flow.path("publishedWriteReference").asBoolean() && !"PROJECT".equals(scope))
-                    || !new WorkflowKnowledgeScope(project, null).inScope(scope, target.path("workspaceId").asText(null),
+                    || !new WorkflowKnowledgeScope(project, target.path("id").asLong(),
+                            project == null && "RESOURCE".equals(scope)).inScope(scope, target.path("workspaceId").asText(null),
                             target.path("projectCode").asText(null))) {
                 throw conflict("变更将影响已发布工作流的检索或写入，请先调整引用");
             }

@@ -60,7 +60,7 @@ export interface StudioFieldSchema {
   type: FieldType
   required?: boolean
   description?: string
-  defaultValue?: string
+  defaultValue?: unknown
   source?: string
   targetPath?: string
   component?: string
@@ -79,7 +79,7 @@ export interface StudioFieldSchema {
   itemProperties?: StudioFieldSchema[]
 }
 
-export type StudioSlotFillingStrategy = 'USER_INPUT' | 'RULE' | 'LLM' | 'DICTIONARY'
+export type StudioSlotFillingStrategy = 'RULE' | 'LLM' | 'DICTIONARY'
 export type StudioSlotConfirmPolicy = 'NEVER' | 'LOW_CONFIDENCE' | 'ALWAYS'
 
 export interface StudioSlotFillingConfig {
@@ -140,13 +140,12 @@ export interface StudioConditionGroup {
 }
 
 export interface LlmNodeConfig {
+  publicUserOutput?: boolean
   modelOperation?: 'OCR' | 'TTS' | 'ASR' | ''
   mediaInput?: string
   voice?: string
   modelInstanceId?: string
   messages?: LlmPromptMessage[]
-  systemPrompt?: string
-  userPrompt?: string
   contextVariables?: string[]
   modelParams?: Record<string, unknown>
   outputFormat?: 'text' | 'json'
@@ -196,13 +195,14 @@ export interface KnowledgeMetadataFilter {
 
 export interface KnowledgeNodeConfig {
   knowledgeBaseCodes: string[]
+  expectedBaseId?: number
   query: string
   /** Unset retrieval knobs use the knowledge base's own settings at run time. */
   topK?: number
   similarityThreshold?: number
   searchMode?: string
   rerankEnabled?: boolean
-  /** REQUIRED routes empty retrieval to no_evidence; OPTIONAL keeps legacy linear fallback. */
+  /** REQUIRED routes empty retrieval to no_evidence; OPTIONAL permits an explicit linear fallback. */
   evidencePolicy: 'REQUIRED' | 'OPTIONAL'
   metadataFilters?: KnowledgeMetadataFilter[]
   metadataFilterLogic?: 'AND' | 'OR'
@@ -215,6 +215,8 @@ export interface KnowledgeNodeConfig {
 }
 
 export interface HttpNodeConfig {
+  marketBinding?: import('./httpApiMarket').MarketBinding
+  pathParams?: Record<string, string>
   method: string
   url: string
   queryParams: Record<string, string>
@@ -258,14 +260,11 @@ export interface InteractionBindingConfig {
   qualifiedName?: string | null
   projectCode?: string | null
   projectId?: number | null
-  apiNodeId?: number | null
   apiMethod?: string | null
   apiPath?: string | null
   generatedFrom?: string
   autoCreateCallNode?: boolean
-  autoCreateDisplayNode?: boolean
   callNodeId?: string
-  displayNodeId?: string
 }
 
 export interface InteractionCallNodeRequest {
@@ -279,7 +278,6 @@ export interface InteractionCallNodeRequest {
   apiMethod?: string | null
   apiPath?: string | null
   responseType?: string | null
-  autoCreateDisplayNode?: boolean
   label?: string
   description?: string
   outputAlias: string
@@ -325,7 +323,7 @@ export interface PageActionNodeConfig {
   actionKey: string
   title: string
   confirm: boolean
-  args: Record<string, string>
+  args: Record<string, unknown>
   outputAlias: string
   metadata?: Record<string, unknown>
 }
@@ -386,7 +384,7 @@ export interface SkillNodeConfig {
   environmentId: string
   inputs: Record<string, string>
   prompt: string
-  modelInstanceId?: number
+  modelInstanceId?: string
   maxIterations: number
 }
 
@@ -421,7 +419,7 @@ export interface SubWorkflowNodeConfig {
   workflowName?: string
   versionId?: number
   versionLabel?: string
-  inputs: Record<string, string>
+  inputs: Record<string, unknown>
   /** When true, blocking INTERACTION / HUMAN_APPROVAL inside the child workflow suspends and resumes cleanly. */
   allowPause?: boolean
 }
@@ -465,7 +463,6 @@ export interface ApprovalApproverOption {
 export interface HumanApprovalNodeConfig {
   title: string
   prompt: string
-  approvers: string[]
   timeoutSeconds?: number
   defaultRoute?: string
   /** RUNNER（默认，运行的人自己确认）或 ASSIGNED（指定审批人在「待办」里处理）。 */
@@ -484,7 +481,8 @@ export interface HumanApprovalNodeConfig {
 
 export interface LoopVariable {
   name: string
-  value: string
+  /** GraphSpec may supply a typed JSON value or an expression. */
+  value: unknown
 }
 
 export interface LoopNodeConfig {
@@ -508,12 +506,6 @@ export interface LoopNodeConfig {
   bodyEntry: string
   bodyExit: string
   bodyNodeIds: string[]
-  /** @deprecated legacy field; migrated to collection */
-  itemExpression?: string
-  /** @deprecated unused in FOREACH v1 */
-  loopKey?: string
-  /** @deprecated replaced by breakConditions */
-  breakCondition?: string
 }
 
 export interface ParallelNodeConfig {
@@ -539,8 +531,6 @@ export interface KnowledgeWriteNodeConfig {
   knowledgeBaseCode: string
   titleExpression: string
   contentExpression: string
-  tags: string[]
-  mode: 'draft' | 'publish'
 }
 
 export interface WorkflowFileConfig {
@@ -562,7 +552,7 @@ export interface McpNodeConfig {
   credentialRef?: string
   timeoutMs?: number
   headers?: Record<string, string>
-  inputMapping: Record<string, string>
+  inputMapping: Record<string, unknown>
   retryAllowNonIdempotent?: boolean
 }
 
@@ -572,6 +562,7 @@ export interface ConditionNodeConfig {
 }
 
 export interface ToolNodeConfig {
+  businessBinding?: { projectId: number; projectCode: string; key: string; version: string }
   /** Source asset identity; published contract pins remain in the GraphSpec ref. */
   assetReference?: import('./agent').WorkflowGraphCapabilityRef
   ref?: string
@@ -583,12 +574,8 @@ export interface ToolNodeConfig {
   maxRequestTimeMs?: number
   inputMapping: Record<string, unknown>
   mappingNote?: string
-  /** Internal canvas state: preserve explicit Runtime args={} semantics on reload. */
-  argumentSource?: 'inputMapping' | 'args'
   /** Existing Runtime config fields not edited by Studio's Tool panel. */
   runtimeConfigExtras?: Record<string, unknown>
-  /** Existing nested toolConfig fields not owned by the current editor. */
-  nestedConfigExtras?: Record<string, unknown>
 }
 
 export interface CanvasNodeData {
@@ -607,6 +594,7 @@ export interface CanvasNodeData {
   inputMapping?: Record<string, string>
   retry?: StudioRetryPolicy
   errorPolicy?: StudioErrorPolicy
+  sopRequirement?: 'RECOMMENDED' | 'REQUIRED' | 'FIXED'
   outputAlias?: string
   needsConfiguration?: boolean
   placeholderReason?: string
@@ -641,7 +629,6 @@ export interface CanvasNodeData {
   assignments?: Record<string, unknown>
   variableOperations?: VariableAssignOperation[]
   template?: string
-  writeToAnswer?: boolean
 }
 
 export interface CanvasNode {

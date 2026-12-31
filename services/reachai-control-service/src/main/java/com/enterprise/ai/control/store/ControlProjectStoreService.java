@@ -2,15 +2,14 @@ package com.enterprise.ai.control.store;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -21,7 +20,6 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -30,9 +28,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /**
@@ -43,7 +38,6 @@ import java.util.regex.Pattern;
 @Service
 public class ControlProjectStoreService {
 
-    private static final Logger log = LoggerFactory.getLogger(ControlProjectStoreService.class);
     private static final Pattern PROJECT_CODE_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_-]{0,95}");
     private static final Pattern SEGMENT_PATTERN = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}");
     private static final Pattern ITEM_KEY_PATTERN = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,127}");
@@ -58,15 +52,8 @@ public class ControlProjectStoreService {
     private final ObjectMapper objectMapper;
     private final ObjectMapper canonicalMapper;
 
-    private final AtomicBoolean dbFallbackWarned = new AtomicBoolean(false);
-    private final AtomicLong memoryIdSeq = new AtomicLong(1L);
-    private final ConcurrentHashMap<String, ControlProjectEntityStoreEntity> memoryStore = new ConcurrentHashMap<>();
-
-    @Autowired
-    public ControlProjectStoreService(
-            @Autowired(required = false) ControlProjectEntityStoreMapper storeMapper,
-            ObjectMapper objectMapper) {
-        this.storeMapper = storeMapper;
+    public ControlProjectStoreService(ControlProjectEntityStoreMapper storeMapper, ObjectMapper objectMapper) {
+        this.storeMapper = Objects.requireNonNull(storeMapper, "storeMapper");
         this.objectMapper = objectMapper;
         this.canonicalMapper = objectMapper.copy().configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
     }
@@ -84,6 +71,7 @@ public class ControlProjectStoreService {
     }
 
     public record SearchStoreCommand(
+            Long projectId,
             String projectCode,
             Object namespacePrefix,
             String query,
@@ -137,10 +125,12 @@ public class ControlProjectStoreService {
             String latestUpdatedAt) {
     }
 
+    @Transactional
     public StoreItemView putItem(PutStoreItemCommand command, String actor) {
         if (command == null) {
             throw badRequest("store put command is required");
         }
+        long projectId = requireProjectId(command.projectId());
         String projectCode = normalizeProjectCode(command.projectCode());
         List<String> segments = normalizeNamespace(command.namespace(), false);
         String namespacePath = String.join("/", segments);
@@ -162,51 +152,80 @@ public class ControlProjectStoreService {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         LocalDateTime expiresAt = resolveExpiresAt(now, command.ttlSeconds());
         String digest = sha256Hex(valueJson);
-        String actorId = StringUtils.hasText(actor) ? actor.trim() : "project-sdk";
+        if (!StringUtils.hasText(actor)) {
+            throw badRequest("store actor is required");
+        }
 
-        ControlProjectEntityStoreEntity saved = upsertEntity(
-                command.projectId(),
-                projectCode,
-                namespacePath,
-                key,
-                valueJson,
-                indexText,
-                embeddingJson,
-                embeddingModel,
-                digest,
-                expiresAt,
-                actorId,
-                now);
+        var entity = storeMapper.selectOne(itemQuery(projectId, projectCode, namespacePath, key).last("FOR UPDATE"));
+        boolean create = entity == null;
+        if (create) {
+            entity = new ControlProjectEntityStoreEntity();
+            entity.setProjectId(projectId);
+            entity.setProjectCode(projectCode);
+            entity.setNamespacePath(namespacePath);
+            entity.setItemKey(key);
+            entity.setCreatedAt(now);
+        }
+        entity.setValueJson(valueJson);
+        entity.setIndexText(indexText);
+        entity.setEmbeddingJson(embeddingJson);
+        entity.setEmbeddingModel(embeddingModel);
+        entity.setContentDigest(digest);
+        entity.setExpiresAt(expiresAt);
+        entity.setUpdatedBy(actor.trim());
+        entity.setUpdatedAt(now);
+
+        int affected;
+        try {
+            affected = create ? storeMapper.insert(entity) : storeMapper.updateById(entity);
+        } catch (DuplicateKeyException conflict) {
+            // The unique key also protects rows belonging to a different or unknown project ID.
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Project store key already exists", conflict);
+        }
+        if (affected != 1 || entity.getId() == null || entity.getId() <= 0) {
+            throw new IllegalStateException("Project store item was not saved");
+        }
+        var saved = storeMapper.selectOne(itemQuery(projectId, projectCode, namespacePath, key));
+        if (saved == null || !entity.getId().equals(saved.getId()) || !digest.equals(saved.getContentDigest())) {
+            throw new IllegalStateException("Project store write could not be confirmed");
+        }
         return toItemView(saved);
     }
 
-    public StoreGetView getItem(String rawProjectCode, Object rawNamespace, String rawKey) {
+    public StoreGetView getItem(Long rawProjectId, String rawProjectCode, Object rawNamespace, String rawKey) {
+        long projectId = requireProjectId(rawProjectId);
         String projectCode = normalizeProjectCode(rawProjectCode);
         List<String> segments = normalizeNamespace(rawNamespace, false);
         String namespacePath = String.join("/", segments);
         String key = normalizeKey(rawKey);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
 
-        ControlProjectEntityStoreEntity entity = findEntity(projectCode, namespacePath, key);
+        var entity = storeMapper.selectOne(itemQuery(projectId, projectCode, namespacePath, key));
         if (entity == null || isExpired(entity, now)) {
             return new StoreGetView(false, null);
         }
         return new StoreGetView(true, toItemView(entity));
     }
 
-    public StoreDeleteView deleteItem(String rawProjectCode, Object rawNamespace, String rawKey) {
+    @Transactional
+    public StoreDeleteView deleteItem(Long rawProjectId, String rawProjectCode, Object rawNamespace, String rawKey) {
+        long projectId = requireProjectId(rawProjectId);
         String projectCode = normalizeProjectCode(rawProjectCode);
         List<String> segments = normalizeNamespace(rawNamespace, false);
         String namespacePath = String.join("/", segments);
         String key = normalizeKey(rawKey);
-        boolean deleted = removeEntity(projectCode, namespacePath, key);
-        return new StoreDeleteView(deleted, segments, namespacePath, key);
+        int removed = storeMapper.delete(itemQuery(projectId, projectCode, namespacePath, key));
+        if (removed < 0 || removed > 1) {
+            throw new IllegalStateException("Unexpected project store delete count");
+        }
+        return new StoreDeleteView(removed == 1, segments, namespacePath, key);
     }
 
     public List<StoreSearchHit> searchItems(SearchStoreCommand command) {
         if (command == null) {
             throw badRequest("store search command is required");
         }
+        long projectId = requireProjectId(command.projectId());
         String projectCode = normalizeProjectCode(command.projectCode());
         List<String> prefixSegments = normalizeNamespace(command.namespacePrefix(), true);
         String prefixPath = prefixSegments.isEmpty() ? "" : String.join("/", prefixSegments);
@@ -222,7 +241,7 @@ public class ControlProjectStoreService {
         }
 
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        List<ControlProjectEntityStoreEntity> candidates = loadCandidates(projectCode, prefixPath, now);
+        List<ControlProjectEntityStoreEntity> candidates = loadCandidates(projectId, projectCode, prefixPath, now);
         boolean hasQuery = !query.isEmpty();
         boolean hasVector = !queryEmbedding.isEmpty();
         Set<String> queryTokens = hasQuery ? tokenize(query) : Set.of();
@@ -314,10 +333,11 @@ public class ControlProjectStoreService {
         return hits;
     }
 
-    public List<StoreNamespaceSummary> listNamespaces(String rawProjectCode,
+    public List<StoreNamespaceSummary> listNamespaces(Long rawProjectId, String rawProjectCode,
                                                       Object rawPrefix,
                                                       Integer maxDepth,
                                                       Integer rawLimit) {
+        long projectId = requireProjectId(rawProjectId);
         String projectCode = normalizeProjectCode(rawProjectCode);
         List<String> prefixSegments = normalizeNamespace(rawPrefix, true);
         String prefixPath = prefixSegments.isEmpty() ? "" : String.join("/", prefixSegments);
@@ -331,7 +351,7 @@ public class ControlProjectStoreService {
         }
 
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        List<ControlProjectEntityStoreEntity> candidates = loadCandidates(projectCode, prefixPath, now);
+        List<ControlProjectEntityStoreEntity> candidates = loadCandidates(projectId, projectCode, prefixPath, now);
         Map<String, long[]> counts = new LinkedHashMap<>();
         Map<String, LocalDateTime> latest = new LinkedHashMap<>();
 
@@ -418,157 +438,32 @@ public class ControlProjectStoreService {
         return List.copyOf(normalized);
     }
 
-    private ControlProjectEntityStoreEntity upsertEntity(Long projectId,
-                                                         String projectCode,
-                                                         String namespacePath,
-                                                         String key,
-                                                         String valueJson,
-                                                         String indexText,
-                                                         String embeddingJson,
-                                                         String embeddingModel,
-                                                         String contentDigest,
-                                                         LocalDateTime expiresAt,
-                                                         String updatedBy,
-                                                         LocalDateTime now) {
-        if (storeMapper != null) {
-            try {
-                ControlProjectEntityStoreEntity existing = storeMapper.selectOne(
-                        Wrappers.<ControlProjectEntityStoreEntity>lambdaQuery()
-                                .eq(ControlProjectEntityStoreEntity::getProjectCode, projectCode)
-                                .eq(ControlProjectEntityStoreEntity::getNamespacePath, namespacePath)
-                                .eq(ControlProjectEntityStoreEntity::getItemKey, key)
-                                .last("LIMIT 1"));
-                if (existing == null) {
-                    ControlProjectEntityStoreEntity created = new ControlProjectEntityStoreEntity();
-                    created.setProjectId(projectId);
-                    created.setProjectCode(projectCode);
-                    created.setNamespacePath(namespacePath);
-                    created.setItemKey(key);
-                    created.setValueJson(valueJson);
-                    created.setIndexText(indexText);
-                    created.setEmbeddingJson(embeddingJson);
-                    created.setEmbeddingModel(embeddingModel);
-                    created.setContentDigest(contentDigest);
-                    created.setExpiresAt(expiresAt);
-                    created.setUpdatedBy(updatedBy);
-                    created.setCreatedAt(now);
-                    created.setUpdatedAt(now);
-                    storeMapper.insert(created);
-                    return created;
-                }
-                if (projectId != null) {
-                    existing.setProjectId(projectId);
-                }
-                existing.setValueJson(valueJson);
-                existing.setIndexText(indexText);
-                existing.setEmbeddingJson(embeddingJson);
-                existing.setEmbeddingModel(embeddingModel);
-                existing.setContentDigest(contentDigest);
-                existing.setExpiresAt(expiresAt);
-                existing.setUpdatedBy(updatedBy);
-                existing.setUpdatedAt(now);
-                storeMapper.updateById(existing);
-                return existing;
-            } catch (DataAccessException ex) {
-                warnDbFallbackOnce(ex);
-            }
-        }
-        String memKey = memoryKey(projectCode, namespacePath, key);
-        return memoryStore.compute(memKey, (k, existing) -> {
-            ControlProjectEntityStoreEntity target = existing != null ? existing : new ControlProjectEntityStoreEntity();
-            if (target.getId() == null) {
-                target.setId(memoryIdSeq.getAndIncrement());
-                target.setCreatedAt(now);
-            }
-            if (projectId != null) {
-                target.setProjectId(projectId);
-            }
-            target.setProjectCode(projectCode);
-            target.setNamespacePath(namespacePath);
-            target.setItemKey(key);
-            target.setValueJson(valueJson);
-            target.setIndexText(indexText);
-            target.setEmbeddingJson(embeddingJson);
-            target.setEmbeddingModel(embeddingModel);
-            target.setContentDigest(contentDigest);
-            target.setExpiresAt(expiresAt);
-            target.setUpdatedBy(updatedBy);
-            target.setUpdatedAt(now);
-            return target;
-        });
+    private static LambdaQueryWrapper<ControlProjectEntityStoreEntity> itemQuery(
+            long projectId, String projectCode, String namespacePath, String key) {
+        return Wrappers.<ControlProjectEntityStoreEntity>lambdaQuery()
+                .eq(ControlProjectEntityStoreEntity::getProjectId, projectId)
+                .eq(ControlProjectEntityStoreEntity::getProjectCode, projectCode)
+                .eq(ControlProjectEntityStoreEntity::getNamespacePath, namespacePath)
+                .eq(ControlProjectEntityStoreEntity::getItemKey, key);
     }
 
-    private ControlProjectEntityStoreEntity findEntity(String projectCode, String namespacePath, String key) {
-        if (storeMapper != null) {
-            try {
-                return storeMapper.selectOne(
-                        Wrappers.<ControlProjectEntityStoreEntity>lambdaQuery()
-                                .eq(ControlProjectEntityStoreEntity::getProjectCode, projectCode)
-                                .eq(ControlProjectEntityStoreEntity::getNamespacePath, namespacePath)
-                                .eq(ControlProjectEntityStoreEntity::getItemKey, key)
-                                .last("LIMIT 1"));
-            } catch (DataAccessException ex) {
-                warnDbFallbackOnce(ex);
-            }
-        }
-        return memoryStore.get(memoryKey(projectCode, namespacePath, key));
-    }
-
-    private boolean removeEntity(String projectCode, String namespacePath, String key) {
-        if (storeMapper != null) {
-            try {
-                int removed = storeMapper.delete(
-                        Wrappers.<ControlProjectEntityStoreEntity>lambdaQuery()
-                                .eq(ControlProjectEntityStoreEntity::getProjectCode, projectCode)
-                                .eq(ControlProjectEntityStoreEntity::getNamespacePath, namespacePath)
-                                .eq(ControlProjectEntityStoreEntity::getItemKey, key));
-                return removed > 0;
-            } catch (DataAccessException ex) {
-                warnDbFallbackOnce(ex);
-            }
-        }
-        return memoryStore.remove(memoryKey(projectCode, namespacePath, key)) != null;
-    }
-
-    private List<ControlProjectEntityStoreEntity> loadCandidates(String projectCode,
+    private List<ControlProjectEntityStoreEntity> loadCandidates(long projectId, String projectCode,
                                                                  String prefixPath,
                                                                  LocalDateTime now) {
-        if (storeMapper != null) {
-            try {
-                LambdaQueryWrapper<ControlProjectEntityStoreEntity> wrapper =
-                        Wrappers.<ControlProjectEntityStoreEntity>lambdaQuery()
-                                .eq(ControlProjectEntityStoreEntity::getProjectCode, projectCode)
-                                .and(w -> w.isNull(ControlProjectEntityStoreEntity::getExpiresAt)
-                                        .or()
-                                        .gt(ControlProjectEntityStoreEntity::getExpiresAt, now))
-                                .orderByDesc(ControlProjectEntityStoreEntity::getUpdatedAt)
-                                .last("LIMIT " + MAX_SCAN_CANDIDATES);
-                if (StringUtils.hasText(prefixPath)) {
-                    wrapper.and(w -> w.eq(ControlProjectEntityStoreEntity::getNamespacePath, prefixPath)
-                            .or()
-                            .likeRight(ControlProjectEntityStoreEntity::getNamespacePath, prefixPath + "/"));
-                }
-                List<ControlProjectEntityStoreEntity> rows = storeMapper.selectList(wrapper);
-                return rows == null ? List.of() : rows;
-            } catch (DataAccessException ex) {
-                warnDbFallbackOnce(ex);
-            }
+        var wrapper = Wrappers.<ControlProjectEntityStoreEntity>lambdaQuery()
+                .eq(ControlProjectEntityStoreEntity::getProjectId, projectId)
+                .eq(ControlProjectEntityStoreEntity::getProjectCode, projectCode)
+                .and(w -> w.isNull(ControlProjectEntityStoreEntity::getExpiresAt)
+                        .or()
+                        .gt(ControlProjectEntityStoreEntity::getExpiresAt, now))
+                .orderByDesc(ControlProjectEntityStoreEntity::getUpdatedAt)
+                .last("LIMIT " + MAX_SCAN_CANDIDATES);
+        if (StringUtils.hasText(prefixPath)) {
+            wrapper.and(w -> w.eq(ControlProjectEntityStoreEntity::getNamespacePath, prefixPath)
+                    .or()
+                    .likeRight(ControlProjectEntityStoreEntity::getNamespacePath, prefixPath + "/"));
         }
-        return memoryStore.values().stream()
-                .filter(e -> projectCode.equals(e.getProjectCode()))
-                .filter(e -> !isExpired(e, now))
-                .filter(e -> matchesNamespacePrefix(e.getNamespacePath(), prefixPath))
-                .sorted(Comparator.comparing(ControlProjectEntityStoreEntity::getUpdatedAt,
-                        Comparator.nullsLast(Comparator.reverseOrder())))
-                .limit(MAX_SCAN_CANDIDATES)
-                .toList();
-    }
-
-    private void warnDbFallbackOnce(DataAccessException ex) {
-        if (dbFallbackWarned.compareAndSet(false, true)) {
-            log.warn("control_project_entity_store unavailable; falling back to single-node memory store: {}",
-                    ex.getMessage());
-        }
+        return storeMapper.selectList(wrapper);
     }
 
     private StoreItemView toItemView(ControlProjectEntityStoreEntity e) {
@@ -818,28 +713,26 @@ public class ControlProjectStoreService {
     }
 
     private Map<String, Object> parseValueJson(String raw) {
-        if (!StringUtils.hasText(raw)) {
-            return Map.of();
-        }
         try {
-            Map<String, Object> parsed = objectMapper.readValue(raw, new TypeReference<>() {
-            });
-            return parsed == null ? Map.of() : parsed;
-        } catch (Exception ex) {
-            return Map.of();
+            Map<String, Object> value = objectMapper.readValue(raw, new TypeReference<>() { });
+            if (value == null) {
+                throw new IllegalStateException("Missing project store item value");
+            }
+            return value;
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Invalid project store item value", ex);
         }
     }
 
     private List<Float> parseEmbeddingJson(String raw) {
-        if (!StringUtils.hasText(raw)) {
-            return List.of();
-        }
         try {
-            List<Float> parsed = objectMapper.readValue(raw, new TypeReference<>() {
-            });
-            return parsed == null ? List.of() : parsed;
-        } catch (Exception ex) {
-            return List.of();
+            List<Float> embedding = objectMapper.readValue(raw, new TypeReference<>() { });
+            if (embedding == null) {
+                throw new IllegalStateException("Missing project store item embedding");
+            }
+            return embedding;
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Invalid project store item embedding", ex);
         }
     }
 
@@ -850,7 +743,12 @@ public class ControlProjectStoreService {
         return List.of(namespacePath.split("/"));
     }
 
-    private static String normalizeProjectCode(String raw) {
+    private static long requireProjectId(Long projectId) {
+        if (projectId == null || projectId <= 0) throw badRequest("invalid projectId");
+        return projectId;
+    }
+
+    static String normalizeProjectCode(String raw) {
         String code = raw == null ? "" : raw.trim();
         if (!PROJECT_CODE_PATTERN.matcher(code).matches()) {
             throw badRequest("invalid projectCode");
@@ -864,10 +762,6 @@ public class ControlProjectStoreService {
             throw badRequest("invalid store item key");
         }
         return key;
-    }
-
-    private static String memoryKey(String projectCode, String namespacePath, String key) {
-        return projectCode + "|" + namespacePath + "|" + key;
     }
 
     private static String sha256Hex(String text) {

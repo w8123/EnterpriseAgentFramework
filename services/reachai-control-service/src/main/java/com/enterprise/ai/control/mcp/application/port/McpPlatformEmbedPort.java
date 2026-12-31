@@ -12,16 +12,12 @@ public interface McpPlatformEmbedPort {
     ResponseEntity<?> read(PlatformAuthenticatedSession actor, Read read, Map<String, Object> query);
     ResponseEntity<?> change(PlatformAuthenticatedSession actor, Change change, long id, Map<String, Object> body);
 
-    default ResponseEntity<?> pageActionEffectReview(PlatformAuthenticatedSession actor,
+    ResponseEntity<?> pageActionEffectReview(PlatformAuthenticatedSession actor,
                                                      String projectCode,
                                                      String pageKey,
-                                                     String actionKey) {
-        throw new UnsupportedOperationException("pageActionEffectReview");
-    }
+                                                     String actionKey);
 
-    default ResponseEntity<?> personalMemoryIdentityLinks(PlatformAuthenticatedSession actor,
+    ResponseEntity<?> personalMemoryIdentityLinks(PlatformAuthenticatedSession actor,
                                                           long bindingId,
-                                                          int offset) {
-        throw new UnsupportedOperationException("personalMemoryIdentityLinks");
-    }
+                                                          int offset);
 }

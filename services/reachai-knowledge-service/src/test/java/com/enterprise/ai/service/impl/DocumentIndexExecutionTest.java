@@ -8,6 +8,10 @@ import com.enterprise.ai.repository.*;
 import com.enterprise.ai.support.KnowledgeQueryTestDatabase;
 import com.enterprise.ai.vector.VectorService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -148,10 +152,14 @@ class DocumentIndexExecutionTest {
         try (var db = database()) {
             var store = store(db); var repo = executions(db); var context = context(1);
             store.register(context, manifest(context)); store.acknowledge("lease");
-            assertTrue(repo.findReclaimable(8).isEmpty());
+            assertTrue(store.findReclaimable(8).isEmpty());
             assertNull(store.claim(repo.selectById("lease"), 60));
             expireJob(db);
-            var first = store.claim(repo.selectById("lease"), 60);
+            var due = store.findReclaimable(8);
+            assertEquals(1, due.size());
+            assertEquals("lease", due.get(0).getLeaseOwner());
+            var first = store.claim(due.get(0), 60);
+            assertTrue(store.findReclaimable(8).isEmpty());
             assertNotNull(first); assertNull(store.claim(first, 60));
             db.jdbc().update("UPDATE knowledge_document_index_execution SET cleanup_lease_until='2000-01-01 00:00:00'");
             var second = store.claim(first, 60);
@@ -159,8 +167,39 @@ class DocumentIndexExecutionTest {
             assertEquals(0, repo.progress("lease", first.getCleanupLeaseOwner(), 0, 1, "RECLAIMED", 0, null));
             assertEquals(1, repo.progress("lease", second.getCleanupLeaseOwner(), 0, 1, "RECLAIMED", 0, null));
             db.jdbc().update("UPDATE knowledge_document_index_execution SET state='PUBLISHED'");
-            assertTrue(repo.findReclaimable(8).isEmpty());
+            assertTrue(store.findReclaimable(8).isEmpty());
             assertNull(store.claim(repo.selectById("lease"), 60));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"expired", "missing", "wrong-vector-count"})
+    void publicationRechecksTheJobAndVectorManifestAfterExternalWrite(String change) throws Exception {
+        try (var db = database()) {
+            var store = store(db);
+            var context = context(1);
+            context.setFileName("a.pdf");
+            new VectorStoreStep(mock(VectorService.class), store).process(context);
+            switch (change) {
+                case "expired" -> db.jdbc().update("UPDATE knowledge_document_import_job SET lease_until='2000-01-01 00:00:00'");
+                case "missing" -> db.jdbc().update("DELETE FROM knowledge_document_import_job");
+                case "wrong-vector-count" -> context.setChunks(List.of("正文", "没有向量的正文"));
+                default -> throw new AssertionError(change);
+            }
+            var tx = new TransactionTemplate(new DataSourceTransactionManager(db.jdbc().getDataSource()));
+            var metadata = KnowledgeIndexTestSupport.metadata(db, store);
+            assertThrows(PipelineException.class, () -> tx.executeWithoutResult(status -> metadata.process(context)));
+            assertFalse(context.isImportPublished());
+            assertEquals(0L, db.mapper(FileInfoRepository.class).selectCount(null));
+            assertEquals(0L, db.mapper(ChunkRepository.class).selectCount(null));
+            if (!change.equals("missing")) {
+                assertEquals("INDEXING", db.jdbc().queryForObject("SELECT status FROM knowledge_document_import_job", String.class));
+            }
+            if (change.equals("wrong-vector-count")) {
+                assertTrue(store.findReclaimable(8).isEmpty(), "A live job still owns its attempt");
+            } else {
+                assertEquals(List.of("lease"), store.findReclaimable(8).stream().map(e -> e.getLeaseOwner()).toList());
+            }
         }
     }
 

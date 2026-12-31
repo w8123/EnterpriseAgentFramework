@@ -2,7 +2,6 @@ package com.enterprise.ai.runtime.debug;
 
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
-import com.enterprise.ai.runtime.compat.RuntimeDebugSessionCompatibilityController;
 import com.enterprise.ai.runtime.internalauth.InMemoryInternalAuthNonceStore;
 import com.enterprise.ai.runtime.internalauth.InternalServiceAuthFilter;
 import com.enterprise.ai.runtime.internalauth.InternalServiceAuthProperties;
@@ -38,7 +37,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 /** Exercises actual HTTP authentication, session SQL and transactions with a substituted Workflow port. */
 class RuntimeDebugSessionOwnershipTest {
-    private static final String BASE = "/api/runtime/debug-sessions";
+    private static final String BASE = "/internal/runtime/debug-sessions";
     private static final String SECRET = "debug-session-ownership-test-secret-at-least-32-bytes";
     private final ObjectMapper json = JsonMapper.builder().findAndAddModules().build();
     private final AtomicInteger executions = new AtomicInteger();
@@ -68,15 +67,24 @@ class RuntimeDebugSessionOwnershipTest {
         });
         var store = transactional(new RuntimeDebugSessionStore(mapper, json, mock(RuntimeDebugExecutionLifecycle.class)));
         var service = transactional(new RuntimeExecutableDebugSessionService(store, workflow, json, null, 8000));
-        var properties = new InternalServiceAuthProperties(SECRET, "", 300, 600, 1000, 1024 * 1024);
+        var properties = new InternalServiceAuthProperties(SECRET, "", 300, 600, 1000, 1024 * 1024, new org.springframework.mock.env.MockEnvironment());
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
-        mvc = MockMvcBuilders.standaloneSetup(new RuntimeDebugSessionCompatibilityController(service))
+        mvc = MockMvcBuilders.standaloneSetup(new RuntimeDebugSessionInternalController(service))
                 .addFilters(filter).build();
     }
 
     @AfterEach
     void close() { if (db != null) db.close(); }
+
+    @Test
+    void publicDebugPathIsNotServedByRuntime() throws Exception {
+        var request = request(HttpMethod.POST, "/api/runtime/debug-sessions")
+                .contentType(MediaType.APPLICATION_JSON).content(createBody());
+        assertEquals(404, mvc.perform(request).andReturn().getResponse().getStatus());
+        assertEquals(0, executions.get());
+        assertEquals(0, mapper.selectCount(null));
+    }
 
     @Test
     void unsignedRequestsCannotEnterAnyDebugSessionRoute() throws Exception {

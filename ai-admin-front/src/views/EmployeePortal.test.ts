@@ -1,6 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import EmployeePortal from './EmployeePortal.vue'
+import { readEmployeePortalResult } from '@/api/employeePortal'
+import { myMemoryApi, portalMemoryApi, portalSharedMemoryApi } from '@/api/memory'
+
+describe('employee portal envelopes', () => {
+  it.each(['{}', 'bad-json', '{"code":0,"data":[]}', '{"code":200}', '{"code":200,"data":null}'])(
+    'rejects incomplete or unsuccessful HTTP 200 responses %s',
+    async body => expect(readEmployeePortalResult(new Response(body), '读取失败')).rejects.toThrow('读取失败'),
+  )
+  it('preserves a successful false receipt', async () => {
+    expect(await readEmployeePortalResult(new Response('{"code":200,"data":false}'), '读取失败')).toBe(false)
+  })
+})
 
 function reply(data: unknown, status = 200) {
   return Promise.resolve(new Response(JSON.stringify(status === 200 ? { code: 200, data } : { code: status, message: data }), { status }))
@@ -14,6 +26,71 @@ describe('EmployeePortal', () => {
     window.history.replaceState(null, '', '/my/ai-tools')
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('keeps the original revision for personal, group and linked updates and deletes', async () => {
+    const send = vi.fn((_url: string, _init: RequestInit) => reply(true))
+    vi.stubGlobal('fetch', send)
+    const api = portalMemoryApi(() => 'sess')
+    const shared = portalSharedMemoryApi(() => 'sess')
+    const expectedRevision = 'r/1+x'
+    await api.update(1, { content: 'a', expectedRevision })
+    await api.updateGroup(2, { name: 'b', expectedRevision })
+    await shared.update(3, 4, { content: 'c', expectedRevision })
+    await api.forget(1, expectedRevision)
+    await api.deleteGroup(2, expectedRevision)
+    await shared.forget(3, 4, expectedRevision)
+    const paths = ['/1', '/groups/2', '/shared-links/3/4']
+    expect(send.mock.calls.map(([url, init]) => [url, init.method, init.body && JSON.parse(String(init.body)).expectedRevision])).toEqual([
+      ...paths.map(path => ['/api/employee-portal/memories' + path, 'PUT', expectedRevision]),
+      ...paths.map(path => ['/api/employee-portal/memories' + path + '?expectedRevision=r%2F1%2Bx', 'DELETE', undefined]),
+    ])
+  })
+
+  it('rejects missing revisions before any mutation', async () => {
+    const token = vi.fn(() => 'sess')
+    const shared = portalSharedMemoryApi(token)
+    for (const api of [myMemoryApi, portalMemoryApi(token)]) {
+      await expect(api.update(1, { content: 'a', expectedRevision: ' ' })).rejects.toThrow('缺少记忆修订号')
+      await expect(api.updateGroup(2, { name: 'b', expectedRevision: '' })).rejects.toThrow('缺少记忆修订号')
+      await expect(api.forget(1, '')).rejects.toThrow('缺少记忆修订号')
+      await expect(api.deleteGroup(2, ' ')).rejects.toThrow('缺少记忆修订号')
+    }
+    await expect(shared.update(3, 4, { content: 'c', expectedRevision: '' })).rejects.toThrow('缺少记忆修订号')
+    await expect(shared.forget(3, 4, ' ')).rejects.toThrow('缺少记忆修订号')
+    expect(token).not.toHaveBeenCalled()
+  })
+
+  it('separates pending, unavailable and empty approvals, with a retry and a bounded count', async () => {
+    sessionStorage.setItem('reachai.employee-portal.token', 'sess')
+    window.history.replaceState(null, '', '/my/ai-tools?tab=approvals')
+    let respond!: (value: Response | PromiseLike<Response>) => void
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/me')) return reply(me)
+      if (url.endsWith('/approvals')) return new Promise<Response>(resolve => { respond = resolve })
+      if (url.endsWith('/options') || url.endsWith('/calls')) return reply('读取失败', 503)
+      return reply([])
+    }))
+    const wrapper = mount(EmployeePortal, { global: { stubs: { LiquidGlassButton: { template: '<button><slot /></button>' } } } })
+    await flushPromises()
+    const status = () => wrapper.get('[data-status-item^="等待审批"]').text()
+    expect(status()).toContain('读取中')
+    expect(wrapper.text()).not.toContain('还没有提交过审批')
+    respond(reply('审批暂不可用', 503))
+    await flushPromises()
+    expect(status()).toContain('暂不可用')
+    expect(wrapper.text()).not.toContain('运行正常')
+    expect(wrapper.text()).not.toContain('暂时没有可以接入的系统')
+    expect(wrapper.find('.ai-calls__kpis').exists()).toBe(false)
+    await wrapper.get('[data-testid="refresh-approvals"]').trigger('click')
+    respond(reply([]))
+    await flushPromises()
+    expect(status()).toBe('等待审批（最近 20 条）0')
+    expect(wrapper.text()).toContain('直接执行或只需本人确认')
+    await wrapper.get('[data-testid="refresh-approvals"]').trigger('click')
+    respond(reply([{ approvalId: 1, approvalStatus: 'PENDING' }]))
+    await flushPromises()
+    expect(status()).toBe('等待审批（最近 20 条）1')
+  })
 
   it('signs in with the one-time ticket and removes it from the address bar', async () => {
     window.history.replaceState(null, '', '/my/ai-tools#ticket=abc123')
@@ -36,7 +113,7 @@ describe('EmployeePortal', () => {
     expect(window.location.hash).toBe('')
     expect(sessionStorage.getItem('reachai.employee-portal.token')).toBe('sess')
     expect(wrapper.text()).toContain('张三 · 芋道 ERP')
-    expect(wrapper.find('.employee-portal__workbench-link').exists()).toBe(false)
+    expect(wrapper.get('.employee-portal__workbench-link').attributes('href')).toBe('/me?connect=business')
     expect(wrapper.find('[data-portal-tab="prompts"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('提示词库')
     expect(wrapper.text()).toContain('读取、保存和删除你的个人记忆')

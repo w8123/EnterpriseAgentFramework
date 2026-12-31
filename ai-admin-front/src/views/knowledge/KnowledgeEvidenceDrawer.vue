@@ -50,10 +50,13 @@
     <el-empty v-if="!loading && !error && !current" description="该文件没有可查看的段落" />
     <template #footer>
       <div class="footer">
-        <LiquidGlassButton :disabled="dirty || saving" @click="openFile">文件详情</LiquidGlassButton>
-        <LiquidGlassButton @click="close" :disabled="saving">关闭</LiquidGlassButton>
-        <LiquidGlassButton v-if="canWrite && dirty" type="primary" :loading="saving" :disabled="!content.trim()" @click="save(false)">保存修订</LiquidGlassButton>
-        <LiquidGlassButton v-if="target.query && current && !stale" type="primary" :disabled="saving || !content.trim()" @click="save(true)">
+        <LiquidGlassButton :disabled="dirty || saving || reembedding" @click="openFile">文件详情</LiquidGlassButton>
+        <LiquidGlassButton v-if="canWrite && current && !dirty" :loading="reembedding" :disabled="saving" @click="handleReembed">
+          重建向量
+        </LiquidGlassButton>
+        <LiquidGlassButton @click="close" :disabled="saving || reembedding">关闭</LiquidGlassButton>
+        <LiquidGlassButton v-if="canWrite && dirty" type="primary" :loading="saving" :disabled="reembedding || !content.trim()" @click="save(false)">保存修订</LiquidGlassButton>
+        <LiquidGlassButton v-if="target.query && current && !stale" type="primary" :disabled="saving || reembedding || !content.trim()" @click="save(true)">
           {{ dirty ? '保存并复测' : '重新验证' }}
         </LiquidGlassButton>
       </div>
@@ -68,7 +71,7 @@ import { ElMessageBox, ElMessage } from 'element-plus'
 import AppDrawer from '@/components/common/AppDrawer.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
-import { getFileChunks, getKbFiles, updateChunk } from '@/api/knowledge'
+import { getFileChunks, getKbFiles, reembedChunk, updateChunk } from '@/api/knowledge'
 import { getDocumentImportJob } from '@/api/import'
 import { formatDocumentSourceLocator } from '@/utils/documentImport'
 import type { ChunkDetail } from '@/types/knowledge'
@@ -80,6 +83,7 @@ const emit = defineEmits<{ close: []; changed: []; verify: [query: string, run: 
 const router = useRouter()
 const loading = ref(false)
 const saving = ref(false)
+const reembedding = ref(false)
 const error = ref('')
 const chunks = ref<ChunkDetail[]>([])
 const parsed = ref<ChunkItem[]>([])
@@ -137,7 +141,7 @@ async function load() {
   } catch { /* The original parse artifact may have expired. Keep the indexed text explicitly labelled. */ }
 }
 async function close() {
-  if (saving.value) return
+  if (saving.value || reembedding.value) return
   if (dirty.value) {
     try { await ElMessageBox.confirm('未保存的段落修改将丢失。', '放弃修订', { confirmButtonText: '放弃修订', cancelButtonText: '继续编辑' }) }
     catch { return }
@@ -146,6 +150,30 @@ async function close() {
 }
 function openFile() {
   void router.push('/knowledge/' + encodeURIComponent(props.kbCode) + '/file/' + encodeURIComponent(props.target.fileId))
+}
+async function handleReembed() {
+  const row = current.value
+  if (!row || !props.canWrite || dirty.value || saving.value || reembedding.value) return
+  const id = generation
+  reembedding.value = true
+  error.value = ''
+  try {
+    await reembedChunk(row.fileId, row.id)
+    if (id !== generation) return
+    const { data } = await getFileChunks(row.fileId)
+    if (id !== generation) return
+    if (Array.isArray(data)) {
+      chunks.value = data.filter(item => item.fileId === row.fileId)
+      reset()
+    }
+    revised.value = true
+    emit('changed')
+    ElMessage.success('段落向量已重建')
+  } catch {
+    if (id === generation) error.value = '重建向量失败，请检查模型与向量库状态后重试。'
+  } finally {
+    if (id === generation) reembedding.value = false
+  }
 }
 async function save(retest: boolean) {
   const row = current.value
@@ -158,7 +186,7 @@ async function save(retest: boolean) {
     try {
       const { data } = await updateChunk(row.fileId, row.id, {
         title: title.value, content: content.value, enabled: enabled.value ? 1 : 0,
-        expectedVectorId: row.vectorId, expectedTitle: row.title || '', expectedEnabled: row.enabled,
+        expectedVectorId: row.vectorId ?? '', expectedTitle: row.title || '', expectedEnabled: row.enabled,
       })
       if (id !== generation) return
       if (data?.id !== row.id || data.fileId !== row.fileId) throw new Error()

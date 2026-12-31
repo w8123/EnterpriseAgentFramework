@@ -8,17 +8,19 @@ PHP 7.4–8.4，需要 `ext-curl`、`ext-json`、`ext-openssl`，没有第三方
 
 ## 准备
 
-1. 调用 `reachai_onboarding_resources` 获取 `sdkArtifacts`，选择 `language=php` 的制品。注册地址使用 AI 所连接的 ReachAI 平台根地址 `{{reachaiUrl}}`，从业务服务器确认该地址可达。首次接入先确认项目编码「{{projectCode}}」，用 `reachai_onboarding_enrollment_request` 申请并由本人在「待办与审核」批准，再用 `reachai_onboarding_enrollment_execute` 获取一次性令牌。
+1. 调用 `reachai_onboarding_resources` 获取 `sdkArtifacts`，选择 `language=php` 的制品。注册地址使用 AI 所连接的 ReachAI 平台根地址 `{{reachaiUrl}}`，从业务服务器确认该地址可达。首次接入先确认项目编码「{{projectCode}}」，用 `reachai_onboarding_enrollment_request` 申请，按平台审批规则回读本人批准结果，再由原连接用 `reachai_onboarding_enrollment_execute` 获取一次性令牌。
 2. 所有密钥（Enrollment Token、AppSecret、凭据加密密钥）只放环境变量或密钥管理器，不写进代码、配置文件、日志和浏览器。
 3. ReachAI 的制品地址不是 Packagist，按 `downloadUrl` 下载并校验 `integritySha256`。
 
-## 步骤
+## 系统基础接入
 
-1. 把核验过的 `reachai-php-sdk-1.0.0.zip` 原样放到 `third_party/reachai/`，执行：
+以下示例针对新项目。已有集成请保留现有配置和声明，不替换业务清单，不触发同步。
+
+1. 把核验过的 `reachai-php-sdk-2.0.0.zip` 原样放到 `third_party/reachai/`，执行：
 
 ```bash
 composer config repositories.reachai artifact ./third_party/reachai
-composer require reachai/php-sdk:1.0.0
+composer require reachai/php-sdk:2.0.0
 vendor/bin/reachai generate-key        # 生成 REACHAI_CREDENTIAL_KEY，放进环境变量
 ```
 
@@ -34,17 +36,10 @@ REACHAI_CREDENTIAL_FILE=/var/lib/myapp/reachai.cred
 REACHAI_CREDENTIAL_KEY=...
 ```
 
-3. 声明业务能力并接入身份：
-   - **Laravel**：`php artisan vendor:publish --tag=reachai-config`，在 `config/reachai.php` 填 `capabilities`（实现 `ReachAI\CapabilityProvider` 的类）、`principal_resolver`、`security_bridge`。
-   - **ThinkPHP**：安装后自动生成 `config/reachai.php`，同样填这三项；在 `app/middleware.php` 启用 `\think\middleware\SessionInit::class`。
+3. 按需接入身份，无需声明业务方法。
+   - **Laravel**：`php artisan vendor:publish --tag=reachai-config`，在 `config/reachai.php` 填 `principal_resolver` 和 `security_bridge`。
+   - **ThinkPHP**：安装后自动生成 `config/reachai.php`，同样填这两项；在 `app/middleware.php` 启用 `\think\middleware\SessionInit::class`。
    - **原生 PHP**：写一个返回 `$reach` 的 `reachai.php`，入口文件最前面 `if ($reach->handleGlobals()) return;`。
-
-```php
-$reach->capability('order.query', [$orders, 'find'], [
-    'title' => '查询订单', 'sideEffect' => 'READ', 'businessIdentityRequired' => true,
-    'parameters' => ['orderId' => ['type' => 'integer', 'description' => '订单号']],
-]);
-```
 
 4. 首次注册并配置心跳（PHP-FPM 没有后台线程，心跳靠命令行）：
 
@@ -57,10 +52,24 @@ php artisan reachai register      # ThinkPHP: php think reachai register；原�
 ## 自检
 
 - [ ] `reachai heartbeat` 输出「心跳成功」，ReachAI 项目详情里实例在线，语言显示 php。
-- [ ] 在 ReachAI 里触发一次 SDK 同步，业务方法出现在能力目录里。
+- [ ] 需要对话时，按嵌入指引核对真实业务登录、换票、消息和退出。
+- [ ] 让 AI 调用 `reachai_doctor`（projectCode="{{projectCode}}"），「业务系统 SDK 实例」为 PASS。
+
+## 业务资源接入（仅限另行委托）
+
+Laravel 和 ThinkPHP 在 `config/reachai.php` 填 `capabilities`（实现 `ReachAI\CapabilityProvider` 的类）。原生 PHP 可按下例登记方法。
+
+```php
+$reach->capability('order.query', [$orders, 'find'], [
+    'title' => '查询订单', 'sideEffect' => 'READ', 'businessIdentityRequired' => true,
+    'parameters' => ['orderId' => ['type' => 'integer', 'description' => '订单号']],
+]);
+```
+
+按 `business-resources` 指南核对完整来源清单和授权，在「业务资源管理 → 业务能力」同步 SDK，确认契约和改动影响。单独验收所选资源。
+
 - [ ] 用一个只读业务方法试调用成功，结果和业务系统页面上一致。
 - [ ] 换一个权限更低的账号，看不到 / 调不了没有权限的数据。
-- [ ] 让 AI 调用 `reachai_doctor`（projectCode="{{projectCode}}"），「业务系统 SDK 实例」为 PASS。
 
 ## 常见问题
 

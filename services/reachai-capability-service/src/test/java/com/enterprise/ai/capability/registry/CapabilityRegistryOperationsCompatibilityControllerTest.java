@@ -138,8 +138,8 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
         CapabilitySyncRequest request = new CapabilitySyncRequest(
                 "sync-1",
                 "SDK",
-                true,
-                List.of()
+                null,
+                List.of(), null
         );
         CapabilitySyncResponse delegated = new CapabilitySyncResponse(
                 "sync-1",
@@ -151,7 +151,8 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
                 0,
                 0,
                 List.of()
-        );
+        ,
+                new com.enterprise.ai.agent.registry.RegistryContracts.HttpApiSyncSummary(false, 0, 0, 0));
         when(registryService.diff("orders", request)).thenReturn(delegated);
 
         ResponseEntity<?> response = controller.diffCapabilities("orders", request);
@@ -166,7 +167,7 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
         CapabilityRegistryService registryService = mock(CapabilityRegistryService.class);
         CapabilityRegistryOperationsCompatibilityController controller =
                 new CapabilityRegistryOperationsCompatibilityController(registryService);
-        CapabilitySyncRequest request = new CapabilitySyncRequest("sync-1", "SDK", null, List.of());
+        CapabilitySyncRequest request = new CapabilitySyncRequest("sync-1", "SDK", null, List.of(), null);
         CapabilitySyncResponse delegated = new CapabilitySyncResponse(
                 "sync-1",
                 7L,
@@ -177,7 +178,8 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
                 0,
                 0,
                 List.of()
-        );
+        ,
+                new com.enterprise.ai.agent.registry.RegistryContracts.HttpApiSyncSummary(false, 0, 0, 0));
         when(registryService.syncFromProject(eq("orders"), eq(request), any())).thenReturn(delegated);
 
         ResponseEntity<?> response = controller.syncCapabilities(
@@ -236,7 +238,7 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
                 "{}",
                 "PENDING",
                 null,
-                true
+                false
         );
         when(registryService.listDiffItems("orders", 21L)).thenReturn(List.of(item));
 
@@ -267,7 +269,7 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
                 "{}",
                 "IGNORED",
                 "not ready",
-                true
+                false
         );
         when(registryService.reviewDiffItem("orders", 31L, request)).thenReturn(reviewed);
 
@@ -285,13 +287,13 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
                 new CapabilityRegistryOperationsCompatibilityController(registryService);
         CapabilityReviewRequest request = new CapabilityReviewRequest("APPLY", "alice", null);
         when(registryService.reviewDiffItem("orders", 31L, request))
-                .thenThrow(new IllegalArgumentException("Capability diff APPLY has not moved into reachai-capability-service yet"));
+                .thenThrow(new IllegalArgumentException("只有待评审的差异项可以应用或忽略"));
 
         ResponseEntity<?> response = controller.reviewCapabilityDiffItem("orders", 31L, request);
 
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
         assertEquals(new CapabilityRegistryOperationsCompatibilityController.ApiErrorResponse(
-                "Capability diff APPLY has not moved into reachai-capability-service yet"
+                "只有待评审的差异项可以应用或忽略"
         ), response.getBody());
     }
 
@@ -303,7 +305,7 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
         CapabilityReviewRequest request = new CapabilityReviewRequest("ROLLBACK", "alice", "restore stable version");
         CapabilityDiffItemDTO rolledBack = new CapabilityDiffItemDTO(
                 31L, 21L, "sync-1", "orders", "orders:createOrder", "createOrder",
-                "orders_create_order", "CHANGED", 12L, "[]", "{}", "ROLLED_BACK", "restore stable version", true);
+                "orders_create_order", "CHANGED", 12L, "[]", "{}", "ROLLED_BACK", "restore stable version", false);
         when(registryService.rollbackDiffItem("orders", 31L, request)).thenReturn(rolledBack);
 
         ResponseEntity<?> response = controller.rollbackCapabilityDiffItem("orders", 31L, request);

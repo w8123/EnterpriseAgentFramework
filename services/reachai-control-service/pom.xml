@@ -90,6 +90,31 @@
                 <artifactId>maven-antrun-plugin</artifactId>
                 <version>3.1.0</version>
                 <executions>
+                    <!-- An incremental build can retain files deleted from an immutable Skill. -->
+                    <execution>
+                        <id>verify-builtin-skill-resources</id>
+                        <phase>process-classes</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target>
+                                <property name="skill.src" location="${project.basedir}/src/main/resources/ai-assist/skills"/>
+                                <property name="skill.out" location="${project.build.outputDirectory}/ai-assist/skills"/>
+                                <resourcecount property="skill.differences">
+                                    <union>
+                                        <fileset dir="${skill.out}" defaultexcludes="false">
+                                            <different targetdir="${skill.src}" ignoreFileTimes="true"/>
+                                        </fileset>
+                                        <fileset dir="${skill.src}">
+                                            <not><present targetdir="${skill.out}"/></not>
+                                        </fileset>
+                                    </union>
+                                </resourcecount>
+                                <fail message="Built-in Skill resources differ from source. Clean the Control build output and rebuild before publishing.">
+                                    <condition><not><equals arg1="${skill.differences}" arg2="0"/></not></condition>
+                                </fail>
+                            </target>
+                        </configuration>
+                    </execution>
                     <execution>
                         <id>assemble-python-sdk</id>
                         <!-- Run after resources:resources so an ignored local wheel cannot overwrite the verified one. -->

@@ -25,18 +25,24 @@ import com.enterprise.ai.control.mcp.domain.publication.McpToolProjection;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -66,9 +72,10 @@ class McpWriteApprovalServiceTest {
     @BeforeEach
     void setUp() {
         when(sync.hasActiveOrigin(any(), any(), any(), any())).thenReturn(true);
-        protocol = new McpEmployeeProtocolService(connections, access, publications, sync, acl, gateway, audit,
-                approvals, new ObjectMapper());
-        service = new McpWriteApprovalService(approvals, protocol, new ObjectMapper());
+        var operations = new EmployeeOperationService(connections, access, publications, sync, acl, gateway, audit,
+                approvals, new ObjectMapper(), mock(com.enterprise.ai.control.mcp.application.port.InternalToolDirectory.class));
+        protocol = new McpEmployeeProtocolService(operations, connections, null);
+        service = new McpWriteApprovalService(approvals, operations, new ObjectMapper());
         access.save(new McpEmployeeAccess(null, 11L, 1L, "yudao-erp", "芋道 ERP", true, true));
         when(publications.findById(11L)).thenReturn(Optional.of(new McpPublication(
                 11L, "pub11", "", McpPublicationStatus.PUBLISHED, 1100L, null, null)));
@@ -127,7 +134,21 @@ class McpWriteApprovalServiceTest {
         assertEquals("1", stored.externalUserId());
         assertEquals("yudao-erp.erpCustomerCreate", stored.sourceRef());
         assertEquals("{\"level\":1,\"name\":\"华东客户\"}", stored.argumentsJson());
+        assertEquals(AiToolConnectionService.sha256Hex(stored.argumentsJson()), stored.argumentsHash());
         assertEquals("PENDING", unknownRisk.result().output().get("approvalStatus"));
+    }
+
+    @Test
+    void identicalArgumentsDoNotReuseAnotherTenantsRequest() {
+        var arguments = Map.<String, Object>of("id", 1);
+        long other = submit("erpOrderUpdate", arguments);
+        var a = approvals.rows.get(0);
+        approvals.replace(stored(a, "other", a.projectId(), a.projectCode(),
+                a.argumentsJson(), a.argumentsHash(), a.expiresAt()));
+        long current = submit("erpOrderUpdate", arguments);
+        assertNotEquals(other, current);
+        assertEquals(current, submit("erpOrderUpdate", arguments));
+        verify(gateway, never()).executeAsEmployee(any());
     }
 
     @Test
@@ -146,14 +167,20 @@ class McpWriteApprovalServiceTest {
             assertEquals("MCP_WORKFLOW_BINDING_NOT_FOUND", assertThrows(McpDomainException.class,
                     () -> protocol.callWorkflow(session, mismatched, Map.of())).code());
             assertEquals((int) version - 21, approvals.rows.size());
-            var pending = protocol.callWorkflow(session, binding, Map.of());
+            var pending = protocol.callWorkflow(session, binding, Map.of("name", "华东客户"));
             assertEquals("PENDING", pending.result().output().get("approvalStatus"));
+            var frozen = approvals.rows.get((int) version - 21);
+            assertEquals("{\"name\":\"华东客户\"}", frozen.argumentsJson());
+            assertEquals(AiToolConnectionService.sha256Hex(frozen.argumentsJson()), frozen.argumentsHash());
         }
         assertEquals(2, approvals.rows.size());
         assertEquals("MCP_APPROVAL_TOOL_CHANGED", service.approve(approvals.rows.get(0).id(), "manager", null).errorCode());
         verify(gateway, never()).executeAsEmployee(any());
         when(gateway.executeAsEmployee(any())).thenReturn(ok());
         assertEquals("SUCCEEDED", service.approve(approvals.rows.get(1).id(), "manager", null).state());
+        var command = ArgumentCaptor.forClass(EmployeeToolExecutionCommand.class);
+        verify(gateway).executeAsEmployee(command.capture());
+        assertEquals(Map.of("name", "华东客户"), command.getValue().arguments());
     }
 
     @Test
@@ -195,6 +222,96 @@ class McpWriteApprovalServiceTest {
                 Map.of("approvalId", id));
         assertEquals("SUCCEEDED", status.result().output().get("approvalStatus"));
         assertEquals(Map.of("data", Map.of("id", 42)), status.result().output().get("result"));
+    }
+
+    @Test
+    void anExplicitEmptyObjectIsAValidFrozenRequest() {
+        long id = submit("erpOrderUpdate", Map.of());
+        when(gateway.executeAsEmployee(any())).thenReturn(ok());
+        assertEquals("{}", approvals.rows.get(0).argumentsJson());
+        assertEquals(Map.of(), service.get(id, true, List.of()).arguments());
+        assertEquals("SUCCEEDED", service.approve(id, "manager", null).state());
+        var command = ArgumentCaptor.forClass(EmployeeToolExecutionCommand.class);
+        verify(gateway).executeAsEmployee(command.capture());
+        assertEquals(Map.of(), command.getValue().arguments());
+    }
+
+    @Test
+    void theApprovedObjectKeepsItsNestedShapeAndDecimalPrecision() {
+        var tool = new McpToolProjection("erpOrderUpdate", "update",
+                "{\"type\":\"object\",\"properties\":{\"order\":{\"type\":\"object\"},\"order.amount\":{\"type\":\"number\"}}}",
+                McpPublicationItemKind.CAPABILITY, "yudao-erp.erpOrderUpdate", null, "WRITE", "c".repeat(64), "WRITE", 1);
+        when(publications.findRevision(11L, 1100L)).thenReturn(Optional.of(new McpPublicationRevision(
+                1100L, 11L, 2, List.of(tool), null, LocalDateTime.now())));
+        var amount = new BigDecimal("123456789012345678.123456789");
+        long id = submit("erpOrderUpdate", Map.of("order.amount", amount));
+        var expected = Map.of("order", Map.of("amount", amount));
+        assertEquals(expected, service.get(id, true, List.of()).arguments());
+        when(gateway.executeAsEmployee(any())).thenReturn(ok());
+        assertEquals("SUCCEEDED", service.approve(id, "manager", null).state());
+        var command = ArgumentCaptor.forClass(EmployeeToolExecutionCommand.class);
+        verify(gateway).executeAsEmployee(command.capture());
+        assertEquals(expected, command.getValue().arguments());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "  ", "null", "[]", "[{}]", "true", "42", "\"text\"", "{",
+            "{\"id\":1} {}", "{\"id\":1,\"id\":2}", "{\"order\":{\"id\":1,\"id\":2}}"})
+    void missingOrMalformedArgumentsCannotRunEvenWithAMatchingDigest(String json) {
+        String hash = AiToolConnectionService.sha256Hex(json == null || json.isBlank() ? "{}" : json);
+        assertInvalidSnapshot(json, hash);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", " ", "invalid"})
+    void missingOrMalformedDigestCannotRun(String hash) {
+        assertInvalidSnapshot("{}", hash);
+    }
+
+    @Test
+    void aPaddedDigestIsNotSilentlyRepaired() {
+        assertInvalidSnapshot("{}", " " + AiToolConnectionService.sha256Hex("{}"));
+    }
+
+    @Test
+    void replacingAnObjectWhileKeepingItsOriginalDigestCannotRun() {
+        assertInvalidSnapshot("{\"id\":2}", AiToolConnectionService.sha256Hex("{\"id\":1}"));
+    }
+
+    @Test
+    void approvedArgumentsMustAlreadyHaveTheDeclaredShape() {
+        String json = "{\"request.id\":1}";
+        assertInvalidSnapshot(json, AiToolConnectionService.sha256Hex(json));
+    }
+
+    private void assertInvalidSnapshot(String json, String hash) {
+        long id = submit("erpOrderUpdate", Map.of());
+        var a = approvals.rows.get(0);
+        approvals.replace(stored(a, a.tenantId(), a.projectId(), a.projectCode(), json, hash, a.expiresAt()));
+        var decided = service.approve(id, "manager", null);
+        verify(gateway, never()).executeAsEmployee(any());
+        assertEquals("FAILED", decided.state());
+        assertEquals("MCP_APPROVAL_ARGUMENTS_INVALID", decided.errorCode());
+        assertNull(decided.arguments());
+        assertNull(decided.runId());
+        assertEquals("MCP_APPROVAL_NOT_PENDING", assertThrows(McpDomainException.class,
+                () -> service.approve(id, "manager", null)).code());
+    }
+
+    @Test
+    void validArgumentsDoNotOverrideTenantOrProjectOwnership() {
+        long tenantMismatch = submit("erpCustomerCreate", Map.of("name", "x"));
+        long projectMismatch = submit("erpOrderUpdate", Map.of("id", 1));
+        var a = approvals.rows.get(0);
+        var b = approvals.rows.get(1);
+        approvals.replace(stored(a, "other", a.projectId(), a.projectCode(), a.argumentsJson(), a.argumentsHash(), a.expiresAt()));
+        approvals.replace(stored(b, b.tenantId(), 99L, b.projectCode(), b.argumentsJson(), b.argumentsHash(), b.expiresAt()));
+        for (long id : List.of(tenantMismatch, projectMismatch)) {
+            assertEquals("MCP_APPROVAL_SYSTEM_UNAVAILABLE", service.approve(id, "manager", null).errorCode());
+        }
+        verify(gateway, never()).executeAsEmployee(any());
     }
 
     @Test
@@ -248,7 +365,7 @@ class McpWriteApprovalServiceTest {
     void approvalCannotExecuteAgainstAnOldUnverifiedRevision() {
         long id = submit("erpCustomerCreate", Map.of("name", "x"));
         var legacy = new McpToolProjection("erpCustomerCreate", "d", "{}", McpPublicationItemKind.CAPABILITY,
-                "yudao-erp.erpCustomerCreate", null, "WRITE", "c".repeat(64));
+                "yudao-erp.erpCustomerCreate", null, "WRITE", "c".repeat(64), null, null);
         when(publications.findRevision(eq(11L), eq(1100L))).thenReturn(Optional.of(new McpPublicationRevision(
                 1100L, 11L, 2, List.of(legacy), null, LocalDateTime.now())));
         var decided = service.approve(id, "manager01", null);
@@ -260,11 +377,27 @@ class McpWriteApprovalServiceTest {
     @Test
     void expiredRequestCannotBeApproved() {
         long id = submit("erpCustomerCreate", Map.of("name", "x"));
-        approvals.rows.replaceAll(row -> withExpiry(row, LocalDateTime.now().minusMinutes(1)));
+        approvals.rows.replaceAll(a -> stored(a, a.tenantId(), a.projectId(), a.projectCode(),
+                a.argumentsJson(), a.argumentsHash(), LocalDateTime.now().minusMinutes(1)));
 
         assertEquals("MCP_APPROVAL_NOT_PENDING", assertThrows(McpDomainException.class,
                 () -> service.approve(id, "manager01", null)).code());
-        assertEquals("EXPIRED", service.get(id, true).state());
+        assertEquals("EXPIRED", service.get(id, true, List.of()).state());
+    }
+
+    @Test
+    void theSameEmployeeCannotReadOtherConnectionApprovalsWithAPersonalKey() {
+        long id = submit("erpCustomerCreate", Map.of("name", "x"));
+        String key = "rai_" + "c".repeat(64);
+        connections.create(new AiToolConnection(null, "default", 7L, "yudao-erp", "1", "张三",
+                AiToolKind.CODEX, "rai_other", AiToolConnectionStatus.ACTIVE, LocalDateTime.now().plusDays(1), null,
+                LocalDateTime.now(), List.of(new ConnectedSystem("yudao-erp", 11L))),
+                AiToolConnectionService.sha256Hex(key));
+        var other = protocol.authenticate(key);
+        var status = protocol.callTool(other, McpEmployeeProtocolService.APPROVAL_STATUS_TOOL, Map.of("approvalId", id));
+        assertEquals("MCP_APPROVAL_NOT_FOUND", status.result().errorCode());
+        var recent = protocol.callTool(other, McpEmployeeProtocolService.APPROVAL_STATUS_TOOL, Map.of());
+        assertEquals(List.of(), recent.result().output().get("approvals"));
     }
 
     @Test
@@ -293,9 +426,33 @@ class McpWriteApprovalServiceTest {
     void approversSeeArgumentsOthersDoNot() {
         submit("erpCustomerCreate", Map.of("name", "x"));
 
-        assertEquals(Map.of("name", "x"), service.list(null, "PENDING", null, 20, 0, code -> true).items().get(0).arguments());
-        assertEquals(null, service.list(null, "PENDING", null, 20, 0, code -> false).items().get(0).arguments());
-        assertEquals(1, service.list(null, null, null, 20, 0, code -> false).pendingCount());
+        assertEquals(Map.of("name", "x"), service.list(null, "PENDING", null, 20, 0, code -> true, null, List.of()).items().get(0).arguments());
+        assertEquals(null, service.list(null, "PENDING", null, 20, 0, code -> false, List.of(), List.of()).items().get(0).arguments());
+        assertEquals(1, service.list(null, null, null, 20, 0, code -> true, null, List.of()).pendingCount());
+    }
+
+    @Test
+    void pendingRequestsRespectTenantAndReviewerProjectScopes() {
+        long first = submit("erpCustomerCreate", Map.of("name", "A"));
+        submit("erpCustomerCreate", Map.of("name", "B"));
+        submit("erpOrderUpdate", Map.of("id", 3));
+        var other = approvals.rows.get(2);
+        approvals.replace(stored(other, "other", 2L, "stock",
+                other.argumentsJson(), other.argumentsHash(), other.expiresAt()));
+
+        var now = LocalDateTime.now();
+        assertEquals(2, approvals.countOpenByOwner("default", 7L, now));
+        assertEquals(1, approvals.countOpenByOwner("other", 7L, now));
+        var projects = List.of("yudao-erp");
+        var page = service.list(projects, "PENDING", "Customer", 1, 1, code -> true, projects, List.of());
+        assertEquals(2, page.total());
+        assertEquals(2, page.pendingCount());
+        assertEquals(List.of(first), page.items().stream().map(McpWriteApprovalService.ApprovalView::id).toList());
+        assertEquals(0, service.list(projects, null, "Order", 20, 0, code -> true, projects, List.of()).total());
+        var none = service.list(List.of(), null, null, 20, 0, code -> true, List.of(), List.of());
+        assertEquals(0, none.total());
+        assertEquals(0, none.pendingCount());
+        assertEquals(0, approvals.countPending(now, projects, List.of(7L)));
     }
 
     private long submit(String tool, Map<String, Object> arguments) {
@@ -309,21 +466,28 @@ class McpWriteApprovalServiceTest {
     }
 
     private static McpToolProjection tool(String name, String risk) {
-        return new McpToolProjection(name, "d", "{\"type\":\"object\"}", McpPublicationItemKind.CAPABILITY,
+        return new McpToolProjection(name, "d", """
+                {"type":"object","properties":{"request":{"type":"object","properties":{"id":{"type":"integer"}}}}}
+                """, McpPublicationItemKind.CAPABILITY,
                 "yudao-erp." + name, null, risk, "c".repeat(64), risk, 1);
     }
 
-    private static McpWriteApproval withExpiry(McpWriteApproval a, LocalDateTime expiresAt) {
-        return new McpWriteApproval(a.id(), a.tenantId(), a.connectionId(), a.businessUserId(), a.externalUserId(),
-                a.userName(), a.toolKind(), a.projectId(), a.projectCode(), a.systemName(), a.publicationId(),
+    private static McpWriteApproval stored(McpWriteApproval a, String tenantId, Long projectId, String projectCode,
+                                           String argumentsJson, String argumentsHash, LocalDateTime expiresAt) {
+        return new McpWriteApproval(a.id(), tenantId, a.connectionId(), a.businessUserId(), a.externalUserId(),
+                a.userName(), a.toolKind(), projectId, projectCode, a.systemName(), a.publicationId(),
                 a.revisionNo(), a.toolName(), a.toolDescription(), a.sourceKind(), a.sourceRef(),
-                a.workflowVersionId(), a.capabilityContractHash(), a.riskLevel(), a.argumentsJson(),
-                a.argumentsHash(), a.state(), a.decidedBy(), a.decidedAt(), a.decisionComment(), a.executedAt(),
+                a.workflowVersionId(), a.capabilityContractHash(), a.riskLevel(), argumentsJson,
+                argumentsHash, a.state(), a.decidedBy(), a.decidedAt(), a.decisionComment(), a.executedAt(),
                 a.resultJson(), a.errorCode(), a.runId(), a.traceId(), expiresAt, a.createdAt());
     }
 
     /** In-memory approvals with the same conditional transitions as the MyBatis repository. */
     static final class FakeApprovals implements McpWriteApprovalRepository {
+        @Override public java.util.List<WorkRow> workRows(java.util.List<String> projects, String user,
+                java.util.List<Long> employees, java.time.LocalDateTime now) {
+            throw new UnsupportedOperationException();
+        }
         final List<McpWriteApproval> rows = new ArrayList<>();
 
         @Override
@@ -343,13 +507,13 @@ class McpWriteApprovalServiceTest {
         public Optional<McpWriteApproval> findOpenDuplicate(long connectionId, String toolName, String argumentsHash,
                                                             LocalDateTime now) {
             return rows.stream().filter(r -> r.connectionId() == connectionId && r.toolName().equals(toolName)
-                    && r.argumentsHash().equals(argumentsHash) && r.state() == McpWriteApprovalStatus.PENDING
-                    && !r.lapsed(now)).findFirst();
+                    && argumentsHash.equals(r.argumentsHash()) && r.state() == McpWriteApprovalStatus.PENDING
+                    && !r.lapsed(now)).max(Comparator.comparing(McpWriteApproval::id));
         }
 
         @Override
         public long countOpenByOwner(String tenantId, long businessUserId, LocalDateTime now) {
-            return rows.stream().filter(r -> r.businessUserId() == businessUserId
+            return rows.stream().filter(r -> r.tenantId().equals(tenantId) && r.businessUserId() == businessUserId
                     && r.state() == McpWriteApprovalStatus.PENDING && !r.lapsed(now)).count();
         }
 
@@ -394,15 +558,22 @@ class McpWriteApprovalServiceTest {
 
         @Override
         public SearchPage search(SearchQuery query, LocalDateTime now) {
+            String keyword = query.keyword() == null ? "" : query.keyword().trim();
+            String state = query.state() == null ? "" : query.state().trim().toUpperCase(Locale.ROOT);
             List<McpWriteApproval> items = rows.stream()
-                    .filter(r -> query.state() == null || r.visibleState(now).name().equals(query.state()))
+                    .filter(r -> query.projects() == null || query.projects().contains(r.projectCode()))
+                    .filter(r -> keyword.isEmpty() || r.userName() != null && r.userName().contains(keyword)
+                            || r.externalUserId().equals(keyword) || r.toolName().contains(keyword))
+                    .filter(r -> state.isEmpty() || r.visibleState(now).name().equals(state))
                     .sorted(Comparator.comparing(McpWriteApproval::id).reversed()).toList();
-            return new SearchPage(items, items.size());
+            return new SearchPage(items.stream().skip(query.offset()).limit(query.limit()).toList(), items.size());
         }
 
         @Override
-        public long countPending(LocalDateTime now, List<String> projects) {
-            return rows.stream().filter(r -> r.visibleState(now) == McpWriteApprovalStatus.PENDING).count();
+        public long countPending(LocalDateTime now, List<String> projects, List<Long> excludedOwners) {
+            return rows.stream().filter(r -> projects == null || projects.contains(r.projectCode()))
+                    .filter(r -> r.visibleState(now) == McpWriteApprovalStatus.PENDING)
+                    .filter(r -> !excludedOwners.contains(r.businessUserId())).count();
         }
 
         private void replace(McpWriteApproval updated) {

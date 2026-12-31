@@ -8,11 +8,15 @@ export const CORE_LIMITS = {
   supervisorAdapterMaxLines: 850,
   supervisorPackageFileMaxLines: 1050,
   secondTierLimits: [
+    ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/aicoding/onboarding/ProjectOnboardingCheckpointService.java', 1500],
     ['services/reachai-control-service/src/main/java/com/enterprise/ai/control/runtime/ControlRuntimePublicController.java', 1250],
     ['services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/workflow/RuntimeProjectWorkflowExecutionService.java', 1250],
     ['services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/agent/RuntimeAgentConfigService.java', 1250],
     ['ai-admin-front/src/views/workflow/WorkflowList.vue', 1250],
-    ['ai-admin-front/src/views/registry/PageAssistantWizard.vue', 1250],
+    ['ai-admin-front/src/views/registry/ProjectBusinessResources.vue', 1250],
+    ['ai-admin-front/src/views/registry/components/OnboardingModuleClosedLoopPanel.vue', 2250],
+    ['ai-admin-front/src/components/personal-work/PlatformApprovalDialog.vue', 700],
+    ['ai-admin-front/src/views/skill/components/SkillImportDialog.vue', 925],
   ],
 }
 

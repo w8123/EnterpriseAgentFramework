@@ -77,7 +77,7 @@ class RuntimeWorkflowAiCodingServiceTest {
                 runOpsQueryService,
                 objectMapper,
                 new RuntimeWorkflowCanvasLayoutService(objectMapper),
-                new RuntimeWorkflowGraphMutationService(objectMapper),
+                new RuntimeWorkflowGraphMutationService(objectMapper, new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry()),
                 modelCatalogClient,
                 capabilityCatalogClient,
                 new RuntimeWorkflowDocumentCanonicalizer(objectMapper),
@@ -89,10 +89,20 @@ class RuntimeWorkflowAiCodingServiceTest {
         when(validationService.validateProposed(any(RuntimeWorkflowDefinitionEntity.class), any(GraphSpec.class)))
                 .thenReturn(RuntimeWorkflowReleaseValidationResult.builder().build());
         when(modelCatalogClient.listActiveLlms()).thenReturn(List.of(
-                Map.of("id", "model-active", "displayName", "Active LLM", "modelType", "LLM", "status", "ACTIVE",
+                Map.of("id", "model-active", "name", "Active LLM", "modelType", "LLM", "status", "ACTIVE",
                         "provider", "openai", "modelName", "gpt")));
         when(capabilityCatalogClient.listProjectTools(12L)).thenReturn(List.of(
-                Map.of("toolId", 11L, "keySlug", "orders_query", "displayName", "orders_query", "status", "ACTIVE")));
+                Map.of("toolId", 11L, "name", "orders_query", "title", "订单查询", "assetType", "BUSINESS_METHOD", "status", "ACTIVE")));
+    }
+
+    @Test
+    void modelCatalogProjectsOnlyCanonicalIdentityAndName() {
+        RuntimeModelCatalogClient catalog = (type, status) -> org.springframework.http.ResponseEntity.ok(
+                List.of(Map.of("id", "canonical", "name", "正式名称", "keySlug", "legacy", "displayName", "old")));
+        var model = catalog.listActiveLlms().get(0);
+        assertEquals("canonical", model.get("id"));
+        assertEquals("正式名称", model.get("name"));
+        assertTrue(java.util.Collections.disjoint(model.keySet(), List.of("keySlug", "displayName")));
     }
 
     @Test
@@ -131,12 +141,26 @@ class RuntimeWorkflowAiCodingServiceTest {
         assertEquals(1, context.canvas().get("layoutVersion"));
         assertEquals(Set.of("start", "answer", "end"), canvasNodeIds(context.canvas()));
         assertEquals(1, context.availableModels().size());
+        assertEquals("Active LLM", ((Map<?, ?>) context.availableModels().get(0)).get("name"));
         assertEquals("model-active", ((Map<?, ?>) context.availableModels().get(0)).get("id"));
         assertEquals(1, context.availableTools().size());
         verify(workflowService).create(any(RuntimeWorkflowDefinitionEntity.class));
         verify(resourceBindingService).replace(
                 any(RuntimeWorkflowDefinitionEntity.class),
                 eq(List.of(new BindingInput(12L, "orders", "PAGE", "orders.detail", "TARGET"))));
+    }
+
+    @Test
+    void createRejectsParameterExtractionWithoutCanonicalModeBeforeWriting() {
+        GraphSpec graph = graph("extract");
+        var node = graph.getNodes().get(0);
+        node.setType("PARAMETER_EXTRACT");
+        node.setConfig(Map.of("mode", "llm", "instruction", "extract", "fields", List.of(Map.of("name", "id"))));
+        var request = new RuntimeWorkflowAiCodingService.CreateRequest("Extract", "extract", 12L, "orders",
+                null, "GENERAL", "GRAPH_SPEC", null, graph, null, null, List.of(), null);
+        var rejected = assertThrows(IllegalArgumentException.class, () -> service.createWorkflow(request));
+        assertTrue(rejected.getMessage().contains("mode"));
+        verify(workflowService, never()).create(any());
     }
 
     @Test
@@ -154,7 +178,7 @@ class RuntimeWorkflowAiCodingServiceTest {
                         null,
                         null,
                         null,
-                        null);
+                        java.util.List.of(), null);
 
         assertThrows(IllegalArgumentException.class, () -> service.createWorkflow(request));
         verify(workflowService, never()).create(any());
@@ -213,7 +237,7 @@ class RuntimeWorkflowAiCodingServiceTest {
                         null,
                         null,
                         null,
-                        null));
+                        java.util.List.of(), null));
 
         assertEquals("GENERAL", context.workflow().workflowKind());
         assertEquals("GRAPH_SPEC", context.workflow().executionEngine());
@@ -298,6 +322,52 @@ class RuntimeWorkflowAiCodingServiceTest {
     }
 
     @Test
+    void runQueriesAreBoundToTheResolvedWorkflowAndItsProject() {
+        when(workflowService.findById("wf-ai-1")).thenReturn(Optional.of(workflow("wf-ai-1")));
+        service.runs("wf-ai-1", 500, 180);
+        verify(runOpsQueryService).recentWorkflow("wf-ai-1", 12L, "orders", 100, 30);
+        when(runOpsQueryService.workflowDetail("wf-ai-1", 12L, "orders", "foreign"))
+                .thenThrow(new IllegalArgumentException("not found"));
+        assertThrows(IllegalArgumentException.class, () -> service.runDetail("wf-ai-1", "foreign"));
+        verify(runOpsQueryService, never()).detail(any());
+    }
+
+    @Test
+    void versionsCompareThePublishedDraftBeforePinsAndReportSubsequentEdits() throws Exception {
+        var draft = workflow("wf-ai-1");
+        when(workflowService.findById("wf-ai-1")).thenReturn(Optional.of(draft));
+        assertTrue(service.versions("wf-ai-1").hasUnpublishedChanges());
+        var published = new RuntimeWorkflowVersionEntity();
+        published.setWorkflowId(draft.getId());
+        published.setStatus("ACTIVE");
+        published.setGraphSpecSnapshotJson("{\"nodes\":[]}");
+        published.setCanvasSnapshotJson(draft.getCanvasJson());
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        var metadata = mapper.valueToTree(draft);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) metadata).put("draftGraphSpec", draft.getGraphSpecJson());
+        published.setSnapshotJson(metadata.toString());
+        when(versionService.listVersions("wf-ai-1")).thenReturn(List.of(published));
+        assertEquals(false, service.versions("wf-ai-1").hasUnpublishedChanges());
+        draft.setName("Changed");
+        assertTrue(service.versions("wf-ai-1").hasUnpublishedChanges());
+    }
+
+    @Test
+    void patchesRequireRevisionOnSaveAndRejectWholeNodeUpdatesEvenInPreview() {
+        when(workflowService.findById("wf-ai-1")).thenReturn(Optional.of(workflow("wf-ai-1")));
+        assertThrows(IllegalArgumentException.class, () -> service.patchWorkflow("wf-ai-1",
+                new RuntimeWorkflowAiCodingService.PatchRequest(" ", false, List.of(), null, "edit")));
+        for (Map<String, Object> patch : List.of(Map.<String, Object>of(), Map.<String, Object>of("name", "ambiguous"))) {
+            var update = new RuntimeWorkflowAiCodingService.GraphPatchOperation(
+                    RuntimeWorkflowAiCodingService.GraphPatchOperation.Op.UPDATE_NODE,
+                    graphNode("answer", "ANSWER", "replacement"), "answer", patch, null, null, null, null, null);
+            assertThrows(IllegalArgumentException.class, () -> service.patchWorkflow("wf-ai-1",
+                    new RuntimeWorkflowAiCodingService.PatchRequest(null, true, List.of(update), null, "preview")));
+        }
+        verify(workflowService, never()).updateUserEditable(any(), any(), any());
+    }
+
+    @Test
     void patchAppliesGraphOperationsAndSavesWhenNotDryRun() {
         RuntimeWorkflowDefinitionEntity workflow = workflow("wf-ai-1");
         AtomicReference<RuntimeWorkflowDefinitionEntity> updateRef = new AtomicReference<>();
@@ -327,7 +397,7 @@ class RuntimeWorkflowAiCodingServiceTest {
                                 null,
                                 null,
                                 null,
-                                null)),
+                                null, null)),
                         null,
                         "add tool"));
 
@@ -407,7 +477,7 @@ class RuntimeWorkflowAiCodingServiceTest {
                                 null,
                                 null,
                                 null,
-                                null)),
+                                null, null)),
                         null,
                         "remove the only node"));
 
@@ -465,7 +535,7 @@ class RuntimeWorkflowAiCodingServiceTest {
                                 null,
                                 null,
                                 null,
-                                null)),
+                                null, null)),
                         null,
                         "remove finish node"));
 
@@ -657,11 +727,10 @@ class RuntimeWorkflowAiCodingServiceTest {
         published.setWorkflowId("wf-ai-1");
         published.setVersion("v1.0.0");
         published.setStatus("ACTIVE");
-        published.setRolloutPercent(100);
         published.setPublishedBy("codex");
         published.setPublishedAt(LocalDateTime.of(2026, 7, 1, 11, 0));
         when(versionService.publish(
-                "wf-ai-1", "v1.0.0", 100, "first", "system:workflow-ai-coding", "2026-07-01T09:00"))
+                "wf-ai-1", "v1.0.0", "first", "system:workflow-ai-coding", "2026-07-01T09:00"))
                 .thenReturn(published);
 
         RuntimeWorkflowAiCodingService.PublishView view = service.publishWorkflow(
@@ -669,7 +738,6 @@ class RuntimeWorkflowAiCodingServiceTest {
                 new RuntimeWorkflowAiCodingService.PublishRequest(
                         "2026-07-01T09:00",
                         "v1.0.0",
-                        100,
                         "first",
                         "codex"));
 
@@ -677,7 +745,7 @@ class RuntimeWorkflowAiCodingServiceTest {
         assertEquals("v1.0.0", view.version());
         assertEquals("ACTIVE", view.status());
         verify(versionService).publish(
-                "wf-ai-1", "v1.0.0", 100, "first", "system:workflow-ai-coding", "2026-07-01T09:00");
+                "wf-ai-1", "v1.0.0", "first", "system:workflow-ai-coding", "2026-07-01T09:00");
     }
 
     @Test
@@ -685,7 +753,7 @@ class RuntimeWorkflowAiCodingServiceTest {
         RuntimeWorkflowRevisionConflictException conflict = new RuntimeWorkflowRevisionConflictException(
                 "wf-ai-1", "2026-07-01T09:00", "2026-07-01T09:01");
         when(versionService.publish(
-                "wf-ai-1", "v1.0.0", 100, "first", "system:workflow-ai-coding", "2026-07-01T09:00"))
+                "wf-ai-1", "v1.0.0", "first", "system:workflow-ai-coding", "2026-07-01T09:00"))
                 .thenThrow(conflict);
 
         RuntimeWorkflowRevisionConflictException thrown = assertThrows(
@@ -693,7 +761,7 @@ class RuntimeWorkflowAiCodingServiceTest {
                 () -> service.publishWorkflow(
                         "wf-ai-1",
                         new RuntimeWorkflowAiCodingService.PublishRequest(
-                                "2026-07-01T09:00", "v1.0.0", 100, "first", "codex")));
+                                "2026-07-01T09:00", "v1.0.0", "first", "codex")));
 
         assertEquals(conflict, thrown);
         assertEquals(
@@ -702,8 +770,8 @@ class RuntimeWorkflowAiCodingServiceTest {
                         .getAnnotation(org.springframework.web.bind.annotation.ResponseStatus.class)
                         .value());
         verify(versionService).publish(
-                "wf-ai-1", "v1.0.0", 100, "first", "system:workflow-ai-coding", "2026-07-01T09:00");
-        verify(versionService, never()).publish("wf-ai-1", "v1.0.0", 100, "first", "system:workflow-ai-coding", null);
+                "wf-ai-1", "v1.0.0", "first", "system:workflow-ai-coding", "2026-07-01T09:00");
+        verify(versionService, never()).publish("wf-ai-1", "v1.0.0", "first", "system:workflow-ai-coding", null);
     }
 
     @Test
@@ -740,7 +808,8 @@ class RuntimeWorkflowAiCodingServiceTest {
         when(controlCatalogClient.listPageActions(
                 "orders", "orders.detail", null, 1000)).thenReturn(List.of(
                 new RuntimeControlCatalogClient.PageActionCatalogEntry(
-                        "orders", "orders.detail", "openCancel", "ACTIVE")));
+                        1L, "orders", "orders.detail", "openCancel", null, null, "READ", false, null,
+                        Map.of(), Map.of(), Map.of(), List.of(), null, Map.of(), "ACTIVE")));
 
         RuntimeWorkflowAiCodingService.PageAssistantCatalogView catalog =
                 service.pageAssistantCatalog("wf-ai-1");
@@ -804,7 +873,7 @@ class RuntimeWorkflowAiCodingServiceTest {
         order.verify(workflowService).assertRevision(current, revision);
         order.verify(workflowService).update(eq(current.getId()), any(), eq(revision));
         order.verify(resourceBindingService).replace(eq(current), eq(taskDraftRequest().resourceBindings()));
-        verify(workflowService, never()).update(any(), any());
+        verify(workflowService, org.mockito.Mockito.times(1)).update(any(), any(), any());
     }
 
     @Test

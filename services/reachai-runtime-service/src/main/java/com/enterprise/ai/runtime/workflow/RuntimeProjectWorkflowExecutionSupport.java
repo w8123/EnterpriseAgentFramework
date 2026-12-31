@@ -159,7 +159,7 @@ final class RuntimeProjectWorkflowExecutionSupport {
                         List<GraphSpecUserInputContract.InputField> parsed =
                                 GraphSpecUserInputContract.inputFields(node);
                         contractFields.addAll(parsed);
-                        Map<String, Object> flatConfig = GraphSpecUserInputContract.config(node);
+                        Map<String, Object> flatConfig = node.configOrEmpty();
                         List<?> rawFields = flatConfig.get("fields") instanceof List<?> list ? list : List.of();
                         for (int i = 0; i < parsed.size(); i++) {
                             var field = parsed.get(i);
@@ -482,12 +482,26 @@ final class RuntimeProjectWorkflowExecutionSupport {
             payload.put("versionId", target.versionId());
             payload.put("message", text(request.message()));
             payload.put("inputs", request.inputs() == null ? Map.of() : request.inputs());
+            // Omit absent optional fields so ordinary legacy keys remain reusable.
+            if (StringUtils.hasText(request.businessKey())) payload.put("businessKey", text(request.businessKey()));
+            if (StringUtils.hasText(request.conversationId())) payload.put("conversationId", text(request.conversationId()));
+            if (request.interruptBefore() != null && !request.interruptBefore().isEmpty())
+                payload.put("interruptBefore", request.interruptBefore());
+            if (request.interruptAfter() != null && !request.interruptAfter().isEmpty())
+                payload.put("interruptAfter", request.interruptAfter());
+            if (StringUtils.hasText(request.callbackUrl())) {
+                payload.put("callbackUrl", text(request.callbackUrl()));
+                payload.put("webhookFormat", text(request.webhookFormat()));
+                payload.put("callbackSecret", text(request.callbackSecret()));
+            }
+            if (resolveTimeoutMs(request.timeoutMs()) != DEFAULT_TIMEOUT_MS)
+                payload.put("timeoutMs", resolveTimeoutMs(request.timeoutMs()));
             byte[] bytes = objectMapper.writer()
                     .with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
                     .writeValueAsBytes(payload);
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (Exception ex) {
-            return target.workflowId() + ":" + target.versionId() + ":" + String.valueOf(request.message());
+            throw new ExecutionException(400, "WORKFLOW_EXECUTION_INVALID", "Cannot fingerprint workflow inputs");
         }
     }
 

@@ -22,7 +22,6 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
 @RequestMapping("/internal/control/managed-executions")
 public class ControlManagedExecutionInternalController {
 
-    public static final String EVENTS_PATH = "/internal/control/managed-executions/events";
 
     private final ControlInternalServiceAuthVerifier authVerifier;
     private final ControlManagedExecutionInboxService service;

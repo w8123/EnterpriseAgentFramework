@@ -17,6 +17,7 @@ const downloadAgentSkillPackageMock = vi.fn()
 const getScanProjectsMock = vi.fn()
 const getBusinessMethodsMock = vi.fn()
 const listHttpApisMock = vi.fn()
+const getHttpApiMock = vi.fn()
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { skillId: '11' }, query: {} }),
@@ -42,11 +43,12 @@ vi.mock('@/api/scanProject', () => ({
   getScanProjects: (...args: unknown[]) => getScanProjectsMock(...args),
 }))
 
-vi.mock('@/api/businessMethod', () => ({
-  getBusinessMethods: (...args: unknown[]) => getBusinessMethodsMock(...args),
+vi.mock('@/api/request', () => ({
+  controlRequest: { get: (...args: unknown[]) => getBusinessMethodsMock(...args) },
 }))
 
 vi.mock('@/api/httpApi', () => ({
+  getHttpApi: (...args: unknown[]) => getHttpApiMock(...args),
   listHttpApis: (...args: unknown[]) => listHttpApisMock(...args),
 }))
 
@@ -82,7 +84,7 @@ function buildSkillDetail(overrides?: Partial<AgentSkillDetail>): AgentSkillDeta
         skillId: 11,
         version: '1.1.0',
         status: 'PUBLISHED',
-        sourceType: 'UPLOAD_ZIP',
+        sourceType: 'UPLOAD',
         sourceSha256: 'a'.repeat(64),
         contentTreeSha256: 'b'.repeat(64),
         artifactSize: 4096,
@@ -98,7 +100,7 @@ function buildSkillDetail(overrides?: Partial<AgentSkillDetail>): AgentSkillDeta
         skillId: 11,
         version: '1.0.0',
         status: 'PUBLISHED',
-        sourceType: 'UPLOAD_ZIP',
+        sourceType: 'UPLOAD',
         sourceSha256: 'd'.repeat(64),
         contentTreeSha256: 'e'.repeat(64),
         artifactSize: 3800,
@@ -116,12 +118,27 @@ function buildSkillDetail(overrides?: Partial<AgentSkillDetail>): AgentSkillDeta
       canReview: true,
       canPublish: true,
       canBind: true,
+      canReadFiles: true,
+      canDownload: true,
     },
     ...overrides,
   }
 }
 
 describe('SkillDetail', () => {
+  it.each([undefined, { canReview: false, canPublish: false, canBind: false, canDownload: false, canReadFiles: false }])('requires explicit project file grants (%j)', async actions => {
+    getScanProjectsMock.mockResolvedValue({ data: [] })
+    getAgentSkillMock.mockResolvedValue({ data: buildSkillDetail({ actions }) })
+    getAgentSkillReviewsMock.mockResolvedValue({ data: [] })
+    listAgentSkillAgentBindingsMock.mockResolvedValue({ data: [] })
+    wrapper = mount(SkillDetail, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('未获准查看')
+    expect(wrapper.text()).not.toContain('下载 ZIP')
+    expect(getAgentSkillFilePreviewMock).not.toHaveBeenCalled()
+    expect(downloadAgentSkillPackageMock).not.toHaveBeenCalled()
+  })
+
   it('renders SKILL.md prose, active Agent pinned bindings, top ZIP download button, and supports inline metadata edit', async () => {
     const detail = buildSkillDetail()
     getScanProjectsMock.mockResolvedValue({ data: [{ id: 1, name: 'ERP 系统', projectCode: 'erp' }] })
@@ -238,22 +255,28 @@ describe('SkillDetail', () => {
     approveAndPublishAgentSkillMock.mockResolvedValue({
       data: { ...pendingDetail.versions[0], status: 'PUBLISHED' },
     })
-    getBusinessMethodsMock.mockResolvedValue({
-      data: {
-        records: [
-          {
-            assetType: 'BUSINESS_METHOD',
-            assetId: 91,
-            name: 'queryOrderStatus',
-            title: '查询订单状态',
-            description: '根据订单号查询状态',
-            sideEffect: 'READ',
-            parameters: [{ name: 'orderNo' }],
-          },
-        ],
-      },
-    })
-    listHttpApisMock.mockResolvedValue({ data: { records: [] } })
+    const method = {
+      assetType: 'BUSINESS_METHOD', projectId: 7, projectCode: 'erp', status: 'ACCEPTED', enabled: true,
+      source: 'sdk', contractHash: 'c', invocationHash: 'i', bindingHash: 'b', acceptedRevisionId: 3,
+      methodCode: 'orderStatus', qualifiedName: 'erp.queryOrderStatus', name: 'queryOrderStatus',
+      title: '查询订单状态', sideEffect: 'READ_ONLY', parameters: [{ name: 'orderNo' }],
+    }
+    getBusinessMethodsMock.mockResolvedValueOnce({ data: { current: 1, size: 100, pages: 1, total: 2, records: [
+      { ...method, assetId: 90, status: 'REMOVED', name: 'retiredQuery' },
+      { ...method, assetId: 91 },
+    ] } }).mockResolvedValue({ data: { current: 1, size: 100, pages: 1, total: 1, records: [{ ...method, assetId: 91 }] } })
+    const apis = ['GET', 'POST', 'DELETE'].map((httpMethod, id) => ({
+      id: id + 1, httpMethod, projectId: 7, qualifiedName: 'orders.' + id, sourceKinds: ['MANUAL'], routeTemplate: '/orders', sourceStatus: 'ACCEPTED',
+      sourceConfirmed: true, acceptedContractHash: 'hash' + id,
+    }))
+    listHttpApisMock.mockImplementation(({ current }) => ({ data: {
+      current, pages: 2, total: 3, records: current === 1 ? apis.slice(0, 1) : apis.slice(1),
+    } }))
+    getHttpApiMock.mockImplementation((id: number) => ({ data: {
+      summary: apis[id - 1],
+      contract: { sideEffect: id === 1 ? 'READ_ONLY' : 'WRITE' },
+      acceptedContract: id === 3 ? null : { sideEffect: id === 1 ? 'WRITE' : 'READ_ONLY' },
+    } }))
     editAgentSkillVersionFileMock.mockResolvedValue({
       data: {
         created: true,
@@ -277,15 +300,40 @@ describe('SkillDetail', () => {
     await capBtn!.trigger('click')
     await flushPromises()
 
-    expect(getBusinessMethodsMock).toHaveBeenCalledWith({ projectId: 7, enabled: true, current: 1, size: 100 })
+    expect(getBusinessMethodsMock).toHaveBeenCalledWith('/api/business-methods', expect.objectContaining({
+      params: { projectId: 7, enabled: true, current: 1, size: 100 },
+    }))
+    expect(listHttpApisMock).toHaveBeenLastCalledWith({ projectId: 7, sourceStatus: 'ACCEPTED', current: 2, size: 100 })
+    expect(getHttpApiMock).not.toHaveBeenCalled()
+    // Only the independently validated HTTP catalog is usable until the method page is complete.
+    expect(wrapper.findAll('.skill-cap-item')).toHaveLength(3)
+    expect(wrapper.text()).not.toContain('retiredQuery')
+    expect(wrapper.text()).not.toContain('queryOrderStatus')
+    await capBtn!.trigger('click')
+    await capBtn!.trigger('click')
+    await flushPromises()
+    expect(getBusinessMethodsMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('.skill-cap-item')).toHaveLength(4)
+    expect(wrapper.text()).not.toContain('retiredQuery')
     const capItem = wrapper.find('.skill-cap-item')
     expect(capItem.text()).toContain('queryOrderStatus')
-    await capItem.trigger('click')
+    expect(capItem.text()).toContain('只读')
+    for (const item of wrapper.findAll('.skill-cap-item')) {
+      await item.trigger('click')
+      await flushPromises()
+    }
+    expect(getHttpApiMock).toHaveBeenCalledTimes(3)
 
     const savePublishBtn = wrapper.findAll('button').find(btn => btn.text().includes('保存并立即发布'))
     await savePublishBtn!.trigger('click')
     await flushPromises()
 
+    const content = editAgentSkillVersionFileMock.mock.calls[0][2].content
+    expect(content).toMatch(/GET \/orders.*写操作/)
+    expect(content).toContain('POST /orders')
+    expect(content).not.toMatch(/POST \/orders.*写操作/)
+    expect(content).not.toMatch(/queryOrderStatus.*写操作/)
+    expect(content).not.toContain('DELETE /orders')
     expect(editAgentSkillVersionFileMock).toHaveBeenCalledWith(
       11,
       30,

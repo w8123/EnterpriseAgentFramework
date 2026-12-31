@@ -71,23 +71,23 @@ class RuntimeToolResultArtifactLiveSmokeTest {
             assertFalse(clearEntity.getSessionScopeHash().contains(runId));
 
             RuntimeToolResultArtifactService.ArtifactChunk first = artifactService.read(
-                            owner, agentName, clearPointer.artifactRef(), 0, 257)
+                            owner, clearPointer.artifactRef(), 0, 257)
                     .orElseThrow();
             assertEquals(content.substring(0, 257), first.content());
             assertTrue(first.hasMore());
             assertTrue(artifactService.read(
-                    otherUser, agentName, clearPointer.artifactRef(), 0, 257).isEmpty());
+                    otherUser, clearPointer.artifactRef(), 0, 257).isEmpty());
             assertTrue(artifactService.read(
-                    otherSession, agentName, clearPointer.artifactRef(), 0, 257).isEmpty());
+                    otherSession, clearPointer.artifactRef(), 0, 257).isEmpty());
 
-            artifactService.scrubSession(owner.getUserId(), owner.getSessionId(), agentName);
+            artifactService.scrubSession(owner.getUserId(), owner.getSessionId());
             RuntimeToolResultArtifactEntity cleared = find(clearPointer.artifactRef());
             assertEquals(RuntimeToolResultArtifactService.DELETED, cleared.getStatus());
             assertNull(cleared.getContentCiphertext());
             assertNull(cleared.getEncryptionNonce());
             assertNull(cleared.getActiveSlot());
             assertTrue(artifactService.read(
-                    owner, agentName, clearPointer.artifactRef(), 0, 257).isEmpty());
+                    owner, clearPointer.artifactRef(), 0, 257).isEmpty());
 
             RuntimeContext expiringOwner = context("owner-" + runId, "session-expire-" + runId);
             RuntimeToolResultArtifactService.ArtifactPointer expiryPointer = artifactService.offload(

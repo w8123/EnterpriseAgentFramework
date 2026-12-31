@@ -175,7 +175,7 @@ final class McpPlatformModelSkillTools {
         PlatformAuthenticatedSession actor = identity.session();
         return switch (name) {
             case "reachai_skill_capture_preview" -> ctx.skillCaptures.preview(actor, enumText(arguments, "source", Set.of("RUN", "MCP")),
-                        longList(arguments, "callLogIds"), optionalText(arguments, "traceId"), optionalText(arguments, "goal"));
+                        longList(arguments, "callLogIds", 50), optionalText(arguments, "traceId"), optionalText(arguments, "goal"));
             case "reachai_skill_capture_create" -> ctx.skillCaptures.create(actor, requiredText(arguments, "projectCode"),
                         requiredText(arguments, "displayName"), utf8Text(arguments, "skillMd", 48 * 1024, false),
                         optionalText(arguments, "visibility") == null ? "PROJECT" : enumText(arguments, "visibility", Set.of("PRIVATE", "PROJECT", "PUBLIC")),
@@ -252,7 +252,7 @@ final class McpPlatformModelSkillTools {
                         "visibility", "projectCode"));
             case "reachai_skill_version_request_review" -> ctx.skillGovernance.request(identity, McpPlatformSkillGovernancePort.Operation.REVIEW,
                         requiredLong(arguments, "skillId"), requiredLong(arguments, "versionId"), skillDecision(arguments),
-                        optionalText(arguments, "comment"), invocationId(arguments));
+                        optionalText(arguments, "comment", 2000), invocationId(arguments));
             case "reachai_skill_version_request_lifecycle" -> ctx.skillGovernance.request(identity, skillLifecycle(arguments),
                         requiredLong(arguments, "skillId"), requiredLong(arguments, "versionId"), null, null, invocationId(arguments));
             case "reachai_skill_version_execute_approved_change" -> ctx.skillGovernance.execute(identity, requiredText(arguments, "approvalId"));
@@ -266,8 +266,6 @@ final class McpPlatformModelSkillTools {
     private static String skillDecision(Map<String, Object> args) {
         String decision = requiredText(args, "decision");
         if (!Set.of("APPROVE", "REJECT").contains(decision)) throw new McpDomainException("MCP_PARAMS_INVALID", "decision must be APPROVE or REJECT");
-        String comment = optionalText(args, "comment");
-        if (comment != null && comment.length() > 2000) throw new McpDomainException("MCP_PARAMS_INVALID", "comment is too long");
         return decision;
     }
 

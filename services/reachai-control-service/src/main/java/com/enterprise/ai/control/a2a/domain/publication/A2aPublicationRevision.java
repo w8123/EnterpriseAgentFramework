@@ -36,6 +36,11 @@ public record A2aPublicationRevision(
         LocalDateTime createdAt,
         LocalDateTime publishedAt) {
 
+    public static final String PROTOCOL_VERSION = "1.0";
+    public static final java.util.Set<String> INPUT_MEDIA_TYPES = java.util.Set.of(
+            "text/plain", "application/json", "text/uri-list");
+    public static final java.util.Set<String> OUTPUT_MEDIA_TYPES = java.util.Set.of("text/plain");
+
     public A2aPublicationRevision {
         if (publicationId <= 0 || revisionNo <= 0 || agentConfigVersionId <= 0) {
             throw new A2aDomainException("A2A_PUBLICATION_REVISION_ID_INVALID",
@@ -50,7 +55,7 @@ public record A2aPublicationRevision(
         protocolVersion = A2aDomainText.requireText(protocolVersion, "protocolVersion");
         if (!"/a2a/v1".equals(protocolBasePath)
                 || !"HTTP+JSON".equals(protocolBinding)
-                || !"1.0".equals(protocolVersion)) {
+                || !PROTOCOL_VERSION.equals(protocolVersion)) {
             throw new A2aDomainException("A2A_PROTOCOL_CONTRACT_INVALID",
                     "the initial A2A Hub release supports only HTTP+JSON 1.0 at /a2a/v1");
         }
@@ -62,13 +67,10 @@ public record A2aPublicationRevision(
             throw new A2aDomainException("A2A_DEFAULT_MODE_REQUIRED",
                     "defaultInputModes and defaultOutputModes are required");
         }
-        java.util.Set<String> implementedInputs = java.util.Set.of(
-                "text/plain", "application/json", "text/uri-list");
-        java.util.Set<String> implementedOutputs = java.util.Set.of("text/plain");
         if (defaultInputModes.stream().map(value -> value.toLowerCase(java.util.Locale.ROOT))
-                .anyMatch(value -> !implementedInputs.contains(value))
+                .anyMatch(value -> !INPUT_MEDIA_TYPES.contains(value))
                 || defaultOutputModes.stream().map(value -> value.toLowerCase(java.util.Locale.ROOT))
-                .anyMatch(value -> !implementedOutputs.contains(value))) {
+                .anyMatch(value -> !OUTPUT_MEDIA_TYPES.contains(value))) {
             throw new A2aDomainException("A2A_MEDIA_MODE_NOT_IMPLEMENTED",
                     "the initial Runtime adapter supports text/plain, application/json, "
                             + "text/uri-list input and text/plain output only");

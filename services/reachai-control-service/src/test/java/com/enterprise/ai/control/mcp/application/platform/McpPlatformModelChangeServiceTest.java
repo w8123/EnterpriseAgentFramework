@@ -34,6 +34,14 @@ class McpPlatformModelChangeServiceTest {
         assertEquals(200, service.draft(actor, McpPlatformModelWritePort.DraftOperation.TEST, draft).getStatusCode().value());
     }
 
+    @Test void unwrappedOrMismatchedDetailsNeverReachTheWritePort() {
+        for (var invalid : List.of(model("http://a", "ACTIVE"), Map.of("data", Map.of("id", "other")))) {
+            doReturn(ResponseEntity.ok(invalid)).when(catalog).get(actor.session(), "m1");
+            assertEquals(409, service.test(actor, "m1").getStatusCode().value());
+        }
+        verifyNoInteractions(models, approvals);
+    }
+
     @Test void readersWithoutManageCannotTestOrRequest() {
         var reader = identity(List.of());
         doReturn(ResponseEntity.ok(Map.of("data", model("http://a", "ACTIVE")))).when(catalog).get(reader.session(), "m1");
@@ -112,7 +120,7 @@ class McpPlatformModelChangeServiceTest {
     private static Map<String, Object> model(String baseUrl, String status) {
         var model = new LinkedHashMap<String, Object>();
         model.put("id", "m1"); model.put("name", "对话模型"); model.put("provider", "deepseek"); model.put("modelType", "LLM");
-        model.put("modelName", "deepseek-chat"); model.put("protocol", "openai"); model.put("projectCode", null);
+        model.put("modelName", "deepseek-chat"); model.put("protocol", "OPENAI_COMPATIBLE"); model.put("projectCode", null);
         model.put("connection", Map.of("baseUrl", baseUrl, "apiKey", "******")); model.put("status", status);
         return model;
     }

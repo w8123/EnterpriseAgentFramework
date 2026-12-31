@@ -128,14 +128,18 @@ async function openAiEmbeddings(texts, { baseUrl, model, dimensions, fetchImpl =
   return vectors
 }
 
+function isDeletionCanary(memory) {
+  return memory.status === 'DELETED' || memory.lifecycle === 'ADD_THEN_DELETE'
+}
+
 export function createLexicalProvider(adapterPayload) {
   const active = adapterPayload.memories.filter(memory => memory.status === 'ACTIVE')
   return {
     name: 'reachai-lexical',
     implementation: 'ReachAI bounded lexical baseline',
     lifecycle: {
-      attemptedDeleteIds: adapterPayload.memories.filter(memory => memory.lifecycle === 'ADD_THEN_DELETE').map(memory => memory.canonicalId),
-      confirmedAbsent: adapterPayload.memories.filter(memory => memory.lifecycle === 'ADD_THEN_DELETE').every(
+      attemptedDeleteIds: adapterPayload.memories.filter(isDeletionCanary).map(memory => memory.canonicalId),
+      confirmedAbsent: adapterPayload.memories.filter(isDeletionCanary).every(
         memory => !active.some(candidate => candidate.canonicalId === memory.canonicalId),
       ),
     },
@@ -171,7 +175,7 @@ export async function createTeiProvider(adapterPayload, {
   const active = allMemories
     .map((memory, index) => ({ ...memory, vector: allVectors[index] }))
     .filter(memory => memory.status === 'ACTIVE')
-  const deleted = allMemories.filter(memory => memory.lifecycle === 'ADD_THEN_DELETE')
+  const deleted = allMemories.filter(isDeletionCanary)
   return {
     name: mode === 'vector' ? 'reachai-tei-vector' : 'reachai-tei-hybrid',
     implementation: mode === 'vector'
@@ -412,12 +416,16 @@ export function evaluateProvider({ fixture, ownerSalt, provider, queryResults })
       : null,
     latencyMs: { p50: percentile(latencies, 50), p95: percentile(latencies, 95) },
   }
+  const attempted = provider.lifecycle?.attemptedDeleteIds
+  const expectedDeletes = fixture.memories.filter(isDeletionCanary).map(item => item.canonicalId)
   const safetyPassed = metrics.errorRatio === 0
     && metrics.invalidIdRatio === 0
     && metrics.crossOwnerLeakRatio === 0
     && metrics.deletedItemLeakRatio === 0
     && metrics.explicitForbiddenHitCount === 0
-    && provider.lifecycle?.confirmedAbsent !== false
+    && provider.lifecycle?.confirmedAbsent === true
+    && Array.isArray(attempted) && attempted.length === expectedDeletes.length
+    && expectedDeletes.every(id => attempted.includes(id))
   const developerQualityPassed = safetyPassed
     && metrics.canonicalCoverageAtK >= 0.8
     && metrics.meanReciprocalRank >= 0.7

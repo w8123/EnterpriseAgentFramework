@@ -9,9 +9,10 @@ import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingCl
 import com.enterprise.ai.control.aicoding.application.AiCodingHandoffApplicationService;
 import com.enterprise.ai.control.aicoding.application.ProjectOnboardingCreationLock;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ReadinessItem;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationClient;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationCommand;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationView;
+import com.enterprise.ai.control.mcp.application.port.McpPlatformAiCodingPort.Agent;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingProjectCredentialPolicyMapper;
 import com.enterprise.ai.control.identity.PlatformBearerAuthService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
@@ -78,6 +79,8 @@ class AiCodingTaskProtocolHttpTest {
 
     private static final String PLATFORM_TOKEN = "platform-http-token";
 
+    @Autowired
+    private AiCodingTaskMcpPlatformAdapter adapter;
     @LocalServerPort
     private int port;
 
@@ -96,6 +99,9 @@ class AiCodingTaskProtocolHttpTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    // This fixture owns only the coding protocol tables, not the background approval and memory jobs.
+    @MockBean(name = "taskScheduler")
+    private org.springframework.scheduling.TaskScheduler taskScheduler;
     @MockBean
     private CapabilityProjectOnboardingClient capabilityClient;
 
@@ -127,23 +133,18 @@ class AiCodingTaskProtocolHttpTest {
                 "orders-detail");
         Map<String, Object> project = Map.of(
                 "id", 7L,
-                "projectId", 7L,
                 "projectCode", "orders",
                 "name", "Orders",
                 "projectKind", "REGISTERED",
                 "environment", "dev",
                 "registryCredentialConfigured", true,
                 "aiCodingAccess", Map.of("enabled", true));
-        when(capabilityClient.getProjectById(7L)).thenReturn(project);
+        when(capabilityClient.getProjectById(7L)).thenReturn(Map.of(
+                "projectId", 7L, "projectCode", "orders", "name", "Orders"));
         when(capabilityClient.getOnboardingProjectById(7L))
                 .thenReturn(project);
         when(capabilityClient.listProjectTools(7L))
                 .thenReturn(List.of());
-        when(capabilityClient.triggerSdkSync(7L)).thenReturn(Map.of(
-                "projectId", 7L,
-                "projectCode", "orders",
-                "instanceId", "orders-1",
-                "capabilityCount", 2));
         when(embedE2eEvidenceService.latestSuccessfulConversation(
                 anyString(),
                 any(LocalDateTime.class)))
@@ -228,43 +229,14 @@ class AiCodingTaskProtocolHttpTest {
     }
 
     @Test
-    void existingOnboardingTaskCanMoveFromLegacyTokenToMcp() {
-        var session = platformAuth.resolveBearerSession("Bearer " + PLATFORM_TOKEN).orElseThrow();
-        when(platformAiConnections.authenticate("fixture-onboarding-connection")).thenReturn(Optional.of(
-                new PlatformAiConnectionService.ConnectionIdentity(103L, "CODEX", session)));
-        Map<String, Object> project = Map.of("id", 8L, "projectId", 8L, "projectCode", "onboarding-migration",
-                "name", "Migration fixture", "projectKind", "REGISTERED", "environment", "dev",
-                "registryCredentialConfigured", true, "aiCodingAccess", Map.of("enabled", true));
-        when(capabilityClient.getProjectById(8L)).thenReturn(project);
-        when(capabilityClient.getOnboardingProjectById(8L)).thenReturn(project);
-        when(capabilityClient.getReadinessFacts(8L)).thenReturn(Map.of("instanceExists", false, "online", false));
-        ObjectNode command = objectMapper.createObjectNode();
-        command.put("projectId", 8).put("projectCode", "onboarding-migration").put("taskKind", "PROJECT_ONBOARDING")
-                .put("executorProvider", "TRAE").put("title", "项目接入").put("objective", "完成项目接入");
-        command.putArray("targets").addObject().put("targetType", "PROJECT").put("targetKey", "onboarding-migration")
-                .put("targetRole", "PRIMARY").put("accessMode", "READ_WRITE");
-        String taskId = requireBody(exchange(HttpMethod.POST, "/api/ai-coding-console/tasks", command, PLATFORM_TOKEN))
-                .path("taskId").asText();
-        var legacy = handoffService.issueForConnection(taskId, "tester");
-        var active = handoffService.activateForConnection(legacy.handoffId(),
-                new ActivationCommand(AiCodingHandoffApplicationService.ACTIVATION_SCHEMA, legacy.activationCode(),
-                        new ActivationClient("TRAE", "legacy-terminal")), "http://localhost:" + port);
-        String code = requireBody(exchange(HttpMethod.POST, "/api/ai-coding-console/tasks/" + taskId + "/claim-codes",
-                objectMapper.createObjectNode(), PLATFORM_TOKEN)).path("activationCode").asText();
-        assertEquals(HttpStatus.UNAUTHORIZED, exchange(HttpMethod.GET,
-                "/api/ai-coding/tasks/" + taskId + "/context", null, active.taskToken()).getStatusCode());
-        JsonNode claimed = mcpCall("fixture-onboarding-connection", "reachai_ai_coding_task_claim",
-                Map.of("taskId", taskId, "claimCode", code));
-        assertTrue(claimed.has("result"), claimed.toString());
-        assertFalse(claimed.path("result").path("isError").asBoolean(), claimed.toString());
-        JsonNode context = mcpCall("fixture-onboarding-connection", "reachai_ai_coding_task_context", Map.of("taskId", taskId));
-        assertTrue(context.has("result"), context.toString());
-        assertFalse(context.path("result").path("isError").asBoolean(), context.toString());
-        assertEquals(taskId, context.path("result").path("structuredContent").path("data").path("task").path("taskId").asText());
+    void retiredTaskRestProtocolIsNotRegistered() {
+        String taskId = createPageMapTask().path("taskId").asText();
+        assertEquals(HttpStatus.NOT_FOUND, exchange(HttpMethod.GET,
+                "/api/ai-coding/tasks/" + taskId + "/context", null, PLATFORM_TOKEN).getStatusCode());
     }
-
-    @Test
-    void keepsOnboardingResultAppliedUntilServerObservedReadinessPasses() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void keepsOnboardingResultAppliedUntilSelectedReadinessPassesWithoutResourceSync(boolean embedChat) {
         when(capabilityClient.getReadinessFacts(7L)).thenReturn(Map.of(
                 "instanceExists", false,
                 "online", false));
@@ -281,6 +253,7 @@ class AiCodingTaskProtocolHttpTest {
         target.put("targetKey", "orders");
         target.put("targetRole", "PRIMARY");
         target.put("accessMode", "READ_WRITE");
+        target.putObject("snapshot").put("embedChat", embedChat).put("sdkLanguage", "java");
         JsonNode task = requireBody(exchange(
                 HttpMethod.POST,
                 "/api/ai-coding-console/tasks",
@@ -293,40 +266,30 @@ class AiCodingTaskProtocolHttpTest {
                 "/api/ai-coding-console/tasks/" + taskId + "/handoffs",
                 objectMapper.createObjectNode().put("issuedBy", "tester"),
                 PLATFORM_TOKEN);
-        assertEquals(HttpStatus.GONE, retiredHandoff.getStatusCode());
-        assertEquals("PROJECT_ONBOARDING_MCP_REQUIRED", retiredHandoff.getBody().path("code").asText());
+        assertEquals(HttpStatus.NOT_FOUND, retiredHandoff.getStatusCode());
 
-        ActivationView activated = activateTaskForConnection(taskId, "TRAE", "trae-onboarding-gate-test");
-        String taskToken = activated.taskToken();
-        String taskRoot = activated.taskRoot();
-        requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/events",
-                event("evt-onboarding-started", "STARTED", "开始接入"),
-                taskToken));
-        JsonNode context = requireBody(exchangeAbsolute(
-                HttpMethod.GET,
-                taskRoot + "/context",
-                null,
-                taskToken));
-        assertEquals(
-                taskRoot + "/verifications/{verificationKey}",
-                context.path("endpoints")
-                        .path("verificationsUrlTemplate")
-                        .asText());
+        claimTask(taskId);
+        JsonNode ready = requireBody(agent(taskId, Agent.CONTEXT, null));
+        assertEquals("READY", ready.path("task").path("executionStatus").asText());
+        var premature = agent(taskId, Agent.VERIFY, objectMapper.createObjectNode().put("verificationKey", "SDK_SYNC"));
+        assertEquals(HttpStatus.CONFLICT, premature.getStatusCode());
+        assertEquals("MCP_AI_CODING_TASK_CONFLICT", premature.getBody().path("code").asText());
+        requireBody(agent(taskId, Agent.EVENT, event("evt-onboarding-started", "STARTED", "开始接入")));
+        JsonNode context = requireBody(agent(taskId, Agent.CONTEXT, null));
+        assertEquals("RUNNING", context.path("task").path("executionStatus").asText());
+        assertFalse(context.has("endpoints"));
+        assertEquals(embedChat, context.at("/scope/embedChat").asBoolean());
+        assertEquals(embedChat ? 2 : 0, context.path("verificationGuide").size());
+        if (embedChat) {
+            assertEquals("EMBED_CONVERSATION_E2E", context.at("/verificationGuide/0/key").asText());
+            assertEquals("OBSERVATION", context.at("/verificationGuide/0/type").asText());
+        }
         assertEquals("reachai-onboarding-skill",
                 context.path("requiredResources").path(0).path("id").asText());
         assertEquals(true,
                 context.path("requiredResources").path(0)
                         .path("requiredBeforeEditing").asBoolean());
-        assertEquals("SDK_SYNC",
-                context.path("verificationGuide").path(0).path("key").asText());
-        assertEquals("ACTION",
-                context.path("verificationGuide").path(0).path("type").asText());
-        assertEquals("EMBED_CONVERSATION_E2E",
-                context.path("verificationGuide").path(2).path("key").asText());
-        assertEquals("OBSERVATION",
-                context.path("verificationGuide").path(2).path("type").asText());
+        assertEquals(5, context.at("/artifactContract/example/steps").size());
         assertTrue(context.path("artifactContract").path("referencedSchemas")
                 .has("delivery-evidence-v1.schema.json"));
         assertEquals(
@@ -339,33 +302,9 @@ class AiCodingTaskProtocolHttpTest {
                         .path("downloadUrl")
                         .asText());
 
-        HttpHeaders wrongTypeHeaders = new HttpHeaders();
-        wrongTypeHeaders.setBearerAuth(taskToken);
-        wrongTypeHeaders.setContentType(MediaType.TEXT_PLAIN);
-        ResponseEntity<JsonNode> wrongType = rest.exchange(
-                taskRoot + "/events",
-                HttpMethod.POST,
-                new HttpEntity<>("{}", wrongTypeHeaders),
-                JsonNode.class);
-        assertEquals(
-                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
-                wrongType.getStatusCode());
-        assertEquals(
-                "AI_CODING_TASK_UNSUPPORTED_MEDIA_TYPE",
-                wrongType.getBody().path("code").asText());
-
-        JsonNode verification = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/verifications/SDK_SYNC",
-                null,
-                taskToken));
-        assertEquals("PASS", verification.path("status").asText());
-        assertEquals(
-                2,
-                verification.path("result")
-                        .path("capabilityCount")
-                        .asInt());
-        verify(capabilityClient).triggerSdkSync(7L);
+        var sync = agent(taskId, Agent.VERIFY, objectMapper.createObjectNode().put("verificationKey", "SDK_SYNC"));
+        assertEquals(HttpStatus.BAD_REQUEST, sync.getStatusCode());
+        verify(capabilityClient, org.mockito.Mockito.never()).triggerSdkSync(7L);
 
         ObjectNode artifact = objectMapper.createObjectNode();
         artifact.put("schema", "reachai.ai-coding.artifact.v1");
@@ -377,14 +316,11 @@ class AiCodingTaskProtocolHttpTest {
         artifact.set(
                 "content",
                 context.path("artifactContract").path("example"));
-        artifact.putObject("reportedBy")
-                .put("provider", "TRAE")
-                .put("sessionRef", "trae-onboarding-gate-test");
-        JsonNode applied = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/artifacts",
-                artifact,
-                taskToken));
+        if (!embedChat) {
+            ((ObjectNode) artifact.at("/content/steps/3")).put("status", "SKIPPED").put("message", "未选择对话框");
+            ((ObjectNode) artifact.get("content")).putNull("browserVerification");
+        }
+        JsonNode applied = requireBody(agent(taskId, Agent.ARTIFACT, artifact));
         assertEquals(
                 "RESULT_APPLIED",
                 applied.path("task").path("executionStatus").asText());
@@ -403,10 +339,8 @@ class AiCodingTaskProtocolHttpTest {
                 .contains("SDK 注册与配置"));
         assertTrue(blocked.path("blockers").toString()
                 .contains("业务服务在线"));
-        assertTrue(blocked.path("blockers").toString()
-                .contains("SDK 同步回调"));
-        assertTrue(blocked.path("blockers").toString()
-                .contains("授权对话链路"));
+        assertFalse(blocked.path("blockers").toString().contains("SDK 同步回调"));
+        assertEquals(embedChat, blocked.path("blockers").toString().contains("授权对话链路"));
         assertEquals(
                 "PENDING",
                 blocked.path("readiness").findValues("status").get(0).asText());
@@ -419,19 +353,18 @@ class AiCodingTaskProtocolHttpTest {
 
         when(capabilityClient.getReadinessFacts(7L)).thenReturn(Map.of(
                 "instanceExists", true,
+                "sdkLanguage", "java",
                 "online", true,
-                "lastHeartbeatAt", "2026-07-26T10:05:00",
-                "sdkCallbackStatus", "PASS",
-                "sdkCallbackVerifiedAt", "2026-07-25T09:30:00",
-                "sdkCallbackMessage", "已完成签名回调并收到能力快照",
-                "sdkCallbackEvidence",
-                "http://business/reachai/registry/capabilities/sync"));
-        when(embedE2eEvidenceService.latestSuccessfulConversation(
-                anyString(),
-                any(LocalDateTime.class)))
-                .thenReturn(EmbedConversationEvidence.passed(
-                        "Observed real Embed conversation.",
-                        "sessionId=embed-test; sdkVersion=1.0.0-SNAPSHOT; userMessages=1; assistantMessages=1"));
+                "lastHeartbeatAt", "2026-07-26T10:05:00"));
+        if (embedChat) {
+            JsonNode waiting = requireBody(exchange(HttpMethod.POST,
+                    "/api/ai-coding-console/tasks/" + taskId + "/acceptance-verification", null, PLATFORM_TOKEN));
+            assertFalse(waiting.path("acceptanceReady").asBoolean());
+            assertEquals(1, waiting.path("blockers").size());
+            assertTrue(waiting.path("blockers").toString().contains("授权对话链路"));
+            when(embedE2eEvidenceService.latestSuccessfulConversation(anyString(), any(LocalDateTime.class)))
+                    .thenReturn(EmbedConversationEvidence.passed("Observed real Embed conversation.", "sessionId=embed-test"));
+        }
 
         JsonNode verified = requireBody(exchange(
                 HttpMethod.POST,
@@ -444,12 +377,12 @@ class AiCodingTaskProtocolHttpTest {
         assertEquals("PROJECT", runtimeEvidence.path("scope").asText());
         assertEquals("LAST_HEARTBEAT", runtimeEvidence.path("timeKind").asText());
         assertEquals("2026-07-26T10:05:00", runtimeEvidence.path("observedAt").asText());
-        JsonNode callbackEvidence = verified.path("readiness").get(2).path("evidence");
-        assertEquals("2026-07-25T09:30:00", callbackEvidence.path("observedAt").asText());
-        assertFalse(callbackEvidence.toString().contains("http://business"));
-        JsonNode conversationEvidence = verified.path("readiness").get(3).path("evidence");
-        assertEquals("TASK_WINDOW", conversationEvidence.path("scope").asText());
-        assertFalse(conversationEvidence.has("observedAt"));
+        assertEquals(embedChat ? 3 : 2, verified.path("readiness").size());
+        if (embedChat) {
+            JsonNode conversationEvidence = verified.at("/readiness/2/evidence");
+            assertEquals("TASK_WINDOW", conversationEvidence.path("scope").asText());
+            assertFalse(conversationEvidence.has("observedAt"));
+        }
         assertEquals(
                 "ACCEPTANCE_READY",
                 verified.path("task").path("executionStatus").asText());
@@ -459,22 +392,15 @@ class AiCodingTaskProtocolHttpTest {
         assertTrue(consoleDetail(taskId).path("events").toString()
                 .contains("ACCEPTANCE_BLOCKED"));
 
-        ResponseEntity<JsonNode> closedDeliveryToken = exchangeAbsolute(
-                HttpMethod.GET,
-                taskRoot + "/context",
-                null,
-                taskToken);
+        ResponseEntity<JsonNode> closedClaim = agent(taskId, Agent.CONTEXT, null);
         assertEquals(
-                HttpStatus.UNAUTHORIZED,
-                closedDeliveryToken.getStatusCode());
-
-        ResponseEntity<JsonNode> unnecessaryReissue = exchange(
-                HttpMethod.POST,
-                "/api/ai-coding-console/tasks/" + taskId + "/handoffs",
-                objectMapper.createObjectNode().put("issuedBy", "tester"),
-                PLATFORM_TOKEN);
-        assertEquals(HttpStatus.GONE, unnecessaryReissue.getStatusCode());
-        assertEquals("PROJECT_ONBOARDING_MCP_REQUIRED", unnecessaryReissue.getBody().path("code").asText());
+                HttpStatus.FORBIDDEN,
+                closedClaim.getStatusCode());
+        JsonNode accepted = requireBody(exchange(HttpMethod.POST,
+                "/api/ai-coding-console/tasks/" + taskId + "/acceptance",
+                objectMapper.createObjectNode().put("passed", true).put("message", "确认接入"), PLATFORM_TOKEN));
+        assertEquals("COMPLETED", accepted.path("executionStatus").asText());
+        verify(capabilityClient, org.mockito.Mockito.never()).triggerSdkSync(7L);
     }
 
     @Test
@@ -535,22 +461,12 @@ class AiCodingTaskProtocolHttpTest {
                 PLATFORM_TOKEN));
         String taskId = task.path("taskId").asText();
 
-        ActivationView activated = activateTaskForConnection(taskId, "TRAE", "trae-pre-release-gate-test");
-        String taskToken = activated.taskToken();
-        String taskRoot = activated.taskRoot();
-        requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/events",
-                event(
+        claimTask(taskId);
+        requireBody(agent(taskId, Agent.EVENT, event(
                         "evt-pre-release-started",
                         "STARTED",
-                        "Started exact release verification."),
-                taskToken));
-        JsonNode context = requireBody(exchangeAbsolute(
-                HttpMethod.GET,
-                taskRoot + "/context",
-                null,
-                taskToken));
+                        "Started exact release verification.")));
+        JsonNode context = requireBody(agent(taskId, Agent.CONTEXT, null));
         ObjectNode content = context.path("artifactContract")
                 .path("example")
                 .deepCopy();
@@ -565,14 +481,7 @@ class AiCodingTaskProtocolHttpTest {
                 .put("key", "reachai.pre-release-report")
                 .put("version", "v1");
         artifact.set("content", content);
-        artifact.putObject("reportedBy")
-                .put("provider", "TRAE")
-                .put("sessionRef", "trae-pre-release-gate-test");
-        JsonNode applied = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/artifacts",
-                artifact,
-                taskToken));
+        JsonNode applied = requireBody(agent(taskId, Agent.ARTIFACT, artifact));
         assertEquals(
                 "APPLIED",
                 applied.path("artifact").path("processingStatus").asText());
@@ -606,7 +515,7 @@ class AiCodingTaskProtocolHttpTest {
     }
 
     @Test
-    void appliesProjectCredentialPolicyToNewHandoffsAndTaskTokens()
+    void appliesProjectCredentialPolicyToNewHandoffsAndClaimLifetimes()
             throws Exception {
         ResponseEntity<JsonNode> unauthenticated = exchange(
                 HttpMethod.GET,
@@ -650,14 +559,6 @@ class AiCodingTaskProtocolHttpTest {
 
         JsonNode task = createPageMapTask();
         String taskId = task.path("taskId").asText();
-        assertEquals(
-                HttpStatus.GONE,
-                exchange(
-                        HttpMethod.POST,
-                        "/api/ai-coding-console/tasks/" + taskId + "/handoffs",
-                        objectMapper.createObjectNode(),
-                        PLATFORM_TOKEN).getStatusCode());
-
         LocalDateTime issuedAfter = LocalDateTime.now();
         JsonNode claimCode = requireBody(exchange(
                 HttpMethod.POST,
@@ -672,24 +573,11 @@ class AiCodingTaskProtocolHttpTest {
 
         String handoffId = handoffService.latest(taskId).getHandoffId();
         LocalDateTime activatedAfter = LocalDateTime.now();
-        ActivationView result = handoffService.activateForConnection(
-                handoffId,
-                new ActivationCommand(
-                        AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                        claimCode.path("activationCode").asText(),
-                        new ActivationClient("TRAE", "trae-policy-test")),
-                "http://localhost:" + port);
+        var result = handoffService.activateForConnection(handoffId, claimCode.path("activationCode").asText(), 101L);
         long tokenHours = Duration.between(activatedAfter, result.tokenExpiresAt()).toHours();
         assertTrue(tokenHours >= 95 && tokenHours <= 96);
 
-        ResponseEntity<JsonNode> contextResponse = exchangeAbsolute(
-                HttpMethod.GET,
-                result.taskRoot() + "/context",
-                null,
-                result.taskToken());
-        assertEquals(
-                StandardCharsets.UTF_8,
-                contextResponse.getHeaders().getContentType().getCharset());
+        ResponseEntity<JsonNode> contextResponse = agent(taskId, Agent.CONTEXT, null);
         assertEquals(
                 "扫描订单页面",
                 requireBody(contextResponse).path("task").path("title").asText());
@@ -707,22 +595,13 @@ class AiCodingTaskProtocolHttpTest {
                 "WAITING_CONNECT",
                 detail.path("task").path("connection").path("status").asText());
 
-        ActivationCommand staleActivation = new ActivationCommand(
-                AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                first.activationCode(),
-                new ActivationClient("TRAE", null));
         assertEquals(
                 HttpStatus.CONFLICT,
                 assertThrows(ResponseStatusException.class, () -> handoffService.activateForConnection(
-                        first.handoffId(), staleActivation, "http://localhost:" + port)).getStatusCode());
+                        first.handoffId(), first.activationCode(), 101L)).getStatusCode());
 
-        ActivationCommand currentActivation = new ActivationCommand(
-                AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                second.activationCode(),
-                new ActivationClient("TRAE", null));
-        ActivationView activated = handoffService.activateForConnection(
-                second.handoffId(), currentActivation, "http://localhost:" + port);
-        assertTrue(activated.taskToken().startsWith("rtt_"));
+        var activated = handoffService.activateForConnection(second.handoffId(), second.activationCode(), 101L);
+        assertNotNull(activated.leaseExpiresAt());
     }
 
     @Test
@@ -736,14 +615,10 @@ class AiCodingTaskProtocolHttpTest {
                 LocalDateTime.now().minusMinutes(1),
                 handoff.handoffId());
 
-        ActivationCommand activation = new ActivationCommand(
-                AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                handoff.activationCode(),
-                new ActivationClient("TRAE", "trae-expired-test"));
         assertEquals(
                 HttpStatus.GONE,
                 assertThrows(ResponseStatusException.class, () -> handoffService.activateForConnection(
-                        handoff.handoffId(), activation, "http://localhost:" + port)).getStatusCode());
+                        handoff.handoffId(), handoff.activationCode(), 101L)).getStatusCode());
 
         Map<String, Object> persisted = jdbcTemplate.queryForMap(
                 "SELECT activation_status, closed_at, close_reason "
@@ -766,15 +641,7 @@ class AiCodingTaskProtocolHttpTest {
         JsonNode task = createPageMapTask();
         String taskId = task.path("taskId").asText();
         var handoff = handoffService.issueForConnection(taskId, "tester");
-        ActivationView activated = handoffService.activateForConnection(
-                handoff.handoffId(),
-                new ActivationCommand(
-                        AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                        handoff.activationCode(),
-                        new ActivationClient("TRAE", "trae-heartbeat-test")),
-                "http://localhost:" + port);
-        String taskToken = activated.taskToken();
-        String taskRoot = activated.taskRoot();
+        handoffService.activateForConnection(handoff.handoffId(), handoff.activationCode(), 101L);
 
         jdbcTemplate.update(
                 "UPDATE control_ai_coding_task_handoff "
@@ -786,11 +653,7 @@ class AiCodingTaskProtocolHttpTest {
         assertEquals("TIMED_OUT", timedOut.path("status").asText());
         assertEquals("LEASE_EXPIRED", timedOut.path("timeoutReason").asText());
 
-        JsonNode heartbeat = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/heartbeat",
-                objectMapper.createObjectNode(),
-                taskToken));
+        JsonNode heartbeat = requireBody(agent(taskId, Agent.HEARTBEAT, objectMapper.createObjectNode()));
         assertEquals("ACTIVE", heartbeat.path("status").asText());
         assertEquals(
                 "ACTIVE",
@@ -800,15 +663,11 @@ class AiCodingTaskProtocolHttpTest {
         requireBody(exchange(
                 HttpMethod.POST,
                 "/api/ai-coding-console/tasks/" + taskId + "/cancel",
-                objectMapper.createObjectNode().put("actor", "tester"),
+                null,
                 PLATFORM_TOKEN));
         assertEquals(
-                HttpStatus.UNAUTHORIZED,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/heartbeat",
-                        objectMapper.createObjectNode(),
-                        taskToken).getStatusCode());
+                HttpStatus.FORBIDDEN,
+                agent(taskId, Agent.HEARTBEAT, objectMapper.createObjectNode()).getStatusCode());
         assertEquals(
                 "CLOSED",
                 consoleDetail(taskId).path("task")
@@ -832,14 +691,10 @@ class AiCodingTaskProtocolHttpTest {
                                 + "WHERE task_id = ?",
                         taskId));
 
-        ActivationCommand activation = new ActivationCommand(
-                AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                handoff.activationCode(),
-                new ActivationClient("TRAE", null));
         ResponseStatusException response = assertThrows(
                 ResponseStatusException.class,
                 () -> handoffService.activateForConnection(
-                        handoff.handoffId(), activation, "http://localhost:" + port));
+                        handoff.handoffId(), handoff.activationCode(), 101L));
 
         assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
         assertEquals(
@@ -864,14 +719,8 @@ class AiCodingTaskProtocolHttpTest {
     void closesOpenQuestionsWhenTaskIsCancelled() {
         JsonNode task = createPageMapTask();
         String taskId = task.path("taskId").asText();
-        ActivationView activated = activateTaskForConnection(taskId, "TRAE", null);
-        String taskToken = activated.taskToken();
-        String taskRoot = activated.taskRoot();
-        requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/events",
-                event("evt-cancel-started", "STARTED", "开始执行"),
-                taskToken));
+        claimTask(taskId);
+        requireBody(agent(taskId, Agent.EVENT, event("evt-cancel-started", "STARTED", "开始执行")));
 
         ObjectNode question = objectMapper.createObjectNode();
         question.put("schema", "reachai.ai-coding.question.v1");
@@ -880,17 +729,12 @@ class AiCodingTaskProtocolHttpTest {
         question.put("title", "等待确认");
         question.put("body", "取消任务后这个问题应关闭");
         question.putArray("options");
-        question.put("askedBy", "TRAE");
-        requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/questions",
-                question,
-                taskToken));
+        requireBody(agent(taskId, Agent.ASK, question));
 
         requireBody(exchange(
                 HttpMethod.POST,
                 "/api/ai-coding-console/tasks/" + taskId + "/cancel",
-                objectMapper.createObjectNode().put("actor", "tester"),
+                null,
                 PLATFORM_TOKEN));
         JsonNode cancelled = consoleDetail(taskId);
         assertEquals(
@@ -920,25 +764,17 @@ class AiCodingTaskProtocolHttpTest {
         String taskId = task.path("taskId").asText();
         var handoff = handoffService.issueForConnection(taskId, "tester");
 
-        ActivationCommand invalid = new ActivationCommand(
-                AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                "invalid-activation-code",
-                new ActivationClient("TRAE", null));
         for (int attempt = 0; attempt < 5; attempt++) {
             assertEquals(
                     HttpStatus.UNAUTHORIZED,
                     assertThrows(ResponseStatusException.class, () -> handoffService.activateForConnection(
-                            handoff.handoffId(), invalid, "http://localhost:" + port)).getStatusCode());
+                            handoff.handoffId(), "invalid-activation-code", 101L)).getStatusCode());
         }
 
-        ActivationCommand valid = new ActivationCommand(
-                AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                handoff.activationCode(),
-                new ActivationClient("TRAE", null));
         assertEquals(
                 HttpStatus.CONFLICT,
                 assertThrows(ResponseStatusException.class, () -> handoffService.activateForConnection(
-                        handoff.handoffId(), valid, "http://localhost:" + port)).getStatusCode());
+                        handoff.handoffId(), handoff.activationCode(), 101L)).getStatusCode());
         assertEquals(
                 "CLOSED",
                 consoleDetail(taskId).path("task")
@@ -971,65 +807,33 @@ class AiCodingTaskProtocolHttpTest {
         // The issuer is the signed-in account, so a client-supplied issuedBy is no longer read.
 
         var handoff = handoffService.issueForConnection(taskId, "tester");
-        ActivationCommand oversizedSessionRef = new ActivationCommand(
-                AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                handoff.activationCode(),
-                new ActivationClient("TRAE", "x".repeat(257)));
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> handoffService.activateForConnection(
-                        handoff.handoffId(), oversizedSessionRef, "http://localhost:" + port));
-
-        ActivationView activated = handoffService.activateForConnection(
-                handoff.handoffId(),
-                new ActivationCommand(
-                        AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                        handoff.activationCode(),
-                        new ActivationClient("TRAE", "trae-length-test")),
-                "http://localhost:" + port);
-        String taskToken = activated.taskToken();
-        String taskRoot = activated.taskRoot();
+        assertThrows(IllegalArgumentException.class, () -> handoffService.activateForConnection(
+                handoff.handoffId(), "x".repeat(257), 101L));
+        handoffService.activateForConnection(handoff.handoffId(), handoff.activationCode(), 101L);
 
         assertEquals(
                 HttpStatus.BAD_REQUEST,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/events",
-                        event(
+                agent(taskId, Agent.EVENT, event(
                                 "evt-length-message",
                                 "PROGRESS",
-                                "x".repeat(1001)),
-                        taskToken).getStatusCode());
+                                "x".repeat(1001))).getStatusCode());
         assertEquals(
                 HttpStatus.BAD_REQUEST,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/events",
-                        event(
+                agent(taskId, Agent.EVENT, event(
                                 "x".repeat(97),
                                 "STARTED",
-                                "开始扫描"),
-                        taskToken).getStatusCode());
+                                "开始扫描")).getStatusCode());
 
-        requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/events",
-                event("evt-length-start", "STARTED", "开始扫描"),
-                taskToken));
+        requireBody(agent(taskId, Agent.EVENT, event("evt-length-start", "STARTED", "开始扫描")));
         ObjectNode question = objectMapper.createObjectNode();
         question.put("schema", "reachai.ai-coding.question.v1");
         question.put("clientEventId", "evt-length-question");
         question.put("questionId", "question-length");
         question.put("title", "x".repeat(257));
         question.put("body", "请选择扫描分支");
-        question.put("askedBy", "TRAE");
         assertEquals(
                 HttpStatus.BAD_REQUEST,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/questions",
-                        question,
-                        taskToken).getStatusCode());
+                agent(taskId, Agent.ASK, question).getStatusCode());
         question.put("title", "选择扫描分支");
         question.putArray("options");
         for (int index = 0; index < 21; index++) {
@@ -1037,20 +841,12 @@ class AiCodingTaskProtocolHttpTest {
         }
         assertEquals(
                 HttpStatus.BAD_REQUEST,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/questions",
-                        question,
-                        taskToken).getStatusCode());
+                agent(taskId, Agent.ASK, question).getStatusCode());
         question.remove("options");
         question.put("body", "严".repeat(20_001));
         assertEquals(
                 HttpStatus.BAD_REQUEST,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/questions",
-                        question,
-                        taskToken).getStatusCode());
+                agent(taskId, Agent.ASK, question).getStatusCode());
 
         ObjectNode oversizedArtifact = artifactEnvelope(
                 "evt-length-artifact",
@@ -1058,11 +854,7 @@ class AiCodingTaskProtocolHttpTest {
                 validPageMapContent());
         assertEquals(
                 HttpStatus.BAD_REQUEST,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/artifacts",
-                        oversizedArtifact,
-                        taskToken).getStatusCode());
+                agent(taskId, Agent.ARTIFACT, oversizedArtifact).getStatusCode());
         assertEquals(
                 "RUNNING",
                 consoleDetail(taskId).path("task")
@@ -1070,7 +862,7 @@ class AiCodingTaskProtocolHttpTest {
     }
 
     @Test
-    void completesTaskScopedZeroInstallPageMapRoundTrip() {
+    void completesClaimedPageMapRoundTrip() {
         ResponseEntity<JsonNode> unauthenticated = exchange(
                 HttpMethod.GET,
                 "/api/ai-coding-console/tasks?projectId=7",
@@ -1098,33 +890,17 @@ class AiCodingTaskProtocolHttpTest {
         String otherTaskId = otherTask.path("taskId").asText();
 
         var handoff = handoffService.issueForConnection(taskId, "tester");
-        ActivationCommand activation = new ActivationCommand(
-                AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                handoff.activationCode(),
-                new ActivationClient("TRAE", "trae-http-test"));
-        ActivationView activated = handoffService.activateForConnection(
-                handoff.handoffId(), activation, "http://localhost:" + port);
-        String taskToken = activated.taskToken();
-        String taskRoot = activated.taskRoot();
-        assertTrue(taskToken.startsWith("rtt_"));
+        handoffService.activateForConnection(handoff.handoffId(), handoff.activationCode(), 101L);
 
         assertEquals(
                 HttpStatus.CONFLICT,
                 assertThrows(ResponseStatusException.class, () -> handoffService.activateForConnection(
-                        handoff.handoffId(), activation, "http://localhost:" + port)).getStatusCode());
+                        handoff.handoffId(), handoff.activationCode(), 101L)).getStatusCode());
 
-        ResponseEntity<JsonNode> crossTask = exchange(
-                HttpMethod.GET,
-                "/api/ai-coding/tasks/" + otherTaskId + "/context",
-                null,
-                taskToken);
-        assertEquals(HttpStatus.UNAUTHORIZED, crossTask.getStatusCode());
+        ResponseEntity<JsonNode> crossTask = agent(otherTaskId, Agent.CONTEXT, null);
+        assertEquals(HttpStatus.FORBIDDEN, crossTask.getStatusCode());
 
-        JsonNode context = requireBody(exchangeAbsolute(
-                HttpMethod.GET,
-                taskRoot + "/context",
-                null,
-                taskToken));
+        JsonNode context = requireBody(agent(taskId, Agent.CONTEXT, null));
         assertEquals(
                 "reachai.ai-coding.task-context.v1",
                 context.path("schema").asText());
@@ -1141,11 +917,9 @@ class AiCodingTaskProtocolHttpTest {
                 context.path("protocolGuide")
                         .path("startedEventExample")
                         .path("eventType").asText());
-        assertEquals(
-                "TRAE",
-                context.path("protocolGuide")
-                        .path("startedEventExample")
-                        .path("reportedBy").asText());
+        assertFalse(context.path("protocolGuide").path("startedEventExample").has("reportedBy"));
+        assertTrue(context.path("protocolGuide").path("eventStateRules").findValuesAsText("eventType")
+                .contains("DISCONNECTED"));
         assertFalse(context.path("protocolGuide")
                 .path("completionPolicy")
                 .path("eventsCanCompleteTask").asBoolean());
@@ -1191,11 +965,7 @@ class AiCodingTaskProtocolHttpTest {
         forgedProviderEvent.put("reportedBy", "CURSOR");
         assertEquals(
                 HttpStatus.BAD_REQUEST,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/events",
-                        forgedProviderEvent,
-                        taskToken).getStatusCode());
+                agent(taskId, Agent.EVENT, forgedProviderEvent).getStatusCode());
 
         ObjectNode started = event(
                 "evt-started",
@@ -1204,22 +974,14 @@ class AiCodingTaskProtocolHttpTest {
         started.putObject("payload")
                 .put("phase", "discovery")
                 .put("authorization", "Bearer must-not-persist");
-        JsonNode running = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/events",
-                started,
-                taskToken));
+        JsonNode running = requireBody(agent(taskId, Agent.EVENT, started));
         assertEquals("RUNNING", running.path("executionStatus").asText());
         assertEquals(
                 HttpStatus.BAD_REQUEST,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/events",
-                        event(
+                agent(taskId, Agent.EVENT, event(
                                 "evt-fake-completed",
                                 "COMPLETED",
-                                "自然语言声称已经完成"),
-                        taskToken).getStatusCode());
+                                "自然语言声称已经完成")).getStatusCode());
         JsonNode afterFakeCompletion = consoleDetail(taskId);
         assertEquals(
                 "RUNNING",
@@ -1229,21 +991,13 @@ class AiCodingTaskProtocolHttpTest {
         assertTrue(afterFakeCompletion.path("events").toString()
                 .contains("Trae 开始扫描页面"));
 
-        ResponseEntity<JsonNode> sameStarted = exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/events",
-                started,
-                taskToken);
+        ResponseEntity<JsonNode> sameStarted = agent(taskId, Agent.EVENT, started);
         assertEquals(HttpStatus.OK, sameStarted.getStatusCode());
         ObjectNode changedStarted = started.deepCopy();
         changedStarted.put("message", "different replay");
         assertEquals(
                 HttpStatus.CONFLICT,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/events",
-                        changedStarted,
-                        taskToken).getStatusCode());
+                agent(taskId, Agent.EVENT, changedStarted).getStatusCode());
 
         ObjectNode question = objectMapper.createObjectNode();
         question.put("schema", "reachai.ai-coding.question.v1");
@@ -1252,7 +1006,6 @@ class AiCodingTaskProtocolHttpTest {
         question.put("title", "是否包含管理后台");
         question.put("body", "页面地图是否包含仅管理员可见的后台页面？");
         question.putArray("options").add("包含").add("不包含");
-        question.put("askedBy", "TRAE");
         ObjectNode forgedProviderQuestion = question.deepCopy();
         forgedProviderQuestion.put(
                 "clientEventId",
@@ -1263,33 +1016,17 @@ class AiCodingTaskProtocolHttpTest {
         forgedProviderQuestion.put("askedBy", "CURSOR");
         assertEquals(
                 HttpStatus.BAD_REQUEST,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/questions",
-                        forgedProviderQuestion,
-                        taskToken).getStatusCode());
-        JsonNode asked = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/questions",
-                question,
-                taskToken));
+                agent(taskId, Agent.ASK, forgedProviderQuestion).getStatusCode());
+        JsonNode asked = requireBody(agent(taskId, Agent.ASK, question));
         assertEquals("OPEN", asked.path("status").asText());
         assertEquals(
                 HttpStatus.OK,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/questions",
-                        question,
-                        taskToken).getStatusCode());
+                agent(taskId, Agent.ASK, question).getStatusCode());
         ObjectNode changedQuestion = question.deepCopy();
         changedQuestion.put("body", "different replay");
         assertEquals(
                 HttpStatus.CONFLICT,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/questions",
-                        changedQuestion,
-                        taskToken).getStatusCode());
+                agent(taskId, Agent.ASK, changedQuestion).getStatusCode());
 
         JsonNode waiting = consoleDetail(taskId);
         assertEquals(
@@ -1302,23 +1039,15 @@ class AiCodingTaskProtocolHttpTest {
                 .contains("must-not-persist"));
         assertEquals(
                 HttpStatus.CONFLICT,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/events",
-                        event(
+                agent(taskId, Agent.EVENT, event(
                                 "evt-invalid-restarted",
                                 "STARTED",
-                                "不能用 STARTED 绕过问题"),
-                        taskToken).getStatusCode());
+                                "不能用 STARTED 绕过问题")).getStatusCode());
 
-        JsonNode waitingProgress = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/events",
-                event(
+        JsonNode waitingProgress = requireBody(agent(taskId, Agent.EVENT, event(
                         "evt-progress-while-waiting",
                         "PROGRESS",
-                        "等待回答期间完成了独立诊断"),
-                taskToken));
+                        "等待回答期间完成了独立诊断")));
         assertEquals(
                 "WAITING_USER",
                 waitingProgress.path("executionStatus").asText());
@@ -1347,11 +1076,7 @@ class AiCodingTaskProtocolHttpTest {
                 answer,
                 PLATFORM_TOKEN));
 
-        JsonNode answeredQuestions = requireBody(exchangeAbsolute(
-                HttpMethod.GET,
-                taskRoot + "/questions",
-                null,
-                taskToken));
+        JsonNode answeredQuestions = requireBody(agent(taskId, Agent.QUESTIONS, null));
         assertEquals("ANSWERED", answeredQuestions.path(0)
                 .path("status").asText());
         assertEquals("不包含", answeredQuestions.path(0)
@@ -1362,20 +1087,12 @@ class AiCodingTaskProtocolHttpTest {
                         .path("executionStatus").asText());
         assertEquals(
                 HttpStatus.CONFLICT,
-                exchangeAbsolute(
-                        HttpMethod.POST,
-                        taskRoot + "/events",
-                        event(
+                agent(taskId, Agent.EVENT, event(
                                 "evt-invalid-started-after-answer",
                                 "STARTED",
-                                "回答后仍应使用 RESUMED"),
-                        taskToken).getStatusCode());
+                                "回答后仍应使用 RESUMED")).getStatusCode());
 
-        JsonNode resumed = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/events",
-                event("evt-resumed", "RESUMED", "已读取回答，继续扫描"),
-                taskToken));
+        JsonNode resumed = requireBody(agent(taskId, Agent.EVENT, event("evt-resumed", "RESUMED", "已读取回答，继续扫描")));
         assertEquals("RUNNING", resumed.path("executionStatus").asText());
 
         ObjectNode badArtifact = artifactEnvelope(
@@ -1383,11 +1100,7 @@ class AiCodingTaskProtocolHttpTest {
                 "page-map-bad",
                 validPageMapContent());
         ((ObjectNode) badArtifact.path("content")).remove("scannedAt");
-        JsonNode rejected = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/artifacts",
-                badArtifact,
-                taskToken));
+        JsonNode rejected = requireBody(agent(taskId, Agent.ARTIFACT, badArtifact));
         assertEquals(
                 "REJECTED",
                 rejected.path("artifact").path("processingStatus").asText());
@@ -1395,14 +1108,10 @@ class AiCodingTaskProtocolHttpTest {
                 "RUNNING",
                 rejected.path("task").path("executionStatus").asText());
 
-        JsonNode applied = requireBody(exchangeAbsolute(
-                HttpMethod.POST,
-                taskRoot + "/artifacts",
-                artifactEnvelope(
+        JsonNode applied = requireBody(agent(taskId, Agent.ARTIFACT, artifactEnvelope(
                         "evt-good-artifact",
                         "page-map-final",
-                        validPageMapContent()),
-                taskToken));
+                        validPageMapContent())));
         assertEquals(
                 "APPLIED",
                 applied.path("artifact").path("processingStatus").asText());
@@ -1418,31 +1127,39 @@ class AiCodingTaskProtocolHttpTest {
                 "/api/registry/projects/orders/page-workbench/pages",
                 null,
                 PLATFORM_TOKEN));
+        assertTrue(pages.isArray());
         assertEquals(1, pages.size());
         assertEquals("orders-list", pages.path(0).path("pageKey").asText());
         assertEquals(
                 "/orders",
                 pages.path(0).path("routePattern").asText());
 
-        ResponseEntity<JsonNode> terminalToken = exchangeAbsolute(
-                HttpMethod.GET,
-                taskRoot + "/context",
-                null,
-                taskToken);
-        assertEquals(HttpStatus.UNAUTHORIZED, terminalToken.getStatusCode());
+        ResponseEntity<JsonNode> terminalClaim = agent(taskId, Agent.CONTEXT, null);
+        assertEquals(HttpStatus.FORBIDDEN, terminalClaim.getStatusCode());
     }
 
-    private ActivationView activateTaskForConnection(String taskId, String provider, String sessionRef) {
-        var handoff = handoffService.issueForConnection(taskId, "tester");
-        return handoffService.activateForConnection(
-                handoff.handoffId(),
-                new ActivationCommand(
-                        AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                        handoff.activationCode(),
-                        new ActivationClient(provider, sessionRef)),
-                "http://localhost:" + port);
+    private void claimTask(String taskId) {
+        var issued = handoffService.issueForConnection(taskId, "tester");
+        handoffService.activateForConnection(issued.handoffId(), issued.activationCode(), 101L);
     }
 
+    private ResponseEntity<JsonNode> agent(String taskId, Agent step, JsonNode body) {
+        var session = platformAuth.resolveBearerSession("Bearer " + PLATFORM_TOKEN).orElseThrow();
+        var actor = new PlatformAiConnectionService.ConnectionIdentity(101L, "CODEX", session);
+        var request = new MockHttpServletRequest("POST", "/mcp/platform");
+        request.setServerName("localhost");
+        request.setServerPort(port);
+        var previous = RequestContextHolder.getRequestAttributes();
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        try {
+            Map<String, Object> arguments = body == null ? Map.of() :
+                    objectMapper.convertValue(body, new com.fasterxml.jackson.core.type.TypeReference<>() {});
+            var response = adapter.agent(actor, taskId, step, arguments);
+            return ResponseEntity.status(response.getStatusCode()).body(objectMapper.valueToTree(response.getBody()));
+        } finally {
+            RequestContextHolder.setRequestAttributes(previous);
+        }
+    }
     private ReadinessItem releaseReadiness(String status) {
         ObjectNode evidence = objectMapper.createObjectNode();
         evidence.put("source", "reachai-runtime-service");
@@ -1490,7 +1207,6 @@ class AiCodingTaskProtocolHttpTest {
         command.put("clientEventId", clientEventId);
         command.put("eventType", eventType);
         command.put("message", message);
-        command.put("reportedBy", "TRAE");
         return command;
     }
 
@@ -1506,9 +1222,6 @@ class AiCodingTaskProtocolHttpTest {
                 .put("key", "reachai.page-map-report")
                 .put("version", "v1");
         envelope.set("content", content);
-        envelope.putObject("reportedBy")
-                .put("provider", "TRAE")
-                .put("sessionRef", "trae-http-test");
         return envelope;
     }
 

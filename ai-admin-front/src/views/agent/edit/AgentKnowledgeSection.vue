@@ -7,7 +7,7 @@
     density="compact"
   >
     <template #actions>
-      <el-button type="primary" :icon="Plus" :disabled="isNew" @click="openKnowledgePicker">
+      <el-button type="primary" :icon="Plus" :disabled="isNew || (independentAgent && !canManageAgent)" @click="openKnowledgePicker">
         添加知识库
       </el-button>
     </template>
@@ -17,12 +17,14 @@
       title="请先保存当前 Agent，再添加知识库。"
       source="backdrop"
     />
-    <div v-else-if="!knowledgeTools.length" class="knowledge-empty-state">
+    <LiquidGlassNotice v-if="independentAgent && !isNew" type="info"
+      title="自动接入知识库需要同时管理智能体、独立知识库和所选模型，并可创建、发布工作流。" source="backdrop" />
+    <div v-if="!isNew && !knowledgeTools.length" class="knowledge-empty-state">
       <span class="knowledge-card__icon"><el-icon><Reading /></el-icon></span>
       <strong>暂未添加知识库</strong>
       <p>添加后，用户问到制度、流程等资料时，Agent 会查询知识库并附上出处。</p>
     </div>
-    <div v-else class="knowledge-list">
+    <div v-else-if="knowledgeTools.length" class="knowledge-list">
       <article v-for="row in knowledgeTools" :key="row.workflowId" class="knowledge-card">
         <span class="knowledge-card__icon"><el-icon><Reading /></el-icon></span>
         <div class="knowledge-card__copy">
@@ -31,9 +33,11 @@
         </div>
         <div class="knowledge-card__actions">
           <span>{{ row.enabled !== false ? '已启用' : '已停用' }}</span>
-          <el-switch v-model="row.enabled" size="small" :aria-label="`启用 ${knowledgeToolLabel(row)}`" />
+          <el-switch v-model="row.enabled" size="small" :aria-label="`启用 ${knowledgeToolLabel(row)}`"
+            :disabled="row.enabled !== false && workflowPolicies[row.workflowId]?.routing === 'REQUIRED'" />
           <el-button link type="danger" @click="removeWorkflowToolById(row.workflowId)">移除</el-button>
         </div>
+        <AgentWorkflowPolicy class="knowledge-policy" :tool="row" />
       </article>
       <p class="knowledge-hint">修改只保存在草稿里；保存草稿后可以先调试，再发布。</p>
     </div>
@@ -59,7 +63,7 @@
       <div v-else-if="!knowledgeOptionsLoading && !knowledgeOptions.length" class="knowledge-empty-state is-compact">
         <strong>没有可用的知识库</strong>
       </div>
-      <div v-for="kb in knowledgeOptions" :key="kb.code" class="knowledge-picker__row">
+      <div v-for="kb in knowledgeOptions" :key="knowledgeOptionKey(kb)" class="knowledge-picker__row">
         <div class="knowledge-card__copy">
           <strong>{{ kb.name || kb.code }}</strong>
           <p>{{ kb.description || kb.code }}</p>
@@ -69,8 +73,8 @@
           v-else
           type="primary"
           plain
-          :loading="knowledgeAddingCode === kb.code"
-          :disabled="Boolean(knowledgeAddingCode) && knowledgeAddingCode !== kb.code"
+          :loading="knowledgeAddingKey === knowledgeOptionKey(kb)"
+          :disabled="Boolean(knowledgeAddingKey) && knowledgeAddingKey !== knowledgeOptionKey(kb)"
           @click="addKnowledgeBase(kb)"
         >
           添加
@@ -88,18 +92,23 @@ import { Plus, Reading } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import { useAgentEditorContext } from './useAgentEditor'
+import AgentWorkflowPolicy from './AgentWorkflowPolicy.vue'
 import { LiquidGlassNotice, LiquidGlassButton } from '@/components/common/liquid-glass'
 
 const {
   isNew,
+  independentAgent,
+  canManageAgent,
   activeConfigSection,
   knowledgeTools,
+  workflowPolicies,
   knowledgeToolLabel,
   knowledgePickerVisible,
   knowledgeOptions,
   knowledgeOptionsLoading,
   knowledgeLoadError,
-  knowledgeAddingCode,
+  knowledgeAddingKey,
+  knowledgeOptionKey,
   knowledgeOptionAttached,
   loadKnowledgeOptions,
   openKnowledgePicker,
@@ -153,6 +162,9 @@ const {
 .knowledge-picker__row {
   background: var(--surface-glass-inset);
 }
+
+.knowledge-card { flex-wrap: wrap; }
+.knowledge-card .knowledge-policy { width: 100%; padding: 12px 0 0; }
 
 .knowledge-card__icon {
   display: grid;

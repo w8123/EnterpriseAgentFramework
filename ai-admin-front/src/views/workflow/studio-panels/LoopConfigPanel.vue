@@ -76,7 +76,7 @@
           @update:model-value="patchVariable(index, { name: String($event || '') })"
         />
         <StudioVariableSelect
-          :model-value="item.value"
+          :model-value="typeof item.value === 'string' ? item.value : JSON.stringify(item.value)"
           :variable-options="variableOptions"
           placeholder="初始值，如 1 或 params.start"
           @update:model-value="patchVariable(index, { value: $event })"

@@ -14,9 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -28,6 +26,7 @@ class WorkflowExternalApiAccessServiceTest {
 
     private ConcurrentHashMap<String, ControlWorkflowApiAccessEntity> store;
     private ControlWorkflowApiAccessMapper mapper;
+    private ControlWorkflowApiKeyMapper keyMapper;
     private PlatformAuthAuditService auditService;
     private WorkflowExternalApiAccessService service;
     private PlatformAuthenticatedSession actor;
@@ -43,103 +42,44 @@ class WorkflowExternalApiAccessServiceTest {
             ControlWorkflowApiAccessEntity e = store.get(inv.getArgument(0));
             return e == null ? null : copyOf(e);
         });
-        when(mapper.insert(any(ControlWorkflowApiAccessEntity.class))).thenAnswer(inv -> {
-            ControlWorkflowApiAccessEntity e = inv.getArgument(0);
-            store.put(e.getWorkflowId(), copyOf(e));
-            return 1;
-        });
+        when(mapper.lockById(anyString())).thenAnswer(inv -> mapper.selectById((String) inv.getArgument(0)));
+        org.mockito.Mockito.doAnswer(inv -> {
+            var row = new ControlWorkflowApiAccessEntity();
+            row.setWorkflowId(inv.getArgument(0));
+            row.setEnabled(false);
+            store.putIfAbsent(row.getWorkflowId(), row);
+            return null;
+        }).when(mapper).reserve(anyString());
+        when(mapper.deleteById(anyString())).thenAnswer(inv -> store.remove(inv.getArgument(0)) == null ? 0 : 1);
         when(mapper.updateById(any(ControlWorkflowApiAccessEntity.class))).thenAnswer(inv -> {
             ControlWorkflowApiAccessEntity e = inv.getArgument(0);
             store.put(e.getWorkflowId(), copyOf(e));
             return 1;
         });
-        when(mapper.touchLastUsed(anyString(), anyString(), any(LocalDateTime.class))).thenAnswer(inv -> {
-            String wfId = inv.getArgument(0);
-            String hash = inv.getArgument(1);
-            LocalDateTime now = inv.getArgument(2);
-            ControlWorkflowApiAccessEntity e = store.get(wfId);
-            if (e != null && Boolean.TRUE.equals(e.getEnabled()) && hash.equals(e.getSecretHash())) {
-                e.setLastUsedAt(now);
-                return 1;
-            }
-            return 0;
-        });
-
-        service = new WorkflowExternalApiAccessService(mapper, auditService);
+        keyMapper = mock(ControlWorkflowApiKeyMapper.class);
+        var authorization = mock(WorkflowExternalApiAuthorization.class);
+        service = new WorkflowExternalApiAccessService(mapper, auditService, keyMapper, authorization);
 
         PlatformPrincipal user = new PlatformPrincipal(99L, "dev", "Dev");
         actor = new PlatformAuthenticatedSession(user, "sess_1", LocalDateTime.now().plusHours(1),
                 List.of("DEVELOPER"), List.of("workflow:publish"), List.of());
         workflowMeta = new WorkflowExternalApiAccessService.WorkflowMeta(
-                "wf_demo_1", 10L, "erp-demo", "库存查询", "stock_check", true, 77L, 3);
+                "wf_demo_1", 10L, "erp-demo", "库存查询", "stock_check", true, 77L, "3.0.0");
+        when(authorization.require(actor, workflowMeta.workflowId(), "workflow:publish")).thenReturn(workflowMeta);
     }
 
     @Test
-    void firstEnableIssuesSecretStoresOnlyHashAndReEnablePreservesSecret() {
-        var initial = service.getAccess(workflowMeta);
-        assertFalse(initial.enabled());
-        assertFalse(initial.hasSecret());
-        assertEquals("/api/v1/workflows/wf_demo_1", initial.endpointBasePath());
-
-        var enabled = service.updateEnabled(actor, workflowMeta, true);
-        assertTrue(enabled.access().enabled());
-        assertTrue(enabled.access().hasSecret());
-        assertEquals(1, enabled.access().secretVersion());
-        assertNotNull(enabled.secret());
-        assertTrue(enabled.secret().startsWith("rwk_"));
-        assertEquals(68, enabled.secret().length());
-
-        ControlWorkflowApiAccessEntity saved = store.get("wf_demo_1");
-        assertNotNull(saved);
-        assertNotEquals(enabled.secret(), saved.getSecretHash());
-        assertEquals(WorkflowExternalApiAccessService.digest(enabled.secret()), saved.getSecretHash());
-
-        var verified = service.authenticate("wf_demo_1", enabled.secret());
-        assertEquals("wf_demo_1", verified.workflowId());
-        assertEquals("erp-demo", verified.projectCode());
-
-        var disabled = service.updateEnabled(actor, workflowMeta, false);
-        assertFalse(disabled.access().enabled());
-        assertTrue(disabled.access().hasSecret());
-        assertNull(disabled.secret());
-
-        ResponseStatusException disabledEx = assertThrows(ResponseStatusException.class,
-                () -> service.authenticate("wf_demo_1", enabled.secret()));
-        assertEquals(HttpStatus.FORBIDDEN, disabledEx.getStatusCode());
-
-        ResponseStatusException wrongWhileDisabled = assertThrows(ResponseStatusException.class,
-                () -> service.authenticate("wf_demo_1", "rwk_" + "0".repeat(64)));
-        assertEquals(HttpStatus.UNAUTHORIZED, wrongWhileDisabled.getStatusCode());
-
-        var reEnabled = service.updateEnabled(actor, workflowMeta, true);
-        assertTrue(reEnabled.access().enabled());
-        assertNull(reEnabled.secret());
-        assertEquals("wf_demo_1", service.authenticate("wf_demo_1", enabled.secret()).workflowId());
-    }
-
-    @Test
-    void rotateSecretImmediatelyInvalidatesPreviousSecret() {
-        var first = service.updateEnabled(actor, workflowMeta, true);
-        String oldSecret = first.secret();
-
-        var rotated = service.rotateSecret(actor, workflowMeta);
-        assertNotNull(rotated.secret());
-        assertNotEquals(oldSecret, rotated.secret());
-        assertEquals(2, rotated.access().secretVersion());
-        assertTrue(rotated.access().enabled());
-
-        ResponseStatusException oldEx = assertThrows(ResponseStatusException.class,
-                () -> service.authenticate("wf_demo_1", oldSecret));
-        assertEquals(HttpStatus.UNAUTHORIZED, oldEx.getStatusCode());
-
-        var ok = service.authenticate("wf_demo_1", rotated.secret());
-        assertEquals(2, ok.secretVersion());
+    void switchAloneDoesNotIssueOrAuthorizeAnyKey() {
+        assertFalse(service.getAccess(workflowMeta).enabled());
+        assertTrue(service.updateEnabled(actor, workflowMeta.workflowId(), true).enabled());
+        org.mockito.Mockito.verifyNoInteractions(keyMapper);
+        assertEquals(HttpStatus.UNAUTHORIZED, assertThrows(ResponseStatusException.class,
+                () -> service.authenticate("wf_demo_1", "rwk_" + "a".repeat(64))).getStatusCode());
     }
 
     @Test
     void supportsNamedMultiApiKeysWithExpiryPerKeyQuotaAndIndividualRevocation() {
         ConcurrentHashMap<String, ControlWorkflowApiKeyEntity> keyStore = new ConcurrentHashMap<>();
-        ControlWorkflowApiKeyMapper keyMapper = mock(ControlWorkflowApiKeyMapper.class);
         when(keyMapper.insert(any(ControlWorkflowApiKeyEntity.class))).thenAnswer(inv -> {
             ControlWorkflowApiKeyEntity e = inv.getArgument(0);
             keyStore.put(e.getKeyId(), copyKey(e));
@@ -188,11 +128,10 @@ class WorkflowExternalApiAccessServiceTest {
             }
             return 0;
         });
-        service.setKeyMapper(keyMapper);
 
-        var enabled = service.updateEnabled(actor, workflowMeta, true);
-        var keyA = service.createKey(actor, workflowMeta, "ERP 生产调用", LocalDateTime.now().plusDays(30), 120);
-        var keyB = service.createKey(actor, workflowMeta, "测试环境", LocalDateTime.now().plusDays(7), 15);
+        service.updateEnabled(actor, workflowMeta.workflowId(), true);
+        var keyA = service.createKey(actor, workflowMeta.workflowId(), "ERP 生产调用", LocalDateTime.now().plusDays(30), 120);
+        var keyB = service.createKey(actor, workflowMeta.workflowId(), "测试环境", LocalDateTime.now().plusDays(7), 15);
         assertTrue(keyA.key().keyId().startsWith("wfk_"));
         assertTrue(keyA.secret().startsWith("rwk_"));
         assertTrue(keyA.key().active());
@@ -204,14 +143,20 @@ class WorkflowExternalApiAccessServiceTest {
         assertEquals(keyA.key().keyId(), verifiedA.keyId());
         assertEquals(120, verifiedA.rateLimitPerMinute());
 
-        // Revoking Key A invalidates A while Key B and legacy secret remain valid
-        var revokedA = service.revokeKey(actor, workflowMeta, keyA.key().keyId());
+        // Revoking Key A invalidates A while Key B remains valid
+        var revokedA = service.revokeKey(actor, workflowMeta.workflowId(), keyA.key().keyId());
         assertFalse(revokedA.active());
         assertNotNull(revokedA.revokedAt());
         assertEquals(HttpStatus.UNAUTHORIZED, assertThrows(ResponseStatusException.class,
                 () -> service.authenticate("wf_demo_1", keyA.secret())).getStatusCode());
         assertEquals(keyB.key().keyId(), service.authenticate("wf_demo_1", keyB.secret()).keyId());
-        assertNull(service.authenticate("wf_demo_1", enabled.secret()).keyId());
+        service.updateEnabled(actor, workflowMeta.workflowId(), false);
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> service.authenticate("wf_demo_1", keyB.secret())).getStatusCode());
+        service.updateEnabled(actor, workflowMeta.workflowId(), true);
+        assertEquals(keyB.key().keyId(), service.authenticate("wf_demo_1", keyB.secret()).keyId());
+        assertEquals(HttpStatus.UNAUTHORIZED, assertThrows(ResponseStatusException.class,
+                () -> service.authenticate("wf_demo_1", keyA.secret())).getStatusCode());
 
         // Expired Key B is rejected with 401
         keyStore.get(keyB.key().keyId()).setExpiresAt(LocalDateTime.now().minusMinutes(1));
@@ -244,13 +189,8 @@ class WorkflowExternalApiAccessServiceTest {
         dst.setProjectId(src.getProjectId());
         dst.setProjectCode(src.getProjectCode());
         dst.setEnabled(src.getEnabled());
-        dst.setSecretHash(src.getSecretHash());
-        dst.setSecretHint(src.getSecretHint());
-        dst.setSecretVersion(src.getSecretVersion());
         dst.setCreatedByUserId(src.getCreatedByUserId());
         dst.setUpdatedByUserId(src.getUpdatedByUserId());
-        dst.setSecretRotatedAt(src.getSecretRotatedAt());
-        dst.setLastUsedAt(src.getLastUsedAt());
         dst.setCreatedAt(src.getCreatedAt());
         dst.setUpdatedAt(src.getUpdatedAt());
         return dst;

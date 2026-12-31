@@ -20,7 +20,8 @@ const sampleSteps: WorkflowDebugStepResult[] = [
     nodeType: 'LLM',
     status: 'SUCCESS',
     elapsedMs: 700,
-    rawOutput: {
+    output: { nodeOutput: { usage: { totalTokens: 99999 } } },
+    artifact: {
       model: 'gpt-4o-mini',
       usage: { promptTokens: 420, completionTokens: 180, totalTokens: 600 },
     },
@@ -36,6 +37,13 @@ const sampleSteps: WorkflowDebugStepResult[] = [
 ]
 
 describe('WorkflowTraceWaterfall', () => {
+  it('does not bill a business output or classify an unknown status as successful', () => {
+    const summary = buildTraceWaterfall([{ ...sampleSteps[1], artifact: {}, status: 'UNRECOGNIZED' }])
+    expect(summary.totalTokens).toBe(0)
+    expect(summary.rows[0].status).toBe('unknown')
+    expect(buildTraceWaterfall([{ ...sampleSteps[1], nodeType: 'TOOL' }]).totalTokens).toBe(0)
+  })
+
   it('computes waterfall offsets, bottleneck index, and prompt/completion token breakdown', () => {
     const summary = buildTraceWaterfall(sampleSteps)
     expect(summary.totalElapsedMs).toBe(1000)
@@ -55,6 +63,7 @@ describe('WorkflowTraceWaterfall', () => {
     const wrapper = mount(WorkflowTraceWaterfall, {
       props: { steps: sampleSteps, selectedIndex: 1 },
     })
+    expect(wrapper.text()).toContain('步骤累计耗时')
     expect(wrapper.text()).toContain('输入 420')
     expect(wrapper.text()).toContain('输出 180')
     expect(wrapper.text()).toContain('合计 600')

@@ -18,6 +18,7 @@ import java.util.Map;
 @Service
 @RequiredArgsConstructor
 public class McpPlatformAgentReleaseService {
+    private static final int CONTRACT_VERSION = 1;
     private final McpPlatformAgentAuthoringPort authoring;
     private final PlatformAiApprovalService approvals;
     private final ObjectMapper json;
@@ -39,6 +40,7 @@ public class McpPlatformAgentReleaseService {
         Long versionId;
         Map<String, Long> pins;
         try {
+            if (number(frozen.get("contractVersion")) != CONTRACT_VERSION) throw changed();
             agentId = text(frozen.get("agentId")); revision = text(frozen.get("baseRevision"));
             versionId = number(frozen.get("configVersionId")); pins = pins(frozen.get("workflowVersions"));
             if (!("AGENT:" + agentId).equals(claim.subject())) throw changed();
@@ -47,9 +49,11 @@ public class McpPlatformAgentReleaseService {
                 throw new ResponseStatusException(current == null ? HttpStatus.SERVICE_UNAVAILABLE : current.getStatusCode());
             }
             Map<String, Object> latest = snapshot(current.getBody(), agentId, versionId, revision);
-            if (!java.util.Objects.equals(numberOrNull(latest.get("projectId")), numberOrNull(frozen.get("projectId")))
+            if (number(latest.get("contractVersion")) != CONTRACT_VERSION
+                    || !java.util.Objects.equals(numberOrNull(latest.get("projectId")), numberOrNull(frozen.get("projectId")))
                     || !java.util.Objects.equals(latest.get("projectCode"), frozen.get("projectCode"))
                     || !java.util.Objects.equals(numberOrNull(latest.get("activeConfigVersionId")), numberOrNull(frozen.get("activeConfigVersionId")))
+                    || !java.util.Objects.equals(businessDigest(latest), businessDigest(frozen))
                     || !pins.equals(pins(latest.get("workflowVersions")))) throw changed();
         } catch (RuntimeException refusal) {
             return failedBeforeDispatch(actor, approvalId, refusalResponse(refusal));
@@ -57,8 +61,11 @@ public class McpPlatformAgentReleaseService {
 
         ResponseEntity<?> response;
         try {
-            response = authoring.publishApproved(actor.session(), agentId, versionId, revision,
-                    numberOrNull(frozen.get("projectId")), (String) frozen.get("projectCode"), pins);
+            String digest = businessDigest(frozen);
+            response = digest == null ? authoring.publishApproved(actor.session(), agentId, versionId, revision,
+                    numberOrNull(frozen.get("projectId")), (String) frozen.get("projectCode"), pins)
+                    : authoring.publishReviewed(actor.session(), agentId, versionId, revision,
+                    numberOrNull(frozen.get("projectId")), (String) frozen.get("projectCode"), pins, digest);
         } catch (RuntimeException uncertain) {
             ResponseEntity<?> refusal = refusalResponse(uncertain);
             if (refusal.getStatusCode().is4xxClientError()) {
@@ -111,13 +118,23 @@ public class McpPlatformAgentReleaseService {
         if ((projectId == null) != (projectCode == null)
                 || projectCode != null && (!(projectCode instanceof String code) || code.isBlank())) throw changed();
         Map<String, Object> result = new LinkedHashMap<>();
+        result.put("contractVersion", CONTRACT_VERSION);
         result.put("agentId", agentId); result.put("configVersionId", versionId); result.put("baseRevision", revision);
         result.put("projectId", projectId); result.put("projectCode", projectCode);
         result.put("activeConfigVersionId", numberOrNull(current.get("activeConfigVersionId")));
         result.put("workflowVersions", pins(current.get("workflowVersions")));
+        if (businessDigest(current) != null) result.put("businessReview", current.get("businessReview"));
+        else if ("PROJECT_CAPABILITIES".equals(base.get("toolCatalogMode"))) throw changed();
         result.put("snapshot", json.convertValue(base, new TypeReference<Map<String, Object>>() { }));
         result.put("identity", json.convertValue(identity, new TypeReference<Map<String, Object>>() { }));
         return result;
+    }
+
+    private static String businessDigest(Map<?, ?> value) {
+        if (!value.containsKey("businessReview")) return null;
+        if (value.get("businessReview") instanceof Map<?, ?> review
+                && review.get("digest") instanceof String digest && digest.matches("[0-9a-f]{64}")) return digest;
+        throw changed();
     }
 
     private static Map<String, Long> pins(Object value) {

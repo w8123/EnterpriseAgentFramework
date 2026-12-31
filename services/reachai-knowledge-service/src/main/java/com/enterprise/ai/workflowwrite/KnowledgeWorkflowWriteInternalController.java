@@ -6,9 +6,6 @@ import com.enterprise.ai.domain.entity.KnowledgeBase;
 import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
 import com.enterprise.ai.pipeline.chunk.ChunkStrategy;
 import com.enterprise.ai.pipeline.chunk.ChunkStrategyFactory;
-import com.enterprise.ai.pipeline.chunk.impl.FixedLengthChunkStrategy;
-import com.enterprise.ai.pipeline.chunk.impl.ParagraphChunkStrategy;
-import com.enterprise.ai.pipeline.chunk.impl.SemanticChunkStrategy;
 import com.enterprise.ai.repository.KnowledgeBaseLookup;
 import com.enterprise.ai.service.KnowledgeService;
 import com.enterprise.ai.service.impl.KnowledgeIndexWriteService;
@@ -54,11 +51,6 @@ public class KnowledgeWorkflowWriteInternalController {
         this.chunkStrategies = chunkStrategies;
     }
 
-    public KnowledgeWorkflowWriteInternalController(KnowledgeBaseLookup knowledgeBases,
-                                                    KnowledgeService knowledgeService) {
-        this(knowledgeBases, knowledgeService, defaultFactory());
-    }
-
     @PostMapping("/text")
     public ApiResult<Map<String, Object>> writeText(@Valid @RequestBody WriteTextRequest request) {
         KnowledgeBase kb;
@@ -92,15 +84,16 @@ public class KnowledgeWorkflowWriteInternalController {
                         normalizedText,
                         contentHash,
                         chunks));
-        if (outcome != null && outcome.idempotentReplay()) {
+        if (outcome == null) return ApiResult.fail("知识库写入未返回结果");
+        if (outcome.idempotentReplay()) {
             return ApiResult.ok(Map.of(
                     "fileId", outcome.fileId(),
                     "chunkCount", outcome.chunkCount(),
                     "knowledgeBaseCode", outcome.knowledgeBaseCode(),
                     "idempotentReplay", true));
         }
-        int chunkCount = outcome != null ? outcome.chunkCount() : chunks.size();
-        return ApiResult.ok(Map.of("fileId", fileId, "chunkCount", chunkCount, "knowledgeBaseCode", kb.getCode()));
+        return ApiResult.ok(Map.of("fileId", outcome.fileId(), "chunkCount", outcome.chunkCount(),
+                "knowledgeBaseCode", outcome.knowledgeBaseCode()));
     }
 
     static List<String> chunk(String text, KnowledgeBase kb, ChunkStrategyFactory factory) {
@@ -116,17 +109,10 @@ public class KnowledgeWorkflowWriteInternalController {
                 ? DEFAULT_CHUNK_OVERLAP
                 : Math.max(0, kb.getChunkOverlap());
         int chunkOverlap = Math.min(rawOverlap, Math.max(0, chunkSize - 1));
-        ChunkStrategy strategy = (factory == null ? defaultFactory() : factory).getStrategy(splitType);
+        ChunkStrategy strategy = factory.getStrategy(splitType);
         return strategy.split(text.trim(), chunkSize, chunkOverlap).stream()
                 .filter(StringUtils::hasText)
                 .toList();
-    }
-
-    private static ChunkStrategyFactory defaultFactory() {
-        return new ChunkStrategyFactory(List.of(
-                new FixedLengthChunkStrategy(),
-                new ParagraphChunkStrategy(),
-                new SemanticChunkStrategy()));
     }
 
     private static String sha256(String value) {

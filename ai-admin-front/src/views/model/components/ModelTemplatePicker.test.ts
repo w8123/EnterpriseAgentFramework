@@ -82,23 +82,20 @@ const catalog = [
 ]
 
 async function mountPicker(props: Record<string, unknown> = {}) {
-  getModelTemplates.mockResolvedValue({ data: { data: catalog } })
+  getModelTemplates.mockResolvedValue({ data: catalog })
   getModelCatalogStatus.mockResolvedValue({
     data: {
-      data: {
-        enabled: true,
-        autoSyncEnabled: true,
-        zoneId: 'Asia/Shanghai',
-        businessDate: '2026-08-25',
-        analyzerConfigured: true,
-        stale: false,
-        catalogVerifiedAt: '2026-08-25T09:30:00',
-        lastAnySuccessfulAt: '2026-08-25T09:35:00',
-        sourceCount: 8,
-        completedToday: 8,
-        message: '今日官方模型目录已同步',
-        sources: [],
-      },
+      autoSyncEnabled: true,
+      zoneId: 'Asia/Shanghai',
+      businessDate: '2026-08-25',
+      analyzerConfigured: true,
+      stale: false,
+      catalogVerifiedAt: '2026-08-25T09:30:00',
+      lastAnySuccessfulAt: '2026-08-25T09:35:00',
+      sourceCount: 8,
+      completedToday: 8,
+      message: '今日官方模型目录已同步',
+      sources: [],
     },
   })
   const wrapper = mount(ModelTemplatePicker, {
@@ -194,18 +191,16 @@ describe('ModelTemplatePicker two-step catalog', () => {
     expect(wrapper.text()).not.toContain('返回选择厂商')
 
     getModelTemplates.mockResolvedValue({
-      data: {
-        data: [
-          sampleTemplate({
-            id: 'tpl-3',
-            name: 'OpenAI GPT',
-            provider: 'openai',
-            modelName: 'gpt-5.2',
-            iconKey: 'openai',
-            sortOrder: 10,
-          }),
-        ],
-      },
+      data: [
+        sampleTemplate({
+          id: 'tpl-3',
+          name: 'OpenAI GPT',
+          provider: 'openai',
+          modelName: 'gpt-5.2',
+          iconKey: 'openai',
+          sortOrder: 10,
+        }),
+      ],
     })
     await wrapper.find('.catalog-reload').trigger('click')
     await flushPromises()

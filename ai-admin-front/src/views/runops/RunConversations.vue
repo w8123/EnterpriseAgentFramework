@@ -26,6 +26,19 @@
             :prefix-icon="Search"
             @clear="applyFilters"
           />
+          <LiquidGlassSelect
+            v-model="filters.projectCode"
+            source="wallpaper"
+            clearable
+            filterable
+            placeholder="全部业务系统"
+            dropdown-title="业务系统"
+            aria-label="业务系统"
+            class="project-filter"
+            @change="applyFilters"
+          >
+            <el-option v-for="project in projectOptions" :key="project.code" :label="project.label" :value="project.code" />
+          </LiquidGlassSelect>
           <LiquidGlassSelect v-model="filters.agentId" source="wallpaper" clearable filterable placeholder="全部 Agent" dropdown-title="Agent" aria-label="Agent" class="agent-filter" @change="applyFilters">
             <el-option v-for="agent in agents" :key="agent.id" :label="agent.name || agent.keySlug" :value="agent.id" />
           </LiquidGlassSelect>
@@ -154,7 +167,7 @@
     </LiquidGlassCard>
 
     <AddToEvalDialog
-      v-if="detail?.conversation.agentId"
+      v-if="canEvaluate && detail?.conversation.agentId"
       v-model="addToEvalVisible"
       :trace-id="addToEvalTraceId"
       :agent-id="detail.conversation.agentId"
@@ -181,13 +194,22 @@ import {
   LiquidGlassSelect,
 } from '@/components/common/liquid-glass'
 import { getRunCenterConversation, listRunCenterConversations } from '@/api/runops'
+import { getScanProjects } from '@/api/scanProject'
 import { listAgents } from '@/api/workflow'
 import type { ConversationDetail, ConversationSummary } from '@/types/runops'
+import type { ScanProject } from '@/types/scanProject'
 import type { Agent } from '@/types/workflow'
 import RunCenterNav from './components/RunCenterNav.vue'
 import AddToEvalDialog from './components/AddToEvalDialog.vue'
 import { platformSessionUser } from '@/auth/platformSession'
-import { hasPlatformPermission, PLATFORM_PERMISSION_AGENT_EVALUATE } from '@/auth/platformAccess'
+import {
+  hasPlatformPermission,
+  hasPlatformResourcePermission,
+  platformProjectPermissionScopes,
+  PLATFORM_PERMISSION_AGENT_EVALUATE,
+  PLATFORM_PERMISSION_READ,
+  PLATFORM_PERMISSION_RUNOPS_READ,
+} from '@/auth/platformAccess'
 import { conversationBadge, conversationUserLabel, firstProblemTurn, runErrorText, turnState, type TurnTone } from './conversationView'
 
 const route = useRoute()
@@ -196,6 +218,7 @@ const router = useRouter()
 const queryText = (key: string) => (typeof route.query[key] === 'string' ? String(route.query[key]).trim() : '')
 
 const filters = reactive({
+  projectCode: queryText('projectCode'),
   keyword: queryText('keyword'),
   agentId: queryText('agentId'),
   days: Number(route.query.days) > 0 ? Number(route.query.days) : 7,
@@ -205,23 +228,53 @@ const loading = ref(false)
 const loadError = ref('')
 const conversations = ref<ConversationSummary[]>([])
 const agents = ref<Agent[]>([])
+const projects = ref<ScanProject[]>([])
 const selectedId = ref(queryText('sessionId'))
 const detail = ref<ConversationDetail>()
 const detailLoading = ref(false)
 const detailError = ref(false)
 const appliedFilters = ref({ ...filters })
-const hasAppliedFilters = computed(() => Boolean(appliedFilters.value.keyword || appliedFilters.value.agentId || appliedFilters.value.problemsOnly))
+const hasAppliedFilters = computed(() => Boolean(appliedFilters.value.projectCode || appliedFilters.value.keyword || appliedFilters.value.agentId || appliedFilters.value.problemsOnly))
+
+const projectOptions = computed(() => {
+  const map = new Map<string, string>()
+  for (const project of projects.value) {
+    const code = project.projectCode?.trim()
+    if (code) map.set(code, project.name && project.name !== code ? `${project.name}（${code}）` : code)
+  }
+  for (const scopeCode of platformProjectPermissionScopes(platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_RUNOPS_READ)) {
+    if (scopeCode && !map.has(scopeCode)) map.set(scopeCode, scopeCode)
+  }
+  for (const agent of agents.value) {
+    const code = agent.projectCode?.trim()
+    if (code && !map.has(code)) map.set(code, code)
+  }
+  for (const conv of conversations.value) {
+    const code = conv.projectCode?.trim()
+    if (code && !map.has(code)) map.set(code, code)
+  }
+  if (filters.projectCode && !map.has(filters.projectCode)) {
+    map.set(filters.projectCode, filters.projectCode)
+  }
+  return [...map.entries()].map(([code, label]) => ({ code, label }))
+})
 const emptyTitle = computed(() => hasAppliedFilters.value ? '没有符合条件的对话' : `近 ${appliedFilters.value.days} 天暂无对话`)
 const turnViewport = ref<HTMLElement>()
 const turnElements = new Map<number, Element>()
 let listRequest = 0
 let detailRequest = 0
-const canEvaluate = computed(() => hasPlatformPermission(platformSessionUser.value?.permissions, PLATFORM_PERMISSION_AGENT_EVALUATE))
+const canEvaluate = computed(() => {
+  const projectCode = detail.value?.conversation.projectCode
+  return Boolean(projectCode && hasPlatformResourcePermission(
+    platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_AGENT_EVALUATE, 'PROJECT', null, projectCode,
+  ))
+})
 const addToEvalVisible = ref(false)
 const addToEvalTraceId = ref('')
 const addToEvalQuestion = ref<string | null>(null)
 
 function openAddToEval(traceId: string, question?: string | null) {
+  if (!canEvaluate.value) return
   addToEvalTraceId.value = traceId
   addToEvalQuestion.value = question ?? null
   addToEvalVisible.value = true
@@ -256,6 +309,7 @@ function tagType(tone: TurnTone) {
 function syncQuery() {
   router.replace({
     query: {
+      ...(filters.projectCode ? { projectCode: filters.projectCode } : {}),
       ...(filters.keyword ? { keyword: filters.keyword } : {}),
       ...(filters.agentId ? { agentId: filters.agentId } : {}),
       ...(filters.days !== 7 ? { days: String(filters.days) } : {}),
@@ -270,7 +324,7 @@ function applyFilters() {
 }
 
 function resetFilters() {
-  Object.assign(filters, { keyword: '', agentId: '', days: 7, problemsOnly: false })
+  Object.assign(filters, { projectCode: '', keyword: '', agentId: '', days: 7, problemsOnly: false })
   applyFilters()
 }
 
@@ -289,6 +343,7 @@ async function loadList(preserveLinkedSession = false) {
   appliedFilters.value = query
   try {
     const { data } = await listRunCenterConversations({
+      projectCode: query.projectCode || undefined,
       keyword: query.keyword || undefined,
       agentId: query.agentId || undefined,
       days: query.days,
@@ -371,7 +426,18 @@ async function loadAgents() {
   }
 }
 
+async function loadProjects() {
+  if (!hasPlatformPermission(platformSessionUser.value?.permissions, PLATFORM_PERMISSION_READ)) return
+  try {
+    const { data } = await getScanProjects({}, { errorFeedback: 'local' })
+    projects.value = Array.isArray(data) ? data : []
+  } catch {
+    projects.value = []
+  }
+}
+
 onMounted(async () => {
+  void loadProjects()
   void loadAgents()
   await loadList(true)
 })
@@ -401,9 +467,10 @@ onBeforeUnmount(() => { ++listRequest; ++detailRequest })
 }
 
 .conversation-filters :deep(.filter-bar__fields > .keyword-filter) {
-  flex: 3 1 240px;
+  flex: 3 1 220px;
 }
 
+.conversation-filters :deep(.filter-bar__fields > .project-filter),
 .conversation-filters :deep(.filter-bar__fields > .agent-filter) {
   flex: 1 1 160px;
 }

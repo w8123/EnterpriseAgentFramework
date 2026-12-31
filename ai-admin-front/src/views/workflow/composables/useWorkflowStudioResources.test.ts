@@ -71,7 +71,7 @@ function workingCopy(overrides: Partial<WorkflowWorkingCopyState> = {}): Workflo
   return {
     workflowId: 'orders', projectId: 1, projectCode: 'orders', name: 'Orders',
     status: 'DRAFT', revision: 'rev-1',
-    graphSpecJson: '{"nodes":[{"id":"llm_1","type":"LLM"},{"id":"knowledge_1","type":"KNOWLEDGE"}],"edges":[]}',
+    graphSpecJson: '{"nodes":[{"id":"llm_1","type":"LLM"},{"id":"knowledge_1","type":"KNOWLEDGE_RETRIEVAL"}],"edges":[]}',
     canvasJson: '{}',
     ...overrides,
   }
@@ -80,7 +80,7 @@ function workingCopy(overrides: Partial<WorkflowWorkingCopyState> = {}): Workflo
 function savingResourceFixture() {
   const studio = ref<WorkflowWorkingCopyState | null>(workingCopy())
   const editGeneration = ref(0)
-  const resources = useWorkflowStudioResources({ studio, selectedToolName: ref('') })
+  const resources = useWorkflowStudioResources({ studio })
   const persistence = useWorkflowStudioPersistence({
     workflowId: ref('orders'), studioReadOnly: ref(false), saving: ref(false), loading: ref(false), studio,
     graphSpecJson: ref(workingCopy().graphSpecJson), canvasJson: ref('{}'),
@@ -103,21 +103,41 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     mocks.listWorkflowCredentials.mockResolvedValue({ data: [] })
   })
 
+  it('独立工作流只读取授权模型和独立知识库，不读取业务方法与项目凭证', async () => {
+    const studio = ref(workingCopy({ projectId: null, projectCode: null, resourceActions: ['READ', 'WRITE'] }))
+    mocks.getModelInstances.mockResolvedValue({ data: [
+      { id: 'mine', modelType: 'LLM', status: 'ACTIVE' },
+      { id: 'other', modelType: 'LLM', status: 'ACTIVE', projectCode: 'erp' },
+    ] })
+    mocks.getKnowledgeList.mockResolvedValue({ data: [
+      { id: 43, code: 'faq', scope: 'RESOURCE' }, { id: 84, code: 'public', scope: 'WORKSPACE' },
+    ] })
+    const resources = useWorkflowStudioResources({ studio })
+    await resources.loadToolOptions()
+    await resources.loadCredentialOptions()
+    await resources.loadGraphResourceOptions(['llm', 'knowledge'])
+    expect(mocks.getModelInstances).toHaveBeenCalledWith({ modelType: 'LLM', forUse: true, appId: 'orders', appKind: 'WORKFLOW' })
+    expect(resources.modelOptions.value.map(item => item.id)).toEqual(['mine'])
+    expect(resources.knowledgeOptions.value.map(item => item.id)).toEqual([43])
+    expect(mocks.listAllBusinessMethods).not.toHaveBeenCalled()
+    expect(mocks.listWorkflowCredentials).not.toHaveBeenCalled()
+  })
+
   it('requires a project and loads methods from their owner without API graph hints', async () => {
     const studio = ref<WorkflowWorkingCopyState | null>(null)
-    const resources = useWorkflowStudioResources({ studio, selectedToolName: ref('tool-a') })
+    const resources = useWorkflowStudioResources({ studio })
     await resources.loadToolOptions()
     expect(mocks.listAllBusinessMethods).not.toHaveBeenCalled()
     studio.value = workingCopy()
     await resources.loadToolOptions()
     expect(mocks.listAllBusinessMethods).toHaveBeenCalledWith(1)
     expect(resources.availableTools.value.map(method => method.assetId)).toEqual([101])
-    expect(resources.selectedToolInfo.value?.acceptedRevisionId).toBe(102)
+    expect(resources.availableTools.value[0]?.acceptedRevisionId).toBe(102)
   })
 
   it('reports a failed owner read and does not turn it into a successful empty catalog', async () => {
     mocks.listAllBusinessMethods.mockRejectedValueOnce(new Error('owner unavailable'))
-    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()), selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()) })
     await resources.loadToolOptions()
     expect(resources.availableTools.value).toEqual([])
     expect(resources.toolOptionsLoadError.value).toBe(true)
@@ -132,7 +152,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     tool('foreign', 2),
   ])('rejects an unowned or foreign method response: %j', async (record) => {
     mocks.listAllBusinessMethods.mockResolvedValueOnce([record])
-    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()), selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()) })
     await resources.loadToolOptions()
     expect(resources.availableTools.value).toEqual([])
     expect(resources.toolOptionsLoadError.value).toBe(true)
@@ -143,7 +163,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     const pendingCredentials = deferred<{ data: { credentialRef: string }[] }>()
     mocks.listAllBusinessMethods.mockReturnValueOnce(pending.promise)
     mocks.listWorkflowCredentials.mockReturnValueOnce(pendingCredentials.promise)
-    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()), selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()) })
     const load = resources.loadToolOptions()
     const credentials = resources.loadCredentialOptions()
     ;(platformSessionId as Ref<string>).value = 'session-b'
@@ -168,7 +188,6 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     const studio = ref({ projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState)
     const resources = useWorkflowStudioResources({
       studio,
-      selectedToolName: ref(''),
     })
 
     const ordersLoad = resources.loadToolOptions()
@@ -190,7 +209,6 @@ describe('useWorkflowStudioResources owner catalogs', () => {
   it('does not load optional model or knowledge catalogs for a method/API graph', async () => {
     const resources = useWorkflowStudioResources({
       studio: ref({ workflowId: 'orders', projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState),
-      selectedToolName: ref(''),
     })
     await resources.loadGraphResourceOptions(['start', 'userInput', 'tool', 'variable', 'end'])
     expect(mocks.getModelInstances).not.toHaveBeenCalled()
@@ -200,7 +218,6 @@ describe('useWorkflowStudioResources owner catalogs', () => {
   it('loads the model catalog only when the graph uses a model-backed node', async () => {
     const resources = useWorkflowStudioResources({
       studio: ref({ workflowId: 'orders', projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState),
-      selectedToolName: ref(''),
     })
     await resources.loadGraphResourceOptions(['parameter', 'classifier', 'llm'])
     await resources.loadGraphResourceOptions(['llm'])
@@ -212,7 +229,6 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     mocks.getModelInstances.mockRejectedValue(new Error('catalog unavailable'))
     const resources = useWorkflowStudioResources({
       studio: ref({ workflowId: 'orders', projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState),
-      selectedToolName: ref(''),
     })
     await resources.loadGraphResourceOptions(['knowledge', 'knowledgeWrite', 'llm'])
     expect(mocks.getKnowledgeList).toHaveBeenCalledTimes(1)
@@ -224,7 +240,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
 
   it('does not prefetch before the working copy is loaded and reloads resources for another project', async () => {
     const studio = ref<WorkflowWorkingCopyState | null>(null)
-    const resources = useWorkflowStudioResources({ studio, selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio })
     await resources.loadGraphResourceOptions(['llm', 'knowledge'])
     expect(mocks.getModelInstances).not.toHaveBeenCalled()
     expect(mocks.getKnowledgeList).not.toHaveBeenCalled()
@@ -242,7 +258,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     mocks.getModelInstances.mockReturnValueOnce(models.promise)
     mocks.getKnowledgeList.mockReturnValueOnce(knowledge.promise)
     const studio = ref({ workflowId: 'orders', projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState)
-    const resources = useWorkflowStudioResources({ studio, selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio })
     const oldLoad = resources.loadGraphResourceOptions(['llm', 'knowledge'])
     studio.value = { workflowId: 'billing', projectId: 2, projectCode: 'billing' } as WorkflowWorkingCopyState
     await resources.loadGraphResourceOptions(['tool'])

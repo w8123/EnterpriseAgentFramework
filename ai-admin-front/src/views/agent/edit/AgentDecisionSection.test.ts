@@ -3,15 +3,19 @@ import { computed, defineComponent, h, nextTick, reactive, ref } from 'vue'
 import ElementPlus from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentDecisionSection from './AgentDecisionSection.vue'
+import { readModelSelection } from './agentModelSelection'
+import type { AgentEngineProfile, AgentPlannerProfile } from '@/api/workflow'
 import { provideAgentEditor, type AgentEditor } from './useAgentEditor'
 import type { PromptTemplateSummary, PromptVersionView } from '@/types/prompt'
 
 const apiMocks = vi.hoisted(() => ({
+  listIndependentPromptTemplates: vi.fn(),
   listPromptTemplates: vi.fn(),
   listPromptVersions: vi.fn(),
 }))
 
 vi.mock('@/api/prompt', () => ({
+  listIndependentPromptTemplates: (...args: unknown[]) => apiMocks.listIndependentPromptTemplates(...args),
   listPromptTemplates: (...args: unknown[]) => apiMocks.listPromptTemplates(...args),
   listPromptVersions: (...args: unknown[]) => apiMocks.listPromptVersions(...args),
 }))
@@ -57,10 +61,15 @@ function makeVersion(overrides: Partial<PromptVersionView> = {}): PromptVersionV
 }
 
 function mountDecisionSection(options: {
+  engines?: AgentEngineProfile[]
+  engine?: string
+  profiles?: AgentPlannerProfile[]
+  planner?: string
   projectCode?: string | null
   projectId?: number | null
   systemPrompt?: string
   description?: string
+  independent?: boolean
   canWrite?: boolean
 } = {}) {
   const form = reactive({
@@ -69,13 +78,16 @@ function mountDecisionSection(options: {
     description: options.description ?? 'Agent 原始描述，不可被提示词引用改动',
     projectId: options.projectId ?? (options.projectCode ? 10 : null),
     projectCode: options.projectCode ?? null,
-    visibility: 'PROJECT',
+    visibility: options.independent ? 'PRIVATE' : 'PROJECT',
     allowedRoles: [] as string[],
     enabled: true,
   })
   const supervisor = reactive({
+    engineProfile: options.engine ?? '',
+    interactivePlanner: options.planner ?? '',
     systemPrompt: options.systemPrompt ?? '先核对身份再回答',
     modelInstanceId: '',
+    modelSelection: readModelSelection(),
     maxPlanSteps: 6,
     maxWorkflowCalls: 4,
     maxReplans: 2,
@@ -84,7 +96,7 @@ function mountDecisionSection(options: {
     pageBridgeTimeoutMs: 30_000,
     parallelReadOnly: true,
     policyProfile: 'STANDARD',
-    toolCatalogMode: 'PROJECT_CAPABILITIES',
+    toolCatalogMode: options.independent ? 'ALLOW_LIST' : 'PROJECT_CAPABILITIES',
   })
   const advancedSettingsVisible = ref(false)
   const systemPromptDialogVisible = ref(false)
@@ -93,6 +105,8 @@ function mountDecisionSection(options: {
   const canWrite = ref(options.canWrite ?? true)
 
   const editor = {
+    independentAgent: ref(options.independent === true),
+    isNew: options.independent === true,
     advancedSettingsVisible,
     systemPromptDialogVisible,
     systemPromptDraft,
@@ -101,14 +115,22 @@ function mountDecisionSection(options: {
       set: (value: number) => { supervisor.totalTimeoutMs = value * 1000 },
     }),
     activeConfigSection,
-    llmModelInstances: ref([]),
+    recommendedModels: ref([
+      { id: 'm1', name: '标准对话', modelName: 'text' },
+      { id: 'm2', name: '识图助手', modelName: 'vision', capabilities: ['vision'] },
+      { id: 'm3', name: '推理模型', modelName: 'reasoner' },
+    ]),
+    requiredModelFeatures: ref([]),
+    modelCatalogReady: ref(true),
+    engineProfiles: ref(options.engines ?? []),
+    plannerProfiles: ref(options.profiles ?? []),
     llmModelInstancesLoading: ref(false),
     llmModelInstancesLoadError: ref(false),
     supervisor,
     form,
     canWriteAgent: computed(() => canWrite.value),
     projectCodeById: (id?: number | null) => (id === 10 ? 'erp' : null),
-    projectSummaryLabel: computed(() => (form.projectCode ? 'ERP 系统' : '平台级')),
+    projectSummaryLabel: computed(() => (options.independent ? '独立应用' : form.projectCode ? 'ERP 系统' : '项目未确认')),
     openSystemPromptEditor: () => {
       systemPromptDraft.value = supervisor.systemPrompt || ''
       systemPromptDialogVisible.value = true
@@ -155,8 +177,197 @@ afterEach(() => {
   wrappers.splice(0).forEach((w) => w.unmount())
 })
 
+describe('员工选模范围', () => {
+  it('限定只从勾选项选默认，移除默认后同步调整，全部与固定均清空限定列表', async () => {
+    const { wrapper, supervisor } = mountDecisionSection()
+    const scope = wrapper.getComponent({ name: 'ElSegmented' })
+    const picker = wrapper.get('.default-model').getComponent({ name: 'ElSelect' })
+    expect(wrapper.get('.model-scope').text()).toContain('隐藏选模入口')
+    picker.vm.$emit('update:modelValue', 'm2')
+    scope.vm.$emit('update:modelValue', 'LIMITED')
+    await nextTick()
+    expect(supervisor.modelSelection).toEqual({ mode: 'LIMITED', modelInstanceIds: ['m2'] })
+    expect(wrapper.get('.default-model [role="alert"]').text()).toContain('至少选择两个模型')
+    expect(wrapper.get('.model-list').text()).toContain('多模态')
+    const boxes = wrapper.findAll('.model-list input[type="checkbox"]')
+    await boxes[0].setValue(true)
+    expect(supervisor.modelSelection.modelInstanceIds).toEqual(['m2', 'm1'])
+    picker.vm.$emit('update:modelValue', 'm3')
+    expect(supervisor.modelInstanceId).toBe('m2')
+    await boxes[2].setValue(true)
+    await boxes[1].setValue(false)
+    expect(supervisor.modelInstanceId).toBe('m1')
+    expect(wrapper.find('.default-model [role="alert"]').exists()).toBe(false)
+    scope.vm.$emit('update:modelValue', 'ALL')
+    await nextTick()
+    expect(wrapper.get('.model-list').text()).toContain('当前可见 3 个')
+    expect(wrapper.findAll('.model-list input[type="checkbox"]')).toHaveLength(0)
+    expect(supervisor.modelSelection).toEqual({ mode: 'ALL', modelInstanceIds: [] })
+    scope.vm.$emit('update:modelValue', 'FIXED')
+    await nextTick()
+    expect(wrapper.find('.model-list').exists()).toBe(false)
+    expect(supervisor.modelInstanceId).toBe('m1')
+  })
+
+  it.each([{ canWrite: false }, { independent: true }])('只读与新建独立应用不允许变更范围或默认值 %o', options => {
+    const { wrapper, supervisor } = mountDecisionSection(options)
+    const scope = wrapper.getComponent({ name: 'ElSegmented' })
+    const picker = wrapper.get('.default-model').getComponent({ name: 'ElSelect' })
+    expect(scope.props('disabled')).toBe(true)
+    expect(picker.props('disabled')).toBe(true)
+    scope.vm.$emit('update:modelValue', 'ALL')
+    picker.vm.$emit('update:modelValue', 'm2')
+    expect(supervisor.modelSelection.mode).toBe('FIXED')
+    expect(supervisor.modelInstanceId).toBe('')
+  })
+
+  it('指定主引擎时收回选模入口，保留原默认模型', async () => {
+    const { wrapper, supervisor } = mountDecisionSection({ engines: [{ id: 'core', engine: 'CODEX_CLI', label: '主引擎' }] })
+    supervisor.modelInstanceId = 'm1'
+    const scope = wrapper.getComponent({ name: 'ElSegmented' })
+    scope.vm.$emit('update:modelValue', 'ALL')
+    await nextTick()
+    expect(wrapper.get('.main-engine').text()).toContain('仅保留默认模型')
+    wrapper.get('.main-engine').getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'core')
+    await nextTick()
+    expect(scope.props('disabled')).toBe(true)
+    scope.vm.$emit('update:modelValue', 'LIMITED')
+    expect(supervisor.modelSelection.mode).toBe('FIXED')
+    expect(supervisor.modelInstanceId).toBe('m1')
+  })
+})
+
+describe('AgentDecisionSection interactive queries', () => {
+  const profiles = [
+    { id: 'basic', label: '标准查询', engine: 'AGENTSCOPE', defaultRoute: true,
+      maxRequests: 4, maxInputTokens: 24000, maxOutputTokens: 1024, timeoutMs: 25000 },
+    { id: 'fast', label: '快速查询', engine: 'CODEX_CLI', defaultRoute: false,
+      maxRequests: 7, maxInputTokens: 32000, maxOutputTokens: 2048, timeoutMs: 12500 },
+  ]
+
+  it('没有可选引擎时显示默认主引擎及授权方式', async () => {
+    const { wrapper } = mountDecisionSection({})
+    await flushPromises()
+    const engine = wrapper.get('.main-engine')
+    expect(engine.text()).toContain('AgentScope（默认）')
+    expect(engine.text()).toContain('请联系管理员')
+    expect(engine.getComponent({ name: 'ElSelect' }).props('disabled')).toBe(true)
+  })
+
+  it('切换到主引擎时清空并停用独立查询规划，切回使用服务端默认', async () => {
+    const { wrapper, supervisor } = mountDecisionSection({ profiles, planner: 'basic', engines: [
+      profiles[1], { id: 'core', engine: 'PLATFORM_MODEL', label: '平台模型' },
+    ] })
+    const select = wrapper.get('.main-engine').getComponent({ name: 'ElSelect' })
+    select.vm.$emit('update:modelValue', 'basic')
+    expect(supervisor.engineProfile).toBe('')
+    expect(supervisor.interactivePlanner).toBe('basic')
+    select.vm.$emit('update:modelValue', 'fast')
+    await flushPromises()
+    expect(supervisor.engineProfile).toBe('fast')
+    expect(supervisor.interactivePlanner).toBe('')
+    expect(wrapper.find('.planner').exists()).toBe(false)
+    expect(wrapper.get('.main-engine').text()).toContain('输入预算 32,000 token')
+    select.vm.$emit('update:modelValue', 'core')
+    await nextTick()
+    expect(wrapper.find('.main-engine .planner-budget').exists()).toBe(false)
+    select.vm.$emit('update:modelValue', '')
+    await nextTick()
+    expect(wrapper.get('.planner').text()).toContain('跟随服务端默认')
+  })
+
+  it('主引擎失去授权时不展示原 ID，只有编辑者能恢复默认', async () => {
+    const { wrapper, supervisor } = mountDecisionSection({ engine: 'old-engine-id', canWrite: false })
+    expect(wrapper.get('.main-engine [role="alert"]').text()).toContain('已保留原引擎')
+    expect(wrapper.html()).not.toContain('old-engine-id')
+    const select = wrapper.get('.main-engine').getComponent({ name: 'ElSelect' })
+    expect(select.props('disabled')).toBe(true)
+    select.vm.$emit('update:modelValue', '')
+    expect(supervisor.engineProfile).toBe('old-engine-id')
+  })
+
+  it('names the platform model once and preserves new provider identities', async () => {
+    const { wrapper } = mountDecisionSection({ profiles: [
+      { ...profiles[0], label: '平台模型', engine: 'PLATFORM_MODEL' },
+      { ...profiles[1], label: '备选查询', engine: 'OTHER_ENGINE' },
+    ] })
+    await flushPromises()
+    const text = wrapper.get('.planner').text()
+    expect(text).toContain('服务端默认使用平台模型。')
+    expect(text).not.toContain('PLATFORM_MODEL')
+    wrapper.get('.planner').getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'fast')
+    await flushPromises()
+    expect(wrapper.get('.planner').text()).toContain('备选查询（OTHER_ENGINE）')
+  })
+
+  it('hides the entire field if the server offers no profiles and none was saved', () => {
+    const { wrapper } = mountDecisionSection()
+    expect(wrapper.text()).not.toContain('交互式查询引擎')
+  })
+
+  it('shows the effective budget and permits only listed profiles or the live default', async () => {
+    const { wrapper, supervisor } = mountDecisionSection({ profiles })
+    await flushPromises()
+    const planner = wrapper.get('.planner')
+    const select = planner.getComponent({ name: 'ElSelect' })
+    expect(planner.text()).toContain('跟随服务端默认')
+    expect(planner.text()).toContain('服务端默认使用标准查询（AgentScope）')
+    expect(planner.text()).toContain('输入预算 24,000 token')
+    expect(planner.text()).toContain('仅用于 A2UI 只读查询规划')
+    select.vm.$emit('update:modelValue', 'arbitrary')
+    expect(supervisor.interactivePlanner).toBe('')
+    select.vm.$emit('update:modelValue', 'fast')
+    await flushPromises()
+    expect(supervisor.interactivePlanner).toBe('fast')
+    expect(planner.text()).toContain('快速查询（Codex CLI）')
+    expect(planner.text()).toContain('每个任务最多 7 次请求')
+    expect(planner.text()).toContain('单次规划超时 12.5 秒')
+    expect(planner.text()).toContain('输出预算 2,048 token')
+    select.vm.$emit('update:modelValue', '')
+    await nextTick()
+    expect(supervisor.interactivePlanner).toBe('')
+    expect(planner.text()).toContain('输入预算 24,000 token')
+  })
+
+  it('preserves unavailable values without rendering their raw content, and offers recovery', async () => {
+    const { wrapper, supervisor } = mountDecisionSection({ planner: 'unavailable-value' })
+    const planner = wrapper.get('.planner')
+    expect(planner.get('[role="alert"]').text()).toContain('已保留选择')
+    expect(wrapper.html()).not.toContain('unavailable-value')
+    expect(supervisor.interactivePlanner).toBe('unavailable-value')
+    planner.getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', '')
+    await nextTick()
+    expect(supervisor.interactivePlanner).toBe('')
+    expect(wrapper.find('.planner').exists()).toBe(false)
+  })
+
+  it('keeps a read-only selection locked and does not assume the first profile is the default', () => {
+    const { wrapper, supervisor } = mountDecisionSection({ profiles: [profiles[1]], canWrite: false })
+    const planner = wrapper.get('.planner')
+    const select = planner.getComponent({ name: 'ElSelect' })
+    expect(select.props('disabled')).toBe(true)
+    expect(planner.find('.planner-budget').exists()).toBe(false)
+    select.vm.$emit('update:modelValue', 'fast')
+    expect(supervisor.interactivePlanner).toBe('')
+  })
+})
+
 describe('AgentDecisionSection prompt reference integration', () => {
-  it('shows missing-project guidance without calling APIs when Agent has no owning project', async () => {
+  it('独立应用新建时禁选模型，工作要求示例和实际引用都带模板 ID', async () => {
+    apiMocks.listIndependentPromptTemplates.mockResolvedValue({ data: [makeTemplate({ projectCode: '', templateId: 321 })] })
+    apiMocks.listPromptVersions.mockResolvedValue({ data: [makeVersion({ projectCode: '', templateId: 321 })] })
+    const { wrapper } = mountDecisionSection({ independent: true })
+    expect(wrapper.getComponent({ name: 'ElSelect' }).props('disabled')).toBe(true)
+    expect(wrapper.text()).toContain('{{prompt:policy#123@v2}}')
+    await wrapper.findAll('button').find(b => b.text().includes('引用提示词'))!.trigger('click')
+    await flushPromises()
+    expect(apiMocks.listIndependentPromptTemplates).toHaveBeenCalledOnce()
+    expect(apiMocks.listPromptTemplates).not.toHaveBeenCalled()
+    expect(apiMocks.listPromptVersions).toHaveBeenCalledWith('', 321)
+    expect(document.body.querySelector('.prompt-ref-token-code')?.textContent?.trim()).toBe('{{prompt:refund_policy#321@v2}}')
+  })
+
+  it('shows missing-project guidance while a project selection remains unconfirmed', async () => {
     const { wrapper, form, supervisor } = mountDecisionSection({
       projectCode: null,
       projectId: null,
@@ -277,6 +488,7 @@ describe('AgentDecisionSection prompt reference integration', () => {
       projectCode: 'erp',
       canWrite: false,
     })
+    expect((readonlyWrapper.get('textarea[aria-label="工作要求"]').element as HTMLTextAreaElement).readOnly).toBe(true)
     const readonlyTrigger = readonlyWrapper.findAll('button').find((b) => b.text().includes('引用提示词'))
     expect(readonlyTrigger?.attributes('disabled')).toBeDefined()
   })

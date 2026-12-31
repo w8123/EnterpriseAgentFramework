@@ -41,6 +41,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import static com.enterprise.ai.control.runtime.WorkflowExecutionFields.copyOptionalText;
+import static com.enterprise.ai.control.runtime.WorkflowExecutionFields.invalid;
+import static com.enterprise.ai.control.runtime.WorkflowExecutionFields.validateExecutionId;
+
 /**
  * Public Control boundary for external callers invoking a single Workflow with
  * {@code workflowId} in the URL path and the workflow's API secret in HTTP headers
@@ -53,7 +57,6 @@ public class WorkflowExternalApiController {
     public static final String SECRET_HEADER = "X-Workflow-Secret";
     private static final String PRINCIPAL_PREFIX = "wf-api:";
     private static final int MAX_BODY_BYTES = 262_144;
-    private static final String EXECUTION_ID_PATTERN = "[A-Za-z0-9_-]{4,96}";
 
     private static final Set<String> RUN_ALLOWED_FIELDS = Set.of(
             "versionId", "message", "inputs", "timeoutMs",
@@ -92,21 +95,12 @@ public class WorkflowExternalApiController {
         this.streamProxy = streamProxy;
         this.audit = audit;
         this.json = json;
-        this.rateLimiter = rateLimiter == null ? WorkflowExternalApiRateLimiter.unlimited() : rateLimiter;
+        this.rateLimiter = java.util.Objects.requireNonNull(rateLimiter, "rateLimiter");
     }
 
     @Autowired(required = false)
     public void setWorkflowFileClient(KnowledgeWorkflowFileClient workflowFileClient) {
         this.workflowFileClient = workflowFileClient;
-    }
-
-    public WorkflowExternalApiController(WorkflowExternalApiAccessService accessService,
-                                         InternalServiceAuthSigner signer,
-                                         RuntimeProxyClient runtime,
-                                         RuntimeAgentStreamProxy streamProxy,
-                                         PlatformAuthAuditService audit,
-                                         ObjectMapper json) {
-        this(accessService, signer, runtime, streamProxy, audit, json, WorkflowExternalApiRateLimiter.unlimited());
     }
 
     @PostMapping(value = "/files/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -145,7 +139,7 @@ public class WorkflowExternalApiController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(uploaded.getData()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -162,7 +156,7 @@ public class WorkflowExternalApiController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -226,7 +220,7 @@ public class WorkflowExternalApiController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -245,7 +239,7 @@ public class WorkflowExternalApiController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -265,7 +259,7 @@ public class WorkflowExternalApiController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -289,9 +283,7 @@ public class WorkflowExternalApiController {
     }
 
     private void enforceRateLimit(WorkflowExternalApiAccessService.VerifiedAccess access) {
-        String bucket = StringUtils.hasText(access.keyId())
-                ? access.workflowId() + ":key:" + access.keyId()
-                : access.workflowId();
+        String bucket = access.workflowId() + ":key:" + access.keyId();
         WorkflowExternalApiRateLimiter.Decision decision =
                 rateLimiter.tryAcquire(bucket, access.rateLimitPerMinute());
         if (!decision.allowed()) {
@@ -417,26 +409,8 @@ public class WorkflowExternalApiController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
-    }
-
-    private ResponseEntity<ApiResult<Object>> mapRuntimeFailure(FeignException ex) {
-        int status = ex.status() > 0 ? ex.status() : 502;
-        String message = "Workflow execution failed";
-        try {
-            JsonNode err = json.readTree(ex.contentUTF8());
-            if (err != null && err.hasNonNull("message")) {
-                message = err.get("message").asText();
-            } else if (err != null && err.hasNonNull("code")) {
-                message = err.get("code").asText();
-            }
-        } catch (Exception ignored) {
-            // Keep safe message.
-        }
-        return ResponseEntity.status(status)
-                .cacheControl(CacheControl.noStore())
-                .body(ApiResult.fail(status, message));
     }
 
     private Map<String, String> signRuntime(String method,
@@ -482,36 +456,12 @@ public class WorkflowExternalApiController {
         }
     }
 
-    private static void copyOptionalText(JsonNode input, String field, Map<String, Object> target, int maxLength) {
-        if (!input.has(field) || input.get(field).isNull()) {
-            return;
-        }
-        JsonNode node = input.get(field);
-        if (!node.isTextual() || node.textValue().length() > maxLength) {
-            throw invalid("Invalid field: " + field);
-        }
-        String text = node.textValue().trim();
-        if (!text.isEmpty()) {
-            target.put(field, text);
-        }
-    }
-
-    private static String validateExecutionId(String executionId) {
-        if (executionId == null || !executionId.matches(EXECUTION_ID_PATTERN)) {
-            throw invalid("Invalid executionId");
-        }
-        return executionId;
-    }
-
     private void recordAudit(WorkflowExternalApiAccessService.VerifiedAccess access,
                              String action,
                              String target) {
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("workflowId", access.workflowId());
-        detail.put("secretVersion", access.secretVersion());
-        if (StringUtils.hasText(access.keyId())) {
-            detail.put("keyId", access.keyId());
-        }
+        detail.put("keyId", access.keyId());
         if (StringUtils.hasText(access.projectCode())) {
             detail.put("projectCode", access.projectCode());
         }
@@ -562,9 +512,5 @@ public class WorkflowExternalApiController {
                 throw invalid("外部工作流 API 的 callbackUrl 禁止指向本机、内网或受保护元数据地址");
             }
         }
-    }
-
-    private static ResponseStatusException invalid(String message) {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
     }
 }

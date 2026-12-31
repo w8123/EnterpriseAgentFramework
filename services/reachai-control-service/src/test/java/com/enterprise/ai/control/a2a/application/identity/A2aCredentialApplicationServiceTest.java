@@ -5,6 +5,8 @@ import com.enterprise.ai.control.a2a.application.port.A2aCredentialRepository;
 import com.enterprise.ai.control.a2a.application.port.A2aPrincipalRepository;
 import com.enterprise.ai.control.a2a.application.port.A2aRemoteAgentRepository;
 import com.enterprise.ai.control.a2a.domain.A2aDirection;
+import com.enterprise.ai.control.a2a.domain.A2aDomainException;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.enterprise.ai.control.a2a.domain.identity.A2aCredential;
 import com.enterprise.ai.control.a2a.domain.identity.A2aCredentialStatus;
 import com.enterprise.ai.control.a2a.domain.identity.A2aCredentialType;
@@ -35,6 +37,30 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class A2aCredentialApplicationServiceTest {
+
+    @Test
+    void onlyDirectionSpecificCredentialMaterialIsAccepted() {
+        material(A2aDirection.INBOUND, A2aCredentialType.API_KEY, "HASHED", "hash", null, null, null);
+        for (var type : java.util.List.of(A2aCredentialType.API_KEY, A2aCredentialType.BEARER)) {
+            material(A2aDirection.OUTBOUND, type, "ENCRYPTED", null, "ciphertext", "key", "nonce");
+            assertThrows(A2aDomainException.class, () -> material(A2aDirection.OUTBOUND, type,
+                    "ENCRYPTED", "hash", "ciphertext", "key", "nonce"));
+            assertThrows(A2aDomainException.class, () -> material(A2aDirection.OUTBOUND, type,
+                    "ENCRYPTED", null, "ciphertext", "key", null));
+        }
+        assertThrows(A2aDomainException.class, () -> material(A2aDirection.INBOUND, A2aCredentialType.API_KEY,
+                "HASHED", "hash", null, "key", "nonce"));
+        assertThrows(A2aDomainException.class, () -> material(A2aDirection.INBOUND, A2aCredentialType.BEARER,
+                "HASHED", "hash", null, null, null));
+        assertThrows(A2aDomainException.class, () -> material(A2aDirection.OUTBOUND, A2aCredentialType.API_KEY,
+                "UNKNOWN", null, "ciphertext", "key", "nonce"));
+    }
+
+    private static A2aCredential material(A2aDirection direction, A2aCredentialType type, String mode,
+                                          String hash, String ciphertext, String key, String nonce) {
+        return new A2aCredential(1L, "partner-key", "Partner", direction, type, mode, hash, ciphertext, key, nonce,
+                "a".repeat(64), 1, A2aCredentialStatus.ACTIVE, null, null, null, null, "operator", null, null);
+    }
 
     private final A2aCredentialRepository repository = mock(A2aCredentialRepository.class);
     private final A2aPrincipalRepository principals = mock(A2aPrincipalRepository.class);
@@ -87,6 +113,33 @@ class A2aCredentialApplicationServiceTest {
     }
 
     @Test
+    void validityRequiresActiveStatusAndTheCurrentTimeWindow() {
+        var now = LocalDateTime.of(2026, 8, 24, 0, 0);
+        var active = outboundCredential(41L, 1, null, A2aCredentialStatus.ACTIVE);
+        assertTrue(active.usableAt(active.notBefore()));
+        assertFalse(active.usableAt(active.notBefore().minusNanos(1)));
+        assertFalse(active.usableAt(active.expiresAt()));
+        assertFalse(active.withStatus(A2aCredentialStatus.REVOKED).usableAt(now));
+        assertThrows(A2aDomainException.class, () -> A2aCredentialStatus.parse("GRACE"));
+        assertThrows(A2aDomainException.class, () -> A2aCredentialStatus.parse("EXPIRED"));
+    }
+
+    @Test
+    void rotatesTheInboundPrincipalFingerprintTogetherWithTheCredentialId() {
+        var current = material(A2aDirection.INBOUND, A2aCredentialType.API_KEY, "HASHED", "hash", null, null, null);
+        when(repository.findById(1L)).thenReturn(Optional.of(current));
+        when(repository.nextVersion("partner-key")).thenReturn(2);
+        when(passwordEncoder.encode(any())).thenReturn("hash-2");
+        var issued = service.rotate(1L, "operator");
+        assertEquals(2, issued.credential().versionNo());
+        verify(principals).rebindCredential(1L, 42L, "api-key:" + issued.credential().fingerprint());
+        verify(repository).save(current.withStatus(A2aCredentialStatus.REVOKED));
+        for (String unsupported : java.util.List.of("HMAC", "MTLS", "OAUTH2_CLIENT")) {
+            assertThrows(A2aDomainException.class, () -> A2aCredentialType.parse(unsupported));
+        }
+    }
+
+    @Test
     void rotatesOutboundSecretRebindsRemoteAgentsAndRevokesTheOldVersion() {
         A2aCredential current = outboundCredential(41L, 1, null, A2aCredentialStatus.ACTIVE);
         when(repository.findById(41L)).thenReturn(Optional.of(current));
@@ -114,7 +167,7 @@ class A2aCredentialApplicationServiceTest {
         return new A2aCredential(
                 id, "partner-bearer", "Partner Bearer", A2aDirection.OUTBOUND,
                 A2aCredentialType.BEARER, "ENCRYPTED", null, "old-ciphertext",
-                "credential-key-v1", "old-nonce", null, "a".repeat(64), version, status,
+                "credential-key-v1", "old-nonce", "a".repeat(64), version, status,
                 now.minusDays(1), now.plusDays(90), null, rotatedFromId, "operator", now, now);
     }
 
@@ -122,7 +175,7 @@ class A2aCredentialApplicationServiceTest {
         return new A2aCredential(
                 id, value.credentialKey(), value.name(), value.direction(), value.credentialType(),
                 value.materialMode(), value.materialHash(), value.materialCiphertext(),
-                value.encryptionKeyId(), value.encryptionNonce(), value.externalRef(),
+                value.encryptionKeyId(), value.encryptionNonce(),
                 value.fingerprint(), value.versionNo(), value.status(), value.notBefore(),
                 value.expiresAt(), value.lastUsedAt(), value.rotatedFromId(), value.createdBy(),
                 value.createdAt(), value.updatedAt());

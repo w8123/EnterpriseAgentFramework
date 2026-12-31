@@ -39,12 +39,31 @@ class ModelInstanceConsoleScopeTest {
             "console", LocalDateTime.now().plusHours(1), List.of(), List.of("model:read", "model:manage"),
             List.of(new PlatformPermissionGrant("model:read", "GLOBAL", "*"), new PlatformPermissionGrant("model:manage", "PROJECT", "orders")));
     private final MockMvc mvc;
+    private final com.enterprise.ai.control.identity.ResourceAccessService access =
+            mock(com.enterprise.ai.control.identity.ResourceAccessService.class);
 
     ModelInstanceConsoleScopeTest() {
         var controller = new KnowledgeModelConsoleProxyController(http, HttpClient.newHttpClient(), "http://model");
         controller.configureModelServiceSecret("model-auth-unit-test-secret");
         controller.setModelScope(catalog);
+        controller.setResources(access);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
+    }
+
+    @Test
+    void providerBatchRegistersOnlyNewInstances() throws Exception {
+        var manager = new PlatformAuthenticatedSession(session.user(),"pls_admin",null,List.of(),List.of("model:manage"),
+                List.of(new PlatformPermissionGrant("model:manage","GLOBAL","*")));
+        model.expect(requestTo("http://model/model/instances/provider-accounts/acc/instances"))
+                .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":200,\"data\":{\"created\":[{\"id\":\"m1\"},{\"id\":\"m2\"}],\"skipped\":[{\"id\":\"previous\"}]}}"));
+        mvc.perform(post("/model/instances/provider-accounts/acc/instances")
+                .contentType(MediaType.APPLICATION_JSON).content("{}")
+                .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE,manager)).andExpect(status().isOk());
+        verify(access).register(manager,"MODEL","m1");
+        verify(access).register(manager,"MODEL","m2");
+        verify(access,never()).register(manager,"MODEL","previous");
+        model.verify();
     }
 
     @Test
@@ -107,7 +126,7 @@ class ModelInstanceConsoleScopeTest {
         model.expect(requestTo("http://model/model/instances/m1/test-connection-model")).andExpect(method(HttpMethod.POST))
                 .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("{\"code\":200}"));
         model.expect(requestTo("http://model/model/instances/m1/connection-models")).andExpect(method(HttpMethod.POST))
-                .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("{\"code\":200}"));
+                .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("{\"code\":200,\"data\":{\"id\":\"clone\",\"projectCode\":\"orders\"}}"));
         mvc.perform(post("/model/instances/m1/test-connection-model").contentType(MediaType.APPLICATION_JSON)
                 .content(valid).requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
                 .andExpect(status().isOk());
@@ -115,6 +134,73 @@ class ModelInstanceConsoleScopeTest {
                 .content(create).requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
                 .andExpect(status().isOk());
         model.verify();
+    }
+
+    @Test
+    void independentModelWriterMayEditThisModelButCannotReuseItsConnection() throws Exception {
+        var editor = independentModelEditor();
+        var source = instance("m1", null);
+        source.put("modelName", "original");
+        source.put("provider", "vendor");
+        doReturn(ResponseEntity.ok(Map.of("data", source))).when(catalog).get(editor, "m1");
+        when(access.isRegistered("MODEL", "m1")).thenReturn(true);
+        when(access.allows(editor, "MODEL", "m1", "WRITE")).thenReturn(true);
+        String sessionKey = PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE;
+        mvc.perform(post("/model/instances/m1/test-connection-model")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"modelType\":\"LLM\",\"modelName\":\"other\"}")
+                .requestAttr(sessionKey, editor)).andExpect(status().isForbidden());
+        mvc.perform(post("/model/instances/m1/connection-models")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Copy\",\"modelType\":\"LLM\",\"modelName\":\"original\"}")
+                .requestAttr(sessionKey, editor)).andExpect(status().isForbidden());
+        mvc.perform(post("/model/instances/test-draft")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"id\":\"m1\",\"modelName\":\"other\"}")
+                .requestAttr(sessionKey, editor)).andExpect(status().isForbidden());
+        mvc.perform(put("/model/instances/m1")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Edit\",\"provider\":\"other\"}")
+                .requestAttr(sessionKey, editor)).andExpect(status().isForbidden());
+        verify(access,never()).register(any(),anyString(),anyString());
+
+        model.expect(requestTo("http://model/model/instances/m1")).andExpect(method(HttpMethod.PUT))
+                .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("{\"code\":200}"));
+        mvc.perform(put("/model/instances/m1")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Rename\",\"provider\":\"vendor\",\"modelName\":\"original\"}")
+                .requestAttr(sessionKey, editor)).andExpect(status().isOk());
+        model.verify();
+    }
+
+    @Test
+    void registeredModelOwnerAndGlobalManagerMayTestAndCopyConnections() throws Exception {
+        var owner = independentModelEditor();
+        var manager = new PlatformAuthenticatedSession(session.user(),"pls_admin",null,List.of(),List.of("model:manage"),
+                List.of(new PlatformPermissionGrant("model:manage","GLOBAL","*")));
+        when(access.isRegistered("MODEL", "m1")).thenReturn(true);
+        when(access.allows(owner, "MODEL", "m1", "WRITE")).thenReturn(true);
+        when(access.allows(owner, "MODEL", "m1", "MANAGE")).thenReturn(true);
+        for (var actor : List.of(owner, manager)) {
+            doReturn(ResponseEntity.ok(Map.of("data", instance("m1", null)))).when(catalog).get(actor, "m1");
+            model.expect(requestTo("http://model/model/instances/m1/test-connection-model"))
+                    .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("{\"code\":200}"));
+            model.expect(requestTo("http://model/model/instances/m1/connection-models"))
+                    .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON)
+                            .body("{\"code\":200,\"data\":{\"id\":\"copy-" + actor.sessionId() + "\"}}"));
+        }
+        for (var actor : List.of(owner, manager)) {
+            mvc.perform(post("/model/instances/m1/test-connection-model")
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"modelType\":\"LLM\",\"modelName\":\"other\"}")
+                    .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor)).andExpect(status().isOk());
+            mvc.perform(post("/model/instances/m1/connection-models")
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Copy\",\"modelType\":\"LLM\",\"modelName\":\"other\"}")
+                    .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor)).andExpect(status().isOk());
+            verify(access).register(actor, "MODEL", "copy-" + actor.sessionId());
+        }
+        model.verify();
+    }
+
+    private PlatformAuthenticatedSession independentModelEditor() {
+        return new PlatformAuthenticatedSession(session.user(), "pls_model", null, List.of(),
+                List.of("model:read", "model:manage"), List.of(
+                        new PlatformPermissionGrant("model:read","INDEPENDENT","*"),
+                        new PlatformPermissionGrant("model:manage","INDEPENDENT","*")));
     }
 
     @Test

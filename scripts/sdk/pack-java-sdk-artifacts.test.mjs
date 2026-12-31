@@ -20,16 +20,16 @@ test('Java SDK preflight checks a separate build without rewriting downloads or 
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'pom.xml'), '<project><reachai.sdk.version>2.1.3</reachai.sdk.version></project>')
   }
-  const jar = (id, eol, payload = 'example') => execFileSync(
+  const jar = (id, eol, payload = 'example', version = '2.1.3') => execFileSync(
     process.platform === 'win32' ? 'python' : 'python3', ['-c', [
       'import io, sys, zipfile',
       'buf = io.BytesIO()',
       'with zipfile.ZipFile(buf, "w") as z:',
       '    z.writestr(zipfile.ZipInfo("Example.class"), sys.argv[3])',
       '    path = "META-INF/maven/com.enterprise.ai/" + sys.argv[1] + "/pom.properties"',
-      '    z.writestr(zipfile.ZipInfo(path), "version=2.1.3" + ("\\r\\n" if sys.argv[2] == "CRLF" else "\\n"))',
+      '    z.writestr(zipfile.ZipInfo(path), "version=" + sys.argv[4] + ("\\r\\n" if sys.argv[2] == "CRLF" else "\\n"))',
       'sys.stdout.buffer.write(buf.getvalue())',
-    ].join('\n'), id, eol, payload], { windowsHide: true })
+    ].join('\n'), id, eol, payload, version], { windowsHide: true })
   for (const id of ['reachai-capability-sdk', 'reachai-workflow-jvm', 'reachai-spring-boot2-starter']) {
     const name = id + '-2.1.3'
     writeFileSync(join(output, name + '.pom'), '<project/>')
@@ -45,6 +45,11 @@ test('Java SDK preflight checks a separate build without rewriting downloads or 
   const base = join(output, 'reachai-capability-sdk-2.1.3')
   const clean = check()
   assert.equal(clean.status, 0, clean.stderr)
+  const published = readFileSync(base + '.jar')
+  writeFileSync(join(root, 'sdks/java/reachai-capability-sdk/target/reachai-capability-sdk-2.1.3.jar'),
+    jar('reachai-capability-sdk', 'LF', 'example', '2.0.0'))
+  assert.match(run().stderr, /Expected Maven coordinates com.enterprise.ai:reachai-capability-sdk:2\.1\.3/)
+  assert.deepEqual(readFileSync(base + '.jar'), published)
   const changed = jar('reachai-capability-sdk', 'LF', 'changed')
   writeFileSync(base + '.jar', changed)
   assert.match(check().stderr, /download is stale/)

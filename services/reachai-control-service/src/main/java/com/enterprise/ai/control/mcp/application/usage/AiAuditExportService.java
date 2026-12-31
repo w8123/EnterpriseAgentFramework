@@ -67,10 +67,6 @@ public class AiAuditExportService {
      * @param includeRuns    the viewer may read run records (embedded chat, automation)
      * @param includeLogins  the viewer manages the whole platform (logins are not tied to one system)
      */
-    public Export export(Integer days, String projectCode, boolean includeRuns, boolean includeLogins) {
-        return export(UsageWindow.of(days, projectCode, null), includeRuns, includeLogins);
-    }
-
     public Export export(UsageWindow window, boolean includeRuns, boolean includeLogins) {
         int safeDays = window.days();
         String project = window.project();

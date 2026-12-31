@@ -28,7 +28,7 @@ function taskDetail(): AiCodingTaskDetail {
       openQuestions: [],
     },
     readiness: [],
-    events: [{ id: 1, eventType: 'HANDOFF_ISSUED', message: '交接包已签发，等待对接', actorType: 'USER', createdAt: '2026-01-01T00:00:00' }],
+    events: [{ id: 1, eventType: 'HANDOFF_ISSUED', message: '任务连接已准备，等待 CODEX 对接', actorType: 'USER', createdAt: '2026-01-01T00:00:00' }],
     questions: [],
     artifacts: [],
   }
@@ -80,7 +80,7 @@ describe('AiCodingTaskDetailPanel handoff controls', () => {
     const wrapper = render(taskDetail(), false)
     expect(wrapper.text()).not.toContain('生成领取码')
     expect(wrapper.text()).not.toContain('复制恢复命令')
-    expect(wrapper.text()).not.toContain('交接包已签发')
+    expect(wrapper.text()).not.toContain('等待 CODEX 对接')
     expect(wrapper.text()).toContain('任务领取码已生成')
     expect(wrapper.text()).toContain('任务连接已准备')
     expect(wrapper.text()).toContain('取消任务')
@@ -116,7 +116,7 @@ describe('AiCodingTaskDetailPanel handoff controls', () => {
     expect(wrapper.text()).not.toContain('确认验收通过')
   })
 
-  it('keeps the task record visible without answer, refresh or write controls', async () => {
+  it('keeps the task record visible without answer, refresh or write controls', () => {
     const detail = taskDetail()
     detail.questions = [{
       questionId: 'question-1', title: '选择接入范围', body: '本次只接后端吗？', options: ['仅后端'],
@@ -124,15 +124,13 @@ describe('AiCodingTaskDetailPanel handoff controls', () => {
     }]
     const wrapper = render(detail, true, true)
 
-    expect(wrapper.text()).toContain('交接包已签发，等待对接')
+    expect(wrapper.text()).toContain('任务连接已准备，等待 CODEX 对接')
     expect(wrapper.text()).toContain('尚未回答')
     expect(wrapper.get('.ai-question-options span').text()).toBe('仅后端')
     expect(wrapper.find('el-input-stub').exists()).toBe(false)
     expect(wrapper.find('footer').exists()).toBe(false)
     expect(wrapper.findAll('button')).toHaveLength(0)
 
-    await wrapper.setProps({ variant: 'inline' })
-    expect(wrapper.find('.ai-task-inline-actions').exists()).toBe(false)
     expect(wrapper.text()).toContain('任务动态')
   })
 })

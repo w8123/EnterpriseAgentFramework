@@ -5,6 +5,8 @@ import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ExecutionMod
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ExecutionStatus;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEntity;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskMapper;
+import com.enterprise.ai.control.identity.PlatformAiManagedCardService.TaskBinding;
+import com.enterprise.ai.control.identity.PlatformAiManagedCardService.TaskBindings;
 import com.enterprise.ai.control.managed.ControlManagedExecutionRuntimeClient;
 import com.enterprise.ai.control.managed.ControlManagedExecutionRuntimeClient.ApprovalDecisionRequest;
 import com.enterprise.ai.control.managed.ControlManagedExecutionRuntimeClient.ApprovalView;
@@ -23,7 +25,7 @@ import java.util.Locale;
 /** Control-side application boundary for AI Coding tasks executed by Runtime. */
 @Service
 @RequiredArgsConstructor
-public class AiCodingManagedExecutionService {
+public class AiCodingManagedExecutionService implements TaskBindings {
 
     private static final String DEFAULT_TENANT = "default";
 
@@ -31,6 +33,16 @@ public class AiCodingManagedExecutionService {
     private final AiCodingTaskApplicationService taskService;
     private final AiCodingManagedExecutionProjectionService projectionService;
     private final ControlManagedExecutionRuntimeClient runtimeClient;
+
+    /** No snapshot projection, task payload, credentials or artifacts are needed to open a review card. */
+    @Override
+    public TaskBinding managedReviewBinding(String taskId) {
+        AiCodingTaskEntity task = taskMapper.selectById(identifier(taskId, "taskId", 40));
+        if (task == null || !taskId.equals(task.getTaskId())
+                || !ExecutionMode.MANAGED_SANDBOX.name().equals(task.getExecutionMode())
+                || !StringUtils.hasText(task.getManagedExecutionId())) return null;
+        return new TaskBinding(task.getProjectCode(), task.getManagedExecutionId());
+    }
 
     public ManagedExecutionDetailView start(
             String taskId,

@@ -17,6 +17,7 @@ substitutions = {
     "registry": '"http://127.0.0.1:18603"',
     "projectCode": '"snippet-test"',
     "projectName": '"测试项目"',
+    "environment": '"test"',
     "baseUrl": '"http://127.0.0.1:18790"',
 }
 for key, value in substitutions.items():
@@ -35,15 +36,15 @@ with tempfile.TemporaryDirectory(prefix="reachai-snippet-") as directory:
     })
     scope = {"__name__": "__main__"}
     exec(compile(snippet, "python-wizard-snippet", "exec"), scope)
-    # Start the real app lifespan while replacing registry I/O with no-ops;
-    # an unsigned request still reaches the real authentication boundary.
+    # Run the normal app lifespan without contacting a registry.
     async def no_network(*args, **kwargs):
         return None
     for method in ("register", "heartbeat", "offline", "close"):
         setattr(scope["reach"].registry, method, no_network)
     with TestClient(scope["app"]) as client:
-        assert client.post("/reachai/registry/capabilities/sync").status_code == 401
-    registrations = scope["reach"].catalog.registrations()
-    assert len(registrations) == 1 and registrations[0]["name"] == "order.query"
-    assert registrations[0]["metadata"]["resultSchema"]["type"] == "object"
-print("Python wizard template registered its typed capability and routes")
+        assert not scope["reach"].catalog.configured
+        assert client.post("/reachai/registry/capabilities/sync").status_code == 404
+        assert client.post("/reachai/capabilities/order.query/invoke").status_code == 404
+        response = client.post("/reachai/embed/token", json={"agentId": "test", "pageInstanceId": "fixture"})
+        assert response.status_code == 403
+print("Python onboarding exposes no capability routes and rejects an untrusted embed origin")

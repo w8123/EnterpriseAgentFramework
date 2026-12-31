@@ -29,7 +29,7 @@ export interface ToolAclTargetDisplay {
   wildcard: boolean
 }
 
-const HTTP_API_NAME = /^http-api:([^:]+):([^:]+):(?:market:)?([0-9a-f]+)$/i
+const HTTP_API_NAME = /^http-api:([^:]+):([^:]+):([0-9a-f]{64})$/i
 
 export function isToolAclWildcard(rule: Pick<ToolAclRule, 'targetName'>) {
   return rule.targetName === '*'

@@ -40,7 +40,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class RuntimeDebugSessionGatewayTest {
-    private static final String BASE = "/api/runtime/debug-sessions";
+    private static final String BASE = "/internal/runtime/debug-sessions";
     private static final String SECRET = "debug-session-gateway-test-secret-at-least-32-bytes";
     private final ObjectMapper json = new ObjectMapper();
     private final RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
@@ -54,7 +54,7 @@ class RuntimeDebugSessionGatewayTest {
     void bindOwner() {
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         when(authorization.requirePermission(any(), eq(PlatformPermissions.WORKFLOW_DEBUG))).thenReturn(session(42, "orders"));
-        when(projects.getProjectById(7L)).thenReturn(Map.of("id", 7L, "projectCode", "orders"));
+        when(projects.getProjectById(7L)).thenReturn(Map.of("projectId", 7L, "projectCode", "orders"));
         when(runtime.getWorkflow("wf-orders")).thenReturn(ResponseEntity.ok(Map.of("projectId", 7L, "projectCode", "orders")));
         when(runtime.getRuntimeDebugSession(eq("session-1"), anyMap())).thenReturn(view());
     }

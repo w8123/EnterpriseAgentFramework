@@ -16,10 +16,12 @@ public record RuntimeNodeExecutionContext(
         GraphSpec graph,
         Map<String, Object> variables,
         RuntimeGraphSpecExecutionEventSink eventSink,
-        RuntimeGraphSpecExecutionCancellation cancellation
+        RuntimeGraphSpecExecutionCancellation cancellation,
+        int attempt
 ) {
 
     public RuntimeNodeExecutionContext {
+        if (attempt < 1) throw new IllegalArgumentException("Invalid node attempt");
         variables = variables == null ? Map.of() : variables;
         eventSink = eventSink == null ? RuntimeGraphSpecExecutionEventSink.NOOP : eventSink;
         cancellation = cancellation == null

@@ -11,6 +11,7 @@
         :collapsed="isWorkflowHeaderCollapsed"
       >
         <template #actions>
+          <ResourceAccessButton resource-type="WORKFLOW" />
           <LiquidGlassButton source="wallpaper" v-if="projectScoped" @click="backToProject">返回项目</LiquidGlassButton>
           <AiHandoffButton
             v-if="scopeCanLoadData"
@@ -79,7 +80,8 @@
     >
       <template #toolbar>
         <LiquidGlassFilterBar :loading="loading" :show-reset="false" @query="searchWorkflows">
-          <PageProjectScopeSelect class="filter-control is-project-scope" />
+          <PageProjectScopeSelect class="filter-control is-project-scope" all-label="全部可见" />
+          <ApplicationFilter v-if="pageProjectScope.resolution.value?.kind === 'all'" v-model="applicationFilter" class="filter-control is-narrow" />
           <LiquidGlassInput
             v-model="keyword"
             class="search-input"
@@ -121,7 +123,7 @@
         >
           <el-table-column label="Workflow 名称" min-width="260">
             <template #default="{ row }">
-              <button type="button" class="workflow-name-cell workflow-name-cell-btn" @click="openWorkflow(row)">
+              <button type="button" class="workflow-name-cell workflow-name-cell-btn" @click.stop="openWorkflow(row)">
                 <div class="workflow-avatar" :class="workflowAvatarClass(effectiveWorkflowKind(row))">
                   {{ workflowInitial(row.name) }}
                 </div>
@@ -134,12 +136,12 @@
           </el-table-column>
           <el-table-column label="描述" min-width="220" show-overflow-tooltip>
             <template #default="{ row }">
-              <span class="muted">{{ row.description || '可执行图资产' }}</span>
+              <span class="muted">{{ row.description || '暂无说明' }}</span>
             </template>
           </el-table-column>
           <el-table-column label="项目" min-width="120">
             <template #default="{ row }">
-              <span class="muted">{{ row.projectCode || '-' }}</span>
+              <span class="muted">{{ row.projectCode || (independent(row) ? '独立应用' : '项目未确认') }}</span>
             </template>
           </el-table-column>
           <el-table-column label="业务形态" width="130">
@@ -168,21 +170,22 @@
           <el-table-column label="操作" width="238" fixed="right">
             <template #default="{ row }">
               <div class="row-actions" @click.stop>
-                <AutomationLinks type="WORKFLOW" :target-id="row.id" :project-code="row.projectCode"
+                <ResourceAccessButton v-if="granted(row, 'MANAGE')" resource-type="WORKFLOW" :id="row.id" :name="row.name" />
+                <AutomationLinks v-if="!independent(row)" type="WORKFLOW" :target-id="row.id" :project-code="row.projectCode"
                   :version-id="row.status === 'ACTIVE' ? row.activeVersion?.id : null" />
                 <el-button
-                  v-if="canWriteWorkflow(row)"
                   link
                   type="primary"
                   size="small"
                   @click.stop="openWorkflow(row)"
                 >
-                  编排
+                  {{ canWriteWorkflow(row) ? '编排' : '查看' }}
                 </el-button>
                 <el-button
                   link
                   type="primary"
                   size="small"
+                  v-if="!independent(row)"
                   @click.stop="openExternalApi(row)"
                 >
                   API
@@ -241,7 +244,7 @@
       :import-report="importReport"
       :selected-template="selectedTemplate"
       :import-dependency-lines="importDependencyLines"
-      :can-create-platform-workflow="canCreatePlatformWorkflow"
+      :can-create-independent-workflow="canCreateIndependentWorkflow"
       :create-project-options="createProjectOptions"
       :create-project-select-disabled="createProjectSelectDisabled"
       :create-project-placeholder="createProjectPlaceholder"
@@ -251,7 +254,6 @@
       @select-template="selectTemplate"
       @fill-key-slug="fillKeySlugFromName"
       @select-project="handleCreateProjectSelection"
-      @clear-project="clearCreateProjectSelection"
       @retry-catalog="retryCreateCatalog"
       @submit="submitCreateWorkflow"
     />
@@ -267,6 +269,9 @@
 </template>
 
 <script setup lang="ts">
+import ResourceAccessButton from '@/components/common/ResourceAccessButton.vue'
+import ApplicationFilter from '@/components/common/ApplicationFilter.vue'
+import { canCreateIndependent, granted, independent, matchesApplicationFilter } from '@/auth/independentResources'
 import AutomationLinks from '@/views/automation/AutomationLinks.vue'
 import PluginPicker from '@/views/plugins/PluginPicker.vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
@@ -293,7 +298,6 @@ import {
   formatWorkflowStatusLabel,
 } from '@/utils/workflowLabels'
 import {
-  hasPlatformGlobalPermissionGrant,
   hasPlatformResourcePermission,
   PLATFORM_PERMISSION_WORKFLOW_PUBLISH,
   PLATFORM_PERMISSION_WORKFLOW_DELETE,
@@ -323,6 +327,8 @@ type WorkflowListParams = {
 
 const router = useRouter()
 const pageProjectScope = usePageProjectScope({ required: true })
+const applicationFilter = ref('')
+watch(pageProjectScope.requestKey, () => { applicationFilter.value = '' })
 const scopeCanLoadData = pageProjectScope.canLoadData
 const scopeStatus = pageProjectScope.status
 const scopeFeedbackMessage = pageProjectScope.feedbackMessage
@@ -348,16 +354,13 @@ function canUseWorkflowPermission(permission: string, projectCode?: string | nul
   )
 }
 
-const canCreatePlatformWorkflow = computed(() => hasPlatformGlobalPermissionGrant(
-  platformSessionUser.value?.permissionGrants,
-  PLATFORM_PERMISSION_WORKFLOW_WRITE,
-))
+const canCreateIndependentWorkflow = computed(() => canCreateIndependent(platformSessionUser.value, PLATFORM_PERMISSION_WORKFLOW_WRITE))
 
 const canCreateWorkflowInCurrentScope = computed(() => {
   if (!scopeCanLoadData.value) return false
   const resolution = pageProjectScope.resolution.value
   if (resolution?.kind === 'all') {
-    return canCreatePlatformWorkflow.value
+    return canCreateIndependentWorkflow.value
       || pageProjectScope.readableProjects.value.some((project) => (
         Boolean(project.projectCode?.trim())
         && canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, project.projectCode)
@@ -369,11 +372,12 @@ const canCreateWorkflowInCurrentScope = computed(() => {
 })
 
 function canWriteWorkflow(row: WorkflowWorkingCopy) {
-  return canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, row.projectCode)
+  return independent(row) ? granted(row, 'WRITE') : canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, row.projectCode)
 }
 
 function canDeleteWorkflow(row: WorkflowWorkingCopy) {
-  return row.deletable === true && canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_DELETE, row.projectCode)
+  return row.deletable === true && (independent(row) ? granted(row, 'DELETE')
+    : canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_DELETE, row.projectCode))
 }
 
 function canPublishWorkflow(row: WorkflowWorkingCopy) {
@@ -436,7 +440,6 @@ const {
   handleImportFile,
   importWorkflowFile,
   handleCreateProjectSelection,
-  clearCreateProjectSelection,
   retryCreateCatalog,
   openCreateDialog,
   fillKeySlugFromName,
@@ -444,13 +447,15 @@ const {
 } = useWorkflowCreateDialog({
   router,
   pageProjectScope,
-  canCreatePlatformWorkflow,
+  canCreateIndependentWorkflow,
   canCreateWorkflowInCurrentScope,
   canUseWorkflowPermission,
   isUnmounted: () => isUnmounted,
 })
 
-const { filteredWorkflows, metricItems } = useWorkflowListPresentation(workflows, appliedKeyword)
+const { filteredWorkflows, metricItems } = useWorkflowListPresentation(computed(() =>
+  workflows.value.filter(row => matchesApplicationFilter(row, applicationFilter.value))), appliedKeyword)
+watch(applicationFilter, () => { currentPage.value = 1 })
 
 const projectScoped = computed(() => (
   scopeCanLoadData.value && pageProjectScope.resolution.value?.kind === 'project'
@@ -485,7 +490,6 @@ const {
     '.workflow-table .el-scrollbar__wrap',
     '.workflow-table .el-table__body-wrapper',
   ],
-  onScroll: scheduleUpdateWorkflowTableMaxHeight,
   onLayoutChange: scheduleUpdateWorkflowTableMaxHeight,
 })
 
@@ -684,8 +688,6 @@ async function retryScope() {
 
 function openStudio(id: string) {
   if (!scopeCanLoadData.value) return
-  const workflow = workflows.value.find((item) => item.id === id)
-  if (workflow && !canWriteWorkflow(workflow)) return
   void router.push(`/workflows/${id}/studio`)
 }
 

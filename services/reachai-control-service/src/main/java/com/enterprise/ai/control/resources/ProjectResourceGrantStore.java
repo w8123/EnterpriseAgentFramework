@@ -1,5 +1,7 @@
 package com.enterprise.ai.control.resources;
 
+import com.enterprise.ai.control.resources.ProjectResourceGrants.KnowledgeGrant;
+import com.enterprise.ai.control.resources.ProjectResourceGrants.ModelGrant;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -18,7 +20,9 @@ public class ProjectResourceGrantStore {
 
     private static final TypeReference<Map<String, String>> STRING_MAP_TYPE = new TypeReference<>() {
     };
-    private static final TypeReference<Map<String, Long>> LONG_MAP_TYPE = new TypeReference<>() {
+    private static final TypeReference<Map<String, ModelGrant>> MODEL_MAP_TYPE = new TypeReference<>() {
+    };
+    private static final TypeReference<Map<String, KnowledgeGrant>> KNOWLEDGE_MAP_TYPE = new TypeReference<>() {
     };
 
     private final ControlProjectResourceGrantMapper mapper;
@@ -53,9 +57,9 @@ public class ProjectResourceGrantStore {
     public ProjectResourceGrants.Project upsert(Long projectId,
                                                 String projectCode,
                                                 String workspaceId,
-                                                Map<String, String> models,
+                                                Map<String, ModelGrant> models,
                                                 Map<String, String> executors,
-                                                Map<String, Long> knowledge,
+                                                Map<String, KnowledgeGrant> knowledge,
                                                 String updatedBy) {
         if (projectId == null || projectId <= 0) {
             throw new IllegalArgumentException("projectId must be positive");
@@ -101,9 +105,9 @@ public class ProjectResourceGrantStore {
         ProjectResourceGrants.Project project = new ProjectResourceGrants.Project();
         project.setProjectId(entity.getProjectId());
         project.setWorkspaceId(entity.getWorkspaceId());
-        project.setModels(readMap(entity.getModelsJson(), STRING_MAP_TYPE));
+        project.setModels(readMap(entity.getModelsJson(), MODEL_MAP_TYPE));
         project.setExecutors(readMap(entity.getExecutorsJson(), STRING_MAP_TYPE));
-        project.setKnowledge(readMap(entity.getKnowledgeJson(), LONG_MAP_TYPE));
+        project.setKnowledge(readMap(entity.getKnowledgeJson(), KNOWLEDGE_MAP_TYPE));
         return project;
     }
 

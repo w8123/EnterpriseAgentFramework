@@ -38,6 +38,7 @@ export interface AgentIdentityForm {
 }
 
 export interface AgentWorkflowToolConfig {
+  readonly knowledgeBaseId?: number | null
   id?: number
   workflowId: string
   workflowKeySlug?: string
@@ -79,6 +80,7 @@ export interface AgentA2aRemoteBindingConfig {
 export interface AgentMemoryPolicy {
   sessionMemoryEnabled: boolean
   sessionMemoryWindow: number
+  sessionCompactionEnabled?: boolean
   personalMemoryRead: boolean
   personalMemoryWrite: 'OFF' | 'EXPLICIT' | string
 }
@@ -124,7 +126,9 @@ export interface AgentConfigVersion {
 }
 
 export type AgentConfigDraft = Omit<AgentConfigVersion,
-  'id' | 'agentId' | 'versionNo' | 'status' | 'publishedBy' | 'publishedAt' | 'createdAt' | 'updatedAt'>
+  'id' | 'agentId' | 'versionNo' | 'status' | 'publishedBy' | 'publishedAt' | 'createdAt' | 'updatedAt' | 'tools'> & {
+  tools: Omit<AgentWorkflowToolConfig, 'knowledgeBaseId'>[]
+}
 
 /** One enabled Workflow tool of an ACTIVE Agent config: pinned version vs the Workflow's current published version. */
 export interface AgentWorkflowPinFreshness {
@@ -185,19 +189,6 @@ export interface PublishLatestAgentWorkflowsResult {
   config: AgentConfigVersion
   updatedTools: AgentWorkflowPinFreshness[]
 }
-
-export interface CapabilityReference {
-  kind: 'TOOL'
-  projectCode?: string | null
-  name: string
-  qualifiedName?: string | null
-  definitionId?: number | null
-  version?: string | null
-}
-
-export type AgentRuntimeType = 'AGENTSCOPE' | 'LANGGRAPH4J' | 'OPENAI_AGENTS' | 'CURSOR_CODE_AGENT'
-export type AgentRuntimePlacement = 'CENTRAL' | 'EMBEDDED' | 'HYBRID' | 'CAPABILITY_HOST'
-export type AgentMode = 'AUTONOMOUS' | 'WORKFLOW' | 'CODE' | 'EXTERNAL'
 
 export interface WorkflowConversationVariable {
   name: string
@@ -262,18 +253,6 @@ export interface WorkflowGraphNode {
   config?: Record<string, unknown>
 }
 
-export type WorkflowStateReducerStrategy =
-  | 'last_value'
-  | 'overwrite'
-  | 'append'
-  | 'concat_list'
-  | 'add_messages'
-  | 'sum'
-  | 'min'
-  | 'max'
-  | 'merge_dict'
-  | 'deep_merge'
-
 export interface WorkflowGraphEdge {
   id?: string
   from: string
@@ -287,7 +266,7 @@ export interface WorkflowGraphEdge {
 }
 
   export interface WorkflowGraphCapabilityRef {
-  assetType?: 'BUSINESS_METHOD' | 'HTTP_API'
+  assetType?: 'BUSINESS_METHOD' | 'HTTP_API' | 'INTERNAL_READ'
   assetId?: number
   acceptedRevisionId?: number
   businessContractHash?: string
@@ -323,7 +302,7 @@ export interface WorkflowGraphErrorPolicy {
   timeoutMs?: number
 }
 
-export type WorkflowNodeMaturity = 'STABLE' | 'BETA' | 'PLANNED' | 'CODE_GATE_PENDING'
+export type WorkflowNodeMaturity = 'STABLE' | 'PLANNED'
 
 export interface WorkflowGraphNodeTypeDescriptor {
   type: WorkflowGraphNode['type']
@@ -356,97 +335,6 @@ export interface WorkflowCanvasSource {
   graphSpec?: WorkflowGraphSpec | null
   modelInstanceId?: string
   systemPrompt?: string
-  extra?: Record<string, unknown>
-}
-
-/** Agent 创建 / 编辑表单 */
-export interface AgentForm {
-  keySlug?: string
-  name: string
-  description: string
-  agentMode?: AgentMode
-  projectId?: number | null
-  projectCode?: string | null
-  visibility?: 'PRIVATE' | 'PROJECT' | 'SHARED' | 'PUBLIC'
-  allowedRoles?: string[]
-  intentType: string
-  systemPrompt: string
-  tools: string[]
-  toolRefs?: CapabilityReference[]
-  modelInstanceId: string
-  runtimeType?: AgentRuntimeType
-  runtimePlacement: AgentRuntimePlacement
-  runtimeConfig: Record<string, unknown>
-  defaultResourceConfig: Record<string, unknown>
-  graphSpec?: WorkflowGraphSpec | null
-  maxSteps: number
-  enabled: boolean
-  type: 'single' | 'pipeline'
-  pipelineAgentIds: string[]
-  knowledgeBaseGroupId: string
-  promptTemplateId: string
-  outputSchemaType: string
-  triggerMode: string
-  useMultiAgentModel: boolean
-  extra: Record<string, unknown>
-  canvasJson?: string
-  allowIrreversible?: boolean
-}
-
-export interface AgentNodeDebugResult {
-  nodeId: string
-  nodeType?: string
-  success: boolean
-  elapsedMs?: number
-  inputState?: Record<string, unknown>
-  outputState?: Record<string, unknown>
-  nodeOutput?: unknown
-  nodeLogs?: string[]
-  lastRoute?: string
-  errorCode?: string
-  errorMessage?: string
-  traceId?: string
-}
-
-export interface AgentWorkflowDebugStepResult {
-  index: number
-  nodeId: string
-  nodeType?: string
-  nodeName?: string
-  status: 'SUCCESS' | 'ERROR' | 'WAITING' | string
-  startedAt?: string
-  endedAt?: string
-  elapsedMs?: number
-  input?: Record<string, unknown>
-  output?: unknown
-  rawOutput?: unknown
-  publishedVariables?: Record<string, unknown>
-  statePatch?: Record<string, unknown>
-  eventType?: 'NODE' | 'WAITING' | 'OUTPUT' | 'ERROR' | string
-  uiRequest?: UiRequestPayload
-  artifact?: Record<string, unknown>
-  route?: string
-  condition?: string
-  nextNodeId?: string
-  errorCode?: string
-  errorMessage?: string
-}
-
-export interface AgentWorkflowDebugRunResult {
-  runId: string
-  traceId?: string
-  sessionId?: string
-  targetType?: string
-  success: boolean
-  status: 'RUNNING' | 'SUSPENDED' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'TIMED_OUT' | string
-  answer?: string
-  currentNodeId?: string
-  messages?: ExecutableDebugMessage[]
-  uiRequest?: UiRequestPayload
-  steps: AgentWorkflowDebugStepResult[]
-  stateSnapshot?: Record<string, unknown>
-  errorCode?: string
-  errorMessage?: string
 }
 
 export interface ExecutableDebugMessage {
